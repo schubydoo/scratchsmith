@@ -7,6 +7,7 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 // The image manifest to apply: the one for `platform`, or the index's first with none given, and
@@ -82,7 +83,8 @@ fn manifest_for(
                     .context("manifest descriptor has no digest")?,
             )?;
             // Before `handled`, because a later entry can give the same digest the asked platform.
-            if !blobs.contains_key(digest) && is_for_another(descriptor, digest, platform, &wanted)?
+            if !blobs.contains_key(digest)
+                && is_for_another(blobs, &level, descriptor, digest, platform, &wanted)?
             {
                 skipped = true;
                 continue;
@@ -170,28 +172,56 @@ fn manifest_for(
 }
 
 // Whether the descriptor of an absent image gives a platform, and another one than `platform`. An
-// error when it gives `platform`, since the archive then lacks the image asked for.
+// error when it gives `platform`, since the archive then lacks the image asked for. `level` is the
+// list that names the image.
 fn is_for_another(
+    blobs: &Blobs,
+    level: &[serde_json::Value],
     descriptor: &serde_json::Value,
     digest: &str,
     platform: &Platform,
     wanted: &crate::platform::Wanted,
 ) -> Result<bool> {
-    let field = |key: &str| descriptor["platform"][key].as_str();
-    let Some(arch) = field("architecture") else {
+    let read_as = |descriptor: &serde_json::Value| {
+        let field = |key: &str| descriptor["platform"][key].as_str();
+        let os = field("os").unwrap_or_default();
+        Some(crate::platform::normalized(
+            os,
+            field("architecture")?,
+            field("variant"),
+        ))
+    };
+    let Some(image) = read_as(descriptor) else {
         return Ok(false);
     };
-    let os = field("os").unwrap_or_default();
-    let image = crate::platform::normalized(os, arch, field("variant"));
-    if wanted.matches(&image) {
-        bail!(
-            "the archive's index lists a {} image, which matches {platform}, but the archive does \
-             not hold it: archive is missing blob sha256:{}",
-            shown(image, SHOWN_MAX),
-            shown(digest, SHOWN_MAX)
-        );
+    if !wanted.matches(&image) {
+        return Ok(true);
     }
-    Ok(true)
+    // A flag with no variant matches each one, so name the variants that the archive does hold.
+    let held = |d: &&serde_json::Value| {
+        let digest = d["digest"].as_str().and_then(|d| strip_sha256(d).ok());
+        digest.is_some_and(|digest| blobs.contains_key(digest))
+    };
+    let others: BTreeSet<String> = level
+        .iter()
+        .filter(held)
+        .filter_map(read_as)
+        .filter(|other| wanted.matches(other) && other.variant != image.variant)
+        .filter(|other| other.variant.is_some())
+        .map(|other| shown(other, SHOWN_MAX))
+        .collect();
+    let hint = if others.is_empty() {
+        String::new()
+    } else {
+        let others = first_few(others.into_iter());
+        format!(". It holds {others}. Give the variant too")
+    };
+    bail!(
+        "the archive's index lists a {} image, which matches {platform}, but the archive does not \
+         hold it: archive is missing blob sha256:{}{hint}",
+        shown(image, SHOWN_MAX),
+        shown(digest, SHOWN_MAX)
+    );
 }
 
 // An image's `os`, `architecture` and `variant`: its descriptor's `platform`, or without one, its

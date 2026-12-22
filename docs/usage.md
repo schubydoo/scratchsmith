@@ -1639,7 +1639,9 @@ scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
 With Docker's containerd image store, a `docker save` archive of a multi-arch image needs
 `--platform`. Its index lists every platform of the image, but the archive holds only the images
 that were on the host. `unpack` skips a missing image if its index entry names another platform. If
-the entry matches the platform that you ask for, or names no platform, `unpack` exits `1`.
+the entry matches the platform that you ask for, or names no platform, `unpack` exits `1`. A
+`--platform` with no variant can match several variants, so give the variant, such as `linux/arm/v7`, to
+pick the one that the archive holds.
 
 <details markdown="1">
 <summary markdown="block">
@@ -2016,6 +2018,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
   SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
   process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
+  Ctrl-Z [does not pause it](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
   If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
   started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
   scratchsmith and the hook go on until they finish, unless the runner's
@@ -2441,6 +2444,13 @@ it with `rm -f` before it ends. A SIGKILL to scratchsmith leaves the container. 
 with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
 `docker rm -f` with that name removes it.
 
+Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
+`cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
+Ctrl-Z from the engine. A tool in a process group of its own runs on, and so does a hook or the
+`go` command. But a tool whose output scratchsmith reads, such as grype, waits once it has printed
+a lot. Every time limit goes on in the pause, and a tool that still runs past its limit is stopped
+as soon as you resume scratchsmith.
+
 A signal that scratchsmith starts with as ignored, as a background job of a shell does with
 SIGINT, stays ignored.
 
@@ -2452,7 +2462,8 @@ write to the closed pipe, or runs on until it finishes.
 
 scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without
 `--init`. There the kernel does not let it end by its own signal. Once a tool or hook has started,
-it exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
+it exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM. Ctrl-Z
+does nothing there.
 
 </details>
 

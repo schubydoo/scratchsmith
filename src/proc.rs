@@ -197,11 +197,17 @@ pub(crate) fn try_reap(child: &mut std::process::Child) -> std::io::Result<Optio
     Ok(exited)
 }
 
-/// `child.wait()` for a watched child that is being killed, as `try_reap` does.
+/// `child.wait()` for a watched child that is being killed, as `try_reap` does. It polls, so
+/// `end_by` can take the lock between two looks: a killed child can take long to end, as in a
+/// read from a hung NFS mount.
 pub(crate) fn reap(child: &mut std::process::Child) {
-    let watched = watched();
-    let _ = child.wait();
-    unwatch_reaped(watched, child);
+    loop {
+        match try_reap(child) {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(_)) => return,
+            Err(_) => return unwatch_reaped(watched(), child),
+        }
+    }
 }
 
 fn unwatch_reaped(
@@ -417,7 +423,14 @@ fn send(pid: rustix::process::Pid, signal: rustix::process::Signal, alone: bool)
 }
 
 fn alive(pid: rustix::process::Pid) -> bool {
-    rustix::process::test_kill_process_group(pid).is_ok() || watched().contains(&pid)
+    if watched().contains(&pid) {
+        return true;
+    }
+    // Nothing waits for the child any more, so what `waitpgid` finds in its group is an orphan
+    // that scratchsmith adopted, as PID 1 or a subreaper. Ended and unreaped, one would hold the
+    // group for the whole grace.
+    while let Ok(Some(_)) = rustix::process::waitpgid(pid, rustix::process::WaitOptions::NOHANG) {}
+    rustix::process::test_kill_process_group(pid).is_ok()
 }
 
 // Wait for `end_by` to end the process.
@@ -1115,9 +1128,37 @@ pub(crate) mod tests {
             .and_then(Pid::from_raw)
             .expect("no child of unshare");
         reap.1 = Some(stand_in);
+        let signalled = Instant::now();
         rustix::process::kill_process(stand_in, rustix::process::Signal::TERM).unwrap();
         let status = exit_of(&mut reap.0);
         assert_eq!(status.code(), Some(143), "{status}");
+        // TASK-705. The hook's child ends too, and PID 1 adopts it. Unreaped, it holds the group
+        // for the whole grace.
+        let took = signalled.elapsed();
+        assert!(took < GRACE, "the stop took {took:?}");
+    }
+
+    #[test]
+    fn a_reap_that_waits_leaves_the_lock_free() {
+        // TASK-705. A killed child can take long to end, as in a hung NFS read, and `end_by`
+        // needs the lock to pass a signal on. `cat` stands in for it: it ends when its stdin
+        // closes.
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take();
+        watch(Pid::from_child(&child));
+        let reaping = std::thread::spawn(move || reap(&mut child));
+        std::thread::sleep(Duration::from_millis(200));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(watched());
+            let _ = tx.send(());
+        });
+        let free = rx.recv_timeout(Duration::from_secs(5));
+        let waited = !reaping.is_finished();
+        drop(stdin);
+        reaping.join().unwrap();
+        assert!(waited, "the reap did not wait for the child");
+        assert!(free.is_ok(), "the reap held the lock while it waited");
     }
 
     #[test]
