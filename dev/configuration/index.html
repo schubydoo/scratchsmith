@@ -835,6 +835,11 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <td>In the <code>[fetch]</code> table: build the Go program with cgo on. Default <code>false</code>. Set it only for code you trust. See <a href="#more-about-fetchcgo-and-packages">More about <code>fetch.cgo</code> and <code>packages</code></a> and <a href="../usage/#build-with-cgo">Usage</a>.</td>
 </tr>
 <tr>
+<td><code>fetch.cgo-confine</code></td>
+<td><code>--cgo-confine</code></td>
+<td>In the <code>[fetch]</code> table: confine the cgo build with Landlock. Default <code>false</code>. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+</tr>
+<tr>
 <td><code>entrypoint</code></td>
 <td><code>--entrypoint</code></td>
 <td>Image <code>ENTRYPOINT</code> (defaults to the packed binary's real path, after symlinks). In 3.0, the default for a link that <code>pack</code> warns about becomes the path you name (see <a href="../deprecations/#linked-name-entrypoint">Deprecations</a>). The binary keeps its real host path in the image (a program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>), so an entrypoint that runs it must name that path.</td>
@@ -1083,6 +1088,7 @@ the file sets:</p>
 <a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"go"</span>
 <a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github.com/owner/repo/cmd/tool@v1.4.2"</span>
 <a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># cgo = true                    # build with cgo on: a dynamic program on the host's libc</span>
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># cgo-confine = true            # confine that build (Linux 6.7 or later)</span>
 </code></pre></div>
 <p>The delivery sinks <code>--oci-archive &lt;file&gt;</code> and <code>--no-build</code> / <code>--output &lt;dir&gt;</code>, the display-only
 <code>--format</code> and <code>--verbose</code>, <code>--watch</code> and <code>--no-hooks</code> stay command-line-only. They are not
@@ -1134,16 +1140,12 @@ config keys.</p>
 </ul>
 <h2 id="more-about-fetchcgo-and-packages">More about <code>fetch.cgo</code> and <code>packages</code><a class="headerlink" href="#more-about-fetchcgo-and-packages" title="Permanent link">&para;</a></h2>
 <p><code>fetch.cgo</code> builds a dynamic program linked against this host's libc (glibc on a glibc host),
-and the pack adds its libraries. It needs a C compiler. The module's C code runs with your file
-access. It can copy any file you can read into the image, so set the key only for code you trust
-(see <a href="../usage/#build-with-cgo">Usage</a>).</p>
-<ul>
-<li>With <code>sysroot</code>, it fails the pack with exit code 2.</li>
-<li>If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the
-  pack with exit code 1 before the build.</li>
-<li>A source on the command line replaces the whole <code>[fetch]</code> table, this key included. So pass
-  <code>--cgo</code> with it.</li>
-</ul>
+and the pack adds its libraries. It needs a C compiler. Unless <code>cgo-confine</code> is set, the module's
+C code can copy any file you can read into the image. So set the key only for code you trust (see
+<a href="../usage/#build-with-cgo">Usage</a>).</p>
+<p>A source on the command line replaces the whole <code>[fetch]</code> table. So pass <code>--cgo</code>, and
+<code>--cgo-confine</code> if you use it. With only <code>--cgo</code>, the build is not confined, and the pack warns if
+the table sets <code>cgo-confine</code>.</p>
 <p><code>packages</code> works as follows:</p>
 <ul>
 <li>With the text report and no value set, scratchsmith drops <code>report</code>.</li>
@@ -1179,8 +1181,9 @@ command-line flag. Each kind of value layers in its own way:</p>
 <li>Scalars: the more specific layer replaces the value.</li>
 <li>Lists: a non-empty list replaces the one beneath it.</li>
 <li><code>[fetch]</code>: a <code>[profile.&lt;name&gt;.fetch]</code> table replaces the base <code>[fetch]</code> table whole, so give
-  it every key it needs. A profile table with no <code>cgo</code> builds with cgo off. No flag turns off a
-  <code>cgo = true</code>, but a source on the command line replaces the whole table, <code>cgo</code> included.</li>
+  it every key it needs. A profile table with no <code>cgo</code> builds with cgo off. One with <code>cgo = true</code>
+  but no <code>cgo-confine</code> builds unconfined, even if the base sets the key. No flag turns off a
+  <code>cgo = true</code>, but a path or a source on the command line replaces the whole table.</li>
 <li><code>binary</code> and <code>[fetch]</code>: a profile cannot swap one for the other. The two together fail the
   pack with exit code 2, even with a path on the command line. So keep the one a profile swaps
   in out of the base.</li>
