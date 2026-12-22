@@ -388,10 +388,15 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 ### Add CA certificates or the time zone
 
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
-it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`, and `--tz` reads the
-host's `/etc/localtime`. If that file is not on the host, the pack fails with exit `1`. With
-`--sysroot`, each reads the file of the root first. To add any other host file, use `--add-file`,
-as [Add a host file](#add-a-host-file) shows.
+it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
+there, it reads the paths of the RHEL family: `/etc/pki/tls/certs/ca-bundle.crt`, then
+`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at
+`/etc/ssl/certs/ca-certificates.crt`. A program that looks only at a RHEL path, such as Rocky's
+`curl`, needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+
+`--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
+pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
+host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
 
 ### Add a writable /tmp
 
@@ -772,10 +777,10 @@ Each entry names one package and the files in the image that it owns:
   It also covers the files from `--tz`, `--init`, `--add-file` and `--add-binary`.
 - If `--symlinks` staged an `--add-file` entry as a link, that entry is not in the list. A link
   carries none of the package's content.
-- The `--ca-certs` bundle is a special case. The host generates that file, so no package owns
-  its path. Scratchsmith names the `ca-certificates` package for it, because the bundle is
-  built from that package. This one entry is a convention and not a lookup. With `--sysroot`,
-  only a bundle read from the root gets this entry.
+- The `--ca-certs` bundle is a special case. A Debian host generates that file, so no package
+  owns its path there. Scratchsmith names the `ca-certificates` package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  With `--sysroot`, only a bundle read from the root gets this entry.
 - A locale from `--locale` is not in the list.
 - A file that no package owns, such as a binary that you built, is not in the list.
 - On a dpkg host, a file whose host path contains `*`, `?`, `[` or `\` is not in the list.
