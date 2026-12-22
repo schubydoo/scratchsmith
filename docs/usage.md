@@ -1425,6 +1425,39 @@ A tag source with `--sign` still works, and prints one warning line to standard 
 tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
 [Deprecations](deprecations.md#index-sign-tag-source)).
 
+#### Check the child images before you sign the index
+
+`index --sign` does not check that anyone signed the images it lists. To check that first, push each
+one with `pack --push --sign`, and run this script with the digests from their `signed` fields. Give
+`verify` the identity and issuer of the signer you expect (see
+[Verifying](verifying.md#verifying-an-image-you-signed-with-pack)):
+
+```sh
+set -- \
+  'ghcr.io/you/app@sha256:<amd64 digest>' \
+  'ghcr.io/you/app@sha256:<arm64 digest>'
+
+for child in "$@"; do
+  case "$child" in
+    *@sha256:*) ;;
+    *) echo "not a digest: $child" >&2; exit 1 ;;
+  esac
+  scratchsmith verify "$child" \
+    --certificate-identity-regexp '^https://github\.com/you/app/\.github/workflows/release\.yml@' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com || exit 1
+done
+
+scratchsmith index --sign ghcr.io/you/app:1.0 "$@"
+```
+
+If one child is a tag, has no signature or has another signer, the script exits `1` and pushes no
+index. Keep each `|| exit 1`: without it, a shell that does not run with `set -e` goes on and signs.
+Do not use tags here, because a tag can move between the check and the signing.
+
+A pass proves that the expected identity signed each digest at some time. It does not prove which
+build was signed: an older image from the same workflow passes too. So take the digests from the
+`pack` runs of this release.
+
 <details markdown="1">
 <summary markdown="block">
 

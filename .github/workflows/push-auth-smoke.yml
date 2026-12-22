@@ -5,7 +5,8 @@ name: Push auth smoke (live GHCR)
 # the cosign signature and SBOM attestation it creates both verify, with cosign and with
 # `scratchsmith verify`. It does so for a packed file and for a Go program that `pack go` builds.
 # On the packed file only, `scratchsmith verify` must also reject a wrong identity and a wrong
-# issuer, and accept the signature of an index made from it. This exercises the
+# issuer, and accept the signature of an index made from it. The documented check of a child image
+# before `index --sign` must stop on a tag and on an unsigned child. This exercises the
 # username/password -> registry-token exchange path against real GHCR; the identity-token
 # refresh-grant path is covered deterministically by the unit tests in src/registry.rs (a live
 # identity-token source isn't reproducible here).
@@ -131,21 +132,53 @@ jobs:
           want 2 v "$PUSH_REF" \
             --certificate-identity-regexp 'github\.com/.+/\.github/workflows/push-auth-smoke\.yml@' \
             --certificate-oidc-issuer "$issuer"
-      # A signed one-entry index at a second tag of the same package, which the cleanup below
-      # deletes with the rest. verify checks the index signature, and refuses --sbom on it.
-      # The source is the digest pack signed, as the docs ask, so no deprecation warning prints.
-      - name: Verify a signed index with scratchsmith verify
+      # The recipe of docs/usage.md ("Check the child images before you sign the index"), with one
+      # child: the digest pack signed. First it must stop, with exit 1, on a tag and on a child with
+      # no signature. The label gives that child its own digest, because the same image again would
+      # be the signed one. It has no tag. The index and it are in the same package, which the
+      # cleanup below deletes.
+      - name: Check the child signature, then sign an index
         run: |
           set -euo pipefail
-          index="${PUSH_REF%:*}:smoke-index"
-          source="$(jq -r '.signed' "$RUNNER_TEMP/pack.json")"
-          case "$source" in *@sha256:*) ;; *) echo "::error::pack reported no signed digest: $source"; exit 1 ;; esac
-          ./target/release/scratchsmith index --sign "$index" "$source" 2> "$RUNNER_TEMP/index.err" || { cat "$RUNNER_TEMP/index.err" >&2; exit 1; }
+          scratchsmith() { ./target/release/scratchsmith "$@"; }
+          recipe() (
+            index=$1; shift
+            for child in "$@"; do
+              case "$child" in
+                *@sha256:*) ;;
+                *) echo "not a digest: $child" >&2; exit 1 ;;
+              esac
+              scratchsmith verify "$child" \
+                --certificate-identity-regexp '^https://github\.com/.+/\.github/workflows/push-auth-smoke\.yml@' \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com || exit 1
+            done
+            scratchsmith index --sign "$index" "$@"
+          )
+          stops() {
+            local got=0
+            recipe "${PUSH_REF%:*}:smoke-refused" "$1" || got=$?
+            if [ "$got" != 1 ]; then
+              echo "::error::the recipe exited $got, not 1, on $1"
+              exit 1
+            fi
+          }
+          signed="$(jq -r '.signed' "$RUNNER_TEMP/pack.json")"
+          unsigned="$(scratchsmith pack --push "${PUSH_REF%:*}" --push-untagged --label smoke=unsigned \
+            --format json ./authtest/id | jq -r '.pushed')"
+          case "$unsigned" in *@sha256:*) ;; *) echo "::error::pack reported no pushed digest: $unsigned"; exit 1 ;; esac
+          stops "$PUSH_REF"
+          stops "$unsigned"
+          recipe "${PUSH_REF%:*}:smoke-index" "$signed" 2> "$RUNNER_TEMP/index.err" || { cat "$RUNNER_TEMP/index.err" >&2; exit 1; }
           cat "$RUNNER_TEMP/index.err" >&2
           if grep -q 'is deprecated' "$RUNNER_TEMP/index.err"; then
             echo "::error::index --sign warned on a source given by digest"
             exit 1
           fi
+      # verify checks the index signature, and refuses --sbom on it.
+      - name: Verify a signed index with scratchsmith verify
+        run: |
+          set -euo pipefail
+          index="${PUSH_REF%:*}:smoke-index"
           id='^https://github\.com/.+/\.github/workflows/push-auth-smoke\.yml@'
           issuer=https://token.actions.githubusercontent.com
           ./target/release/scratchsmith verify "$index" \
