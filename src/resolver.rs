@@ -446,16 +446,17 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
         };
         for aux in &need {
             // lld marks a version weak when only weak symbols use it, as Rust's std does.
-            if aux.vna_flags & goblin::elf::symver::VER_FLG_WEAK != 0 {
+            let weak = aux.vna_flags & goblin::elf::symver::VER_FLG_WEAK != 0;
+            let Some(version) = name(aux.vna_name).filter(|_| !weak) else {
+                // Every need can walk one shared chain, so a skipped entry counts as a name too.
+                copied.count("DT_VERNEED", "")?;
                 continue;
-            }
-            if let Some(version) = name(aux.vna_name) {
-                let pair = (
-                    copied.take("DT_VERNEED", file)?,
-                    copied.take("DT_VERNEED", version)?,
-                );
-                versions.needed.push(pair);
-            }
+            };
+            let pair = (
+                copied.take("DT_VERNEED", file)?,
+                copied.take("DT_VERNEED", version)?,
+            );
+            versions.needed.push(pair);
         }
     }
     for def in elf.verdef.iter().flatten() {

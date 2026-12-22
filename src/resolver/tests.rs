@@ -680,6 +680,16 @@ fn symbol_versions_stops_at_the_copy_budget() {
     bytes[header + 44..header + 48].copy_from_slice(&u32::try_from(needs).unwrap().to_le_bytes());
     let err = symbol_versions(&bytes).unwrap_err();
     assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
+    // The same walk over entries that give no pair: weak ones, and ones with no readable name.
+    let mut skipped = bytes.clone();
+    for (flags, name) in [(2u16, version), (0, u32::MAX)] {
+        for entry in skipped[chain..].as_chunks_mut::<16>().0 {
+            entry[4..6].copy_from_slice(&flags.to_le_bytes());
+            entry[8..12].copy_from_slice(&name.to_le_bytes());
+        }
+        let err = symbol_versions(&skipped).expect_err("skipped entries count too");
+        assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
+    }
     // TASK-582: the walk's read of such a library keeps its facts and reads no versions.
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("lib");
