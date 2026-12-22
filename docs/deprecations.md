@@ -227,9 +227,8 @@ One kind of program needs the path with the prefix, for
 path needs it too. Set the `DST` to that path, as the warning says. Any other `DST` with the prefix
 gets a plain warning, and 3.0 does not move the file.
 
-`pack` does not see that a program loads a library from there with `dlopen`, or as a copy in a
-`glibc-hwcaps` directory. For such a library, set the `DST` to the path with the prefix, whatever the
-warning says.
+`pack` does not see that a program loads a library from there with `dlopen`. For such a library, set
+the `DST` to the path with the prefix, whatever the warning says.
 
 If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
 another `DST` or leave the entry out.

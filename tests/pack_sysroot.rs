@@ -942,6 +942,14 @@ fn follow_the_advice(
     (advised.collect(), told.len())
 }
 
+// Whether the loader of this host uses the `x86-64-v2` copies in a `glibc-hwcaps` directory.
+fn cpu_is_x86_64_v2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("sse4.2") && is_x86_feature_detected!("popcnt");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 // The programs of the next test, each of which exits with 7.
 fn build_prefix_programs(root: &str) {
     let at = |path: &str| Path::new(&root).join(path);
@@ -976,6 +984,8 @@ fn build_prefix_programs(root: &str) {
         let (p, g) = (only_there(name), text(&format!("opt/{name}/lib/g.so")));
         build(&p, "p.so", three, &[]);
         build(Path::new(&g), "g.so", four, &[]);
+        let by_cpu = at(&format!("opt/{name}/lib/glibc-hwcaps/x86-64-v2/g.so"));
+        build(&by_cpu, "g.so", four, &[]);
         let prog = at(&format!("opt/{name}/prog"));
         let entry = entry.replace(":$ORIGIN", &format!(":$ORIGIN/../{name}"));
         build(&prog, "", main, &[p.to_str().unwrap(), &g, &entry]);
@@ -1058,7 +1068,10 @@ fn the_prefix_warnings_keep_a_library_where_a_program_loads_it() {
             &[same("opt/c/lib/g.so"), ("opt/c/lib/g.so", "opt/d/lib/g.so")],
         ),
     ];
-    for (programs, libraries) in cases {
+    // The copy for the CPU, which the loader finds with no `g.so` beside `glibc-hwcaps`.
+    let by_cpu: Case = (&["m"], &[same("opt/m/lib/glibc-hwcaps/x86-64-v2/g.so")]);
+    let has_v2 = cpu_is_x86_64_v2();
+    for (programs, libraries) in cases.into_iter().chain(has_v2.then_some(by_cpu)) {
         for (bare, flag) in [
             (true, "--add-file"),
             (true, "--add-binary"),
@@ -1102,6 +1115,14 @@ fn the_prefix_warnings_keep_a_library_where_a_program_loads_it() {
             assert_eq!((again, told), (advised, 0), "{case}");
         }
     }
+    // The loader looks for such a copy only for a name with no `/`, so not for the one of `q`.
+    let copy = text("opt/q-x/glibc-hwcaps/x86-64-v2/f.so");
+    std::fs::create_dir_all(Path::new(&copy).parent().unwrap()).unwrap();
+    std::fs::copy(text("opt/q-x/f.so"), &copy).unwrap();
+    let program = ("--add-binary", text("opt/q/prog"), text("opt/q/prog"));
+    let added = [program, ("--add-file", copy, String::new())];
+    let (advised, _) = follow_the_advice((bin, &base), &added);
+    assert_eq!(advised[1].2, "/opt/q-x/glibc-hwcaps/x86-64-v2/f.so");
 }
 
 // For a program that keeps the root's prefix, the pack looks for its libraries at the other place too.

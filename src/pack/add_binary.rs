@@ -163,11 +163,20 @@ pub(super) fn loadable_dsts(
         for edge in edges.filter(|e| e.declared && e.from == real) {
             let Some(to) = &edge.to else { continue };
             let mut opened = expand(&edge.soname);
-            if opened.iter().all(|name| name.components().count() == 1) {
+            let bare = opened.iter().all(|name| name.components().count() == 1);
+            if bare {
                 opened = search.iter().map(|dir| dir.join(&edge.soname)).collect();
             }
             let opened = opened.iter().map(|p| lexical_image_path(Path::new("/"), p));
-            let opened: Vec<_> = opened.filter(|p| dsts.contains(p.as_path())).collect();
+            let opened: HashSet<_> = opened.collect();
+            // In each directory that it searches, the loader first tries the copies for the CPU.
+            let by_cpu = |dst: &Path| {
+                resolver::hwcaps_baseline(dst).is_some_and(|name| bare && opened.contains(&name))
+            };
+            let hits = dsts
+                .iter()
+                .filter(|dst| opened.contains(**dst) || by_cpu(dst));
+            let opened: Vec<_> = hits.map(|dst| dst.to_path_buf()).collect();
             let places = opened.iter().cloned().chain([resolution.image_path(to)]);
             todo.extend(places.map(|at| ((to.clone(), at), rpath.clone())));
             loadable.extend(opened);

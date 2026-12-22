@@ -3893,6 +3893,13 @@ pub(crate) fn loader_paths(text: &str, at: &Path, info: &ElfInfo, lib: &str) -> 
     paths.map(PathBuf::from).collect()
 }
 
+/// Where a copy at `DIR/glibc-hwcaps/<level>/<name>` stands in for the library: `DIR/<name>`.
+pub(crate) fn hwcaps_baseline(copy: &Path) -> Option<PathBuf> {
+    let hwcaps = copy.parent()?.parent()?;
+    let dir = hwcaps.parent().filter(|_| hwcaps.ends_with(GLIBC_HWCAPS))?;
+    Some(dir.join(copy.file_name()?))
+}
+
 /// The value of `$LIB` in the image (see `lib_values`).
 pub(crate) fn lib_value(sysroot: &Sysroot, info: &ElfInfo) -> String {
     lib_values(sysroot, info, &GoblinSource).swap_remove(0)
