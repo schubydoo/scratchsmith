@@ -1796,14 +1796,16 @@ fn the_3_0_entrypoint_default_is_announced_on_stderr() {
     std::os::unix::fs::symlink("tool", &named).unwrap();
     let notice = format!(
         "warning: the default entrypoint {real} for {0}, a link to it, is deprecated, and 3.0 \
-         will make {0} the default. To keep {real}, set --entrypoint to it",
+         will make {0} the default",
         named.display()
     );
+    // `--entrypoint` sets nothing with no image built, so only an image gets the advice.
+    let advice = format!("{notice}. To keep {real}, set --entrypoint to it");
     // The last run is the way to keep the 2.x result that the notice names.
     for (args, told) in [
-        (&["--oci-archive"][..], 1),
-        (&["--no-build", "--output"], 1),
-        (&["--entrypoint", &real, "--oci-archive"], 0),
+        (&["--oci-archive"][..], Some(&advice)),
+        (&["--no-build", "--output"], Some(&notice)),
+        (&["--entrypoint", &real, "--oci-archive"], None),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--format", "json"])
@@ -1814,12 +1816,20 @@ fn the_3_0_entrypoint_default_is_announced_on_stderr() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{args:?}: {stderr}");
-        let notices = stderr.lines().filter(|line| *line == notice).count();
-        assert_eq!(notices, told, "{args:?}: {stderr}");
-        assert_eq!(stderr.contains("3.0"), told > 0, "{args:?}: {stderr}");
+        let notices: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+        assert_eq!(notices, Vec::from_iter(told), "{args:?}: {stderr}");
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(report["entrypoint"], real.as_str(), "{args:?}");
     }
+    // A pack that the library policy refuses makes no image, so it announces nothing.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--require", "libnone.so.1", "--oci-archive"])
+        .args([&dir.join("refused"), &named])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("3.0"), "{stderr}");
 }
 
 #[test]

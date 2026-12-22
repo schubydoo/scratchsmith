@@ -278,7 +278,6 @@ fn build_rootfs(
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
-    warnings.extend(warn_of_linked_name(&tree, opts, builds_image));
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
     // default-includes or an added binary.
@@ -301,6 +300,7 @@ fn build_rootfs(
             upx: opts.upx,
         },
     )?;
+    warnings.extend(warn_of_linked_name(&tree, opts, builds_image));
     let interpreter = resolution.interpreter_path();
     let libc = resolution.libc();
     let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
@@ -1475,7 +1475,7 @@ fn warn_of_linked_name(
         return None;
     }
     let warning = linked_name_warning(named, &tree.entrypoint, tree.named_linked, builds_image)?;
-    let line = linked_name_deprecation(named, &tree.entrypoint);
+    let line = linked_name_deprecation(named, &tree.entrypoint, builds_image);
     crate::stderr::line(format_args!("warning: {line}"));
     Some(warning)
 }
@@ -1557,11 +1557,17 @@ fn linked_name_warning(
 }
 
 // The notice for `linked_name_warning`'s case (decision-104).
-fn linked_name_deprecation(named: &Path, entrypoint: &Path) -> String {
+// With no image built, `--entrypoint` sets nothing, so there is no advice to give.
+fn linked_name_deprecation(named: &Path, entrypoint: &Path, builds_image: bool) -> String {
     let (shown, real) = (prose(named), prose(entrypoint));
+    let keep = if builds_image {
+        format!(". To keep {real}, set --entrypoint to it")
+    } else {
+        String::new()
+    };
     format!(
         "the default entrypoint {real} for {shown}, a link to it, is deprecated, and 3.0 will \
-         make {shown} the default. To keep {real}, set --entrypoint to it"
+         make {shown} the default{keep}"
     )
 }
 
@@ -2740,7 +2746,7 @@ mod tests {
         );
         // The notice on standard error is escaped the same way, and holds no command.
         assert_eq!(
-            linked_name_deprecation(ticked, Path::new("/bin/busy\nbox")),
+            linked_name_deprecation(ticked, Path::new("/bin/busy\nbox"), true),
             "the default entrypoint /bin/busy\\nbox for /srv/a\\u{60};touch PWNED;\\u{60}/id, a link \
              to it, is deprecated, and 3.0 will make /srv/a\\u{60};touch PWNED;\\u{60}/id the \
              default. To keep /bin/busy\\nbox, set --entrypoint to it"
