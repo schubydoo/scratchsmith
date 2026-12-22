@@ -2129,7 +2129,7 @@ fn outside_of(dest: &Path, base: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
 }
 
 // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
-// no file, folder or link outside the output folder, also when links staged earlier are on
+// no file, folder or link outside the output folder, also when planted links are on
 // the way, and each link it makes is relative and ends inside. The names are pseudo-random with
 // a fixed seed, so a failure repeats.
 #[test]
@@ -2172,7 +2172,8 @@ fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
     };
     let mut linked = 0;
     for case in 0..500 {
-        // Links an earlier stage can leave: one that climbs, and one with a host path.
+        // Planted links: one that climbs, and one with a host path. A pack starts with an empty
+        // folder, but staging must hold without that.
         fs::create_dir_all(dest.join("usr/bin")).unwrap();
         std::os::unix::fs::symlink("../../..", &planted[0]).unwrap();
         std::os::unix::fs::symlink(&host, &planted[1]).unwrap();
@@ -2910,8 +2911,8 @@ fn an_absolute_staged_link_keeps_every_write_inside_the_root() {
     fs::create_dir_all(&outside).unwrap();
     let binary = make_file(&tmp.path().join("src/app"), b"binary");
     let real = make_file(&tmp.path().join("src/lib/libfoo.so.1.2.3"), b"FOO");
-    // A directory the library's image path passes through is a link to a HOST path, as
-    // an `--add-file` or `--symlinks preserve` link staged earlier in the pack can be.
+    // A directory the library's image path passes through is a link to a HOST path. A pack
+    // starts with an empty folder, but staging must hold without that.
     let src_dir = real.parent().unwrap().parent().unwrap();
     let link = under(&dest, src_dir);
     fs::create_dir_all(link.parent().unwrap()).unwrap();
