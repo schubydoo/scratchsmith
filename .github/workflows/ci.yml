@@ -87,11 +87,12 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   msrv:
-    # Prove the crate still builds on its declared MSRV, not just on the release toolchain.
+    # Prove the crate still builds on its declared MSRV, not just on the release toolchain, and
+    # that the tests of src/display.rs pass there.
     name: build (MSRV 1.96)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~30s; 10-minute floor
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,6 +111,12 @@ jobs:
           rustflags: ""
           build-warnings: warn
       - run: cargo build --all-features
+      # `str::escape_debug` keeps a combining mark raw here and escapes it on the release toolchain,
+      # so only a run on the MSRV shows that src/display.rs escapes it on both (TASK-696). cargo
+      # test passes when no test matches, so grep asks for at least one that passed.
+      - shell: bash # with pipefail
+        run: |
+          cargo test --lib display::tests | tee /dev/stderr | grep '^test result: ok\. [1-9]'
 
   test:
     # Linux-only: scratchsmith packs Linux ELF binaries and its integration tests
@@ -615,13 +622,13 @@ jobs:
     # The fuzz harness (fuzz/) is a workspace member outside default-members, so lint/msrv/test
     # above never compile it — a refactor of a fuzzed entry point (parse_elf_info, hardening_from_bytes,
     # resolve_with) can break a target and otherwise only surface in a NON-required
-    # ClusterFuzzLite run. `cargo check` type-checks the harness so that drift fails a required
-    # check. The release toolchain is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags),
-    # not to check.
+    # ClusterFuzzLite run. `cargo clippy` type-checks the harness as `cargo check` does, so that
+    # drift fails a required check, and holds it to the lints of fuzz/Cargo.toml. The release
+    # toolchain is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags), not to check.
     name: fuzz harness check
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~35s; 10-minute floor
+    timeout-minutes: 10 # the 10-minute floor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -629,16 +636,17 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
+          components: clippy
           rustflags: ""
-      # -D warnings fails the harness on any rustc warning: catches warning-only drift
-      # (unused import, a newly-#[deprecated] call) that a bare `check` exits 0 on. Deps are
+      # -D warnings fails the harness on any rustc or clippy warning: catches warning-only drift
+      # (unused import, a newly-#[deprecated] call) that a bare `clippy` exits 0 on. Deps are
       # --cap-lints'd by cargo, so only scratchsmith + the harness are held to it.
       # CFLAGS mirrors the optimization level the ClusterFuzzLite image forces on C deps: a
       # build script that only works at the default flags (aws-lc-sys's jitterentropy, broken
       # by a cc bump) otherwise fails first in the NON-required fuzzing run.
       # --locked: fuzz/ shares the root Cargo.lock, so a dependency the harness alone needs must
       # be in that lock already (TASK-591).
-      - run: cargo check --locked --manifest-path fuzz/Cargo.toml
+      - run: cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
         env:
           RUSTFLAGS: "-D warnings"
           CFLAGS: "-O1"

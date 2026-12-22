@@ -175,6 +175,6 @@ cosign verify-attestation "$IMAGE" --type cyclonedx <identity flags as above> \
   | jq -r .payload | base64 -d | jq .predicate
 ```
 
-Scratchsmith's `push-auth-smoke` workflow runs the same `cosign verify` and
-`cosign verify-attestation` checks, and `scratchsmith verify`, with its own workflow identity,
-against an image it packs, pushes to GHCR and signs.
+Scratchsmith's `push-auth-smoke` workflow packs a binary and a `pack go` build, pushes both images
+to GHCR and signs them. It then runs the same `cosign verify` and `cosign verify-attestation`
+checks, and `scratchsmith verify`, on each image with its own workflow identity.

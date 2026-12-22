@@ -10,21 +10,29 @@
 //! entry or a hard link with a `..` part, rarely a second `index.json`, rarely a `docker save`
 //! manifest.json that agrees or names another image, gzip layers split into
 //! two members, bytes after a layer's end marker, chosen media types, an optional digest tamper,
-//! and an optional image-index manifest — so the fuzzer reaches the layer application, whiteout
-//! deletion, path-containment, digest verification, and media dispatch that the raw target
-//! cannot. It asserts no panic, and that no error it returns can break a line of output. A run
-//! that succeeds must have extracted every entry it was given, and must have been given no
-//! sparse or `..` entry, no bytes after a layer's end and no second `index.json`. Some inputs
-//! go through a pipe, so `read_archive` also takes its pipe path: the blob spool, and a layer
-//! read back from it.
+//! an optional image-index manifest, and more images in the index: some the archive does not hold,
+//! some in a nested index, some with the platform in the config — so the fuzzer reaches the layer
+//! application, whiteout deletion, path-containment, digest verification, media dispatch and
+//! platform pick that the raw target cannot. It asserts no panic, and that no error it returns can
+//! break a line of output. A run that succeeds must have extracted every entry it was given, and
+//! must have been given no sparse or `..` entry, no bytes after a layer's end and no second
+//! `index.json`. A pick with a platform must apply the one image that matches it, and fail when none
+//! or several do. When that one is the first image, any error passes, and after a success only the
+//! number of files is compared. Some inputs go through a pipe, so `read_archive` also takes its pipe
+//! path: the blob spool, and a layer read back from it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use scratchsmith::display::breaks_a_line;
+use scratchsmith::platform::Platform;
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
+// Each bool is one byte of the input, so an enum in its place would change what the stored corpus
+// decodes to.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Arbitrary, Debug)]
 struct Spec {
     layers: Vec<LayerSpec>,
@@ -51,11 +59,107 @@ struct Spec {
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
     platform: Option<String>,
-    // Also unpack with `--platform` (`unpack::run_for`): the index's own platform when it
-    // parses as one, else `linux/amd64`, so both the match and the refusal run.
+    // Also unpack with `--platform` (`unpack::run_for`): the platform of the last image in
+    // `images` when it parses as one, else the first descriptor's, else `linux/amd64`, so both
+    // the match and the refusal run.
     select: bool,
     // Feed the archive through a pipe, not a file, so the blobs go to the spool.
     piped: bool,
+    // More images in the index, after the first. Last, and a `Vec`, so an input from before this
+    // field still decodes to the same layers and flags, and is not too short.
+    images: Vec<ImageSpec>,
+}
+
+// One more image that the index lists. A held one has a layer of its own, a file `img` that
+// holds the image's place in the list. Each choice is one byte, and zeros are a held linux/amd64
+// image, so a short input already lists images that match one platform.
+#[derive(Arbitrary, Debug)]
+struct ImageSpec {
+    os: u8,
+    arch: u8,
+    variant: u8,
+    place: u8,
+    // List it in a nested image index, as skopeo writes a multi-arch image.
+    nested: bool,
+    // Give the platform in the image config, as an archive from 2.3.0 or earlier does.
+    by_config: bool,
+    // What a part of the platform holds when it is not a known name, and an absent image's digest.
+    text: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Held,
+    // Listed, but not in the archive, as `docker save` writes it.
+    Absent,
+    // An image index with no image. One in the nested index is a level too deep.
+    EmptyIndex,
+}
+
+// Names that Docker reads as another one are here too (`x86_64` is amd64, `8` is v8).
+const OSES: [&str; 4] = ["linux", "windows", "macos", "darwin"];
+const ARCHES: [&str; 7] = ["amd64", "arm64", "arm", "x86_64", "aarch64", "armhf", "386"];
+const VARIANTS: [&str; 5] = ["v8", "v7", "8", "v9", "v1"];
+
+impl ImageSpec {
+    fn place(&self) -> Place {
+        match self.place % 8 {
+            5 | 6 => Place::Absent,
+            7 => Place::EmptyIndex,
+            _ => Place::Held,
+        }
+    }
+
+    // One part: a known name, the text, or no key.
+    fn part(&self, choice: u8, known: &[&str]) -> Option<String> {
+        let choice = usize::from(choice) % (known.len() + 2);
+        match known.get(choice) {
+            Some(name) => Some((*name).to_string()),
+            None => (choice == known.len()).then(|| self.text.clone()),
+        }
+    }
+
+    fn platform(&self) -> [(&'static str, Option<String>); 3] {
+        [
+            ("os", self.part(self.os, &OSES)),
+            ("architecture", self.part(self.arch, &ARCHES)),
+            // Shifted, so that zero is an image with no variant.
+            (
+                "variant",
+                self.part(self.variant.wrapping_add(6), &VARIANTS),
+            ),
+        ]
+    }
+
+    fn names_arch(&self) -> bool {
+        self.platform()[1].1.is_some()
+    }
+
+    // The platform as a JSON object, with no key for a part that is missing.
+    fn platform_json(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.platform()
+            .into_iter()
+            .filter_map(|(key, value)| Some((key.to_string(), value?.into())))
+            .collect()
+    }
+
+    // The platform as `--platform` takes it, when it is one.
+    fn flag(&self) -> Option<Platform> {
+        let [os, arch, variant] = self.platform().map(|(_, value)| value);
+        let mut text = format!("{}/{}", os.as_deref().unwrap_or("linux"), arch?);
+        if let Some(variant) = variant {
+            text = format!("{text}/{variant}");
+        }
+        text.parse().ok()
+    }
+
+    // Whether `--platform wanted` matches it. An image that names no architecture matches nothing.
+    fn matches(&self, wanted: &Platform) -> bool {
+        let [os, arch, variant] = self.platform().map(|(_, value)| value);
+        arch.is_some_and(|arch| {
+            wanted.matches(os.as_deref().unwrap_or_default(), &arch, variant.as_deref())
+        })
+    }
 }
 
 #[derive(Arbitrary, Debug)]
@@ -242,7 +346,7 @@ fn layer_tar(spec: &LayerSpec) -> Built {
                 let mut h = header(0, tar::EntryType::Symlink);
                 let r = h.set_link_name(if t.is_empty() { "/tmp" } else { &t });
                 h.set_cksum();
-                r.and_then(|_| ar.append_data(&mut h, &base, &b""[..]))
+                r.and_then(|()| ar.append_data(&mut h, &base, &b""[..]))
             }
             Kind::Whiteout => {
                 let (dir, b) = dir_and_base(&base);
@@ -328,7 +432,144 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 // What a run that succeeds must report: every entry extracted, and nothing it must refuse.
 struct Expect {
     extracted: usize,
+    // The first image's layers hold something that unpack must refuse.
     refused: bool,
+    // The layout itself does, so no image may unpack.
+    layout_refused: bool,
+}
+
+// How many of `Spec::images` go into the archive. More than the 16 that one error names.
+const MAX_IMAGES: usize = 20;
+
+// Every image the index lists, with a place in the list.
+fn images(spec: &Spec) -> impl Iterator<Item = (usize, &ImageSpec)> {
+    spec.images.iter().take(MAX_IMAGES).enumerate()
+}
+
+// What `Spec::images` adds to the index, with the blobs that the archive holds for them.
+fn more_images(spec: &Spec, blobs: &mut Vec<(String, Vec<u8>)>) -> Vec<serde_json::Value> {
+    let mut store = |bytes: Vec<u8>| {
+        let digest = hex(Sha256::digest(&bytes));
+        blobs.push((digest.clone(), bytes));
+        format!("sha256:{digest}")
+    };
+    let (mut top, mut nested) = (Vec::new(), Vec::new());
+    for (i, image) in images(spec) {
+        let digest = match image.place() {
+            Place::Absent => format!("sha256:{}", image.text),
+            Place::EmptyIndex => store(
+                serde_json::json!({ "manifests": [], "annotations": { "n": i } })
+                    .to_string()
+                    .into(),
+            ),
+            Place::Held => {
+                let mut ar = tar::Builder::new(Vec::new());
+                put_file(&mut ar, "img", i.to_string().as_bytes());
+                let layer = store(ar.into_inner().unwrap_or_default());
+                let mut config = serde_json::Map::new();
+                if image.by_config {
+                    config = image.platform_json();
+                }
+                config.insert("n".into(), i.into());
+                let config = store(serde_json::Value::Object(config).to_string().into());
+                let media = "application/vnd.oci.image.layer.v1.tar";
+                store(
+                    serde_json::json!({
+                        "config": { "digest": config },
+                        "layers": [{ "mediaType": media, "digest": layer }],
+                    })
+                    .to_string()
+                    .into(),
+                )
+            }
+        };
+        let mut descriptor = serde_json::json!({ "digest": digest });
+        if !image.by_config {
+            descriptor["platform"] = image.platform_json().into();
+        }
+        if image.nested {
+            nested.push(descriptor);
+        } else {
+            top.push(descriptor);
+        }
+    }
+    if !nested.is_empty() {
+        let index = serde_json::json!({ "manifests": nested }).to_string();
+        top.push(serde_json::json!({ "digest": store(index.into()) }));
+    }
+    top
+}
+
+// What `--platform` must do with an archive whose layout is sound.
+#[derive(Debug)]
+enum Pick {
+    // The first image, whose layers may still be refused.
+    First,
+    // The image at this place in `Spec::images`, which always unpacks.
+    Image(usize),
+    NoMatch,
+    Several,
+    // The archive lacks an image that matches, or that names no platform to skip it by, or it
+    // nests an index too deep.
+    Refused,
+}
+
+fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
+    let refused = images(spec).any(|(_, image)| match image.place() {
+        Place::Held => false,
+        Place::Absent => image.by_config || !image.names_arch() || image.matches(wanted),
+        Place::EmptyIndex => image.nested,
+    });
+    if refused {
+        return Pick::Refused;
+    }
+    let first = spec
+        .platform
+        .as_deref()
+        .filter(|p| !spec.manifest_is_index && wanted.matches(p, p, Some(p)));
+    let held = images(spec)
+        .filter(|(_, image)| image.place() == Place::Held && image.matches(wanted))
+        .map(|(i, _)| Pick::Image(i));
+    let mut found: Vec<Pick> = first.map(|_| Pick::First).into_iter().chain(held).collect();
+    match found.len() {
+        0 => Pick::NoMatch,
+        1 => found.remove(0),
+        _ => Pick::Several,
+    }
+}
+
+// Whether `read_archive` and the manifest.json check have nothing to refuse, so that the pick
+// alone decides the outcome.
+fn sound_layout(spec: &Spec) -> bool {
+    !spec.tamper.is_multiple_of(32)
+        && spec.sparse_index % 32 != 5
+        && !matches!(spec.second_index % 32, 9 | 10)
+        && !matches!(spec.docker_manifest % 32, 11 | 12)
+}
+
+// A `docker save` manifest.json that lists the first image, or `another` one: the same with the
+// config as one more layer.
+fn put_docker_manifest(
+    ar: &mut tar::Builder<Vec<u8>>,
+    layer_descs: &[serde_json::Value],
+    config_digest: &str,
+    another: bool,
+) {
+    let path = |digest: &str| format!("blobs/sha256/{digest}");
+    let mut layers: Vec<String> = layer_descs
+        .iter()
+        .filter_map(|d| d["digest"].as_str())
+        .map(|d| path(d.trim_start_matches("sha256:")))
+        .collect();
+    if another {
+        layers.push(path(config_digest));
+    }
+    let items = serde_json::json!([{ "Config": path(config_digest), "Layers": layers }]);
+    put_file(
+        ar,
+        "manifest.json",
+        &serde_json::to_vec(&items).unwrap_or_default(),
+    );
 }
 
 // Assemble the OCI-layout tarball (oci-layout + index.json + blobs) into `out`.
@@ -336,6 +577,7 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let mut expect = Expect {
         extracted: 0,
         refused: false,
+        layout_refused: false,
     };
     // Each layer: (blob bytes, media type string).
     let mut blobs: Vec<(String, Vec<u8>)> = Vec::new(); // (digest_name, bytes) to write
@@ -388,22 +630,22 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let manifest_digest = hex(Sha256::digest(&manifest_bytes));
     blobs.push((manifest_digest.clone(), manifest_bytes));
 
-    let index = match &spec.platform {
-        None => serde_json::json!({
-            "manifests": [{ "digest": format!("sha256:{manifest_digest}") }],
-        }),
-        Some(p) => serde_json::json!({ "manifests": [
-            {
+    let mut listed = match &spec.platform {
+        None => vec![serde_json::json!({ "digest": format!("sha256:{manifest_digest}") })],
+        Some(p) => vec![
+            serde_json::json!({
                 "digest": format!("sha256:{manifest_digest}"),
                 "platform": { "os": p, "architecture": p, "variant": p },
-            },
-            { "digest": format!("sha256:{manifest_digest}") },
-        ]}),
+            }),
+            serde_json::json!({ "digest": format!("sha256:{manifest_digest}") }),
+        ],
     };
+    listed.extend(more_images(spec, &mut blobs));
+    let index = serde_json::json!({ "manifests": listed });
 
     // Optionally corrupt one blob's stored name so its content no longer matches — this must
     // trip the digest-verification failure, not a panic.
-    if spec.tamper % 32 == 0 {
+    if spec.tamper.is_multiple_of(32) {
         if let Some(first) = blobs.first_mut() {
             first.0 = "deadbeef".into();
         }
@@ -424,24 +666,11 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         10 => put_raw_name(&mut ar, "./index.json", &index_bytes),
         _ => {}
     }
-    expect.refused |= matches!(spec.second_index % 32, 9 | 10);
+    expect.layout_refused |= matches!(spec.second_index % 32, 9 | 10);
     if matches!(spec.docker_manifest % 32, 11 | 12) {
-        let path = |digest: &str| format!("blobs/sha256/{digest}");
-        let mut layers: Vec<String> = layer_descs
-            .iter()
-            .filter_map(|d| d["digest"].as_str())
-            .map(|d| path(d.trim_start_matches("sha256:")))
-            .collect();
-        if spec.docker_manifest % 32 == 12 {
-            layers.push(path(&config_digest));
-            expect.refused = true;
-        }
-        let items = serde_json::json!([{ "Config": path(&config_digest), "Layers": layers }]);
-        put_file(
-            &mut ar,
-            "manifest.json",
-            &serde_json::to_vec(&items).unwrap_or_default(),
-        );
+        let another = spec.docker_manifest % 32 == 12;
+        put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);
+        expect.layout_refused |= another;
     }
     if spec.include_dir_entry {
         let mut h = header(0, tar::EntryType::Directory);
@@ -481,7 +710,7 @@ fn unpack(
     bytes: &[u8],
     piped: bool,
     dest: &Path,
-    platform: Option<&scratchsmith::platform::Platform>,
+    platform: Option<&Platform>,
 ) -> std::io::Result<anyhow::Result<scratchsmith::report::UnpackReport>> {
     if piped {
         through_pipe(bytes, |p| scratchsmith::unpack::run_for(p, dest, platform))
@@ -505,7 +734,6 @@ fuzz_target!(|spec: Spec| {
     // `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
     // Entry paths here pass `rel`, so what this mainly reaches is a symlink target that
     // tar quotes in its own errors.
-    use scratchsmith::display::breaks_a_line;
     let Ok(result) = unpack(&archive, &bytes, spec.piped, &tmp.path().join("out"), None) else {
         return;
     };
@@ -520,7 +748,7 @@ fuzz_target!(|spec: Spec| {
         // Success applied every layer, so it read every entry of every one.
         Ok(report) => {
             assert!(
-                !expect.refused,
+                !expect.refused && !expect.layout_refused,
                 "unpack accepted a sparse or `..` entry, bytes after a layer's end or a second \
                  index.json"
             );
@@ -530,7 +758,7 @@ fuzz_target!(|spec: Spec| {
             );
             assert_eq!(
                 report.warnings.is_empty(),
-                spec.platform.is_none(),
+                spec.platform.is_none() && spec.images.is_empty(),
                 "unpack warns exactly when the index lists a second manifest"
             );
             for w in &report.warnings {
@@ -545,23 +773,18 @@ fuzz_target!(|spec: Spec| {
     if !spec.select {
         return;
     }
-    let named = spec.platform.as_deref().and_then(|p| {
-        format!("{p}/{p}/{p}")
-            .parse::<scratchsmith::platform::Platform>()
-            .ok()
+    // The last image's platform, so a pick often finds one, or several under one platform's names.
+    let named = images(&spec).last().and_then(|(_, image)| image.flag());
+    let named = named.or_else(|| {
+        let p = spec.platform.as_deref()?;
+        format!("{p}/{p}/{p}").parse().ok()
     });
-    let wanted = named
-        .clone()
-        .unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"));
-    let Ok(result) = unpack(
-        &archive,
-        &bytes,
-        spec.piped,
-        &tmp.path().join("picked"),
-        Some(&wanted),
-    ) else {
+    let wanted = named.unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"));
+    let picked = tmp.path().join("picked");
+    let Ok(result) = unpack(&archive, &bytes, spec.piped, &picked, Some(&wanted)) else {
         return;
     };
+    let expected = expected_pick(&spec, &wanted);
     match result {
         Err(err) => {
             let shown = format!("{err:#}");
@@ -569,21 +792,40 @@ fuzz_target!(|spec: Spec| {
                 !shown.chars().any(breaks_a_line),
                 "an unpack --platform error carries a character that breaks a line: {shown:?}"
             );
+            if sound_layout(&spec) {
+                let right = match expected {
+                    Pick::First | Pick::Refused => true,
+                    Pick::Image(_) => false,
+                    Pick::NoMatch => shown.contains("the archive holds no image for"),
+                    Pick::Several => shown.contains("images in the archive match"),
+                };
+                assert!(right, "{wanted}: {expected:?} expected, not {shown:?}");
+            }
         }
-        // A pick applies one image and names it, so it never warns.
         Ok(report) => {
             assert!(
-                !expect.refused,
+                !expect.layout_refused,
                 "unpack --platform accepted a refused archive"
             );
-            assert!(
-                named.is_some(),
-                "unpack --platform picked an image of another platform"
-            );
-            assert_eq!(
-                report.files, expect.extracted,
-                "unpack --platform skipped an entry"
-            );
+            match expected {
+                Pick::First => {
+                    assert!(
+                        !expect.refused,
+                        "unpack --platform accepted a refused layer"
+                    );
+                    assert_eq!(
+                        report.files, expect.extracted,
+                        "unpack --platform skipped an entry"
+                    );
+                }
+                Pick::Image(i) => assert_eq!(
+                    std::fs::read(picked.join("img")).ok(),
+                    Some(i.to_string().into_bytes()),
+                    "unpack --platform applied another image"
+                ),
+                _ => panic!("{wanted}: {expected:?} expected, not an unpacked image"),
+            }
+            // A pick applies one image and names it, so it never warns.
             assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         }
     }

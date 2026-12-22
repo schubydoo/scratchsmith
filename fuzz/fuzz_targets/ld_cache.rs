@@ -101,8 +101,11 @@ fuzz_target!(|tree: Tree| {
     }
     // Nothing was made beside the root.
     let beside: Vec<_> = std::fs::read_dir(&base)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert_eq!(beside, ["root"], "a link was made outside the root");
 });
 

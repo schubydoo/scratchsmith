@@ -33,8 +33,9 @@
 "/.."
 "/../"
 # TASK-657: the dynamic symbol names libc_kind (a libc defines both of the first two) and
-# references_dlopen compare.
+# references_dlopen compare, and the version prefix that tells glibc's libc from musl's.
 "__libc_start_main"
 "stdin"
 "dlopen"
 "dlmopen"
+"GLIBC_"

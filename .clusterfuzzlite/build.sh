@@ -47,9 +47,9 @@ for d in fuzz/*.dict; do
 done
 
 # Seed corpora, one per format. Only a target whose entry point parses a concrete format gains
-# from a seed; the Arbitrary-driven targets (resolve_graph, unpack_structured) synthesise their
-# own structure, so a raw seed is noise — leave them unseeded. Generated here from the image,
-# never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
+# from a seed; the Arbitrary-driven targets (resolve_graph, unpack_structured, ld_cache,
+# walk_in_root) synthesise their own structure, so a raw seed is noise — leave them unseeded.
+# Generated here from the image, never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
 
 # ELF seeds for the two goblin parsers: a real dynamic exec plus link-variant ELFs, so mutation
 # reaches resolver's interpreter/RPATH/RUNPATH/$ORIGIN/soname branches and lint's hardening
@@ -120,6 +120,11 @@ rpm_seed="$(mktemp -d)"
   printf 'a\0001\0001\000x\000'
 } > "$rpm_seed/header.bin"
 
+# Text seeds for rpm_rows: two owner rows, one with an epoch, and rpm's "no owner" line.
+rows_seed="$(mktemp -d)"
+printf 'glibc\t0\t2.43\t9.fc44\tx86_64\tglibc-2.43-9.fc44.src.rpm\nopenssl-libs\t1\t3.5.4\t1.fc44\tx86_64\topenssl-3.5.4-1.fc44.src.rpm\n' > "$rows_seed/rows.txt"
+printf 'file /opt/app is not owned by any package\n' > "$rows_seed/no-owner.txt"
+
 # Text seeds for dpkg_output, one per `dpkg-query` mode that the readers take: `-S` owner rows
 # with a diversion, `-W` rows (five fields, and the two-field status form), and one `-s`
 # stanza. Without them the engine has to find the row shapes one byte at a time.
@@ -134,6 +139,12 @@ spec_seed="$(mktemp -d)"
 printf 'github.com/owner/repo@v1.2.3' > "$spec_seed/tag.txt"
 printf 'github.com/owner/repo/v2/cmd/tool@v2.0.0-rc.1' > "$spec_seed/prerelease.txt"
 printf 'golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b' > "$spec_seed/pseudo.txt"
+
+# Text seeds for go_build_info: `go version -m` of a program from a tagged module with a hash and
+# dependencies, one of them replaced, and of one built from a checkout, with no hash.
+go_seed="$(mktemp -d)"
+printf '/tmp/b/hello: go1.24.7\n\tpath\tex.com/m/cmd/hello\n\tmod\tex.com/m\tv1.2.3\th1:+gZE=\n\tdep\tgolang.org/x/text\tv0.1.0\n\t=>\tex.com/text\tv0.1.1\th1:x=\n\tdep\tgolang.org/x/sys\tv0.2.0\th1:y=\n\tbuild\t-trimpath=true\n' > "$go_seed/tagged.txt"
+printf '/b: go1.24.7\n\tpath\tex.com/m\n\tmod\tex.com/m\t(devel)\t\n' > "$go_seed/devel.txt"
 
 # Text seeds for bearer_realm: a registry's Bearer challenge, a Basic challenge before a Bearer
 # one in one line, and forms.txt, with a key in capitals, spaces around "=" and an escaped quote,
@@ -150,8 +161,10 @@ seed_dir_for() {
   unpack) printf '%s' "$oci_seed" ;;
   registry_parse | workflow_commands) printf '%s' "$json_seed" ;;
   rpm_headers) printf '%s' "$rpm_seed" ;;
+  rpm_rows) printf '%s' "$rows_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
   source_spec) printf '%s' "$spec_seed" ;;
+  go_build_info) printf '%s' "$go_seed" ;;
   bearer_realm) printf '%s' "$auth_seed" ;;
   *) printf '' ;;
   esac
@@ -164,4 +177,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$dpkg_seed" "$spec_seed" "$auth_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed"

@@ -2,8 +2,8 @@
 //! daemon and skips without one. The others stage a rootfs or write an archive, and need none.
 //! The `serial` group in `.config/nextest.toml` names this file, so keep its Docker tests here.
 //! `tests/pack_sysroot.rs` holds the other `--sysroot` tests, and `tests/pack_push_mock.rs` the
-//! pushes to a mock registry. The ignored `--sysroot` test here needs skopeo and the network, and
-//! `distro-image.yml` runs it by name.
+//! pushes to a mock registry. The ignored distro-image tests here need skopeo and the network, and
+//! `distro-image.yml` runs them by name.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
@@ -21,8 +21,8 @@ use std::sync::{Mutex, PoisonError};
 mod common;
 use common::{
     docker_args, docker_available, fake_tools, grype_available, own_name, skip_optional,
-    skip_required, small_fixture, strip_available, syft_available, upx_available, DockerCleanup,
-    FAKE_SYFT,
+    skip_required, small_fixture, strip_available, syft_available, tool_available, upx_available,
+    DockerCleanup, FAKE_SYFT,
 };
 
 // The Docker tests of one process pack the same binary into the same derived tag, so they must
@@ -2425,34 +2425,21 @@ fn a_docker_save_archive_of_a_pulled_image_unpacks() {
     );
 }
 
-// The image for the test below, pinned by digest like `FEDORA`: the tag moves. The digest is the
-// multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
+// The image for the tests below, pinned by digest like `FEDORA`: the tag moves. The digest is the
+// multi-arch index, so skopeo picks the host's arch unless a flag says otherwise. The same Renovate
+// regex manager moves it.
 const DEBIAN: &str =
     "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c";
 
-// TASK-286: the recipe in docs/usage.md ("A root from a distro image") against a real distro
-// image. tests/pack_sysroot.rs has it without the network. This one needs skopeo and the
-// network, so it runs in distro-image.yml (weekly, and on a PR that changes this file), or by
-// hand with
-// `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
-#[test]
-#[ignore = "pulls a distro image with skopeo"]
-fn a_root_from_a_distro_image_packs_its_own_program() {
-    if Command::new("skopeo").arg("--version").output().is_err() {
-        return skip_optional("no skopeo");
-    }
-    let bin = env!("CARGO_BIN_EXE_scratchsmith");
-    let tmp = tempfile::tempdir().unwrap();
-    let archive = tmp.path().join("debian.oci.tar");
-    let root = tmp.path().join("debian");
-    let out = tmp.path().join("out");
-    let id = root.join("usr/bin/id");
+// Copy `DEBIAN` to an OCI archive. `args` is what the docs put around `copy` for that recipe.
+fn copy_debian(args: &[&str], archive: &Path) {
     // skopeo refuses a reference with both a tag and a digest, and Renovate needs the tag.
     let (tagged, digest) = DEBIAN.split_once('@').unwrap();
     let repo = tagged.rsplit_once(':').unwrap().0;
     let copy = Command::new("skopeo")
+        .args(args)
         // The image is public. A stale stored login would only make the pull fail.
-        .args(["copy", "--src-no-creds"])
+        .arg("--src-no-creds")
         .arg(format!("docker://{repo}@{digest}"))
         .arg(format!("oci-archive:{}", archive.display()))
         .output()
@@ -2462,25 +2449,50 @@ fn a_root_from_a_distro_image_packs_its_own_program() {
         "{}",
         String::from_utf8_lossy(&copy.stderr)
     );
-    for args in [
-        vec!["unpack".as_ref(), archive.as_os_str(), root.as_os_str()],
-        vec![
-            "pack".as_ref(),
-            "--sysroot".as_ref(),
-            root.as_os_str(),
-            "-n".as_ref(),
-            "-o".as_ref(),
-            out.as_os_str(),
-            id.as_os_str(),
-        ],
-    ] {
-        let run = Command::new(bin).args(&args).output().unwrap();
-        assert!(
-            run.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&run.stderr)
-        );
+}
+
+fn scratchsmith_ok(args: &[&std::ffi::OsStr]) {
+    let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+// The recipes in docs/usage.md ("A root from a distro image") against a real distro image.
+// tests/pack_sysroot.rs has the one for the host's own architecture without the network. These
+// need skopeo and the network, so they run in distro-image.yml (weekly, and on a PR that changes
+// this file), or by hand with
+// `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
+
+// TASK-286: a program of the root itself, for the host's own architecture. The library paths
+// below are those of an x86_64 or arm64 host.
+#[test]
+#[ignore = "pulls a distro image with skopeo"]
+fn a_root_from_a_distro_image_packs_its_own_program() {
+    if !tool_available("skopeo") {
+        return skip_required("no skopeo");
     }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("debian.oci.tar");
+    let root = tmp.path().join("debian");
+    let out = tmp.path().join("out");
+    let id = root.join("usr/bin/id");
+    copy_debian(&["copy"], &archive);
+    scratchsmith_ok(&["unpack".as_ref(), archive.as_ref(), root.as_ref()]);
+    scratchsmith_ok(&[
+        "pack".as_ref(),
+        "--sysroot".as_ref(),
+        root.as_ref(),
+        "-n".as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        id.as_ref(),
+    ]);
     // The program lands at its path inside the root, and its libc comes from the root.
     assert!(out.join("usr/bin/id").is_file());
     let libc = std::fs::read(out.join("usr/lib/x86_64-linux-gnu/libc.so.6"))
@@ -2490,4 +2502,87 @@ fn a_root_from_a_distro_image_packs_its_own_program() {
         .or_else(|_| std::fs::read(root.join("usr/lib/aarch64-linux-gnu/libc.so.6")))
         .unwrap();
     assert_eq!(libc, root_libc);
+}
+
+const ARM64_LIBC: &str = "usr/lib/aarch64-linux-gnu/libc.so.6";
+
+// TASK-287: the docs' first example, an arm64 program from outside the root.
+#[test]
+#[ignore = "pulls a distro image with skopeo"]
+fn a_root_from_a_distro_image_packs_an_outside_arm64_binary() {
+    if !tool_available("skopeo") {
+        return skip_required("no skopeo");
+    }
+    if !tool_available("aarch64-linux-gnu-gcc") {
+        return skip_required("no arm64 cross toolchain (gcc-aarch64-linux-gnu)");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("debian-arm64.oci.tar");
+    let root = tmp.path().join("debian-arm64");
+    let image = tmp.path().join("app-arm64.tar");
+    let app = tmp.path().join("app");
+    let source = tmp.path().join("app.c");
+    std::fs::write(
+        &source,
+        "#include <stdio.h>\nint main(void) { return puts(\"hello\") < 0; }\n",
+    )
+    .unwrap();
+    let cc = Command::new("aarch64-linux-gnu-gcc")
+        .arg("-o")
+        .args([&app, &source])
+        .status()
+        .unwrap();
+    assert!(cc.success());
+    copy_debian(&["--override-arch", "arm64", "copy"], &archive);
+    scratchsmith_ok(&["unpack".as_ref(), archive.as_ref(), root.as_ref()]);
+    scratchsmith_ok(&[
+        "pack".as_ref(),
+        "--sysroot".as_ref(),
+        root.as_ref(),
+        "--oci-archive".as_ref(),
+        image.as_ref(),
+        app.as_ref(),
+    ]);
+    let (blobs, manifest) = common::read_oci_archive(&image);
+    let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
+    assert_eq!(config["architecture"], "arm64", "{config}");
+    let out = tmp.path().join("out");
+    scratchsmith_ok(&["unpack".as_ref(), image.as_ref(), out.as_ref()]);
+    let entrypoint = config["config"]["Entrypoint"][0].as_str().unwrap();
+    assert!(
+        std::fs::read(out.join(entrypoint.trim_start_matches('/'))).unwrap()
+            == std::fs::read(&app).unwrap(),
+        "the image's {entrypoint} is not the app"
+    );
+    // The bytes tell the root's files from the cross toolchain's.
+    for file in [ARM64_LIBC, "lib/ld-linux-aarch64.so.1"] {
+        assert!(
+            std::fs::read(out.join(file)).unwrap() == std::fs::read(root.join(file)).unwrap(),
+            "the image's {file} is not the root's"
+        );
+    }
+}
+
+// TASK-287: every architecture in one archive, and `unpack --platform` picks one.
+#[test]
+#[ignore = "pulls a distro image with skopeo"]
+fn a_root_from_a_distro_image_with_every_arch_unpacks_as_arm64() {
+    if !tool_available("skopeo") {
+        return skip_required("no skopeo");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("debian.oci.tar");
+    let root = tmp.path().join("debian-arm64");
+    copy_debian(&["copy", "--multi-arch", "all"], &archive);
+    scratchsmith_ok(&[
+        "unpack".as_ref(),
+        "--platform".as_ref(),
+        "linux/arm64".as_ref(),
+        archive.as_ref(),
+        root.as_ref(),
+    ]);
+    assert!(root.join(ARM64_LIBC).is_file());
+    // e_machine, the u16 at byte 18: 183 is EM_AARCH64.
+    let id = std::fs::read(root.join("usr/bin/id")).unwrap();
+    assert_eq!(id[18..20], [183, 0]);
 }
