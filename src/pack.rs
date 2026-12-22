@@ -183,7 +183,8 @@ struct StagedRootfs {
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
-/// with `build_rootfs`, so that is where the clock starts.
+/// with `build_rootfs`, so that is where the clock starts. `to_rootfs` can call it twice, and sets
+/// the start of the first.
 struct Clock {
     started: Instant,
     timings: Timings,
@@ -992,6 +993,9 @@ fn finish_staging(
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    if output.is_some() && (reads_tree || selection.image) {
+        output::room_for_tools(dest)?;
+    }
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
@@ -1298,29 +1302,42 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let output = Output::open(out_dir)?;
+    let started = Instant::now();
     let staged = crate::tempdir::private_tempdir(".tmp").map_err(anyhow::Error::from);
     let staged = staged.and_then(|work| {
         let dest = work.path().join("rootfs");
-        let common = match stage_rootfs(binary, Some(&output), &dest, opts) {
+        let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
             // Nothing is in the output directory yet, and the private one goes away here.
             Err(e) if output::is_out_of_room(&e, work.path()) => return Err(e),
             common => common.map_err(|e| output.named(e, &dest)),
         };
+        // Not after a failure: a gate that refused the tree gets no second run.
+        if common.is_ok() {
+            output.room_for_copy(&dest)?;
+        }
+        let copying = Instant::now();
         // A failed pack leaves what it staged, so the user can look at it.
         let filled = if dest.exists() {
             output.fill(&dest)
         } else {
             Ok(())
         };
+        if let Ok(common) = &mut common {
+            common.clock.timings.stage_ms += millis(copying);
+        }
         Ok(common.and_then(|common| filled.map(|()| common)))
     });
-    let common = match staged {
+    let mut common = match staged {
         Ok(common) => common?,
         Err(why) => {
             crate::stderr::line(format_args!("warning: {}", output.in_place_warning(&why)));
-            stage_rootfs(binary, None, out_dir, opts)?
+            let lost = millis(started);
+            let mut common = stage_rootfs(binary, None, out_dir, opts)?;
+            common.clock.timings.stage_ms += lost;
+            common
         }
     };
+    common.clock.started = started;
     let staged_dir = out_dir.display().to_string();
     Ok((Delivered::Rootfs { staged_dir }, common))
 }

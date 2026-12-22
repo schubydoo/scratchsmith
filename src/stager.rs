@@ -2550,7 +2550,8 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
 
 // The resolver read `src` as an ELF of type `e_type`. A copy with no pin opened it again, inside
 // the root under `--sysroot`, and a link or file swapped in between would ship whatever it names,
-// so read the copy, which sits in the private staging tree where nothing else writes, and refuse it
+// so read the copy, which sits in the staging tree (private, unless `--no-build` fell back to staging
+// in the output directory), and refuse it
 // unless it is still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is
 // checked (TASK-451), which is a file that was not regular at the resolver's read: a copy from a
 // held file is the inode the resolver read, which no swap at the path reaches, and a write in

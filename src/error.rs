@@ -1,5 +1,6 @@
-//! The usage-error type: a refusal of the command line that `main` exits 2 for. A leaf module,
-//! so the core modules can raise it without depending on `cli`.
+//! Error types that the code asks for by type: `UsageError`, a refusal of the command line that
+//! `main` exits 2 for, and `ToolFailed`, a tool that failed on the staged files. A leaf module, so
+//! the core modules can raise them without depending on `cli` or `pack`.
 
 /// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
 /// clap cannot see, because it needs the config or the other flags. `main` exits 2 for it, the
@@ -28,9 +29,9 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
-/// The failure of a tool that ran on the staged files (strip, upx, ldconfig or syft). Such a tool
-/// gives the reason only in words, so `--no-build` asks the kernel if room was short. A gate's
-/// refusal never gets this mark, because the pack can run again after it.
+/// The failure of a tool that rewrites the staged files (strip, upx or ldconfig). Such a tool gives
+/// the reason only in words, so `--no-build` asks the kernel if room was short, and can then run the
+/// pack again. So never mark the refusal of a gate, which must get no second run.
 #[derive(Debug)]
 pub(crate) struct ToolFailed(anyhow::Error);
 

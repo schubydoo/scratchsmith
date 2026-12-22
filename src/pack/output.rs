@@ -64,12 +64,22 @@ impl<'a> Output<'a> {
         Ok(Self { path, dir })
     }
 
+    /// Fail when a copy of the staged tree at `rootfs` does not fit, as when `$TMPDIR` is on the
+    /// same file system and that has room for one tree.
+    pub(super) fn room_for_copy(&self, rootfs: &Path) -> Result<()> {
+        if lacks_room(&self.dir, tree_size(rootfs)) {
+            let shown = printable(self.path);
+            bail!(NoRoom(format!("no room for the copy in {shown}")));
+        }
+        Ok(())
+    }
+
     /// Copy the staged tree at `rootfs` into the directory. An entry that is there already is an
     /// error, after the rest is copied.
     pub(super) fn fill(&self, rootfs: &Path) -> Result<()> {
         let mut copy = TreeCopy {
             out: self,
-            clash: None,
+            clash: self.first_entry()?,
             linked: HashMap::new(),
         };
         copy.tree(rootfs)?;
@@ -81,6 +91,14 @@ impl<'a> Output<'a> {
             );
         }
         Ok(())
+    }
+
+    // An entry that something else made in the directory since `open` found it empty.
+    fn first_entry(&self) -> Result<Option<PathBuf>> {
+        let names = names_in(&self.dir).map_err(std::io::Error::from);
+        let names = names.with_context(|| format!("reading {}", printable(self.path)))?;
+        let first = names.first().map(|name| OsStr::from_bytes(name.to_bytes()));
+        Ok(first.map(PathBuf::from))
     }
 
     /// `err` with a file of `rootfs` named in the output directory, where the partial tree goes.
@@ -101,10 +119,14 @@ impl<'a> Output<'a> {
     pub(super) fn in_place_warning(&self, why: &anyhow::Error) -> String {
         let temp = printable(&std::env::temp_dir());
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
-        let why = io.map_or_else(
-            || "no room".into(),
-            |e: &std::io::Error| e.kind().to_string(),
-        );
+        let why = if is_tool_failure(why) {
+            "a tool failed and the directory has little room left".into()
+        } else {
+            io.map_or_else(
+                || why.to_string(),
+                |e: &std::io::Error| e.kind().to_string(),
+            )
+        };
         let shown = printable(self.path);
         let warning = format!(
             "cannot stage the rootfs in a private directory in {temp} ({why}), so the pack stages \
@@ -141,14 +163,45 @@ impl<'a> Output<'a> {
         let Ok(real) = std::fs::canonicalize(self.path) else {
             return true;
         };
-        // On the way to it, root is trusted, and a sticky bit keeps others from a rename.
         let others_write = |(up, dir): (usize, &Path)| {
-            std::fs::metadata(dir).map_or(true, |m| {
-                let sticky = up > 0 && m.mode() & 0o1000 != 0;
-                (m.uid() != me && (up == 0 || m.uid() != 0)) || (m.mode() & 0o022 != 0 && !sticky)
-            })
+            if up > 0 {
+                return others_rename_in(dir, me);
+            }
+            std::fs::metadata(dir).map_or(true, |m| m.uid() != me || m.mode() & 0o022 != 0)
         };
-        inherited || real.ancestors().enumerate().any(others_write)
+        inherited || real.ancestors().enumerate().any(others_write) || self.has_foreign_link()
+    }
+
+    // Whether another user can change a link on the way to the directory, which the pack goes by
+    // when it stages there.
+    fn has_foreign_link(&self) -> bool {
+        let me = rustix::process::geteuid().as_raw();
+        let Ok(mut path) = std::path::absolute(self.path) else {
+            return true;
+        };
+        // The kernel follows no more links than this.
+        for _ in 0..=40 {
+            let mut ways: Vec<_> = path.ancestors().collect();
+            ways.reverse();
+            let Some(link) = ways.into_iter().find(|way| way.is_symlink()) else {
+                return false;
+            };
+            let dir = link.parent().unwrap_or(Path::new("/"));
+            // Its owner can replace it, also below a sticky bit.
+            let owner = link.symlink_metadata().map(|m| m.uid());
+            let theirs = owner.map_or(true, |uid| ![0, me].contains(&uid));
+            let real = std::fs::canonicalize(dir);
+            let real = real.as_deref().unwrap_or(dir);
+            if theirs || real.ancestors().any(|dir| others_rename_in(dir, me)) {
+                return true;
+            }
+            let (Ok(to), Ok(rest)) = (std::fs::read_link(link), path.strip_prefix(link)) else {
+                return true;
+            };
+            // No `/` at the end: `is_symlink` would look behind the link.
+            path = dir.join(to).join(rest).components().collect();
+        }
+        true
     }
 
     /// The image path of `file` when it lies in the output directory by any spelling, else `None`.
@@ -247,6 +300,14 @@ impl<'a> Output<'a> {
     }
 }
 
+// Whether another user can rename an entry of mine or of root in `dir`. root is trusted, and a
+// sticky bit keeps others from it.
+fn others_rename_in(dir: &Path, me: u32) -> bool {
+    std::fs::metadata(dir).map_or(true, |m| {
+        ![0, me].contains(&m.uid()) || (m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
+    })
+}
+
 // The context of a failed write to the user's SBOM file, which is not in the private directory.
 #[derive(Debug)]
 struct SbomFile(String);
@@ -257,30 +318,79 @@ impl std::fmt::Display for SbomFile {
     }
 }
 
+/// Why the pack leaves the private directory, although no write failed there.
+#[derive(Debug)]
+struct NoRoom(String);
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoRoom {}
+
 /// Whether `err`, from a stage in the private directory `work`, came because `work` is out of
 /// room. After the failure of a tool, the kernel answers that.
 pub(super) fn is_out_of_room(err: &anyhow::Error, work: &Path) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-    let full = |e: &std::io::Error| [StorageFull, QuotaExceeded].contains(&e.kind());
-    if err.chain().any(<dyn std::error::Error>::is::<ToolFailed>) {
-        return reserve_a_copy(work).is_err_and(|e| full(&e));
+    if err.is::<NoRoom>() {
+        return true;
+    }
+    if is_tool_failure(err) {
+        // The most that strip or upx needs beside the files.
+        return open_dir(rustix::fs::CWD, work, OFlags::empty())
+            .is_ok_and(|dir| lacks_room(&dir, tree_size(work)));
     }
     err.downcast_ref::<SbomFile>().is_none()
         && err
             .chain()
-            .filter_map(<dyn std::error::Error>::downcast_ref)
-            .any(full)
+            .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
+            .any(|e| [StorageFull, QuotaExceeded].contains(&e.kind()))
 }
 
-// Reserve room in `work` for a second copy of its files, the most that strip or upx needs beside
-// them. The probe file has no name, so its room is free again when this returns.
-fn reserve_a_copy(work: &Path) -> std::io::Result<()> {
-    let files = crate::walk(work).into_iter().filter_map(Result::ok);
-    let files = files.filter(|entry| entry.file_type().is_file());
-    let size = files.filter_map(|file| Some(file.metadata().ok()?.len()));
-    let probe = tempfile::tempfile_in(work)?;
-    rustix::fs::fallocate(&probe, FallocateFlags::empty(), 0, size.sum())?;
+fn is_tool_failure(err: &anyhow::Error) -> bool {
+    err.chain().any(<dyn std::error::Error>::is::<ToolFailed>)
+}
+
+/// Fail when little room is left beside the private tree at `rootfs` for the tools that work in
+/// `$TMPDIR`: rpmdb, syft and grype. syft and grype unpack archives there, and one that does not
+/// fit is left out with no message, so a scan gate could pass what it never saw.
+pub(super) fn room_for_tools(rootfs: &Path) -> Result<()> {
+    // syft holds an archive inside another one three times. An rpm database can be larger than a
+    // small tree.
+    let need = tree_size(rootfs).saturating_mul(4).saturating_add(16 << 20);
+    if lacks_room(&File::open(rootfs)?, need) {
+        bail!(NoRoom("too little room for the tools that read it".into()));
+    }
     Ok(())
+}
+
+// The room that a copy of `tree` takes, in blocks of 4 KiB.
+fn tree_size(tree: &Path) -> u64 {
+    let entries = crate::walk(tree).into_iter().filter_map(Result::ok);
+    let files = entries.filter_map(|entry| Some(entry.metadata().ok()?.len()));
+    files.map(|len| len.max(1).next_multiple_of(4096)).sum()
+}
+
+// Whether the file system of `dir` has less room than `need`. `false` when it does not say.
+fn lacks_room(dir: impl std::os::fd::AsFd, need: u64) -> bool {
+    const TMPFS: rustix::fs::FsWord = 0x0102_1994;
+    // One without a limit has 0 blocks.
+    let stat = rustix::fs::fstatvfs(&dir).ok().filter(|s| s.f_blocks > 0);
+    if stat.is_some_and(|s| s.f_bavail.saturating_mul(s.f_frsize) < need) {
+        return true;
+    }
+    // Only a reservation sees a quota. In a tmpfs it would take that much memory.
+    if rustix::fs::fstatfs(&dir).is_ok_and(|s| s.f_type == TMPFS) {
+        return false;
+    }
+    // A file with no name, so its room is free again at once.
+    let flags = OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC;
+    let probe = rustix::fs::openat(&dir, c".", flags, Mode::RUSR | Mode::WUSR);
+    let reserved =
+        probe.and_then(|probe| rustix::fs::fallocate(&probe, FallocateFlags::empty(), 0, need));
+    matches!(reserved, Err(Errno::NOSPC | Errno::DQUOT))
 }
 
 /// Create the absent output directory. `create_dir` on the last name fails when something
@@ -613,6 +723,35 @@ mod tests {
     }
 
     #[test]
+    fn a_file_system_lacks_only_room_that_it_does_not_have() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("file"), "x").unwrap();
+        let dir = File::open(tmp.path()).unwrap();
+        assert!(!lacks_room(&dir, tree_size(tmp.path())));
+        assert!(lacks_room(&dir, 1 << 60));
+        // Neither gives a size or takes a file without a name.
+        assert!(!lacks_room(File::open("/proc").unwrap(), 1 << 60));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_copy_counts_as_staging() {
+        fn wait(at: &Path) {
+            if at == Path::new("etc") {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let (_tmp, out, _) = base();
+        BEFORE_ENTRY.with(|hook| hook.set(Some(wait)));
+        let report = pack_into(id, &out);
+        BEFORE_ENTRY.with(|hook| hook.set(None));
+        let timings = report.unwrap().timings;
+        assert!(timings.stage_ms >= 300, "{timings:?}");
+        assert!(timings.total_ms >= timings.stage_ms, "{timings:?}");
+    }
+
+    #[test]
     fn a_message_names_the_output_directory_and_keeps_each_cause() {
         let tmp = tempfile::tempdir().unwrap();
         let output = Output::open(tmp.path()).unwrap();
@@ -651,6 +790,22 @@ mod tests {
             chmod(&out, mode);
             assert_eq!(shared(&out), want, "{up_mode:o} {mode:o}");
         }
+        // The pack goes by the path as given, so a link that another user can replace counts too.
+        chmod(&out, 0o755);
+        let (link, second) = (up.join("link"), tmp.path().join("second"));
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::os::unix::fs::symlink("../home", &link).unwrap();
+        std::os::unix::fs::symlink("up/link", &second).unwrap();
+        for (up_mode, want) in [(0o755, false), (0o777, true), (0o1777, false)] {
+            chmod(&up, up_mode);
+            chmod(&home, 0o755);
+            assert!(!shared(&home));
+            for way in [&link, &second, &up.join("../second")] {
+                assert_eq!(shared(way), want, "{up_mode:o} {}", way.display());
+            }
+        }
+        chmod(&up, 0o755);
         // Entries of a default ACL: the owner, user 1002, the group, the mask and the others.
         chmod(&out, 0o755);
         for (named, want) in [(5u8, false), (7, true)] {

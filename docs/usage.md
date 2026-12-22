@@ -136,13 +136,23 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages in a [private folder](#temporary-directories) first. The pack fails if something
-else changes a file or directory in the output directory that it is copying. Another user who can
-write there can still change the tree afterwards, so use a directory that only you can write to.
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. If
+something else puts an entry in the output directory before the copy, or changes a directory before
+the pack fills it, the pack fails. Another user who can write there can still change an entry once it
+is copied, so use a directory that only you can write to. In a chroot with no `/proc`, a file with
+two names is copied twice.
 
-If it cannot make the private folder, or the folder runs out of room, the pack warns and stages in
-the output directory itself. This is [deprecated](deprecations.md#output-staged-in-place) when
-another user can change that directory.
+The pack warns and stages in the output directory itself if it cannot make the private folder, or if
+one of these does not fit:
+
+- the tree in the private folder, with a second copy of a file that `--strip` or `--upx` rewrites
+- with `--sbom`, `--scan` or `--packages image`, room there for four more copies of the tree and
+  16 MiB. syft and grype unpack archives in `$TMPDIR`, and give no message when they leave out one
+  that does not fit
+- the copy in the output directory
+
+This is [deprecated](deprecations.md#output-staged-in-place) when another user can change the output
+directory.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
 loader can miss a library found through `$ORIGIN`.
@@ -2439,7 +2449,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 |---|---|
 | `fetch_ms` | Build the program from its source (`pack go` or `[fetch]`) |
 | `resolve_ms` | Read the binary and resolve its libraries |
-| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, and the package lookup |
+| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into `--output` |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
 | `scan_ms` | Scan for vulnerabilities (`--scan`) |
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
@@ -2680,5 +2690,7 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 `pack` stages the image or the `--no-build` rootfs, the archive it hands the engine, the rpm database
 for `--packages`, and a `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user
-can open (mode 0700, and 0600 for the archive), whatever your umask. A pack that is killed can leave
-its directory behind, and an empty `--output` directory.
+can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
+`--no-build` pack [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A
+pack that is killed can leave its directory behind, and an `--output` directory that is empty or
+partly filled.

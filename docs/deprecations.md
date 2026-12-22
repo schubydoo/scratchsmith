@@ -207,10 +207,11 @@ that is the same stream, so it holds the archive and then the warning.
 
 </summary>
 
-When `pack --no-build` has no [private folder with room](usage.md#stage-a-rootfs-directory-and-build-no-image),
+When `pack --no-build` cannot use a [private folder](usage.md#stage-a-rootfs-directory-and-build-no-image),
 it stages in the output directory. Then another user can
 [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the directory
-belongs to them, its mode or default ACL lets them write there, or they can move it away.
+belongs to them, its mode or default ACL lets them write there, or they can move it or a link on the
+way to it.
 
 </details>
 
@@ -789,9 +790,11 @@ the dependable choice is a file path for `--oci-archive`.
 
 Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another user who could write
 to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
-copies the finished tree into `DIR`. It exits `1` when something else made or replaced an entry that it
-copies, or put a file in a directory that it made. `DIR` starts empty, so no working pack depends on
-that. The [fallback](#output-staged-in-place) still stages in `DIR`.
+copies the finished tree into `DIR`. If `DIR` is not empty when the copy starts, or holds an entry
+that the pack is about to copy, it exits `1`. It does the same if a directory that it made is
+replaced, or holds something before its files are in it. `DIR` is empty when the pack starts, so no
+working pack depends on that. A change to an entry after its copy is not noticed. The
+[fallback](#output-staged-in-place) still stages in `DIR`.
 
 </details>
 
