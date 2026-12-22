@@ -59,6 +59,8 @@
       
     
     
+      <link rel="stylesheet" href="../assets/extra.css">
+    
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
@@ -653,10 +655,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#see-each-decision-with-verbose" class="md-nav__link">
+  <a href="#see-each-decision-with-the-verbose-flag" class="md-nav__link">
     <span class="md-ellipsis">
       
-        See each decision with --verbose
+        See each decision with the verbose flag
       
     </span>
   </a>
@@ -1300,10 +1302,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#see-each-decision-with-verbose" class="md-nav__link">
+  <a href="#see-each-decision-with-the-verbose-flag" class="md-nav__link">
     <span class="md-ellipsis">
       
-        See each decision with --verbose
+        See each decision with the verbose flag
       
     </span>
   </a>
@@ -2684,7 +2686,8 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 </tbody>
 </table>
-<h2 id="see-each-decision-with-verbose">See each decision with <code>--verbose</code><a class="headerlink" href="#see-each-decision-with-verbose" title="Permanent link">&para;</a></h2>
+<p><a id="see-each-decision-with-verbose"></a></p>
+<h2 id="see-each-decision-with-the-verbose-flag">See each decision with the verbose flag<a class="headerlink" href="#see-each-decision-with-the-verbose-flag" title="Permanent link">&para;</a></h2>
 <p>To see why a library was picked, or where a file was staged, add <code>--verbose</code>. It works before
 or after the subcommand:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>scratchsmith<span class="w"> </span>--verbose<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>-o<span class="w"> </span>rootfs<span class="w"> </span>./app
@@ -3355,7 +3358,7 @@ library that the binary needs. <code>graph</code> prints the whole tree and mark
 <code>--include</code>. For a musl shared library, use the names in the pack's error instead, because <code>graph</code>
 reads that file by glibc's rules. With <code>--verbose</code>, <code>graph</code> also names the directories that each
 object searches. See <a href="#inspect-the-dependency-graph">Inspect the dependency graph</a> and
-<a href="#see-each-decision-with-verbose">See each decision with <code>--verbose</code></a>.</p>
+<a href="#see-each-decision-with-the-verbose-flag">See each decision with the verbose flag</a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
 <p>If the missing name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of <code>pack</code> and

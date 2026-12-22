@@ -59,6 +59,8 @@
       
     
     
+      <link rel="stylesheet" href="../assets/extra.css">
+    
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
@@ -541,7 +543,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
+  <a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
         A binary, library, loader or included file swapped or written in place while pack runs
@@ -1200,7 +1202,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
+  <a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
         A binary, library, loader or included file swapped or written in place while pack runs
@@ -1656,6 +1658,7 @@ and what you write instead.</p>
 <li>Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.</li>
 </ul>
+<p>Some cases are closed at first. Select the title of a case to open it.</p>
 <p>The last list also shows five changes in 2.0.0 with no warning first:</p>
 <ul>
 <li>an exit code</li>
@@ -1759,7 +1762,10 @@ refused (see <a href="#refused-without-a-deprecation-cycle">Refused without a de
 <p>Some input was the attack itself, and one flag pair made a gate pass what it never checked.
 COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle,
 and this section lists each case.</p>
+<details>
+<summary>
 <h3 id="a-library-or-an-nss-module-that-is-not-a-regular-file">A library or an NSS module that is not a regular file<a class="headerlink" href="#a-library-or-an-nss-module-that-is-not-a-regular-file" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A <code>DT_NEEDED</code> name can resolve to a FIFO, a device, or a socket. Through 1.7.2, the read of a
 FIFO waited forever for a writer, or read a writer's stream with no end. Now <code>pack</code> and <code>graph</code>
 refuse such a library before they open it, and exit <code>1</code>. No library is a FIFO, so no working
@@ -1775,7 +1781,11 @@ exits <code>1</code>. Both commands open the FIFO and wait for a writer, as <cod
 wait until you stop them, and that is accepted behavior.</p>
 <p>Both commands read at most 256 MiB from a FIFO or device that you name with <code>--include</code>. If it
 gives more, they refuse it and exit <code>1</code>.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module<a class="headerlink" href="#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A <code>DT_NEEDED</code> entry in the binary or in a library names a file. The binary's program
 interpreter (<code>PT_INTERP</code>) names a file too. Through 1.7.2, scratchsmith staged that file, and
 it did not check that the file was an ELF. The name can point at any file on the host, such as
@@ -1788,7 +1798,11 @@ Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <cod
 that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
 never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
-<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
+</details>
+<details id="a-library-loader-or-included-file-swapped-while-pack-runs">
+<summary>
+<h3 id="a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
 that path between the two reads shipped the file it named.</p>
@@ -1821,7 +1835,11 @@ the glibc version check read each library again by its path. A swap after the wa
 judge a file that did not ship. Now they use what the resolver read of each library, and the
 glibc version check also its read of the loader. So a pack whose check passed on a swapped file
 now gets the result of the file that ships.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
+</summary>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
 process, which can include secrets.</p>
@@ -1837,7 +1855,11 @@ file, leave the module out with <code>--nss</code>.</p>
 so a name that points at one still stages it. A core dump, an object file (<code>ET_REL</code>), and an
 executable built without PIE do not. A file that you name with <code>--include</code> stages as before.
 If the binary itself also names that file, the refusal comes first.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens<a class="headerlink" href="#an-elf-whose-names-exceed-what-any-loader-opens" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>pack</code> and <code>graph</code> copy the names an ELF holds: each <code>DT_NEEDED</code> library, its search paths,
 its loader and its soname. <code>lint</code> copies them too, to tell glibc from musl. Every entry of a crafted file can name one long string, so a
 1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.</p>
@@ -1853,7 +1875,11 @@ loader opens a library name or a path over <code>PATH_MAX</code> (4096 bytes), a
 of names, so no working binary is refused. The glibc version warning reads the version names
 under the same limits, and skips a file past them. <code>lint</code> does not fail on such a file. It cannot
 tell the libc, so it reports the hardening as for a glibc binary.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>--smoke</code> fails the pack when the image could not start the binary. Through 2.5.0, it read a
 missing library or loader as that, but not glibc's refusal of a library version, such as
 <code>version 'GLIBC_2.38' not found</code>, or a version lookup error. The binary never started, and the
@@ -1861,7 +1887,11 @@ smoke run passed.</p>
 <p>Now that refusal fails the pack with exit <code>1</code>, and the error quotes the loader's messages. The
 loader refuses before the program runs, so no working image depends on the old reading. Pack on
 a host whose glibc is at least the version that the message names.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable">A binary whose later <code>PT_GNU_STACK</code> entry makes the stack executable<a class="headerlink" href="#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>lint --fail-on no-nx</code> fails a binary whose stack is executable. The <code>PT_GNU_STACK</code> entry says
 whether it is, and the kernel and the loader honour the last entry when a binary has several.
 Through 2.5.0, <code>lint</code> read only the first, so a binary whose first entry was clean and a later
@@ -1870,7 +1900,11 @@ one executable passed the gate, though its stack is executable when it runs.</p>
 stack executable. Such a binary reports <code>nx: false</code> in <code>--format json</code> and fails
 <code>--fail-on no-nx</code> with exit <code>1</code>. Linkers write a single <code>PT_GNU_STACK</code> entry, so no working gate
 depends on the old reading.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-library-whose-soname-has-a-part">A library whose soname has a <code>..</code> part<a class="headerlink" href="#a-library-whose-soname-has-a-part" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>ldconfig</code>, which builds the image's loader cache for a binary of the host's architecture, makes
 a link named for each library's soname (<code>DT_SONAME</code>) next to the library. The soname comes from
 the file. Through 2.5.0, a soname with a <code>..</code> part, such as <code>../../../bin/sh</code>, had <code>ldconfig</code>
@@ -1882,7 +1916,11 @@ and no build tool writes <code>..</code> into one, so no working image depends o
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check<a class="headerlink" href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" title="Permanent link">&para;</a></h3>
+</summary>
 <p>The soname check above reads every <code>DT_SONAME</code> entry of an ELF. Through 2.6.3, it held every
 dynamic entry and the start of every name in memory, and a copy of the whole name it refused. A
 crafted file with a long dynamic section, or a refused name that runs to the end of the file,
@@ -1891,7 +1929,11 @@ made it hold more memory than the file's size.</p>
 it refuses. It counts the entries to check, once for each way that <code>ldconfig</code> reads the file.
 Past 65536, <code>pack</code> refuses the file, names its path in the image, and exits <code>1</code>. A library has
 one <code>DT_SONAME</code> entry, so no working library is refused.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
 limit.</p>
@@ -1906,7 +1948,11 @@ extension blocks in the archive was read whole into memory before either limit c
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
 those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
 are a few hundred bytes, so no image archive holds one near the limit.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB<a class="headerlink" href="#an-image-index-manifest-or-config-over-4-mib" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Through 2.6.2, <code>unpack</code> read <code>index.json</code>, <code>manifest.json</code> and each image index, manifest and
 config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
 pad one of these files, or name a large layer as its manifest, and make <code>unpack</code> hold it all in
@@ -1917,7 +1963,11 @@ digest, and the limit. The <code>distribution</code> registry refuses a manifest
 image config is far smaller, so no working image has one. An <code>index.json</code> or <code>manifest.json</code>
 takes a few hundred bytes for each image, so it needs thousands of images in one archive to
 reach the limit.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs<a class="headerlink" href="#an-archive-file-that-changes-while-unpack-runs" title="Permanent link">&para;</a></h3>
+</summary>
 <p>In 2.6.2, when <code>unpack</code> first read and verified a blob of an archive file, it copied the blob to a
 temporary file and used that copy. Now, when it uses a blob, it reads it from the archive file
 again and checks its digest again. If the blob changed, or the archive file now ends before the
@@ -1925,13 +1975,21 @@ blob does, <code>unpack</code> refuses it and exits <code>1</code>. It refuses a
 the layers before it are already applied. Only another writer that changes the archive while
 <code>unpack</code> runs can cause this, so no working unpack depends on it. An archive from a pipe is read
 once, as before.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member<a class="headerlink" href="#a-gzip-layer-of-more-than-one-member" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A gzip layer can hold several gzip members, one after another, as <code>cat a.gz b.gz</code> writes.
 Docker reads every member. Through 2.0.0, <code>unpack</code> read only the first, so a second member
 could carry files that the image installs and the audit never showed.</p>
 <p>Now <code>unpack</code> reads every member. Bytes after the last member that do not start another member
 make <code>unpack</code> fail with exit <code>1</code>. Docker refuses those bytes too, so no working image has them.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-layer-with-data-after-its-end-or-cut-short">A layer with data after its end, or cut short<a class="headerlink" href="#a-layer-with-data-after-its-end-or-cut-short" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A layer's tar ends with a block of zeros. Through 2.0.0, <code>unpack</code> stopped there and ignored what
 followed. A reader that skips zero blocks would find entries hidden after it. <code>unpack</code> also
 deleted a lower layer's files for a layer's whiteouts before it found that the layer was cut
@@ -1939,14 +1997,22 @@ short.</p>
 <p>Now <code>unpack</code> refuses a layer with any byte other than zero after that block, and exits <code>1</code>.
 Zeros there are only padding, and still pass. A layer cut short inside an entry fails before
 <code>unpack</code> writes or deletes any file for that layer. The layers before it are already applied.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-sparse-entry-in-a-layer">A sparse entry in a layer<a class="headerlink" href="#a-sparse-entry-in-a-layer" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A sparse tar entry stores only part of a file, and the reader fills the holes with zeros. A
 few header bytes can then claim a file of any size, and fill the disk. Through 2.0.0, <code>unpack</code>
 wrote such an entry from a layer. It already refused one in the outer archive.</p>
 <p>Now <code>unpack</code> refuses a sparse entry in a layer, in GNU or PAX form, and exits <code>1</code>. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
 library, which cannot write a sparse entry, so no working image has one.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer<a class="headerlink" href="#a-malformed-repeated-or-empty-pax-record-in-a-layer" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A PAX record is a line in a tar header that holds extra details for the next entry, such as a
 long name. Through 2.0.0, <code>unpack</code> skipped a record that it could not parse, and wrote the
 entry anyway.</p>
@@ -1962,7 +2028,11 @@ another name or held other bytes than in the running container. Now
 <code>unpack</code> refuses each of these, and a <code>size</code> that differs from a non-zero size in the tar header.
 Go's tar writer, which Docker and BuildKit use, writes each record once and never empty, so no
 working image has one.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way<a class="headerlink" href="#a-layer-entry-that-a-container-runtime-reads-another-way" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Docker and containerd read layers with Go's tar library. Through 2.5.0, <code>unpack</code> read some
 entries another way, so the tree it wrote was not the image that runs:</p>
 <ul>
@@ -1989,7 +2059,11 @@ different files than <code>unpack</code> did, and Docker's and BuildKit's tar wr
 no working image depends on the old reading. A prefix or mode that both readers agree on, such as
 a GNU header whose times parse, or a blank mode on an entry that is not a directory, still
 unpacks.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all<a class="headerlink" href="#an-image-whose-layers-decompress-past-16-gib-in-all" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Each layer stops at 2 GiB once decompressed, but a manifest can list the same layer many
 times. Through 2.0.1, one small gzip layer listed N times decompressed N times, and <code>unpack</code>
 wrote up to N times 2 GiB to the target.</p>
@@ -2000,7 +2074,11 @@ The error names the limit. The layers before the one that crosses it are already
 <code>unpack</code> read all of it again for each listing. Now each listing counts at least the layer's
 stored size, and <code>unpack</code> refuses a manifest of more than 500 layers before it writes anything.
 Overlay mounts stop near 500 layers, so no runtime runs such an image.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds<a class="headerlink" href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Through 2.5.0, the byte limits above did not bound how many files and directories <code>unpack</code>
 made, so a small archive could fill the target filesystem's inodes. A symlink also added its
 target to the path that <code>unpack</code> keeps for each setuid file and restricted directory, so a small
@@ -2015,7 +2093,11 @@ layer could make those records many times its size.</p>
 </ul>
 <p>A layer whose entries alone pass the first limit is refused before it changes
 anything.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root<a class="headerlink" href="#a-whiteout-that-climbs-above-the-image-root" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A whiteout marker is a layer entry named <code>.wh.&lt;name&gt;</code>, which deletes <code>&lt;name&gt;</code> from the layers
 below. Through 2.0.2, <code>unpack</code> skipped a marker whose path had a <code>..</code> part, and applied the rest
 of the layer. That missed a marker like <code>etc/../etc/.wh.keep</code>, which Docker cleans to
@@ -2025,7 +2107,11 @@ stops at <code>/</code>, so <code>/../etc/.wh.keep</code> deletes <code>etc/keep
 above the root, such as <code>../.wh.x</code>, makes <code>unpack</code> refuse the layer and exit <code>1</code>. It refuses
 the layer before it writes or deletes any file for it. Docker refuses that marker too, so no
 working image has one.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently<a class="headerlink" href="#a-whiteout-or-entry-that-runtimes-place-differently" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Through 2.5.0, <code>unpack</code> also placed some whiteouts and entries where a runtime does not:</p>
 <ul>
 <li>A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
@@ -2055,7 +2141,11 @@ a directory over the link of a lower layer, or a symlink of its own that leads t
 a lower layer. Every runtime places these the same way. A directory that the layer adds over a
 lower directory does not count. It merges with the lower one and keeps a link that lies beneath
 it.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way<a class="headerlink" href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" title="Permanent link">&para;</a></h3>
+</summary>
 <p>An OCI archive holds one <code>index.json</code>, which names the image. A tar file can still hold two
 entries with that name, or <code>index.json</code> and <code>./index.json</code>. Through 2.0.2, <code>unpack</code> kept the
 last one and said nothing. Another tool that keeps the first would show a different image from
@@ -2074,7 +2164,11 @@ archive, and so do two <code>manifest.json</code> files. It also refuses these e
 </ul>
 <p>A tool that follows one of the last two reads other bytes than the entry <code>unpack</code> verified. No
 OCI layout writer stores any of these.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image<a class="headerlink" href="#an-oci-archive-whose-manifestjson-names-another-image" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>docker save</code> writes a Docker <code>manifest.json</code> beside the OCI layout, and <code>docker load</code> reads it
 in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read only <code>index.json</code>, so an archive whose
 <code>manifest.json</code> named another image showed <code>unpack</code> one image and loaded another.</p>
@@ -2089,7 +2183,11 @@ in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read onl
 images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose <code>manifest.json</code> lists only some of its
 images still unpacks. <code>docker save</code> writes both files from one image list, so <code>unpack</code> accepts
 the <code>manifest.json</code> of an archive that <code>docker save</code> wrote from one image.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names<a class="headerlink" href="#an-oci-archive-with-two-images-for-one-platform-under-two-names" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Docker reads <code>x86_64</code> as <code>amd64</code>, <code>aarch64</code> as <code>arm64</code>, and other arch and OS aliases the same
 way. Through 2.6.0, <code>unpack --platform</code> compared the names as written. So an archive with an
 <code>amd64</code> image and an <code>x86_64</code> image gave <code>unpack</code> one image for <code>linux/amd64</code>, and Docker
@@ -2115,7 +2213,11 @@ way, <code>--platform linux/armel/v7</code> now reads as <code>arm/v6</code>.</p
 <p>An image that <code>unpack</code> now reads by its alias can also make a <code>--platform</code> with no variant
 match two images. An example is an <code>armhf</code> image beside an <code>arm/v6</code> image, for
 <code>--platform linux/arm</code>. Give the variant, such as <code>linux/arm/v7</code>, to pick one.</p>
+</details>
+<details>
+<summary>
 <h3 id="image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice<a class="headerlink" href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Docker, containerd and skopeo read <code>index.json</code>, manifests and image configs with Go's JSON
 library, which matches a key in any case. Through 2.5.0, <code>unpack</code> matched keys exactly, so a
 manifest with both <code>layers</code> and <code>Layers</code> named one list of layers to <code>unpack</code> and another to a
@@ -2124,14 +2226,22 @@ runtime.</p>
 <code>manifest.json</code> item that gives a key it reads in another case, or any key twice. Other objects,
 such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
 case, so no working image depends on the old reading.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says">A layer whose bytes are compressed another way than its media type says<a class="headerlink" href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Docker and containerd pick a layer's decompression from its first bytes, not its media type.
 Through 2.5.0, <code>unpack</code> went by the media type alone, so a blob that reads both as a tar and as
 gzip, zstd, bzip2 or xz data showed <code>unpack</code> one tree and a runtime another.</p>
 <p>Now <code>unpack</code> refuses, and exits <code>1</code>, a layer whose first bytes are a compression format that its
 media type does not name. Docker would also misread a tar that starts with those bytes, so no
 working image depends on the old reading.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect">An identity token sent to an <code>http</code> realm, or across a redirect<a class="headerlink" href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A Docker config can hold a login as an identity token, a refresh token that <code>--push</code>, <code>index</code>
 and <code>verify</code> exchange for an access token at the realm that the registry names. Through 2.0.2, the
 exchange posted the refresh token to that realm over plain <code>http</code> too, and followed a redirect
@@ -2144,7 +2254,11 @@ reaches over <code>http</code>. Hosted registries such as Docker Hub and GHCR na
 a local test registry keeps working, so no working push depends on the refused realm. The error
 names the realm that the registry sent. If it is your own registry, configure its token service
 to advertise an <code>https</code> realm.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect<a class="headerlink" href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A Docker config can hold a login as a username and password. At a registry that asks for a
 token, as Docker Hub and GHCR do, <code>--push</code>, <code>index</code> and <code>verify</code> trade that login for a token at
 the realm the registry names. Through 2.5.0, that trade sent the password to the realm over
@@ -2161,7 +2275,11 @@ advertise an <code>https</code> realm, or run a local test registry at <code>loc
 one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm<a class="headerlink" href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" title="Permanent link">&para;</a></h3>
+</summary>
 <p>With a login from the Docker config, at a registry that asks for a token, <code>--push</code>, <code>index</code> and
 <code>verify</code> read the realm from the registry's Bearer challenges. The two versions read it in
 different ways:</p>
@@ -2199,7 +2317,11 @@ challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text sea
 another. So where the challenge is well-formed, the new realm read fails the login only if such a
 client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
 nothing, because it checked the realm it used.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
 2.5.0, a few paths still took the host's walk. The binary, an <code>--add-binary</code> and an
 <code>--add-file</code> named under the root followed a link there through the host, so an absolute link
@@ -2230,7 +2352,11 @@ runs, so no working pack depends on them. Through 2.6.1, scratchsmith also read 
 through the host with no swap. This was the case for a kept link under a directory in the root
 that links to a place the root lacks. Since 2.6.2, such a source fails the pack with exit <code>1</code>. A
 root is a tree of the target system, where such a link is broken anyway.</p>
+</details>
+<details>
+<summary>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
 that led out of the root, or an absolute one, read the host's database or another host file,
@@ -2246,7 +2372,11 @@ refused the same way. The tool still opens the files in such a directory by name
 there that the check cannot see would read a host file. dpkg and rpm install their databases
 readable, so no working image depends on one that cannot be listed. Make the directory
 readable, or pack with <code>--packages none</code>.</p>
+</details>
+<details>
+<summary>
 <h3 id="-upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program<a class="headerlink" href="#-upx-with-scan-fail-on-on-a-go-program" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>--scan-fail-on</code> fails the pack on a vulnerability that grype finds in the image. <code>--upx</code>
 compresses only the packed program: the loader, the libraries and the NSS modules stay as they
 were, and grype still reads them. A Go program keeps its module list inside the program, and
@@ -2264,7 +2394,11 @@ in 2.x would break gates that work. They warn, as in the table above, and 3.0 re
 A Rust program built with <code>cargo auditable</code> does carry its crate list, and the compression may
 hide it from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> for such a program
 now.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions<a class="headerlink" href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" title="Permanent link">&para;</a></h3>
+</summary>
 <p>In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
 From 2.6.0 to 2.6.4, <code>pack --oci-archive /dev/stdout</code> (or <code>/dev/stderr</code>) sent the archive through
 that filter too. When the archive held <code>##[</code>, or a line that starts with <code>::</code> after any leading
@@ -2287,6 +2421,7 @@ archive. If that process writes to the stream while the archive goes out, the pa
 <code>1</code>. Otherwise it exits <code>0</code>. In every earlier release, such text went into the middle of the
 archive, so that archive was always broken too. In GitHub Actions, the dependable choice is a file
 path for <code>--oci-archive</code>.</p>
+</details>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
@@ -2387,7 +2522,10 @@ path for <code>--oci-archive</code>.</p>
 </tr>
 </tbody>
 </table>
+<details>
+<summary>
 <h3 id="a-library-found-only-through-an-inherited-rpath">A library found only through an inherited <code>RPATH</code><a class="headerlink" href="#a-library-found-only-through-an-inherited-rpath" title="Permanent link">&para;</a></h3>
+</summary>
 <p>An <code>RPATH</code> is inherited: a library that the program loads also searches the program's <code>RPATH</code>.
 A library that has its own <code>RUNPATH</code> does not search any inherited <code>RPATH</code> for the libraries
 that it needs. Scratchsmith now applies that rule with no fallback, so the library is missing,
@@ -2396,7 +2534,11 @@ needs the file. To fix it, link the library that needs the file with a <code>RUN
 holds the directory:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">$ </span>cc<span class="w"> </span>-shared<span class="w"> </span>-fPIC<span class="w"> </span>-Wl,--enable-new-dtags<span class="w"> </span>-Wl,-rpath,/opt/app/lib<span class="w"> </span>-o<span class="w"> </span>libmid.so<span class="w"> </span>mid.c<span class="w"> </span>-lleaf
 </code></pre></div>
+</details>
+<details>
+<summary>
 <h3 id="a-command-line-refused-after-the-parse-exits-2">A command line refused after the parse exits 2<a class="headerlink" href="#a-command-line-refused-after-the-parse-exits-2" title="Permanent link">&para;</a></h3>
+</summary>
 <p>Scratchsmith refuses some command lines only after the parse, because the refusal needs a
 second flag or the config. Examples are <code>--watch --format json</code>, <code>pack</code> with no binary, and one
 <code>--add-file</code> image path given twice. In 1.x these refusals exited <code>1</code>, the code for a failed
@@ -2404,12 +2546,20 @@ pack, and printed no warning about a change. In 2.0.0 they exit <code>2</code>, 
 argument-parse error. This change had no deprecation cycle, because the 1.x contract promised
 only a non-zero code for these refusals. A script that tests for exactly <code>1</code> must also accept
 <code>2</code>.</p>
+</details>
+<details>
+<summary>
 <h3 id="an-output-directory-that-cannot-be-listed">An output directory that cannot be listed<a class="headerlink" href="#an-output-directory-that-cannot-be-listed" title="Permanent link">&para;</a></h3>
+</summary>
 <p><code>pack --no-build --output DIR</code> checks that <code>DIR</code> is empty. In 1.x the check skipped a <code>DIR</code>
 that it had no permission to list, so it printed no warning and packed into it. Version 2.0.0 refuses
 that <code>DIR</code>, because it cannot prove that the directory is empty. This change had no warning
 before 2.0. Give the pack a directory that you can read, or a new one.</p>
+</details>
+<details>
+<summary>
 <h3 id="platform-with-no-value"><code>$PLATFORM</code> with no value<a class="headerlink" href="#platform-with-no-value" title="Permanent link">&para;</a></h3>
+</summary>
 <p>A library search path is an <code>RPATH</code> or a <code>RUNPATH</code> entry in the binary, or in a library that the
 binary needs. It can contain the token <code>$PLATFORM</code>, and the loader replaces that token with the
 name of the processor type. Scratchsmith knows that name for <code>x86_64</code> and <code>aarch64</code> only.</p>
@@ -2422,6 +2572,7 @@ example an <code>RPATH</code> in a file that also has <code>RUNPATH</code>. When
 directory name in the search path and do not use the token:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="gp">$ </span>cc<span class="w"> </span>-Wl,-rpath,/opt/app/lib/riscv64<span class="w"> </span>-o<span class="w"> </span>myapp<span class="w"> </span>main.c
 </code></pre></div>
+</details>
 
 
 

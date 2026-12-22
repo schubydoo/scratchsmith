@@ -59,6 +59,8 @@
       
     
     
+      <link rel="stylesheet" href="../assets/extra.css">
+    
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
@@ -874,8 +876,9 @@ need scratchsmith v2.5.0 or later.</p>
 or later) rewrites the runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow
 commands</a> in
 its own output and in hook output. So a line such as <code>::error::</code> or <code>::group::</code>, which can hold
-names from the packed binary, does nothing. An OCI archive on standard output or standard error
-is the exception, as the <code>--oci-archive</code> part of <a href="../usage/#quick-start">Quick start</a> explains.</p>
+names from the packed binary, does nothing. From v2.6.5, an OCI archive on standard output or
+standard error is the exception, as the <code>--oci-archive</code> part of
+<a href="../usage/#quick-start">Quick start</a> explains.</p>
 <p>In hook output it keeps a line that starts with <code>::add-mask::</code>, in lowercase and after any
 leading whitespace. So a hook that masks a secret still keeps it out of the job log.
 scratchsmith's own output, and that of the tools it runs, keeps no mask. So a name in it cannot
@@ -1029,7 +1032,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>include</code></td>
 <td></td>
-<td>Extra libraries to force-stage, for example <code>dlopen</code>'d plugins, one soname/path per line. A relative path starts at the directory of the binary's real file.</td>
+<td>Extra libraries to force-stage, for example <code>dlopen</code>'d plugins, one soname/path per line. A relative path starts at the directory of the binary's real file. A relative path with a directory in it, such as <code>plugins/libplugin.so.1</code>, needs scratchsmith v2.6.5 or later.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>

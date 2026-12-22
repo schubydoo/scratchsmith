@@ -59,6 +59,8 @@
       
     
     
+      <link rel="stylesheet" href="../assets/extra.css">
+    
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
@@ -874,9 +876,11 @@ installs it to <code>~/.local/bin</code> (or <code>/usr/local/bin</code> as root
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
 <p>Piping to <code>bash</code> runs <a href="https://github.com/schubydoo/scratchsmith/blob/main/install.sh"><code>install.sh</code></a>.
-You can read it first. The script needs <code>tar</code>, <code>sha256sum</code>, and <code>curl</code> or <code>wget</code>. If it cannot write to the install
-directory, it uses <code>sudo</code>. It then runs <code>scratchsmith --version</code>. If the directory is not on
-your <code>PATH</code>, the script warns.</p>
+You can read it first. The script needs <code>tar</code>, <code>sha256sum</code>, and <code>curl</code> or <code>wget</code>. If the install
+directory exists and you cannot write to it, the script uses <code>sudo</code>. It then runs
+<code>scratchsmith --version</code>. If the directory is not on your <code>PATH</code>, the script warns.</p>
+<p>If you set <code>BIN_DIR</code> to a directory that does not exist, the script makes it without <code>sudo</code>. If
+you have no permission to make it, make the directory yourself first.</p>
 <p>Without <code>VERSION</code>, it finds the latest release from the github.com release
 page, not the GitHub API. So the limit of the API on anonymous calls does not stop it on a shared
 network.</p>
