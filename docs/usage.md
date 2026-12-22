@@ -260,6 +260,10 @@ credential helper fails, the command stops and names the registry.
 A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
+In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
+on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
+push target, and the pack exits `2`.
+
 [Registry connections](#registry-connections) has the time limits, the token rules and the
 certificate rules of `--push`, `index` and `verify`.
 
@@ -346,13 +350,18 @@ image. Scratchsmith does not check either one.
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command
 `["/opt/app/bin/app", "--health"]`, not two healthchecks. It is the same as
 `healthcheck = ["/opt/app/bin/app", "--health"]` in the [configuration file](configuration.md).
+The interval, the timeout and the retries are Docker's defaults, and you cannot change them. A
+runtime that reads only the OCI image config ignores the healthcheck.
 
 `--user` warns when the image runs as root: `root`, uid `0` in any spelling such as `00`, or an
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
-refuses it. See [Deprecations](deprecations.md#user-empty-uid).
+refuses it. Docker does not start an image with a uid of only whitespace. See
+[Deprecations](deprecations.md#user-empty-uid).
 
 Each `--env` and `--label` entry needs an `=`. An entry with no `=` is an error with exit code 2.
-To set an empty value, end the entry with `=`, as in `--label build=`.
+To set an empty value, end the entry with `=`, as in `--label build=`. The image always sets
+`PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. An `--env` entry for `PATH`
+replaces it.
 
 <details markdown="1">
 <summary markdown="block">
@@ -636,8 +645,8 @@ Staging the data does not select it. Set `LANG`, `LC_ALL`, or a per-category ent
 locale and set none of them, the pack warns and the program runs in the C locale. If a selector
 names a locale the pack did not stage, the pack warns as well. glibc falls back to the C locale
 for that category. The flag repeats, and the `locale` key in `scratchsmith.toml` takes the same
-list. Locale data counts toward `--max-size`. musl does not read these locales, so `--locale` is
-refused for a musl binary.
+list. Locale data counts toward `--max-size`. musl does not read these locales, so `--locale` exits
+`2` for a musl binary.
 
 Give a locale name, not a path. These names exit `2` before any build or hook runs: an empty
 name, a name that holds `/`, the names `.` and `..`, and a name given more than once.
@@ -705,6 +714,10 @@ each Go program links, and it drops a Go vulnerability whose affected functions 
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
 file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.
+
+`--scan-fail-on` turns the scan on, and fails the pack on a finding at or above the severity you
+give: `negligible`, `low`, `medium`, `high` or `critical`. `negligible` blocks every finding, also
+one that grype cannot rank. The other levels ignore a finding that grype cannot rank.
 
 ### Compress with UPX
 
@@ -1029,6 +1042,16 @@ So a binary that names `libssl.so.3` by a path or by another link is still caugh
 libraries of an `--add-binary` program are not in `graph`, so read those from the pack report. The
 same keys work in `scratchsmith.toml` as `deny` and `require`.
 
+### Limit the size of the image
+
+If the packed image exceeds the `--max-size` limit, the pack fails:
+
+- The limit counts every file in the image before compression: the program, its libraries, the NSS
+  modules, the files that other flags add, and the `--packages image` records.
+- Write it as `12MB`, `512KiB` or a bare byte count. K, M and G are ×1000, and Ki, Mi and Gi are
+  ×1024. A decimal part, such as `1.5MB`, and the unit `B` work too. The unit ignores case.
+- A bad size or an unknown unit exits `2`.
+
 ## Other programs and platforms
 
 ### Pack a musl binary
@@ -1333,7 +1356,7 @@ scratchsmith pack --sysroot /srv/glibc-2.39 ./app
 scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 ```
 
-- **Paths.** A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
+- **Paths.** If `DIR` is not a directory, the command exits `2`. A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
   `DIR` that way. A file read under `DIR` sits in the image at its path without the prefix.
   An `--add-file` or `--add-binary` path under `DIR` is different. With no `DST`, it keeps its full
   host path until 3.0, and `pack` [warns](deprecations.md#sysroot-source-no-dst). So name its place

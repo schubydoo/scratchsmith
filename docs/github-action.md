@@ -119,17 +119,21 @@ action-specific:
 
 - `version` picks which release to download.
 - `output` maps to `--no-build --output`.
-- `args` is the escape hatch for any flag without a dedicated input. For example, use
+- <a id="args"></a>`args` is the escape hatch for any flag without a dedicated input. For example, use
   `--oci-archive out.tar`, or `--push <ref> --sign` for a daemonless, cosign-signed push (that job
   needs `permissions: id-token: write`). The action handles `args` this way:
     - It splits the value on whitespace and appends the parts to the command.
     - Quotes are not honoured, so a value cannot hold a space.
     - An unquoted `*` or `?` expands against the workspace.
 
-With `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`,
-the `image` output is empty. Only the default sink, the load into the container engine (docker,
-podman or nerdctl), sets it. The sink is where `pack` delivers the image. With an empty `image`,
-the `push` input fails.
+<a id="empty-image"></a>
+
+With the `output` input, with `--no-build`, `--push` or `--oci-archive` in `args`, or with a
+`--config` file that sets `push`, the `image` output is empty. Only the default sink, the load into
+the container engine (docker, podman or nerdctl), sets it. The sink is where `pack` delivers the
+image. With an empty `image`, the `push` input fails.
+
+<a id="push"></a>
 
 Note that `push` publishes with `docker tag`/`docker push`, **not** pack's daemonless,
 cosign-signable `--push`. So with `push` set, the action packs with `--runtime docker`, which
@@ -171,43 +175,43 @@ the `packages` input to `none`.
 | `binary` | *(required)* | Path to the dynamically linked ELF binary to pack (glibc, or musl on x86_64). |
 | `version` | *(the pinned tag, else `latest`)* | Which scratchsmith release to download: a tag like `v1.0.0`, or `latest`. |
 | `output` | | Stage the rootfs into this directory instead of building an image (`--no-build`). The directory must be new or empty. |
-| `entrypoint` | *(the binary's real path, after symlinks)* | Image `ENTRYPOINT`. In 3.0, the default for a link that `pack` warns about becomes the path you name. See [Deprecations](deprecations.md#linked-name-entrypoint). |
+| `entrypoint` | *(the binary's real path, after symlinks)* | Image `ENTRYPOINT`. See [Usage](usage.md#image-metadata-and-entrypoint). |
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
-| `env` | | Image environment entries, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
+| `env` | | Image environment entries, one `KEY=VALUE` per line. See [Usage](usage.md#image-metadata-and-entrypoint). |
 | `workdir` | | Image `WORKDIR`. |
-| `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. Empty keeps the non-root default `65532:65532`. Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it. |
-| `label` | | OCI image labels, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
-| `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. |
+| `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. A root user prints a warning. See [Usage](usage.md#image-metadata-and-entrypoint). |
+| `label` | | OCI image labels, one `KEY=VALUE` per line. See [Usage](usage.md#image-metadata-and-entrypoint). |
+| `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. See [Usage](usage.md#image-metadata-and-entrypoint). |
 | `strip` | `false` | Strip symbols from the binary and libraries. |
-| `upx` | `false` | Compress the binary with UPX (needs `upx` on the runner). Cannot go with `scan-fail-on` for a Go program. With `sbom` or `scan` it is deprecated, except the refused Go gate pair, and 3.0 refuses it. |
-| `smoke` | `false` | After the build, run the image once. If the binary cannot start, the job fails. It cannot be combined with `output`, because `output` builds no image. |
+| `upx` | `false` | Compress the binary with UPX (needs `upx` on the runner). With `scan-fail-on`, `sbom` or `scan`, it is [refused or deprecated](usage.md#compress-with-upx). |
+| `smoke` | `false` | Run the built image once, and fail the job if the binary cannot start. Not with `output`, which builds no image. See [Usage](usage.md#smoke-run-the-image). |
 | `sbom` | `false` | Generate an SBOM of the packed rootfs (needs `syft` on the runner). |
 | `sbom-file` | `sbom.json` | SBOM output path. Requires `sbom`, and is ignored on its own. |
 | `sbom-format` | `cyclonedx-json` | SBOM format: `cyclonedx-json` or `spdx-json`. |
-| `scan` | `false` | Vulnerability-scan the rootfs with grype (needs `grype` on the runner). It scans the files even when `sbom` is set. |
-| `scan-fail-on` | | Fail on a grype finding at or above this severity (`negligible`…`critical`). Implies `scan`. |
-| `ca-certs` | `false` | Add the TLS CA bundle to the image. |
-| `tz` | `false` | Add the resolved local timezone to the image. |
-| `init` | `false` | Add a minimal init (tini) as pid 1 wrapping the entrypoint. |
-| `tmp` | `false` | Add an empty, writable `/tmp` (mode `1777`, owned by uid 0), so the non-root user can write there with no `--tmpfs` mount. See [Usage](usage.md#add-a-writable-tmp). Needs scratchsmith v2.1.0 or later. |
-| `add-file` | | Copy host files into the image, one `SRC:DST` per line. A bare absolute `SRC` keeps its own path. The file lands owned by uid 0 at mode `0644`, or `0755` for an executable source, so do not add a secret this way. [Usage](usage.md#add-a-host-file) gives the rules, the cases that fail the pack, and how a `symlinks` mode changes them. |
-| `add-binary` | | Copy host ELF programs into the image with the shared libraries they need, one `SRC:DST` per line. A bare absolute `SRC` keeps its own path. A path can hold spaces, which `args` cannot pass. [Usage](usage.md#add-a-program-with-its-libraries) gives the rules and the cases that fail the pack. Needs scratchsmith v2.1.0 or later. |
-| `locale` | | Compiled glibc locales to stage at `/usr/lib/locale`, one name per line, for example `en_US.UTF-8`. A name, never a path. Needs a prebuilt directory on the runner, or `localedef` plus the glibc sources at `/usr/share/i18n`. Staging a locale does not select it, so also set `LANG` through `env`. The host `locale-archive` is never copied. glibc only: set for a musl binary, it fails the pack. |
-| `symlinks` | `copy-all` | What a symlink you name becomes in the image: `copy-all`, `preserve`, `copy-unsafe`, or `skip-unsafe`. Covers the packed binary's own path and each `add-file` source, never the resolved libraries. |
-| `include` | | Extra libraries to force-stage, for example `dlopen`'d plugins, one soname/path per line. A relative path starts at the directory of the binary's real file. A relative path with a directory in it, such as `plugins/libplugin.so.1`, needs scratchsmith v2.6.5 or later, and one that starts with `$ORIGIN/` needs v2.7.0 or later. |
-| `sysroot` | | Read the libraries, the loader and the NSS modules under this root directory instead of the runner's `/`, for example a pinned glibc root, or an arm64 root such as `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way round). In 3.0, an `add-file` or `add-binary` source under it with no `DST` [loses the root's prefix](deprecations.md#sysroot-source-no-dst) in the image. A path may hold spaces, which `args` cannot pass. See [Usage](usage.md#pack-against-a-sysroot). Needs scratchsmith v2.4.0 or later. |
-| `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack. A module whose file beside glibc's `libc.so.6` is not a shared object of libc's ELF class and machine, such as a link to a host file, fails the pack with exit `1`. Leave that module out of this list. |
-| `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. `sbom` shows them to `sbom` and `scan`. `image` keeps the package records in the image. A `sbom` you set does nothing, and warns, unless the `sbom` or the `scan` input is on. The default `sbom` stays quiet. With a 1.x `version`, the default is `report`. Set `report` to keep the 1.x result. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). |
-| `max-size` | | If the fully-staged image exceeds this size, the job fails. Write the size as `25MB`, `512KiB`, or a byte count. |
-| `deny` | | If a listed library ships, fail the pack (any soname or file name it has in the image, `add-binary` libraries included), one per line. The wider match needs scratchsmith v2.6.0 or later. |
-| `require` | | If a listed library does not ship, fail the pack (same scope as `deny`), one per line. |
-| `push` | | Tag the built image as this registry ref and `docker push` it. The action then packs with `--runtime docker`, which overrides a `--config` file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args` fails the step before the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>` in `args`. Needs a prior registry login. Not compatible with `output`. |
-| `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A `--config` file passed here runs its `[hooks]` commands on the runner. |
+| `scan` | `false` | Vulnerability-scan the rootfs with grype (needs `grype` on the runner). See [Usage](usage.md#scan-for-vulnerabilities). |
+| `scan-fail-on` | | Fail on a grype finding at or above this severity (`negligible`…`critical`). Implies `scan`. See [Usage](usage.md#scan-for-vulnerabilities). |
+| `ca-certs` | `false` | Add the TLS CA bundle to the image. See [Usage](usage.md#add-ca-certificates-or-the-time-zone). |
+| `tz` | `false` | Add the resolved local timezone to the image. See [Usage](usage.md#add-ca-certificates-or-the-time-zone). |
+| `init` | `false` | Add a minimal init (tini) as pid 1 wrapping the entrypoint. See [Usage](usage.md#add-an-init). |
+| `tmp` | `false` | Add an empty `/tmp`, mode `1777`, so the non-root user can write there. See [Usage](usage.md#add-a-writable-tmp). Needs scratchsmith v2.1.0 or later. |
+| `add-file` | | Copy host files into the image, one `SRC:DST` per line, or a bare absolute `SRC` to keep its path. Do not add a secret this way. See [Usage](usage.md#add-a-host-file). |
+| `add-binary` | | Copy host ELF programs into the image with the shared libraries they need, one per line in the form of `add-file`. A path can hold spaces. See [Usage](usage.md#add-a-program-with-its-libraries). Needs scratchsmith v2.1.0 or later. |
+| `locale` | | Compiled glibc locales to stage, one name per line, such as `en_US.UTF-8`. Also set `LANG` through `env`. glibc only. See [Usage](usage.md#stage-a-locale). |
+| `symlinks` | `copy-all` | What a symlink you name becomes in the image: `copy-all`, `preserve`, `copy-unsafe`, or `skip-unsafe`. See [Usage](usage.md#keep-a-symlink-as-a-symlink). |
+| `include` | | Extra libraries to force-stage, one soname or path per line. See [Usage](usage.md#add-a-library-loaded-with-dlopen). A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with `$ORIGIN/` needs v2.7.0 or later. |
+| `sysroot` | | Read the libraries, the loader and the NSS modules under this directory instead of the runner's `/`. The path can hold spaces. See [Usage](usage.md#pack-against-a-sysroot). Needs scratchsmith v2.4.0 or later. |
+| `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated: `files`, `dns`, or `none`. glibc only. See [Usage](usage.md#trim-the-nss-modules). |
+| `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). With a 1.x `version`, the default is `report`. |
+| `max-size` | | If the packed image exceeds this size, such as `25MB` or `512KiB`, the job fails. See [Usage](usage.md#limit-the-size-of-the-image). |
+| `deny` | | If a listed library ships, the pack fails. One per line. See [Usage](usage.md#gate-on-libraries). A match on every name, and on `add-binary` libraries, needs scratchsmith v2.6.0 or later. |
+| `require` | | If a listed library does not ship, the pack fails. One per line, with the same scope as `deny`. |
+| `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not with `output`. See [the rules](#push). |
+| `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |
 
 ## Outputs
 
 | Output | Description |
 |---|---|
-| `image` | The loaded image tag. It is empty when `output` staged a rootfs, or when `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine. |
+| `image` | The loaded image tag. It is empty when the action [loaded no image](#empty-image). |
 | `rootfs` | The staged rootfs directory. When an image was built instead, this is empty. |
 | `report` | The full pack report as JSON. |
