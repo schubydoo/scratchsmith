@@ -25,7 +25,7 @@
 use std::io::{Read, Seek, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
 /// Streaming rewrite of workflow commands. Bytes go in through [`Neutraliser::feed`] in chunks
@@ -600,11 +600,15 @@ fn route() -> std::io::Result<Routed> {
             }
             _ => format!("thread '{name}' {info}\n"),
         };
-        let _ = write_locked(
-            &mut &stderr,
-            stream_key(stderr.as_fd()),
-            &neutralise(text.as_bytes()),
-        );
+        let text = neutralise(text.as_bytes());
+        // This thread may hold `WRITE`, as it does while an archive goes to another path of a
+        // stream, and would wait for itself. The message then goes out without the lock, on a new
+        // line.
+        let _ = if matches!(WRITE.try_lock(), Err(TryLockError::WouldBlock)) {
+            (&stderr).write_all(&[b"\n", &text[..]].concat())
+        } else {
+            write_locked(&mut &stderr, stream_key(stderr.as_fd()), &text)
+        };
     }));
     Ok(Routed {
         originals,
@@ -1728,6 +1732,44 @@ mod tests {
         // TASK-679: the two filters are two threads, so the hook's first output could go out first.
         let envs = [(ORDER_STAND_IN, "1"), ("GITHUB_ACTIONS", "true")];
         crate::test_support::rerun("actions::tests::makes_a_hooks_pipe", envs).unwrap();
+    }
+
+    #[test]
+    fn a_panic_under_the_write_lock_ends_the_process() {
+        // TASK-745: the panic hook waited for the lock that its own thread held.
+        const STAND_IN: &str = "SCRATCHSMITH_PANIC_STAND_IN";
+        if std::env::var_os(STAND_IN).is_none() {
+            let test = "actions::tests::a_panic_under_the_write_lock_ends_the_process";
+            let out = crate::test_support::rerun(test, [(STAND_IN, "1")]).unwrap_err();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("on purpose #\\u0023[error]x"), "{stderr}");
+            return;
+        }
+        // The time limit. An abort reports no test result, so `rerun` fails.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(20));
+            std::process::abort();
+        });
+        // Dropped after the lock, as its filters may need the lock to end.
+        let _routed = super::route().unwrap();
+        let _all = WRITE.lock().unwrap();
+        panic!("on purpose ##[error]x");
+    }
+
+    #[test]
+    fn a_pump_is_busy_before_its_read_empties_the_pipe() {
+        // An empty pipe with a pump that is not busy means that the text is written out. A pump
+        // that is busy only after the read breaks this for a moment, so one round proves little.
+        let _serial = serial();
+        let sink = OwnedFd::from(tempfile::tempfile().unwrap());
+        let (mut writer, pump) = start_pump(&sink, None).unwrap();
+        for round in 1..=20_000 {
+            writer.write_all(b"\n").unwrap();
+            while !pump.caught_up() {
+                std::hint::spin_loop();
+            }
+            assert_eq!(pump.progress.writes.load(Ordering::SeqCst), round);
+        }
     }
 
     #[test]
