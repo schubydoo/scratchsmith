@@ -20,7 +20,7 @@ This page has four lists, one for each kind of change:
   never checked. When a command fails, or gives another result, after an upgrade to a minor or
   patch release, look here first. Such a release can also turn a wrong exit `0` into exit `1`. The
   exit code history in
-  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#what-is-a-stable-contract-frozen-within-a-major-version)
+  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
 - [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
   ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
