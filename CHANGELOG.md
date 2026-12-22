@@ -5,6 +5,94 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.6.5 (2026-12-22)
+
+### Fixes
+
+#### `diff` shows the right size change for very large trees ([#1009](https://github.com/schubydoo/scratchsmith/pull/1009))
+
+The text report of `diff` ends with the change in total size. In 2.6.4, a change of 8 EiB or more, which two sparse files can make, had the wrong sign and the wrong amount. It is now right for totals below 16 EiB. This bug did not affect the two totals or the JSON report.
+
+#### Text reports and more errors escape control and bidi characters in the values they show ([#996](https://github.com/schubydoo/scratchsmith/pull/996))
+
+The text reports of `pack`, `unpack` and `verify` printed the paths, image references, identity and issuer as given, and `doctor` the version text of a tool. The errors about a locale, a size, an identity pattern, a profile, a required or denied library, or an `--add-file` or `--add-binary` value did the same. A newline or a terminal escape in one of them could forge a line of output. A value that holds a character that breaks or reorders a line is now escaped, and any other value, and `--format json`, print as before.
+
+#### `--strip` and `--packages` work with a very large environment ([#992](https://github.com/schubydoo/scratchsmith/pull/992))
+
+In 2.6.4, `pack --strip` could fail with `Argument list too long` when the environment took most of the system's limit for one command. With an environment of 128 KiB or more, the release binary also ran `dpkg-query` once for each path to look up packages, which could take many seconds. Now both size their calls from the real limit.
+
+#### Each `--include` name of one library opens in the image ([#1002](https://github.com/schubydoo/scratchsmith/pull/1002))
+
+With `libx.so` and `libx.so.1` both linking to one file, `--include libx.so.1 --include libx.so` put only the first name in the image. So `dlopen("libx.so")` failed there. The image now has each name that the loader looks for. This also covers two names that the binary and its libraries record for one file.
+
+#### `--include plugins/libplugin.so.1` packs ([#1002](https://github.com/schubydoo/scratchsmith/pull/1002))
+
+`pack` failed on a relative `--include` path such as `plugins/libplugin.so.1`, although `graph` accepted it. The path starts at the binary's directory, but scratchsmith put the link for it under the library's directory. The image now has the library at the path you named, for the flag and the `include` key.
+
+The same fix covers a path through a symlink to another directory, and an absolute path with the `--sysroot` prefix. It also covers a library path with a directory in it that the binary itself records.
+
+#### `--include` takes a path under a symlinked `--sysroot` ([#1010](https://github.com/schubydoo/scratchsmith/pull/1010))
+
+With `--sysroot /srv/current`, where `/srv/current` is a symlink to the root, `--include /srv/current/usr/lib/libx.so` was reported as missing. `pack` and `graph` now find that library in the root, as they already did for the binary and the `--add-file` and `--add-binary` paths. Such a path never reads a file outside the root.
+
+#### The error for a missing library path says which path was read ([#1012](https://github.com/schubydoo/scratchsmith/pull/1012))
+
+`pack` and `graph` printed only the name of a relative library path that did not resolve. The error now also gives the path that scratchsmith read, and the file whose directory it started from. For a library path in a `--sysroot` root, absolute ones included, it names the root. The text for a plain library name and the `--format json` report stay the same.
+
+#### `skopeo` reads an `--oci-archive` file as a normal user ([#1025](https://github.com/schubydoo/scratchsmith/pull/1025))
+
+Up to 2.6.4, `skopeo copy oci-archive:app.tar ...` failed with `operation not permitted` unless it ran as root, because the archive had no entries for its two directories. The archive now has them. The image and its digest stay the same, but the archive file has other bytes.
+
+#### `--oci-archive /dev/stdout` to a file keeps the archive whole ([#983](https://github.com/schubydoo/scratchsmith/pull/983))
+
+Outside GitHub Actions, `pack --oci-archive /dev/stdout > image.tar` opened the file again at its start, so the text report then overwrote the first bytes of the archive. With `>>`, the file lost what it held. The archive now goes through standard output itself, so the file holds the archive and then the report. With `>>`, both go after what the file held.
+
+#### `--oci-archive /dev/stdout` works when standard output is a socket ([#990](https://github.com/schubydoo/scratchsmith/pull/990))
+
+Up to 2.6.4, outside GitHub Actions, `pack --oci-archive /dev/stdout` failed with `No such device or address` when standard output was a socket, because no program can open a socket by its path. The archive now goes through standard output itself. The same holds for `/dev/stderr`.
+
+#### A standard output that is open only for reading exits 1 ([#990](https://github.com/schubydoo/scratchsmith/pull/990))
+
+Up to 2.6.4, outside GitHub Actions, a run with its standard output open only for reading, as with `1< file`, lost its output and exited 0. Now scratchsmith prints `error: writing stdout failed:` on standard error and exits 1. `pack --oci-archive /dev/stdout 1< file` also goes from exit 0 to exit 1: the archive in the file is still whole, but the report is lost. A closed standard output (`>&-`) still exits 0.
+
+#### Reproducing a release uses the zig on PATH ([#982](https://github.com/schubydoo/scratchsmith/pull/982))
+
+cargo-zigbuild prefers the `ziglang` Python package over the zig on `PATH`. So on a host with that package, `scripts/build-release-binary.sh` could build different bytes with that package's zig. It printed the version of the zig on `PATH` all the same. The script now names the zig on `PATH` to cargo-zigbuild and prints the path and version of the zig in use. REPRODUCE.md names the trap.
+
+#### In GitHub Actions, a slow reader gets all of a hook's output ([#995](https://github.com/schubydoo/scratchsmith/pull/995))
+
+In 2.6.4 in GitHub Actions, scratchsmith waited at most 5 seconds after a hook for its output filter, so a slower reader of standard error could lose the rest with no message. Now scratchsmith waits for as long as the reader takes. A process that the hook left running can keep the hook's last line from ending. If that line is lost, scratchsmith prints a warning and keeps its exit code.
+
+#### In GitHub Actions, a slow reader gets all of the output ([#978](https://github.com/schubydoo/scratchsmith/pull/978))
+
+In 2.6.4 in GitHub Actions, scratchsmith waited at most 5 seconds at the end for its output filter, so a slower reader lost the rest of the output, and the run exited 0. Now scratchsmith waits for as long as the reader takes. A process that scratchsmith started can keep standard output open, so that a last line with no line break is not written. If that process stays silent for 5 seconds, the run now prints an error and exits 1, where it exited 0.
+
+#### A failed write to standard error no longer aborts the run ([#990](https://github.com/schubydoo/scratchsmith/pull/990))
+
+Up to 2.6.4, a failed write to standard error, as with a full disk or a closed pipe, could end scratchsmith with a panic (exit 134 in the release binary). Now the message is lost, and the exit code is the one that the run earned: 0, 1 or 2. In GitHub Actions, such a write also closed the pipe that a hook or a tool writes to, which could end that program. It now runs to its end.
+
+#### A failed write to standard output exits 1 ([#980](https://github.com/schubydoo/scratchsmith/pull/980))
+
+Up to 2.6.4, outside GitHub Actions, a failed write to standard output ended scratchsmith with a panic (exit 134 in the release binary). A full disk and a closed pipe, such as `| head` after `head` exits, both did this. Now scratchsmith prints `error: writing stdout failed:` with the reason on standard error and exits 1, as it already did under GitHub Actions. Outside Actions, `pack --watch` prints that line after each round whose report is lost, and goes on.
+
+#### `unpack --platform` reads a `docker save` archive of a multi-arch image ([#1022](https://github.com/schubydoo/scratchsmith/pull/1022))
+
+With Docker's containerd image store, `docker save` of a pulled multi-arch image lists every platform in its index but holds only the images that were on the host. Up to 2.6.4, `unpack --platform linux/amd64` failed on such an archive with `archive is missing blob`. It now skips a missing image if its index entry names another platform. If the platform that you ask for is the missing one, the error says so.
+
+#### `pack` warns when the loader cannot open a relative library path ([#1002](https://github.com/schubydoo/scratchsmith/pull/1002))
+
+A binary linked with `cc main.c ./libfoo.so` can record the path `./libfoo.so`, and the loader opens that path from the working directory. If the image has no such file there, the program does not start, and `pack` said nothing. When `pack` builds an image, it now warns about it and names the `--workdir` value to set.
+
+### Security
+
+#### `pack` checks and copies the binary and each `--add-binary` file from one read ([#1016](https://github.com/schubydoo/scratchsmith/pull/1016))
+
+Up to 2.6.4, `pack` read the binary and each `--add-binary` file again by its path for its checks and for the copy, so a file swapped in while `pack` ran could ship without the libraries it needs, with exit 0. Now the checks and the copy use one read, so a file swapped in later changes nothing, or is refused when very many files are held open. As a security exception, `pack` also refuses a file that is written in place after that read, as by a build that still runs, and exits 1. A changed modification time is enough, so a `touch` during the pack is refused too. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-library-loader-or-included-file-swapped-while-pack-runs).
+
+#### In GitHub Actions, an OCI archive on a stream is exact, or the pack fails ([#976](https://github.com/schubydoo/scratchsmith/pull/976))
+
+From 2.6.0 to 2.6.4 in GitHub Actions, the output filter changed command text in an archive at `/dev/stdout` or `/dev/stderr`, and the pack still exited 0. Now the archive goes out unchanged, but on a stream other than a file or `/dev/null`, text that the filter changes stops it, and the pack exits 1. If a process that scratchsmith started still holds a stream other than `/dev/null`, the pack warns, and it exits 1 when that process writes between two parts of the archive. A file path for `--oci-archive` avoids both failures.
+
 ## 2.6.4 (2026-12-20)
 
 ### Fixes
