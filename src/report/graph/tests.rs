@@ -25,6 +25,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
             node("/libC", "libC.so", &[], &[]),
         ],
         missing: vec!["libghost.so".into()],
+        warnings: vec![],
         missing_shown: String::new(),
     };
     let text = report.to_text();
@@ -58,13 +59,14 @@ fn dep_graph_text_renders_diamond_and_missing() {
         libc: None,
         nodes: vec![node("/app", "app", &[], &["libx.so\nerror: forged\x1b[2J"])],
         missing: vec!["libx.so\nerror: forged\x1b[2J".into()],
+        warnings: vec!["w\nerror: forged".into()],
         missing_shown: String::new(),
     };
     let forged_text = forged.to_text();
     assert_eq!(
         forged_text.lines().count(),
-        2,
-        "one line for app, one for the soname: {forged_text}"
+        3,
+        "one line for app, one for the soname, one for the warning: {forged_text}"
     );
     assert!(!forged_text.contains('\x1b'), "{forged_text:?}");
     assert!(
@@ -93,6 +95,7 @@ fn dep_graph_text_escapes_resolved_names_ids_and_the_interpreter() {
             node(&format!("/lib{EVIL}"), &format!("libx.so{EVIL}"), &[], &[]),
         ],
         missing: vec![],
+        warnings: vec![],
         missing_shown: String::new(),
     };
     let text = report.to_text();
@@ -119,6 +122,7 @@ fn dep_graph_text_terminates_on_cycle() {
             node("/libB", "libB.so", &["/libA"], &[]),
         ],
         missing: vec![],
+        warnings: vec![],
         missing_shown: String::new(),
     };
     let text = report.to_text();
@@ -141,6 +145,7 @@ fn dep_graph_json_schema_is_stable() {
             node("/lib/libc.so.6", "libc.so.6", &[], &[]),
         ],
         missing: vec!["libx.so".into()],
+        warnings: vec![],
         missing_shown: String::new(),
     };
     let v: serde_json::Value =
@@ -157,7 +162,15 @@ fn dep_graph_json_schema_is_stable() {
     // rename or a removal, but an ADDED field would pass them silently.
     assert_eq!(
         sorted_keys(&v),
-        ["interpreter", "libc", "missing", "nodes", "root", "sysroot"]
+        [
+            "interpreter",
+            "libc",
+            "missing",
+            "nodes",
+            "root",
+            "sysroot",
+            "warnings"
+        ]
     );
     assert_eq!(v["libc"], "glibc");
     // Always present, `/` when no `--sysroot` was given, so a reader can map paths.
@@ -178,12 +191,21 @@ fn dep_graph_json_schema_is_stable() {
         libc: None,
         nodes: vec![node("/app", "app", &[], &[])],
         missing: vec![],
+        warnings: vec![],
         missing_shown: String::new(),
     };
     let v = serde_json::to_value(&static_binary).unwrap();
     assert_eq!(
         sorted_keys(&v),
-        ["interpreter", "libc", "missing", "nodes", "root", "sysroot"]
+        [
+            "interpreter",
+            "libc",
+            "missing",
+            "nodes",
+            "root",
+            "sysroot",
+            "warnings"
+        ]
     );
     assert!(v["interpreter"].is_null() && v["libc"].is_null(), "{v}");
 }
