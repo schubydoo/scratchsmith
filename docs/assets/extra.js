@@ -4,20 +4,23 @@ if (new URLSearchParams(location.search).get("h")) {
   const article = document.querySelector("article");
   const sections = article.querySelectorAll("details");
   const target = document.getElementById(location.hash.slice(1));
-  const keepMatches = () => {
+  // The theme marks nothing until the search index loads. A reader who moved by then keeps the
+  // page as it is: to close sections would pull the text away.
+  let moved = false;
+  ["wheel", "touchmove", "keydown", "pointerdown"].forEach((type) => {
+    addEventListener(type, () => { moved = true; }, { once: true, passive: true });
+  });
+  const observer = new MutationObserver(() => {
+    if (!article.querySelector("mark")) return;
     observer.disconnect();
-    clearTimeout(noMatch);
+    if (moved) return;
     sections.forEach((section) => {
       section.open = section.contains(target) || section.querySelector("mark") !== null;
     });
     target?.scrollIntoView();
-  };
-  const observer = new MutationObserver(() => {
-    if (article.querySelector("mark")) keepMatches();
   });
-  // Without a match the theme marks nothing, so close the sections again after a while.
-  const noMatch = setTimeout(keepMatches, 3000);
-  // The theme can skip text that is not shown, so open every section before it looks.
+  // The theme can skip text that is not shown, so open every section before it looks. Without a
+  // match they stay open.
   sections.forEach((section) => { section.open = true; });
   observer.observe(article, { childList: true, subtree: true });
 }

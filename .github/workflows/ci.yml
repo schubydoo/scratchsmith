@@ -899,9 +899,11 @@ jobs:
       - name: Pack each tool
         run: |
           set -euo pipefail
-          for tool in ruff uv duckdb; do
+          for tool in ruff duckdb; do
             target/debug/scratchsmith pack "$RUNNER_TEMP/tools/$tool"
           done
+          # uv puts its throwaway cache in /tmp, and a scratch image has none.
+          target/debug/scratchsmith pack --tmp "$RUNNER_TEMP/tools/uv"
       # Each check does real work, not just --version, and fails on a wrong answer.
       # The three images below are the ones `Pack each tool` just built and loaded. They exist
       # only in this runner's engine, so they have no digest to pin to.
@@ -928,9 +930,7 @@ jobs:
             > "$proj/pyproject.toml"
           # The image runs as its non-root user, so let it rewrite the mounted project.
           chmod 0777 "$proj" && chmod 0666 "$proj/pyproject.toml"
-          # uv puts its throwaway cache in /tmp, and a scratch image has no /tmp. Give it one
-          # until pack can stage one itself (TASK-225).
-          docker run --rm --tmpfs /tmp -v "$proj:/p" scratchsmith/uv:packed \
+          docker run --rm -v "$proj:/p" scratchsmith/uv:packed \
             --no-cache --offline version --bump minor --frozen --project /p
           grep -qx 'version = "0.2.0"' "$proj/pyproject.toml"
       # arbitre ignore=unpinned-images

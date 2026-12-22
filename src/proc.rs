@@ -1,6 +1,6 @@
 //! Run a long external step, such as `go install`, with a time limit. Its output streams to
 //! scratchsmith's stderr as it runs, so stdout stays the report. The step runs in a process
-//! group of its own, so the limit stops it and every process it started.
+//! group of its own, so the limit stops it and every process in that group.
 
 use anyhow::{bail, Context, Result};
 use std::fmt::Write as _;
@@ -109,8 +109,8 @@ fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<
     match wait_within(child, what, limit)? {
         Some(status) => Ok(status),
         None => bail!(
-            "{what} did not finish within {}, so scratchsmith stopped it and every process it \
-             started",
+            "{what} did not finish within {}, so scratchsmith stopped it and every process in its \
+             process group",
             limit_text(limit)
         ),
     }
@@ -768,7 +768,7 @@ pub(crate) mod tests {
         assert_eq!(
             err.to_string(),
             "the step did not finish within 1 second, so scratchsmith stopped it and every \
-             process it started"
+             process in its process group"
         );
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()

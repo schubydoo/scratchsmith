@@ -8,7 +8,8 @@
 //!
 //! The same input also goes through `Checked`, the check of the raw bytes that an archive on a
 //! stream in GitHub Actions gets (TASK-654): it is the only code between image bytes and a
-//! possible runner log. What it sends is a prefix of the input and holds no command, it refuses
+//! possible runner log. Another path to the stream, such as `/dev/fd/3` after `3>&1`, skips it
+//! until 3.0 (TASK-662). What it sends is a prefix of the input and holds no command, it refuses
 //! exactly what the filter would change, and it sends the whole input when it refuses nothing.
 
 use libfuzzer_sys::fuzz_target;

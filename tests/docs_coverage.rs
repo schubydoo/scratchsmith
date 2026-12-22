@@ -1,7 +1,7 @@
 //! Every user-facing switch is documented: each long flag of each subcommand, each
 //! `scratchsmith.toml` key, and each GitHub Action input and output. A new one that reaches no
 //! doc fails here, in the PR that adds it, instead of in a late docs audit. The other way round,
-//! each documented `pack go` command is valid.
+//! each `pack go` command line in a code block is valid.
 
 // A test fixture needs no owner-only dir (clippy.toml).
 #![allow(clippy::disallowed_methods)]

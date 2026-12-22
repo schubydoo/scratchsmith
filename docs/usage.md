@@ -130,8 +130,8 @@ Give `--output` a new directory or an empty one. Scratchsmith does not empty the
 a directory that holds anything is an error, and nothing is staged. A file is an error
 too. A directory that scratchsmith cannot list is an error, because it cannot prove the directory
 is empty. Remove the old directory first, or choose another. A pack that fails after it starts
-to stage, for example on `--deny`, leaves the partial tree in the directory. Remove the directory
-before you run the pack again.
+to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
+staged. Remove the directory before you run the pack again.
 
 ### Write an OCI archive
 
@@ -170,10 +170,12 @@ reader stops at the archive's end, so it reads the archive. With `>>`, the archi
 go after what the file held, and a file that held text is then not a tar. For a file that holds
 only the archive, for example to compare its checksum, name that file as the destination.
 
-Also outside GitHub Actions, each round of `--watch` adds its archive and its report to the file, and
-a tar reader reads only the first archive. A standard output there that is open only for reading
-(`1< file`) cannot take the archive, so scratchsmith still opens that path again. The file then holds
-the archive, but the report is lost and the pack exits 1.
+With `--oci-archive /dev/stdout`, in GitHub Actions too, each round of `--watch` adds its archive and
+its report to the file, and a tar reader reads only the first archive.
+
+Outside GitHub Actions, a standard output that is open only for reading (`1< file`) cannot take the
+archive, so scratchsmith still opens that path again. The file then holds the archive, but the report
+is lost. The pack exits 1, or with `--watch` prints the error and goes on.
 
 Standard output or standard error can also be a socket, which no program can open by its path. An
 archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. If the socket is
@@ -392,9 +394,9 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
 it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
 there, it reads the paths of the RHEL family: `/etc/pki/tls/certs/ca-bundle.crt`, then
-`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at
-`/etc/ssl/certs/ca-certificates.crt`. A program that looks only at a RHEL path, such as Rocky's
-`curl`, needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at the Debian path, so a
+program that looks only at a RHEL path, such as Rocky's `curl`, needs
+`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
 
 `--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
 pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
@@ -865,8 +867,8 @@ The records depend on the package manager of the build host, or of the root with
   quietly. If the records fail for any other reason, the default `sbom` turns off with a
   warning that names the cause. On an rpm host, such reasons include the stop after 5 seconds, an
   output still held after the kill, a failed `rpmdb`, or a header list that scratchsmith cannot
-  parse. On a dpkg host, a failed `dpkg-query -s` is such a reason. The SBOM then has no package records, and the scan does not see the packages. The
-  pack does not fail.
+  parse. On a dpkg host, a failed `dpkg-query -s` is such a reason. The SBOM then has no package
+  records, and the scan does not see the packages. The pack does not fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.
@@ -1136,17 +1138,12 @@ image has no Go, so run `pack go` on a host that has it.
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. Go's own output goes to standard error, so `--format json` stays clean on
   standard output.
-- **Time limit.** If a build runs longer than 30 minutes, it is killed with every process it
-  started, and the pack exits `1`.
-- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C, SIGTERM, SIGHUP or
-  SIGQUIT, scratchsmith passes the same signal to the `go` command and every process in its
-  process group. They get 2 seconds to end, then scratchsmith kills what is left. If
-  scratchsmith gets SIGKILL, the kernel kills the `go` command. A process that it started,
-  such as a compiler or `git`, runs on until it finishes. The temporary directory it built into,
-  `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an end, during the
-  build or the pack after it. Cancelling a GitHub Actions run stops the shell of the step, not
-  scratchsmith. scratchsmith and the build go on until they finish, unless the end-of-job cleanup
-  of the runner stops them first.
+- **Time limit.** If a build runs longer than 30 minutes, it is killed with every process in its
+  process group, and the pack exits `1`.
+- **If scratchsmith ends early.** A signal to scratchsmith acts on the build as on
+  [any running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). The temporary
+  directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an
+  end, during the build or the pack after it.
 
 </details>
 
@@ -1567,6 +1564,9 @@ scratchsmith unpack --format json old.tar old > old.json
 scratchsmith unpack --format json new.tar new > new.json
 diff <(jq -r '.stripped_setid[]' old.json) <(jq -r '.stripped_setid[]' new.json)
 ```
+
+The lists hold only paths. So a file that changes from setgid to setuid, or a setuid file that gets
+another owner, does not show.
 
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
@@ -2013,16 +2013,10 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   seconds after the hook, or by up to 10 if it writes in that time. If it writes later, it can
   delay the pack once more, at the end or before an archive on the same stream. To avoid this,
   send that process's output to a file.
-- **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
-  its limit is killed with every process it started. A hook runs in a process group of its
-  own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
-  SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
-  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
-  Ctrl-Z [does not pause it](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
-  If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
-  started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
-  scratchsmith and the hook go on until they finish, unless the runner's
-  end-of-job cleanup stops them first.
+- **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past its
+  limit is killed with every process in its process group. A process that left the group, as with
+  `setsid`, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on
+  [any running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 - **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.
   After a failed `post-pack` hook the image is already delivered (or, with `--no-build`,
@@ -2064,7 +2058,8 @@ scratchsmith's own output, and that of the other programs it runs, keeps no comm
 printed `::add-mask::sha256:` blanks every job output that holds a digest.
 
 Each line goes out whole, so a hook's line and scratchsmith's never join into one line. A line
-longer than 64 KiB is ended there.
+longer than 64 KiB is ended there. The other programs that scratchsmith runs can share its standard
+error, so a message there over 4096 bytes can mix with their output.
 
 File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
 `$GITHUB_STEP_SUMMARY`.
@@ -2275,7 +2270,8 @@ The other fields of the pack report:
 - `warnings`: a list of warning lines, empty when there are none. Paths in them are escaped, as
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
-  or change the terminal.
+  or change the terminal. Some warnings go only to standard error,
+  such as those of a `--smoke` run and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -2424,13 +2420,12 @@ grype's limit leaves room for its first run, which downloads its vulnerability d
 </summary>
 
 If scratchsmith ends early, the running tool ends too. syft, grype, the cosign checks of
-`verify` and `rpmdb --exportdb` (for the rpm package records) run in a process group of their
-own. So a terminal's Ctrl-C does not reach them directly. scratchsmith passes four signals on:
-SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a dropped ssh session) and SIGQUIT. It
-sends the same signal to the tool and to every process in its process group. They get 2 seconds
-to clean up and end. Then scratchsmith kills what is left with SIGKILL and ends by the signal
-it got. A second Ctrl-C or SIGTERM in those 2 seconds does nothing more: scratchsmith still
-waits up to 2 seconds, then sends SIGKILL.
+`verify`, `rpmdb --exportdb` (for the rpm package records), the `go install` of `pack go` and each
+hook run in a process group of their own. So a terminal's Ctrl-C does not reach them directly.
+scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
+dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
+process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
+SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.
 
 `cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C
 or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
@@ -2440,25 +2435,27 @@ that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGK
 
 The container engine's command of a `--smoke` run shares the process group too, and gets the same
 signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
-it with `rm -f` before it ends. A SIGKILL to scratchsmith leaves the container. Its name starts
-with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
-`docker rm -f` with that name removes it.
+it with `rm -f` before it ends.
 
 Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
 `cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
-Ctrl-Z from the engine. A tool in a process group of its own runs on, and so does a hook or the
-`go` command. But a tool whose output scratchsmith reads, such as grype, waits once it has printed
-a lot. Every time limit goes on in the pause, and a tool that still runs past its limit is stopped
-as soon as you resume scratchsmith.
+Ctrl-Z from the engine. A tool in a process group of its own runs on. But a tool whose output
+scratchsmith reads, such as grype, waits once it has printed a lot. Every time limit goes on in the
+pause, and a tool that still runs past its limit is stopped as soon as you resume scratchsmith.
 
 A signal that scratchsmith starts with as ignored, as a background job of a shell does with
 SIGINT, stays ignored.
 
+Cancelling a GitHub Actions run stops the step's shell, not scratchsmith. scratchsmith and the tool
+go on until they finish, unless the runner's end-of-job cleanup stops them first.
+
 If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
-that the tool started runs on until it finishes. The kernel does not kill the engine's command of
-a `--smoke` run, which runs on until its container ends. It does not kill `rpmdb --exportdb`, by
+that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb`, by
 design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
-write to the closed pipe, or runs on until it finishes.
+write to the closed pipe, or runs on until it finishes. The kernel does not kill the engine's
+command of a `--smoke` run, and nothing removes the container. Its name starts with
+`scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
+`docker rm -f` with that name removes it.
 
 scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without
 `--init`. There the kernel does not let it end by its own signal. Once a tool or hook has started,
@@ -2559,6 +2556,6 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 ### Temporary directories
 
-`pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
-under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
-whatever your umask.
+`pack` stages the image, the archive it hands the engine, the rpm database for `--packages`, and a
+`pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700,
+and 0600 for the archive), whatever your umask.

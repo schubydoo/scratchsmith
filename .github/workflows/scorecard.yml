@@ -5,8 +5,7 @@ name: Scorecard
 # re-evaluation), on a weekly schedule, and on pushes to main. It is
 # intentionally NOT a required check: it never runs on pull_request, so a
 # requirement on it would leave every PR perpetually pending. The signal
-# lives in the Security tab (Code scanning → Scorecard) and at scorecard.dev
-# once publish_results is enabled.
+# lives in the Security tab (Code scanning → Scorecard) and at scorecard.dev.
 #
 # NOTE: action refs are pinned to full commit SHAs (the repo's Actions policy
 # requires it; also satisfies Scorecard Pinned-Dependencies); Renovate keeps them current.

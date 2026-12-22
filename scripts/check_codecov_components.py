@@ -48,7 +48,7 @@ def main() -> int:
         print(f"FAIL {name} is in no component of {CONFIG}")
     stale = sorted(p for p in paths if "*" not in p and p not in files and not is_folder(root, p))
     for name in stale:
-        print(f"FAIL {CONFIG} lists {name}, but no such file or folder/ exists")
+        print(f"FAIL {CONFIG} lists {name}, but it is no .rs file under src/ and no folder/")
     if not files:
         print("FAIL no source files under src/")
     if missing or stale or not files:
