@@ -511,9 +511,9 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
     let here = dir.to_str().unwrap();
     let copy = format!("{here}/{written}:{here}/libfoo.so");
     let want = format!(
-        "{here}/app needs `$ORIGIN/libfoo.so`, which the loader opens as {here}/libfoo.so, and the \
-         image has no such file, so it will not start. Put the library there and add it with \
-         --include {here}/libfoo.so"
+        "{here}/app needs `$ORIGIN/libfoo.so`, which the loader opens as \"{here}/libfoo.so\", and \
+         the image has no such file, so it will not start. Add the library with --add-file \
+         SRC:DST, where DST is that path"
     );
     let deprecated = "a file will not start is deprecated, and 3.0 will fail the pack";
     let archive = ["--oci-archive", "app.tar"];

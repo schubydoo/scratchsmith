@@ -136,8 +136,8 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 
 If that file is the binary, or a library it loads, the pack
 [already fails `--smoke`](#smoke-run-whose-loader-refused-a-library-version), because the loader
-refuses to start it. An `--add-binary` file, or a library that only such a file loads, is one the
-program may never run, so the smoke run only warns until 3.0.
+refuses to start it. The program may never load or run an `--add-binary` file, an `--include`
+library, or a library that only one of those loads, so the smoke run only warns until 3.0.
 
 </details>
 

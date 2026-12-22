@@ -355,17 +355,25 @@ fn origin_warnings(needs: &[OriginNeed], dest: &Path) -> Vec<String> {
     let absent = needs
         .iter()
         .filter(|(.., paths)| !paths.iter().any(|at| stager::opens_file(dest, at)));
-    absent
-        .filter_map(|(from, name, paths)| {
-            let at = display::printable(paths.first()?);
-            Some(format!(
-                "{} needs `{}`, which the loader opens as {at}, and the image has no such file, \
-                 so it will not start. Put the library there and add it with --include {at}",
-                display::printable(from),
-                display::escape_for_display(name),
-            ))
-        })
-        .collect()
+    let mut warnings = Vec::new();
+    for (from, name, paths) in absent {
+        // Shown with no `..`, which --add-file refuses in DST.
+        let staged = stager::staged_path(dest, &paths[0], false).ok();
+        let at = staged
+            .as_deref()
+            .and_then(|host| host.strip_prefix(dest).ok())
+            .map_or_else(|| paths[0].clone(), |rel| Path::new("/").join(rel));
+        let warning = format!(
+            "{} needs `{}`, which the loader opens as {}, and the image has no such file, so it \
+             will not start. Add the library with --add-file SRC:DST, where DST is that path",
+            display::printable(from),
+            display::escape_for_display(name),
+            display::quoted(&at.to_string_lossy()),
+        );
+        // An object can list a name twice.
+        resolver::push_unique(&mut warnings, warning);
+    }
+    warnings
 }
 
 // A warning for each of `needs` that the loader cannot open in the staged image.
@@ -1204,7 +1212,7 @@ struct StagedImage {
     tag: String,
     size: SizeReport,
     warnings: Vec<String>,
-    /// `StagedRootfs::will_not_start`, for the smoke-run.
+    /// `StagedRootfs::will_not_start` and the `origin_warnings`, for the smoke-run.
     will_not_start: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
@@ -2140,6 +2148,29 @@ mod tests {
         refuse_upx_scan_gate_on_go(&go, &gate_only).unwrap();
         let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
         assert!(err.to_string().contains("for a Go program"), "{err}");
+    }
+
+    #[test]
+    fn an_origin_warning_shows_once_a_path_that_add_file_takes() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("app/bin")).unwrap();
+        let need = |at: &str| {
+            let name = "$ORIGIN/x\n.so".to_string();
+            (PathBuf::from("/app/bin/a\n"), name, vec![at.into()])
+        };
+        let warn = |needs: &[OriginNeed]| origin_warnings(needs, tmp.path());
+        let twice = [need("/app/bin/../x\n.so"), need("/app/bin/../x\n.so")];
+        assert_eq!(
+            warn(&twice),
+            [
+                r#"/app/bin/a\n needs `$ORIGIN/x\n.so`, which the loader opens as "/app/x\n.so", and the image has no such file, so it will not start. Add the library with --add-file SRC:DST, where DST is that path"#
+            ]
+        );
+        // No directory to climb out of, so the path stays as it is.
+        let gap = warn(&[need("/gap/../x.so")]);
+        assert!(gap[0].contains(r#"opens as "/gap/../x.so""#), "{gap:?}");
+        std::fs::write(tmp.path().join("app/x\n.so"), "").unwrap();
+        assert_eq!(warn(&twice), Vec::<String>::new());
     }
 
     #[test]
