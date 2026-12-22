@@ -25,6 +25,7 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       written first, which `ld.so` does not. It then expands only a `$ORIGIN/` at the start. A name
       with any other token that is not found as written is missing, with a hint. If a name with any
       token is found as written and the image lacks the file that `ld.so` opens, `pack` warns.
+      `graph` warns for each such name.
     - A file of another ELF class or machine than the binary, such as a 32-bit copy in `lib` ahead
       of the 64-bit one in `lib64`, is skipped and the search goes on, as `ld.so` skips it. When
       every copy is of another arch, or the binary names the file by path, that file still stages.

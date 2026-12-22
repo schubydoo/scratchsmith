@@ -467,6 +467,8 @@ fn a_needed_origin_path_opens_in_the_image() {
     // The loader does not read it from the working directory, so no --workdir is asked for.
     let report = run(scratchsmith().args(["pack", "--oci-archive", "app.tar", "app"]));
     assert!(!report.contains("working directory"), "{report}");
+    let graph = run(scratchsmith().args(["graph", "app"]));
+    assert!(!graph.contains("warning"), "{graph}");
 }
 
 // TASK-678. The resolver takes a file in a directory that is itself named `$ORIGIN`, which glibc
@@ -544,6 +546,24 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
             assert_eq!(stderr.contains(deprecated), warns && smokes, "{stderr}");
         }
     }
+    // TASK-741. The graph lists the file found as written, so it says what the loader opens.
+    let graph = |format: &str| {
+        run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["graph", "--format", format, "app"]))
+        .0
+    };
+    let want_graph = format!(
+        "{here}/app needs `$ORIGIN/libfoo.so`, which the loader in the image opens as \
+         \"{here}/libfoo.so\". The graph shows {here}/$ORIGIN/libfoo.so, found at the name as \
+         written"
+    );
+    let report: serde_json::Value = serde_json::from_str(&graph("json")).unwrap();
+    assert_eq!(report["warnings"], serde_json::json!([want_graph]));
+    let text = graph("text");
+    assert!(
+        text.ends_with(&format!("\nwarning: {want_graph}\n")),
+        "{text}"
+    );
     // The program starts, and the added file would not.
     std::fs::write(dir.join("plain.c"), "int main(void){return 0;}").unwrap();
     run(Command::new("cc").args(["-o", "plain", "plain.c"]));
@@ -641,6 +661,12 @@ fn a_needed_token_name_found_as_written_starts_with_the_files_the_warning_names(
         assert!(!report.contains("Set --workdir"), "{case}: {report}");
         let relative = ["lib", "platform", "inside"].contains(&case);
         assert_eq!(report.contains("\"/srv/"), relative, "{case}: {report}");
+
+        let graph = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith")).args(["graph", "app"]));
+        let verb = if case == "bare" { "looks for" } else { "opens" };
+        let start = start.replace("the loader ", "the loader in the image ");
+        let line = format!("\nwarning: {start}{verb} as \"");
+        assert_eq!(graph.matches(&line).count(), 1, "{case}: {graph}");
     }
 }
 

@@ -133,6 +133,10 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
+To run the program with `chroot`, create `proc` in the directory and mount `/proc` there first, as a
+container runtime does. Without it, the loader does not know the program's own directory, so it can
+miss a library that the program finds through `$ORIGIN`.
+
 ### Write an OCI archive
 
 Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
@@ -1488,6 +1492,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
+| `warnings` | A line for each library that the graph shows, but that the loader looks for in another place, because its name holds a token such as `$ORIGIN` |
 
 Each node has these fields:
 

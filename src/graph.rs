@@ -2,6 +2,7 @@
 //! resolver's transitive resolution and its recorded parent->child edges. A read-only
 //! audit view: it stages nothing.
 
+use crate::display;
 use crate::report::{DepGraphReport, DepNode};
 use crate::resolver::{self, push_unique, Resolution, Root, Sysroot};
 use anyhow::{bail, Result};
@@ -92,9 +93,35 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         libc: resolution.libc(),
         sysroot: resolution.sysroot.path().display().to_string(),
         nodes,
+        warnings: warnings(&resolution),
         missing_shown: resolution.missing_for_display(),
         missing: resolution.missing,
     }
+}
+
+// A warning for each needed name found as written whose `$` token the loader expands. It does not
+// open the file that the graph shows.
+fn warnings(resolution: &Resolution) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (edge, paths, named) in resolution.opened_elsewhere() {
+        let paths: Vec<_> = paths[..named].iter().map(|p| p.to_string_lossy()).collect();
+        let verb = if resolver::is_bare(&paths[0]) {
+            "looks for"
+        } else {
+            "opens"
+        };
+        let warning =
+            format!(
+            "{} needs `{}`, which the loader in the image {verb} as {}. The graph shows {}, found \
+             at the name as written",
+            display::printable(&edge.from),
+            display::escape_for_display(&edge.soname),
+            paths.iter().map(|p| display::quoted(p)).collect::<Vec<_>>().join(" or "),
+            display::printable(edge.to.as_deref().unwrap_or(Path::new(""))),
+        );
+        push_unique(&mut warnings, warning);
+    }
+    warnings
 }
 
 /// Fail loudly when the graph has unresolved dependencies, so a text-mode CI gate
@@ -236,6 +263,7 @@ mod tests {
             libc: None,
             nodes: vec![],
             missing: vec![],
+            warnings: vec![],
             missing_shown: String::new(),
         };
         assert!(check_complete(&report).is_ok());
