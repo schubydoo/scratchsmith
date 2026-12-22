@@ -72,10 +72,10 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, `skopeo`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host
-locale sources and the host's `os-release` stay optional everywhere. So do the other host libraries
-that some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only `$PLATFORM` CPU-name
-test skips on other architectures.
+`tini`, `skopeo`, `busybox`, a `cosign` with `sign --signing-config`, the `registry:2` pull,
+Docker's containerd image store, the host locale sources and the host's `os-release` stay optional
+everywhere. So do the other host libraries that some tests borrow, such as `libz.so.1` and
+`libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value
@@ -159,7 +159,8 @@ A change that breaks one of these is wrong, even with every test green:
    `#[allow(clippy::<lint>)]` on that one item, with the reason in a comment beside or above it.
    CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
    also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
-   release with it through curl and through wget, checks that the fuzz
+   release with it through curl and through wget, tests that it refuses a missing or bad
+   signature bundle, checks that the fuzz
    targets compile, tests the shell completions, and packs and runs three real third-party tools
    (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
@@ -172,6 +173,8 @@ A change that breaks one of these is wrong, even with every test green:
    workflow needs a `setup-rust-toolchain` step with the same value.
    `scripts/check_rust_toolchains.py` fails on another value, but it cannot see a job that runs
    cargo with no such step, on the Rust of the runner.
+   A new file under `src/` needs a component in `codecov.yml`, unless its folder is listed there.
+   `scripts/check_codecov_components.py` checks this.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.

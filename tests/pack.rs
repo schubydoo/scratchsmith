@@ -944,7 +944,7 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
 // and a `ca-certificates` package in the base image. A move to a release that changes one
 // of those fails in an assertion, not in the pull.
 const FEDORA: &str =
-    "docker.io/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80";
+    "docker.io/library/fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e";
 
 // Under `cargo llvm-cov` every process that runs the test binary writes a profile to the
 // path in LLVM_PROFILE_FILE. A container inherits neither the variable nor the
@@ -1780,6 +1780,58 @@ fn a_link_to_a_program_of_another_name_warns_with_the_fix_for_its_symlinks_mode(
     assert!(set.is_empty(), "{set:?}");
 }
 
+// TASK-586 (decision-104): the notice of the 3.0 default goes to standard error, once, and only
+// for a pack that 3.0 changes. The report stays JSON and the pack still succeeds.
+#[test]
+fn the_3_0_entrypoint_default_is_announced_on_stderr() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let real = dir.join("tool");
+    std::fs::copy(bin, &real).unwrap();
+    let (named, real) = (dir.join("applet"), real.display().to_string());
+    std::os::unix::fs::symlink("tool", &named).unwrap();
+    let notice = format!(
+        "warning: the default entrypoint {real} for {0}, a link to it, is deprecated, and 3.0 \
+         will make {0} the default",
+        named.display()
+    );
+    // `--entrypoint` sets nothing with no image built, so only an image gets the advice.
+    let advice = format!("{notice}. To keep {real}, set --entrypoint to it");
+    // The last run is the way to keep the 2.x result that the notice names.
+    for (args, told) in [
+        (&["--oci-archive"][..], Some(&advice)),
+        (&["--no-build", "--output"], Some(&notice)),
+        (&["--entrypoint", &real, "--oci-archive"], None),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json"])
+            .args(args)
+            .arg(dir.join(format!("out{}", args.len())))
+            .arg(&named)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let notices: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+        assert_eq!(notices, Vec::from_iter(told), "{args:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["entrypoint"], real.as_str(), "{args:?}");
+    }
+    // A pack that the library policy refuses makes no image, so it announces nothing.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--require", "libnone.so.1", "--oci-archive"])
+        .args([&dir.join("refused"), &named])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("3.0"), "{stderr}");
+}
+
 #[test]
 fn smoke_with_push_is_rejected() {
     let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
@@ -1852,7 +1904,7 @@ fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
         .args(["rm", "-f", "-v", name])
         .output();
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
-    // registry serves the tag the test later pulls and runs.
+    // registry serves the image that the test later checks.
     let publish = "127.0.0.1::5000";
     // Before `docker run`: a run that fails after it made the container leaves it.
     let cleanup = DockerCleanup::container(name);
@@ -1903,6 +1955,108 @@ fn registry_serves(port: u16) -> bool {
     .is_ok()
         && s.read_exact(&mut head).is_ok()
         && &head == b"HTTP/1."
+}
+
+// The real `cosign` on PATH, when it can sign with no Sigstore service (`--signing-config`).
+fn offline_cosign() -> Option<String> {
+    let help = Command::new("cosign")
+        .args(["sign", "--help"])
+        .output()
+        .ok()?;
+    if !String::from_utf8_lossy(&help.stdout).contains("--signing-config") {
+        return None;
+    }
+    let found = Command::new("sh")
+        .args(["-c", "command -v cosign"])
+        .output()
+        .ok()?;
+    Some(String::from_utf8(found.stdout).ok()?.trim().to_string())
+}
+
+// TASK-703: a real signature on an image that has no tag, made and checked by its digest.
+// scratchsmith signs keyless, which needs Sigstore's public services. A wrapper gives the real
+// cosign a local key instead, and a proxy that refuses every connection keeps it offline.
+#[test]
+fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
+    if !docker_available() {
+        skip_required("no Docker daemon");
+        return;
+    }
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let Some(cosign) = offline_cosign() else {
+        skip_optional("no cosign that signs offline");
+        return;
+    };
+    let _g = docker_lock();
+    let Some((_cleanup, port)) = start_registry("ss-test-reg-sign") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // No transparency log and no timestamp service.
+    std::fs::write(
+        dir.join("signing.json"),
+        r#"{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json"}"#,
+    )
+    .unwrap();
+    let keys = Command::new(&cosign)
+        .arg("generate-key-pair")
+        .current_dir(dir)
+        .env("COSIGN_PASSWORD", "")
+        .output()
+        .unwrap();
+    assert!(keys.status.success(), "{keys:?}");
+    // The identity flags need a certificate, which a key signature does not have.
+    let wrapper = format!(
+        "cd '{dir}'\n\
+         export COSIGN_PASSWORD= HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=localhost\n\
+         verb=$1; shift\n\
+         case $verb in\n\
+         sign) set -- --key cosign.key --signing-config signing.json \"$@\" ;;\n\
+         verify) set -- --key cosign.pub --insecure-ignore-tlog \"$1\" ;;\n\
+         esac\n\
+         exec '{cosign}' $verb \"$@\"",
+        dir = dir.display()
+    );
+    let tools = fake_tools(dir, &[("cosign", &wrapper)]);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .env("PATH", &tools)
+            .env("HOME", dir)
+            .output()
+            .unwrap()
+    };
+    let repo = &*format!("localhost:{port}/scratchsmith/untagged");
+    let push = |extra: &[&str]| {
+        let mut args = vec!["pack", "--packages", "none", "--format", "json"];
+        args.extend(["--push", repo, "--push-untagged"]);
+        args.extend(extra);
+        args.push(bin.to_str().unwrap());
+        let out = run(&args);
+        assert!(out.status.success(), "{extra:?}: {out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["pushed"].as_str().unwrap().to_string()
+    };
+    let verify = |image: &str| {
+        let identity = ["--certificate-identity", "x"];
+        let issuer = ["--certificate-oidc-issuer", "https://example.com"];
+        run(&[&["verify", image][..], &identity, &issuer].concat())
+    };
+
+    // The same image, first with no signature, so the check is seen to fail.
+    let pushed = push(&[]);
+    assert!(pushed.starts_with(&format!("{repo}@sha256:")), "{pushed}");
+    let unsigned = verify(&pushed);
+    assert_eq!(unsigned.status.code(), Some(1), "{unsigned:?}");
+    let said = String::from_utf8_lossy(&unsigned.stderr);
+    assert!(said.contains("no signatures found"), "{said}");
+    assert_eq!(push(&["--sign"]), pushed);
+    let signed = verify(&pushed);
+    assert!(signed.status.success(), "{signed:?}");
 }
 
 #[test]

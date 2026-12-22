@@ -278,14 +278,6 @@ fn build_rootfs(
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
-    // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
-    // `--cmd` does not silence it: busybox, toybox and the uutils coreutils take an applet as
-    // the first argument, GNU coreutils built as one binary does not, and pack cannot tell
-    // which one it packed.
-    if let (true, Some(named)) = (opts.image.entrypoint.is_empty(), &tree.named) {
-        let fix = linked_name_warning(named, &tree.entrypoint, tree.named_linked, builds_image);
-        warnings.extend(fix);
-    }
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
     // default-includes or an added binary.
@@ -308,6 +300,7 @@ fn build_rootfs(
             upx: opts.upx,
         },
     )?;
+    warnings.extend(warn_of_linked_name(&tree, opts, builds_image));
     let interpreter = resolution.interpreter_path();
     let libc = resolution.libc();
     let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
@@ -430,7 +423,7 @@ fn version_gaps(
     resolution: &resolver::Resolution,
     opts: &PackOptions,
 ) -> Vec<String> {
-    // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
+    // musl's loader starts a program whatever versions its libraries lack.
     if resolution.musl.is_some() {
         return Vec::new();
     }
@@ -988,7 +981,7 @@ fn owned_files(
     bundled
 }
 
-// The CA bundle is generated on the host by `update-ca-certificates`, so no package owns
+// On a Debian host, `update-ca-certificates` generates the CA bundle, so no package owns
 // its path. It is built from the `ca-certificates` package, and that is the name a
 // reader of the SBOM needs, so it is credited by convention and the docs say so.
 // Under --sysroot the convention holds only for a bundle read from the root: the host's
@@ -1466,6 +1459,27 @@ fn sign_pushed(
     Ok(digest_ref)
 }
 
+// TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
+// `--cmd` does not silence it: busybox, toybox and the uutils coreutils take an applet as
+// the first argument, GNU coreutils built as one binary does not, and pack cannot tell
+// which one it packed.
+// TASK-586: 3.0 changes this default. The notice goes to standard error, like every
+// deprecation, and the returned warning for the report names the change too.
+fn warn_of_linked_name(
+    tree: &StagedTree,
+    opts: &PackOptions,
+    builds_image: bool,
+) -> Option<String> {
+    let named = tree.named.as_ref()?;
+    if !opts.image.entrypoint.is_empty() {
+        return None;
+    }
+    let warning = linked_name_warning(named, &tree.entrypoint, tree.named_linked, builds_image)?;
+    let line = linked_name_deprecation(named, &tree.entrypoint, builds_image);
+    crate::stderr::line(format_args!("warning: {line}"));
+    Some(warning)
+}
+
 // A binary named by a link to a file of another name, such as `/usr/bin/id` to busybox. The
 // default entrypoint is the real path, so a program that acts on the name it runs as (busybox,
 // toybox, a single-binary coreutils) runs as itself there. A versioned name, such as `python3` for
@@ -1531,15 +1545,30 @@ fn linked_name_warning(
         format!(
             "{shown} is a link to {real}, and the image runs {real}. A program that acts on \
              the name it runs as, such as busybox, runs as {real_name} there. To run it as \
-             {name}, {fix}"
+             {name}, {fix} In 3.0, the default entrypoint becomes {shown}."
         )
     } else {
         format!(
             "{shown} is a link to {real}, and the staged entrypoint is {real}. A program that \
              acts on the name it runs as, such as busybox, runs as {real_name} when that is the \
-             entrypoint. To run it as {name}, {fix}"
+             entrypoint. To run it as {name}, {fix} In 3.0, the default entrypoint becomes {shown}."
         )
     })
+}
+
+// The notice for `linked_name_warning`'s case (decision-104).
+// With no image built, `--entrypoint` sets nothing, so there is no advice to give.
+fn linked_name_deprecation(named: &Path, entrypoint: &Path, builds_image: bool) -> String {
+    let (shown, real) = (prose(named), prose(entrypoint));
+    let keep = if builds_image {
+        format!(". To keep {real}, set --entrypoint to it")
+    } else {
+        String::new()
+    };
+    format!(
+        "the default entrypoint {real} for {shown}, a link to it, is deprecated, and 3.0 will \
+         make {shown} the default{keep}"
+    )
 }
 
 const NO_COMMAND: &str =
@@ -2621,6 +2650,9 @@ mod tests {
         );
         let kept = linked_name_warning(named, real, true, true).expect("a warning");
         assert!(kept.contains("add `--entrypoint /usr/bin/id`"), "{kept}");
+        // TASK-586: the 3.0 default is in every form of the warning.
+        let next = " In 3.0, the default entrypoint becomes /usr/bin/id.";
+        assert!(copied.ends_with(next) && kept.ends_with(next), "{kept}");
         // TASK-615: `--no-build` builds no image, so the warning names none it runs.
         let staged = linked_name_warning(named, real, false, false).expect("a warning");
         assert!(
@@ -2630,6 +2662,7 @@ mod tests {
         let fix = "keep the link with `--symlinks copy-unsafe` and make /usr/bin/id the entrypoint";
         assert!(staged.contains(fix), "{staged}");
         assert!(!staged.contains("the image runs"), "{staged}");
+        assert!(staged.ends_with(next), "{staged}");
         // A versioned name and the real path itself act the same under either name.
         for (link, to) in [
             ("python3", "python3.13"),
@@ -2708,7 +2741,15 @@ mod tests {
              busybox when that is the entrypoint. To run it as id, keep the link with \
              `--symlinks copy-unsafe` and make the link the entrypoint of the image you build \
              from this tree. An --entrypoint flag stops this warning. The link's path holds \
-             characters that cannot be pasted safely, so no command is given."
+             characters that cannot be pasted safely, so no command is given. In 3.0, the default \
+             entrypoint becomes /srv/\\';touch /tmp/PWNED;\\'/id."
+        );
+        // The notice on standard error is escaped the same way, and holds no command.
+        assert_eq!(
+            linked_name_deprecation(ticked, Path::new("/bin/busy\nbox"), true),
+            "the default entrypoint /bin/busy\\nbox for /srv/a\\u{60};touch PWNED;\\u{60}/id, a link \
+             to it, is deprecated, and 3.0 will make /srv/a\\u{60};touch PWNED;\\u{60}/id the \
+             default. To keep /bin/busy\\nbox, set --entrypoint to it"
         );
         // A backtick in the real path cannot forge a span either.
         let w = linked_name_warning(
