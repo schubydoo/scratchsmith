@@ -783,7 +783,8 @@ installs:</p>
 <a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="nt">sysroot</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/usr/aarch64-linux-gnu</span>
 </code></pre></div>
 <p>With <code>smoke</code>, the runner also needs an emulator for that architecture, which
-<code>docker/setup-qemu-action</code> registers. See <a href="../usage/#pack-against-a-sysroot">Pack against a sysroot</a>.
+<code>docker/setup-qemu-action</code> registers. See
+<a href="../usage/#pack-for-another-architecture">Pack for another architecture</a>.
 <code>sysroot</code> needs scratchsmith v2.4.0 or later.</p>
 <p>To publish the built image, log in first and set <code>push</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">docker/login-action@v4</span>
@@ -877,8 +878,9 @@ or later) rewrites the runner's <a href="https://docs.github.com/en/actions/refe
 commands</a> in
 its own output and in hook output. So a line such as <code>::error::</code> or <code>::group::</code>, which can hold
 names from the packed binary, does nothing. From v2.6.5, an OCI archive on standard output or
-standard error is the exception, as the <code>--oci-archive</code> part of
-<a href="../usage/#quick-start">Quick start</a> explains.</p>
+standard error is the exception, as
+<a href="../usage/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a>
+explains.</p>
 <p>In hook output it keeps a line that starts with <code>::add-mask::</code>, in lowercase and after any
 leading whitespace. So a hook that masks a secret still keeps it out of the job log.
 scratchsmith's own output, and that of the tools it runs, keeps no mask. So a name in it cannot
@@ -1162,6 +1164,8 @@ the <code>packages</code> input to <code>none</code>.</p>
     
     
       <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
       
     
   </body>
