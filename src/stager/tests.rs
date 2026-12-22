@@ -1028,6 +1028,15 @@ fn a_file_at_a_ca_bundle_link_or_above_it_is_kept_with_a_warning() {
     );
 }
 
+// Else a staged directory link could make a link's place the bundle itself.
+#[test]
+fn no_ca_bundle_link_has_the_file_name_of_the_bundle() {
+    let name = Path::new(CA_BUNDLE).file_name();
+    assert!(CA_BUNDLE_LINKS
+        .iter()
+        .all(|link| Path::new(link).file_name() != name));
+}
+
 // The value of a link counts from the directory that a staged link leads to, not from the path.
 #[test]
 fn a_ca_bundle_link_under_a_staged_directory_link_still_leads_to_the_bundle() {

@@ -90,11 +90,12 @@ impl SmokeOutcome {
 // `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary needs
 // only weakly, it prints "weak version `...' not found (required by ...)" and starts the program.
 // The names in both are the ELF's own text: one can hold the weak form, or a line break before it.
-// So the strong form wins, wherever it stands in the kept end of the output. Only a crafted ELF
-// with over 64 KiB of weak names after a strong one gets the strong form cut off.
+// So the strong form wins, wherever it stands. Only the last 64 KiB are kept, and one long name can
+// push the strong form out, so in a full buffer the weak form proves nothing.
 fn version_refused(stderr: &str) -> bool {
+    let cut = stderr.len() >= crate::proc::STDERR_KEPT;
     stderr.contains("not found (required by")
-        && (stderr.contains(": version `") || !stderr.contains(": weak version `"))
+        && (cut || stderr.contains(": version `") || !stderr.contains(": weak version `"))
 }
 
 // The runtime's own line for an entrypoint it could not exec, such as runc's
@@ -400,6 +401,11 @@ mod tests {
             let crafted = strong.replace("FOO_3", name);
             assert!(outcome(Some(1), &crafted).loader_failed(), "{crafted}");
         }
+        // A name so long that the kept end of the output starts behind the strong form.
+        let long = strong.replace("FOO_3", &format!("{}: weak version `B", "A".repeat(70_000)));
+        let kept = &long[long.len() - crate::proc::STDERR_KEPT..];
+        assert!(!kept.contains(": version `"));
+        assert!(outcome(Some(1), kept).loader_failed());
     }
 
     #[test]
