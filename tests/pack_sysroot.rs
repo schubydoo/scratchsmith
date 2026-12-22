@@ -1194,6 +1194,18 @@ fn the_prefix_warnings_keep_a_library_where_the_packed_program_loads_it() {
         }
     }
 
+    // The loader expands `$PLATFORM` in a name, and then searches for it.
+    let written = text("opt/p/lib/p$PLATFORM.so");
+    build(Path::new(&written), "p$PLATFORM.so", g_code, &[]);
+    let prog = text("opt/p/prog");
+    build(Path::new(&prog), "", main, &[&written, &entry("opt/p/lib")]);
+    let opened = text(&format!("opt/p/lib/p{}.so", std::env::consts::ARCH));
+    std::fs::copy(&written, &opened).unwrap();
+    let added = [&opened, &written].map(|lib| ("--add-file", lib.clone(), String::new()));
+    let (advised, told) = follow_the_advice((&prog, &base), &[], &added);
+    assert_eq!((advised.len(), told), (1, 2), "{advised:?}");
+    assert_eq!(advised[0].2, opened);
+
     // The path of an `--include` can hold the prefix too, and nothing opens the library there.
     let (typed, prog) = (text("opt/i/h.so"), text("opt/i/prog"));
     let packed = (prog.as_str(), base.as_path());
