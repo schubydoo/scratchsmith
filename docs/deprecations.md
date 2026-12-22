@@ -12,7 +12,7 @@ and what you write instead.
 This page has four lists, one for each kind of change:
 
 - [Deprecated input shapes](#deprecated-input-shapes): these warn now, and the next major version
-  refuses them. When a run prints a deprecation warning, look here.
+  refuses them or changes their result. When a run prints a deprecation warning, look here.
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): a minor or patch
@@ -32,7 +32,8 @@ open.
 ## Deprecated input shapes
 
 A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
-standard error, and exits with the same code as before. The next major version refuses it.
+standard error, and exits with the same code as before. The next major version refuses it, or
+changes its result as the table says.
 
 Version 2.0.0 removed the 1.x deprecations, and the list [Removed in 2.0.0](#removed-in-200)
 names each one. This table shows the input shapes that are deprecated now.
@@ -46,6 +47,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (`--cmd`) can pack without `--smoke` |
 | [A `--smoke` run after the pack warned of a library version the image lacks](#smoke-version-gap), such as in an `--add-binary` file | 2.6.0 (glibc), 2.7.0 (libstdc++) | Fails the pack | Pack on a host whose glibc or libstdc++ has the version that the warning names, or leave out the object that needs it |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
+| [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key) | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 
 Each row has a section below that explains the problem with the input.
 
@@ -149,6 +151,26 @@ refused (see
 [`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)). For a
 Rust program built with `cargo auditable`, the gate still runs until 3.0, and it may miss crates.
 Drop `--upx` for such a program now.
+
+</details>
+
+<details markdown="1" id="linked-name-entrypoint">
+<summary markdown="block">
+
+### A binary path that is a link to another name: the program runs as the wrong name
+
+</summary>
+
+The default entrypoint is the real path of the binary, after links. Some programs act on the name
+they run as, so an image of `/usr/bin/id` that runs `/bin/busybox` prints busybox's help. In 3.0,
+the default entrypoint becomes the path you name, and the image keeps that path as a link to the
+binary.
+
+- To keep the 2.x result in 3.0, set the real path: `--entrypoint /bin/busybox`.
+- To get the 3.0 result now, set `--symlinks copy-unsafe --entrypoint /usr/bin/id`.
+
+Either one stops the warning. [Usage](usage.md#image-metadata-and-entrypoint) has the rules of the
+warning, and the links that get none.
 
 </details>
 

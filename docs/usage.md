@@ -356,7 +356,8 @@ To set an empty value, end the entry with `=`, as in `--label build=`.
 Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils. On
 Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that runs
 `/bin/busybox` and prints its help. The path you name can be a link to a file of another name. Then,
-with no `--entrypoint`, `pack` warns and names the fix.
+with no `--entrypoint`, `pack` warns and names the fix. In 3.0, the default entrypoint for such a
+link becomes the path you name. See [Deprecations](deprecations.md#linked-name-entrypoint).
 
 These rules apply to the paths in the warning:
 
