@@ -3752,6 +3752,20 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
         }
     };
     wait_for_reports(1);
+    // A failed round prints its error, and leaves nothing on stdout: no report comes between the
+    // archives below but the first round's.
+    std::fs::write(&app, b"not an ELF").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !std::fs::read_to_string(&stderr_path)
+        .unwrap()
+        .contains("error: ")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the failed round printed no error"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     // A rebuild: same bytes, new file, new mtime, so the same archive.
     let rebuilt = tmp.path().join("app.new");
     std::fs::copy(fixture, &rebuilt).unwrap();
@@ -3767,7 +3781,11 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
         .position(|w| w == archive.as_slice())
         .expect("the second archive is not on stdout whole");
     let report = std::str::from_utf8(&rest[..second]).expect("the first report is not text");
-    assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    assert_eq!(
+        report.matches("wrote OCI archive /dev/stdout").count(),
+        1,
+        "{report}"
+    );
     let last = std::str::from_utf8(&rest[second + archive.len()..]).unwrap();
     assert!(last.contains("wrote OCI archive /dev/stdout"), "{last}");
 }
@@ -4884,6 +4902,18 @@ fn the_default_sbom_retry_on_dpkg_asks_again_and_warns() {
     let warning = "--packages: the package records failed, so the SBOM has no package records, and the \
                    scan did not see the packages: dpkg-query -s failed (exit status: 2): status unreadable";
     assert_eq!(packages(&stdout, &[warning]), expected);
+    let (stdout, _, _) = pack_with_fakes(
+        tmp.path(),
+        &tools,
+        "scan-alone",
+        &[&json[..], &["--scan"]].concat(),
+    );
+    let warning = "--packages: the package records failed, so the scan did not see the packages: \
+                   dpkg-query -s failed (exit status: 2): status unreadable";
+    // The helper's --sbom-file has a warning of its own without --sbom.
+    let unread = "--sbom-file is set, but --sbom is not on, so no SBOM is written and it does \
+                  nothing. Add --sbom, or remove --sbom-file";
+    assert_eq!(packages(&stdout, &[unread, warning]), expected);
 }
 
 #[test]
