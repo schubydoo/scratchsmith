@@ -430,6 +430,97 @@ fn a_needed_relative_path_warns_unless_the_workdir_has_it() {
     assert!(!report.contains("working directory"), "{report}");
 }
 
+// TASK-701. A stand-in for a C++ program and a libstdc++ older than its own: the same soname and
+// version names. The pack warns only for the pair that ld.so refuses, and the library that the
+// warning asks for makes the image start.
+#[test]
+fn a_libstdcxx_too_old_for_the_program_warns_and_the_image_does_not_start() {
+    if !cc_available() || glibc_fixture().is_none() {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let source = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    source(
+        "cxx.c",
+        "int f(void){return 1;} int g(void){return 2;} int h(void){return 3;}",
+    );
+    source(
+        "main.c",
+        "int f(void);int g(void);int h(void);int main(void){return f()+g()+h()-6;}",
+    );
+    source(
+        "old.map",
+        "GLIBCXX_3.4.9{global:f;}; CXXABI_1.3{global:g;h;};",
+    );
+    source(
+        "new.map",
+        "GLIBCXX_3.4.9{}; GLIBCXX_3.4.32{global:f;}; CXXABI_1.3{global:g;}; \
+         CXXABI_FLOAT128{global:h;};",
+    );
+    std::fs::create_dir(dir.join("lib")).unwrap();
+    let library = |map: &str| {
+        cc(&[
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libstdc++.so.6",
+            &format!("-Wl,--version-script={}", p(map)),
+            "-o",
+            &p("lib/libstdc++.so.6"),
+            &p("cxx.c"),
+        ]);
+    };
+    library("new.map");
+    cc(&[
+        "-Wl,-rpath,$ORIGIN/lib",
+        "-o",
+        &p("app"),
+        &p("main.c"),
+        &p("lib/libstdc++.so.6"),
+    ]);
+
+    let runs = chroot_available();
+    let app = p("app");
+    let missing = [
+        format!(
+            "{app} needs GLIBCXX_3.4.32 from libstdc++.so.6, which the staged libstdc++.so.6 does \
+             not define (the newest version the staged libstdc++.so.6 defines is GLIBCXX_3.4.9), \
+             so it will not start. Pack on a host whose libstdc++.so.6 defines GLIBCXX_3.4.32"
+        ),
+        format!(
+            "{app} needs CXXABI_FLOAT128 from libstdc++.so.6, which the staged libstdc++.so.6 \
+             does not define (the newest version the staged libstdc++.so.6 defines is CXXABI_1.3), \
+             so it will not start. Pack on a host whose libstdc++.so.6 defines CXXABI_FLOAT128"
+        ),
+    ];
+    for (map, expected) in [("old.map", &missing[..]), ("new.map", &[])] {
+        library(map);
+        let rootfs = dir.join(map).with_extension("rootfs");
+        let report =
+            scratchsmith::pack::stage_only(Path::new(&app), &rootfs, &PackOptions::default())
+                .unwrap();
+        let mut warnings = report.warnings;
+        warnings.retain(|w| w.contains("will not start"));
+        assert_eq!(warnings, expected, "{map}");
+        if !runs {
+            continue;
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let out = in_rootfs(&rootfs, Path::new(&app)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), expected.is_empty(), "{map}: {stderr}");
+        for version in ["GLIBCXX_3.4.32", "CXXABI_FLOAT128"] {
+            let refused = stderr.contains(&format!("version `{version}' not found"));
+            assert_eq!(refused, !expected.is_empty(), "{map}: {stderr}");
+        }
+    }
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+}
+
 // One file with several names, each of which the loader looks for. `libs` keeps the first one: a
 // path here (the program needs `a/libfoo.so`, and its library needs the bare `libfoo.so`), and one
 // of two bare `--include` names (TASK-677).

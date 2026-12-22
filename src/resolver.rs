@@ -457,8 +457,13 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
 /// such as `GLIBC_PRIVATE` or `GLIBC_ABI_DT_RELR`, is `None`.
 #[must_use]
 pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
+    release_after("GLIBC_", version)
+}
+
+// The numbers of a version such as `GLIBCXX_3.4.30`, whose names start with `prefix`.
+pub(crate) fn release_after(prefix: &str, version: &str) -> Option<Vec<u32>> {
     let parts: Vec<u32> = version
-        .strip_prefix("GLIBC_")?
+        .strip_prefix(prefix)?
         .split('.')
         // `parse` takes a leading `+`, which no version name has.
         .map(|part| {
@@ -931,7 +936,8 @@ impl Resolution {
     ///
     /// A name with a slash that some object needs is followed by each path it was read as,
     /// unless it is an absolute path on the host.
-    pub(crate) fn missing_for_display(&self) -> String {
+    #[must_use]
+    pub fn missing_for_display(&self) -> String {
         // musl takes a name equal to its PT_INTERP as the loader and reads no file for it. The
         // walk lists a missing loader first.
         let no_loader = self.musl.is_some() && self.interpreter.is_none();

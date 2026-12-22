@@ -1,0 +1,12 @@
+# libFuzzer dictionary for go_build_info: the fixed strings that the `go version -m` reader
+# branches on. The first line is "<file>: go<version>". Each later line is a tab, a word and
+# tab-separated fields.
+": go1."
+"\x0a\x09path\x09"
+"\x0a\x09mod\x09"
+"\x0a\x09dep\x09"
+"\x0a\x09=>\x09"
+"\x0a\x09build\x09"
+"\x09v1.0.0"
+"\x09(devel)"
+"\x09h1:"

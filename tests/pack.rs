@@ -1780,6 +1780,58 @@ fn a_link_to_a_program_of_another_name_warns_with_the_fix_for_its_symlinks_mode(
     assert!(set.is_empty(), "{set:?}");
 }
 
+// TASK-586 (decision-104): the notice of the 3.0 default goes to standard error, once, and only
+// for a pack that 3.0 changes. The report stays JSON and the pack still succeeds.
+#[test]
+fn the_3_0_entrypoint_default_is_announced_on_stderr() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let real = dir.join("tool");
+    std::fs::copy(bin, &real).unwrap();
+    let (named, real) = (dir.join("applet"), real.display().to_string());
+    std::os::unix::fs::symlink("tool", &named).unwrap();
+    let notice = format!(
+        "warning: the default entrypoint {real} for {0}, a link to it, is deprecated, and 3.0 \
+         will make {0} the default",
+        named.display()
+    );
+    // `--entrypoint` sets nothing with no image built, so only an image gets the advice.
+    let advice = format!("{notice}. To keep {real}, set --entrypoint to it");
+    // The last run is the way to keep the 2.x result that the notice names.
+    for (args, told) in [
+        (&["--oci-archive"][..], Some(&advice)),
+        (&["--no-build", "--output"], Some(&notice)),
+        (&["--entrypoint", &real, "--oci-archive"], None),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json"])
+            .args(args)
+            .arg(dir.join(format!("out{}", args.len())))
+            .arg(&named)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let notices: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+        assert_eq!(notices, Vec::from_iter(told), "{args:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["entrypoint"], real.as_str(), "{args:?}");
+    }
+    // A pack that the library policy refuses makes no image, so it announces nothing.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--require", "libnone.so.1", "--oci-archive"])
+        .args([&dir.join("refused"), &named])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("3.0"), "{stderr}");
+}
+
 #[test]
 fn smoke_with_push_is_rejected() {
     let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));

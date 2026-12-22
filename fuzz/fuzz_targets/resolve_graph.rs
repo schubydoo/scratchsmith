@@ -17,6 +17,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use scratchsmith::display::breaks_a_line;
 use scratchsmith::resolver::{
     canonical_in, parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc,
     LinkInfoSource, Sysroot, UnparsableElf,
@@ -76,7 +77,7 @@ impl Entry {
 }
 
 // Join each list with ':', after the plain strings.
-fn with_lists(mut plain: Vec<String>, lists: Vec<Vec<Entry>>) -> Vec<String> {
+fn with_lists(mut plain: Vec<String>, lists: &[Vec<Entry>]) -> Vec<String> {
     plain.extend(lists.iter().take(8).map(|list| {
         let entries: Vec<&str> = list.iter().take(16).map(Entry::text).collect();
         entries.join(":")
@@ -91,8 +92,8 @@ impl Facts {
         ElfInfo {
             interpreter: self.interpreter,
             needed: cap(self.needed),
-            rpaths: cap(with_lists(self.rpaths, self.rpath_lists)),
-            runpaths: cap(with_lists(self.runpaths, self.runpath_lists)),
+            rpaths: cap(with_lists(self.rpaths, &self.rpath_lists)),
+            runpaths: cap(with_lists(self.runpaths, &self.runpath_lists)),
             soname: self.soname,
             is_64: self.is_64,
             machine: self.machine,
@@ -182,7 +183,25 @@ struct Scenario {
     // Links inside the sysroot, each with an arbitrary value: absolute, relative, `..` past
     // the root, or a loop. The resolver must read every one inside the root.
     links: Vec<Link>,
+    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, and a
+    // `Vec`, so an input from before this field still decodes to the same graph.
+    origin_names: Vec<OriginName>,
 }
+
+// `ORIGIN_DIRS[dir]` and the file name of a placed library, so that the name can resolve.
+#[derive(Arbitrary, Debug)]
+struct OriginName {
+    dir: u8,
+    lib: u8,
+    include: bool,
+}
+
+const ORIGIN_DIRS: [&str; 4] = [
+    "$ORIGIN/",
+    "$ORIGIN/libs/",
+    "${ORIGIN}/../lib64/",
+    "$ORIGIN/$LIB/",
+];
 
 #[derive(Arbitrary, Debug)]
 struct Link {
@@ -291,7 +310,8 @@ fuzz_target!(|scn: Scenario| {
             let raw = entry.as_os_str().as_encoded_bytes();
             assert!(
                 !raw.is_empty() && !raw.iter().any(|b| matches!(b, b':' | b'\n' | 0)),
-                "path file entry {entry:?}"
+                "path file entry {}",
+                entry.display()
             );
         }
         let _ = write(&root.join("etc/ld-musl-x86_64.path"), bytes);
@@ -377,14 +397,27 @@ fuzz_target!(|scn: Scenario| {
     }
 
     let sysroot = Sysroot::new(root);
-    let includes: Vec<String> = scn.includes.into_iter().take(8).collect();
+    let mut includes: Vec<String> = scn.includes.into_iter().take(8).collect();
+    for name in scn.origin_names.iter().take(8) {
+        let file = match placed.len() {
+            0 => None,
+            n => placed[usize::from(name.lib) % n].file_name(),
+        };
+        let file = file.and_then(|f| f.to_str()).unwrap_or("x.so");
+        let dir = ORIGIN_DIRS[usize::from(name.dir) % ORIGIN_DIRS.len()];
+        let list = match infos.get_mut(&canonical(&exe)) {
+            Some(info) if !name.include => &mut info.needed,
+            _ => &mut includes,
+        };
+        list.push(format!("{dir}{file}"));
+    }
     let source = MapSource { infos, unreadable };
     if scn.musl && !placed.is_empty() {
         let library = &placed[usize::from(scn.added) % placed.len()];
         if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
             for line in added.hints.iter().chain(&added.notes) {
                 assert!(
-                    !line.chars().any(scratchsmith::display::breaks_a_line),
+                    !line.chars().any(breaks_a_line),
                     "an added library's hint or note breaks a line: {line:?}"
                 );
             }
@@ -403,7 +436,6 @@ fuzz_target!(|scn: Scenario| {
     //
     // `is_control` is the Cc category only. The line and paragraph separators and the
     // bidirectional overrides are not in it, and each one also breaks or reverses a line.
-    use scratchsmith::display::breaks_a_line;
     let resolution = match resolved {
         Ok(resolution) => resolution,
         Err(e) => {
@@ -423,6 +455,13 @@ fuzz_target!(|scn: Scenario| {
             "a hint carries a character that breaks a line: {hint:?}"
         );
     }
+    // The error for an unresolved library quotes each DT_NEEDED string, which is arbitrary here,
+    // and the paths it was read as.
+    let missing = resolution.missing_for_display();
+    assert!(
+        !missing.chars().any(breaks_a_line),
+        "the missing-library text carries a character that breaks a line: {missing:?}"
+    );
     // The musl walk's note quotes a search path string out of the binary.
     if scn.musl {
         for note in &resolution.notes {
