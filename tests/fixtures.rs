@@ -1791,6 +1791,61 @@ fn a_glibc_library_added_to_a_musl_image_is_refused() {
     );
 }
 
+// TASK-705: the other direction. A musl library needs `libc.so`, which on a glibc host is a linker
+// script or missing, so the resolver's own error names neither libc.
+#[test]
+fn a_musl_library_added_to_a_glibc_image_is_refused() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    if !tool_available("cc") {
+        skip_required("no cc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    std::fs::write(
+        dir.join("bar.c"),
+        "#include <stdio.h>\nvoid bar(void){puts(\"bar\");}",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.c"), "int main(void){return 0;}").unwrap();
+    let lib = dir.join("libbar.so");
+    musl_gcc(&[
+        "-shared",
+        "-fPIC",
+        "-o",
+        lib.to_str().unwrap(),
+        dir.join("bar.c").to_str().unwrap(),
+    ]);
+    let app = dir.join("app");
+    cc(&[
+        dir.join("main.c").to_str().unwrap(),
+        "-o",
+        app.to_str().unwrap(),
+    ]);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o"])
+        .arg(dir.join("out"))
+        .arg("--add-binary")
+        .arg(&lib)
+        .arg(&app)
+        .output()
+        .expect("run scratchsmith");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "--add-binary {} needs `libc.so`, the name of musl's C library, and {} uses glibc. \
+             Pack programs and libraries of one libc in one image",
+            lib.display(),
+            app.display()
+        )),
+        "{stderr}"
+    );
+}
+
 // TASK-278 (decision-045, Option A): a shared library added to a musl image resolves by musl's
 // rules, as the program that dlopen's it sees them. Its dependency is reached only through the
 // program's RUNPATH, which musl passes down to a dlopen'd library and glibc's walk of the library

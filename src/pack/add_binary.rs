@@ -66,7 +66,10 @@ pub(super) fn add_binary_libs(
         } else {
             resolver::resolve_start(&start, sysroot, &[])
         }
-        .with_context(|| format!("--add-binary {shown}"))?;
+        .with_context(|| {
+            needs_musl(binary, main, &info.needed, &shown)
+                .unwrap_or_else(|| format!("--add-binary {shown}"))
+        })?;
         added_libs_fit(binary, main, &start, &theirs, &shown)?;
         resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
@@ -89,6 +92,28 @@ pub(super) fn add_binary_libs(
     Ok((names, files_read))
 }
 
+// The refusal when one of `names`, which an added file needs, is musl's libc in a glibc image. A
+// glibc host has no such library: `libc.so` there is a linker script, or nothing (TASK-705).
+fn needs_musl(
+    binary: &Path,
+    main: &resolver::ElfInfo,
+    names: &[String],
+    shown: &str,
+) -> Option<String> {
+    if main.uses_libc() != Some(resolver::Libc::Glibc) {
+        return None;
+    }
+    let name = names
+        .iter()
+        .find(|n| *n == "libc.so" || n.starts_with("libc.musl-"))?;
+    Some(format!(
+        "--add-binary {shown} needs `{}`, the name of musl's C library, and {} uses glibc. Pack \
+         programs and libraries of one libc in one image",
+        display::escape_for_display(name),
+        display::printable(binary)
+    ))
+}
+
 // A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
 // shows in what the added file loads: a glibc `libc.so.6` beside a musl loader, or musl's libc
 // in a glibc image, sits in the image and never loads (D9).
@@ -104,6 +129,9 @@ fn added_libs_fit(
     let Some(ours) = main.uses_libc() else {
         return Ok(());
     };
+    if let Some(refusal) = needs_musl(binary, main, &theirs.missing, shown) {
+        bail!(refusal);
+    }
     if ours == resolver::Libc::Musl {
         let none = resolver::SymbolVersions::default();
         let libs = theirs.libs.iter().map(|lib| {
@@ -391,6 +419,33 @@ mod tests {
         let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
             .expect_err("the library read is musl's");
         assert!(format!("{err:#}").contains("loads musl through"), "{err:#}");
+    }
+
+    // TASK-705. A musl library whose libc is not on a glibc host. A missing library of another
+    // name, or one in a musl image, stays with the check for unresolved dependencies.
+    #[test]
+    fn a_missing_musl_libc_in_a_glibc_image_names_both_libcs() {
+        let glibc = program("/lib64/ld-linux-x86-64.so.2");
+        let musl = program("/lib/ld-musl-x86_64.so.1");
+        let added = start(read_object(None, &[], &[]));
+        let fits = |main, missing: &str| {
+            let theirs = resolver::Resolution {
+                missing: vec!["libx.so.1".into(), missing.into()],
+                ..Default::default()
+            };
+            added_libs_fit(Path::new("/app"), main, &added, &theirs, "/x.so")
+        };
+        for name in ["libc.so", "libc.musl-x86_64.so.1"] {
+            assert_eq!(
+                fits(&glibc, name).unwrap_err().to_string(),
+                format!(
+                    "--add-binary /x.so needs `{name}`, the name of musl's C library, and /app \
+                     uses glibc. Pack programs and libraries of one libc in one image"
+                )
+            );
+            fits(&musl, name).unwrap();
+        }
+        fits(&glibc, "libc.so.6").unwrap();
     }
 
     // TASK-563. `--add-binary`'s data-file check opens the file inside the root.
