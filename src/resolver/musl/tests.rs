@@ -1131,14 +1131,14 @@ fn misfits() -> [(ElfInfo, &'static str, &'static str, &'static str); 2] {
         (
             elf_32(),
             "32-bit 386",
-            ", so musl will not load it and the image cannot start",
+            ", so musl will not load it and the program cannot start",
             ", so musl will not load it and the program cannot open it",
         ),
         (
             elf_aarch64(),
             "64-bit AARCH64",
-            ". musl does not check the machine of a library, so the image can fail to start, or \
-             crash when it uses the library",
+            ". musl does not check the machine of a library, so the program can fail to start, \
+             or crash when it uses the library",
             ". musl does not check the machine of a library, so the program can fail to open it, \
              or crash",
         ),
@@ -1204,8 +1204,7 @@ fn a_wrong_arch_library_warns_by_how_it_loads() {
     }
 }
 
-// TASK-742. The image cannot start without a library that the program's own needs lead to, also
-// when the walk took it for an `--include` first.
+// TASK-742. The program cannot start without a library that its own needs lead to, also when the walk took it for an `--include` first.
 #[test]
 fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() {
     type Needs = &'static [(&'static str, &'static [&'static str])];
@@ -1285,6 +1284,48 @@ fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() 
             };
             let want = arch_warning(name, &dep, arch, &exe, how, at_start);
             assert_eq!(res.arch_warnings, [want], "{case}");
+        }
+    }
+}
+
+// TASK-742. The program opens an `--add-binary` library after its start, so a library that only
+// this one needs does not stop the start. One that the program loads at start gets one warning,
+// from the program's own walk, also after the merge.
+#[test]
+fn a_wrong_arch_library_of_an_added_library_warns_about_the_open() {
+    for needed_at_start in [false, true] {
+        for (info, arch, at_start, opened) in misfits() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = canonical(&setup(root));
+            let in_lib = |name: &str| root.join("lib").join(name);
+            let (plugin, mid, dep) = (
+                in_lib("plugin.so"),
+                in_lib("libmid.so"),
+                in_lib("libdep.so"),
+            );
+            for file in [&plugin, &mid, &dep] {
+                touch(file);
+            }
+            let needs: &[&str] = if needed_at_start { &["libdep.so"] } else { &[] };
+            let infos = HashMap::from([
+                (exe.clone(), bin(needs, &[], &[])),
+                (plugin.clone(), elf(&["libmid.so"], &[], &[], None)),
+                (mid, elf(&["libdep.so"], &[], &[], None)),
+                (dep.clone(), info),
+            ]);
+            let source = with_leaves(root, infos);
+            let sysroot = Sysroot::new(root);
+            let mut merged = resolve_with(&exe, &sysroot, &[], &source).unwrap();
+            let added = resolve_musl_library_with(&plugin, &exe, &sysroot, &source).unwrap();
+            merged.merge(added);
+            let (from, effect) = if needed_at_start {
+                (&exe, at_start)
+            } else {
+                (&plugin, opened)
+            };
+            let want = arch_warning("libdep.so", &dep, arch, from, SEARCHED, effect);
+            assert_eq!(merged.arch_warnings, [want], "at start: {needed_at_start}");
         }
     }
 }

@@ -3,10 +3,10 @@
 //! (`resolve_musl_library`), so the glibc walk in `resolver.rs` runs as before.
 
 use super::{
-    arch_effect, arch_fits, arch_label, arch_of, canonical_in, dirs_for_display, exists_in,
-    find_lib, is_bare, load_interpreter, locate, names_token, open_in, push_unique,
-    refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
-    Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
+    arch_fits, arch_label, arch_of, canonical_in, dirs_for_display, exists_in, find_lib, is_bare,
+    load_interpreter, locate, names_token, open_in, push_unique, refuse_unless_library,
+    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
+    OnceSource, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -310,7 +310,11 @@ fn walk_musl_library(
     // The library loads through the program's loader, which also names the path file.
     library_info.interpreter = program_info.interpreter;
     let declared = library_info.needed.len();
-    let start = MuslStart { inherited, loaded };
+    let start = MuslStart {
+        inherited,
+        loaded,
+        dlopened: true,
+    };
     let once = OnceSource::new(source);
     let (mut resolution, _) = resolve_musl(
         &library_path,
@@ -338,6 +342,8 @@ pub(super) struct MuslLoaded {
 pub(super) struct MuslStart {
     inherited: Vec<PathBuf>,
     loaded: MuslLoaded,
+    // Whether the root is a library that the program opens after its start.
+    dlopened: bool,
 }
 
 // Resolve a musl program, or a library the program dlopen's (`start` says which), the way musl's
@@ -354,6 +360,7 @@ pub(super) fn resolve_musl(
     let MuslStart {
         inherited,
         mut loaded,
+        dlopened,
     } = start;
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
@@ -404,6 +411,7 @@ pub(super) fn resolve_musl(
         visited,
         libc_copies: HashSet::new(),
         misfits: Vec::new(),
+        dlopened,
         queue: VecDeque::from([WalkItem {
             obj_path: root_path.to_path_buf(),
             found_at: root_path.to_path_buf(),
@@ -448,6 +456,8 @@ struct MuslWalk<'a> {
     libc_copies: HashSet<PathBuf>,
     // In the order the walk first took them.
     misfits: Vec<Misfit>,
+    // As in `MuslStart`.
+    dlopened: bool,
     queue: VecDeque<WalkItem<Vec<PathBuf>>>,
 }
 
@@ -787,7 +797,8 @@ impl<'a> MuslWalk<'a> {
     // The warning for each library of another arch. musl misreads the headers of one of another
     // class, and so refuses it. It never reads `e_machine`, so one of the same class can be
     // refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
-    // 1.2.6 on Alpine 3.21 and 3.25.
+    // 1.2.6 on Alpine 3.21 and 3.25. It says "the program", not "the image", as the root can be an
+    // `--add-binary` program.
     fn arch_warnings(&self) -> Vec<String> {
         if self.misfits.is_empty() {
             return Vec::new();
@@ -795,25 +806,30 @@ impl<'a> MuslWalk<'a> {
         let at_start = self.loaded_at_start();
         let warning = |misfit: &Misfit| {
             let at_start = at_start.contains(misfit.real.as_path());
-            let effect = if !misfit.same_class {
-                format!(", so musl will not load it and {}", arch_effect(at_start))
-            } else if at_start {
-                ". musl does not check the machine of a library, so the image can fail to start, \
-                 or crash when it uses the library"
-                    .into()
-            } else {
-                ". musl does not check the machine of a library, so the program can fail to open \
-                 it, or crash"
-                    .into()
+            let effect = match (misfit.same_class, at_start) {
+                (false, true) => ", so musl will not load it and the program cannot start",
+                (false, false) => ", so musl will not load it and the program cannot open it",
+                (true, true) => {
+                    ". musl does not check the machine of a library, so the program can fail to \
+                     start, or crash when it uses the library"
+                }
+                (true, false) => {
+                    ". musl does not check the machine of a library, so the program can fail to \
+                     open it, or crash"
+                }
             };
             format!("{}{effect}. {}", misfit.found, misfit.advice)
         };
         self.misfits.iter().map(warning).collect()
     }
 
-    // Each file that the declared needs of the program lead to, whichever object led the walk
-    // there first.
+    // Each file that the declared needs of the root lead to, whichever object led the walk there
+    // first. None when the root is a library that the program opens after its start: what the
+    // program loads at start is then its own walk's to warn about.
     fn loaded_at_start(&self) -> HashSet<&Path> {
+        if self.dlopened {
+            return HashSet::new();
+        }
         let mut needs: HashMap<&Path, Vec<&Path>> = HashMap::new();
         for edge in self.resolution.edges.iter().filter(|e| e.declared) {
             if let Some(to) = &edge.to {
@@ -832,6 +848,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     fn finish(mut self) -> (Resolution, MuslLoaded) {
+        // Nothing else in this walk writes them.
         self.resolution.arch_warnings = self.arch_warnings();
         self.resolution.musl = Some(self.search);
         (self.resolution, self.loaded)

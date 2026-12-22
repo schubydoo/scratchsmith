@@ -4163,7 +4163,7 @@ fn refuse_unless_library(
     }
 }
 
-// What a wrong-arch library costs, for the arch warning of both walks. An --include loads
+// What a wrong-arch library costs, for the arch warning of the glibc walk. An --include loads
 // later through dlopen, so the image still starts.
 fn arch_effect(declared: bool) -> &'static str {
     if declared {

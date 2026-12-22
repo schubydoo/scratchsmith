@@ -2316,7 +2316,7 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             .collect();
         assert_eq!(of_pack.len(), 1, "musl {musl}: {stderr}");
         let effect = if musl {
-            "musl does not check the machine of a library, so the image can fail to start"
+            "musl does not check the machine of a library, so the program can fail to start"
         } else {
             "the loader will not load it and the image cannot start"
         };
