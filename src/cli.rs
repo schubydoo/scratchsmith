@@ -25,11 +25,18 @@ struct CgoFlags {
 }
 
 impl CgoFlags {
-    fn build(self) -> Result<Cgo> {
+    // `replaces_table` says that a source on the command line dropped the `[fetch]` table.
+    fn build(self, replaces_table: bool) -> Result<Cgo> {
         match (self.cgo, self.confine) {
             (true, true) => Ok(Cgo::Confined),
             (true, false) => Ok(Cgo::On),
             (false, false) => Ok(Cgo::Off),
+            (false, true) if replaces_table => bail!(UsageError(
+                "--cgo-confine confines a cgo build, and cgo is off: a source on the command \
+                 line replaces the whole [fetch] table, a `cgo = true` in it included. Add --cgo, \
+                 or drop --cgo-confine: a build with cgo off compiles no C code"
+                    .into()
+            )),
             (false, true) => bail!(UsageError(
                 "--cgo-confine (or `cgo-confine = true` in [fetch]) confines a cgo build, and \
                  cgo is off. Add --cgo (or `cgo = true` in [fetch]), or drop it: a build with \
@@ -79,7 +86,7 @@ fn pack_target(
                 )));
             };
             let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-            let cgo = flags.build()?;
+            let cgo = flags.build(true)?;
             if cgo == Cgo::On && file_fetch.is_some_and(|fetch| fetch.cgo_confine) {
                 crate::stderr::line(format_args!(
                     "warning: `cgo-confine = true` in {} does not apply, because a source on the \
@@ -123,7 +130,7 @@ fn pack_target(
                         cgo: flags.cgo || fetch.cgo,
                         confine: flags.confine || fetch.cgo_confine,
                     };
-                    Ok(Target::Fetch(spec, flags.build()?))
+                    Ok(Target::Fetch(spec, flags.build(false)?))
                 }
             },
             (None, None) => bail!(UsageError(
@@ -400,9 +407,10 @@ pub struct PackArgs {
     /// into the image: use it only for code you trust.
     #[arg(long)]
     pub cgo: bool,
-    /// Confine the --cgo build with Landlock: it reads only the system's folders such as /usr,
-    /// the Go root and the module cache, writes only its temporary directory, and opens no plain
-    /// TCP connection. Needs Linux 6.7 or later, and fails without it.
+    /// Confine the --cgo build with Landlock: it reads little more than the system's folders such
+    /// as /usr, the Go root and the module cache, writes only its temporary directory and
+    /// /dev/null, and cannot connect out over plain TCP. Needs Linux 6.7 or later, and fails
+    /// without it.
     #[arg(long)]
     pub cgo_confine: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.

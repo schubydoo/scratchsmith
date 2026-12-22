@@ -1227,6 +1227,19 @@ fn the_confinement_needs_cgo_from_either_place() {
         ),
         ("cgo-confine", &["--config", config_arg], 2, "cgo is off"),
         ("", &go, 2, "cgo is off"),
+        // The key is there, and the source drops it with the whole table.
+        (
+            "cgo",
+            &[
+                "go",
+                "a.com/b@v1.0.0",
+                "--cgo-confine",
+                "--config",
+                config_arg,
+            ],
+            2,
+            "replaces the whole [fetch] table, a `cgo = true` in it included. Add --cgo,",
+        ),
         (
             "",
             &["./app", "--cgo-confine"],
