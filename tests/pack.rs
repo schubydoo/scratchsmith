@@ -2,7 +2,7 @@
 //! daemon and skips without one. The others stage a rootfs or write an archive, and need none.
 //! The `serial` group in `.config/nextest.toml` names this file, so keep its Docker tests here.
 //! `tests/pack_sysroot.rs` holds the other `--sysroot` tests, and `tests/pack_push_mock.rs` the
-//! pushes to a mock registry. The ignored `--sysroot` tests here need skopeo and the network, and
+//! pushes to a mock registry. The ignored distro-image tests here need skopeo and the network, and
 //! `distro-image.yml` runs them by name.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
@@ -2426,7 +2426,8 @@ fn a_docker_save_archive_of_a_pulled_image_unpacks() {
 }
 
 // The image for the tests below, pinned by digest like `FEDORA`: the tag moves. The digest is the
-// multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
+// multi-arch index, so skopeo picks the host's arch unless a flag says otherwise. The same Renovate
+// regex manager moves it.
 const DEBIAN: &str =
     "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c";
 
@@ -2463,12 +2464,13 @@ fn scratchsmith_ok(args: &[&std::ffi::OsStr]) {
 }
 
 // The recipes in docs/usage.md ("A root from a distro image") against a real distro image.
-// tests/pack_sysroot.rs has the first one without the network. These need skopeo and the
-// network, so they run in distro-image.yml (weekly, and on a PR that changes this file), or by
-// hand with
+// tests/pack_sysroot.rs has the one for the host's own architecture without the network. These
+// need skopeo and the network, so they run in distro-image.yml (weekly, and on a PR that changes
+// this file), or by hand with
 // `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
-// TASK-286: a program of the root itself, for the host's own architecture.
+// TASK-286: a program of the root itself, for the host's own architecture. The library paths
+// below are those of an x86_64 or arm64 host.
 #[test]
 #[ignore = "pulls a distro image with skopeo"]
 fn a_root_from_a_distro_image_packs_its_own_program() {
@@ -2544,14 +2546,21 @@ fn a_root_from_a_distro_image_packs_an_outside_arm64_binary() {
     let (blobs, manifest) = common::read_oci_archive(&image);
     let config = common::oci_blob(&blobs, &manifest["config"]["digest"]);
     assert_eq!(config["architecture"], "arm64", "{config}");
-    // The bytes tell the root's libc from the cross toolchain's.
     let out = tmp.path().join("out");
     scratchsmith_ok(&["unpack".as_ref(), image.as_ref(), out.as_ref()]);
+    let entrypoint = config["config"]["Entrypoint"][0].as_str().unwrap();
     assert!(
-        std::fs::read(out.join(ARM64_LIBC)).unwrap()
-            == std::fs::read(root.join(ARM64_LIBC)).unwrap(),
-        "the image's libc is not the root's"
+        std::fs::read(out.join(entrypoint.trim_start_matches('/'))).unwrap()
+            == std::fs::read(&app).unwrap(),
+        "the image's {entrypoint} is not the app"
     );
+    // The bytes tell the root's files from the cross toolchain's.
+    for file in [ARM64_LIBC, "lib/ld-linux-aarch64.so.1"] {
+        assert!(
+            std::fs::read(out.join(file)).unwrap() == std::fs::read(root.join(file)).unwrap(),
+            "the image's {file} is not the root's"
+        );
+    }
 }
 
 // TASK-287: every architecture in one archive, and `unpack --platform` picks one.

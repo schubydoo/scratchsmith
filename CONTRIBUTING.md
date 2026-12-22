@@ -72,10 +72,12 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, `skopeo`, `busybox`, a `cosign` with `sign --signing-config`, the `registry:2` pull,
+`tini`, `busybox`, a `cosign` with `sign --signing-config`, the `registry:2` pull,
 Docker's containerd image store, the host locale sources and the host's `os-release` stay optional
 everywhere. So do the other host libraries that some tests borrow, such as `libz.so.1` and
-`libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test skips on other architectures.
+`libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test skips on other architectures. `skopeo` is
+optional in the PR suite, but the ignored distro-image tests (below) fail without it when the
+strict gate is on.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value
@@ -103,12 +105,12 @@ The nightly workflow sweeps it too, and the same two variables repeat a case.
 The three `a_root_from_a_distro_image` tests in `tests/pack.rs` follow the distro-image recipes in
 `docs/usage.md`. They need `skopeo` and the network, and one needs `gcc-aarch64-linux-gnu`, so they
 are ignored in the PR suite. `distro-image.yml` runs them weekly and on a PR that changes
-`tests/pack.rs`. Run them by hand with
+`tests/pack.rs` or the workflow itself. Run them by hand with
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
-`arm64.yml` packs and runs images on a native arm64 runner each week. A PR tests
-arm64 only under qemu, in `tests/cross_arch.rs`. So if you change arm64 behavior, ask for a run
-of `arm64.yml` on your branch.
+`arm64.yml` packs and runs images on a native arm64 runner each week. On a PR, arm64
+programs run only under qemu, in `tests/cross_arch.rs`. So if you change arm64 behavior, ask a
+maintainer for a run of `arm64.yml`.
 
 ```sh
 git clone https://github.com/schubydoo/scratchsmith

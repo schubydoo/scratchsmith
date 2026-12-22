@@ -1,5 +1,5 @@
 # Run of the distro-image recipes in docs/usage.md ("A root from a distro image"), weekly and on a
-# PR that changes tests/pack.rs, where the image digest is pinned. Each
+# PR that changes this file or tests/pack.rs, where the image digest is pinned. Each
 # a_root_from_a_distro_image* test copies debian:bookworm-slim with skopeo and unpacks it. One
 # packs the image's own `id` against that root, one packs an outside arm64 program against the
 # arm64 image, and one picks the arm64 image out of an archive of every architecture. They are
