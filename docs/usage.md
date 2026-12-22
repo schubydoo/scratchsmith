@@ -355,6 +355,9 @@ that is not there, or the archive and directory of `unpack`. The escapes are:
 - any other control character, or an invisible format character such as a bidi mark, shows as
   `\u{…}`, for example `\u{202e}`
 
+Some errors repeat a path in double quotes after `at path`. In that copy, an apostrophe shows as it
+is, and a byte that is not UTF-8 shows as `\xFF`, for example.
+
 The `warnings` list in
 `--format json` holds the same escaped text, so a script that matches a path in a warning must
 match the escaped form. The text report also escapes any whole warning line that still holds a
@@ -1009,10 +1012,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   aarch64-linux-gnu-gcc -o app app.c
   scratchsmith pack --sysroot /usr/aarch64-linux-gnu --oci-archive app-arm64.tar ./app
   ```
-- **Not yet covered.** With `pack`, a musl binary exits `2`, and so does a dynamic binary of
-  another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them,
-  except a musl binary that is not x86_64 or whose loader is not `ld-musl-x86_64.so.1`. `graph`
-  refuses that one with exit `1`.
+- **Not yet covered.** With `pack` and a root other than `/`, a musl binary exits `2`, and so does
+  a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
+  `graph` reads them, except a musl binary that is not x86_64 or whose loader is not
+  `ld-musl-x86_64.so.1`. `graph` refuses that one with exit `1`.
 
 ### A root from a distro image
 
@@ -1038,7 +1041,7 @@ scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
 - **The root's own programs.** A program inside the root packs at its path in the root, such
   as `scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id`.
 - **Packages.** The image's dpkg or rpm database comes with it, so `--packages` reads it as
-  the [Packages point](#name-the-packages-behind-the-bundled-files) says.
+  the "Packages" point of [Pack against a sysroot](#pack-against-a-sysroot) says.
 
 ## Fetch and pack a Go module
 

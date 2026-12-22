@@ -73,8 +73,9 @@ the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and th
 in any case.
 
 `tini`, `skopeo`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host
-locale sources and the host's `os-release` stay optional everywhere. The x86_64-only `$PLATFORM` CPU-name
-test skips on other architectures.
+locale sources, the host's `os-release` and the host libraries that some tests borrow (such as
+`libz.so.1` and `libm.so.6`) stay optional everywhere. The x86_64-only `$PLATFORM` CPU-name test
+skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value

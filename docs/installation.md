@@ -28,7 +28,7 @@ The `VERSION` and `BIN_DIR` env vars override the tag and install directory. `VE
 tag with or without its leading `v`, for example:
 
 ```sh
-curl -fsSL …/install.sh | VERSION=v2.2.0 bash
+curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh | VERSION=v2.2.0 bash
 ```
 
 In CI, take the script from the tag of the same release, not from `main`. Then a later change to
@@ -136,11 +136,19 @@ a `warn` row that says so. The report then goes on to the next tool.
 
 ## Shell completions
 
-Generate a script for your shell and drop it where the shell looks:
+Generate a script for your shell and put it where the shell looks. For zsh, the directory must
+also be on `$fpath`.
 
 ```sh
+# bash
 scratchsmith --completions bash | sudo tee /etc/bash_completion.d/scratchsmith
-scratchsmith --completions zsh  > ~/.zfunc/_scratchsmith    # ensure ~/.zfunc is on $fpath
+
+# zsh
+mkdir -p ~/.zfunc
+scratchsmith --completions zsh > ~/.zfunc/_scratchsmith
+
+# fish
+mkdir -p ~/.config/fish/completions
 scratchsmith --completions fish > ~/.config/fish/completions/scratchsmith.fish
 ```
 

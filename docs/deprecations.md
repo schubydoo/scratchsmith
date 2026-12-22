@@ -12,10 +12,10 @@ and what you write instead.
 This page has four lists, one for each kind of change:
 
 - Deprecated input shapes: these warn now, and the next major version refuses them.
-- Tolerances: these also change only in a major version.
 - Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
   pair whose gate passes what it never checked. It covers only input that no working image (for
   the flag pair, no working gate) depends on.
+- Tolerances: these also change only in a major version. None is left now.
 - Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.
 
@@ -32,9 +32,9 @@ The last list also shows five changes in 2.0.0 with no warning first:
 A deprecated input shape still works. Scratchsmith accepts it, prints one warning line to
 standard error, and exits with the same code as before. The next major version refuses it.
 
-A tolerance is different. Scratchsmith accepts input today that it cannot use in full, and the
-result can be an image with a part absent. The next major version reports it as an error. Each
-tolerance prints one warning line to standard error, and the exit code stays the same.
+A tolerance is different. It is input that Scratchsmith accepts but cannot use in full, so the
+result can be an image with a part absent. The next major version reports it as an error. Until
+then, each tolerance prints one warning line to standard error, and the exit code stays the same.
 
 ## Deprecated input shapes
 
