@@ -184,9 +184,10 @@ A change that breaks one of these is wrong, even with every test green:
    cargo with no such step, on the Rust of the runner.
    A new file under `src/` needs a component in `codecov.yml`, unless its folder is listed there.
    `scripts/check_codecov_components.py` checks this.
-   `scripts/check_doc_lists.py` compares four lists in the docs with the code, such as the
-   architecture map in `AGENTS.md`. `scripts/check_markdown_links.py` checks the links and anchors
-   in the Markdown files, and `scripts/check_changesets.py` checks the changesets.
+   `scripts/check_doc_lists.py` compares lists in the docs with the code, such as the
+   architecture map in `AGENTS.md`. `scripts/check_markdown_links.py` checks the links in the
+   Markdown files that lead to a file or heading of this repository, and
+   `scripts/check_changesets.py` checks the changesets.
    Two scripts only print, for you to judge: `scripts/removed_names.py` lists the places that still
    name what your branch removed, and `scripts/prose_words.py` counts the net words of prose that
    it adds.
@@ -240,7 +241,7 @@ knope document-change    # scaffolds .changeset/<slug>.md
 ```
 
 …or hand-write a fragment with front-matter `default: patch|minor|major|perf|security|deprecated`
-and a one-line summary as a `####` heading. A `major` fragment bumps the major version, so read
+and a one-line summary as a heading. A `major` fragment bumps the major version, so read
 [COMPATIBILITY.md](COMPATIBILITY.md) before you write one. A deprecation ships two fragments:
 one `minor` for the warning that it adds, and one `deprecated` for the notice.
 

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Check the links between the tracked Markdown files: each file and each ``#anchor`` must exist.
+"""Check the links of the tracked Markdown files that lead to a file of this repository.
 
-It reads relative links, links to a file of this repository on GitHub's ``main``, and links to a
-page of the docs site under ``latest`` or ``dev``, which must be a page of this tree. It fetches
-nothing, so it skips every other address. It skips code, and CHANGELOG.md, which holds old links and
-is generated.
+Each such file, and each ``#anchor`` in a Markdown file, must exist. It reads relative links, links
+and bare addresses of a file on GitHub's ``main``, and those of a page of the docs site under
+``latest`` or ``dev``, which must be a page of this tree. It fetches nothing, so it skips every
+other address, and a relative link that leaves the repository, such as
+``../../security/advisories/new``. It also skips code, HTML comments, and CHANGELOG.md, which holds
+old links and is generated.
 
 A page under ``docs/`` is read on GitHub and on the site, and the two make different anchors from
 one heading: "with `--verbose`" gives ``with---verbose`` on GitHub and ``with-verbose`` on the site.
-So an anchor that a page of ``docs/`` links to must exist in both. ``mkdocs build --strict`` fails
-on a missing page but not on a missing anchor, and it reads ``docs/`` only. An ``{ #id }`` after a
-heading is a fault, because GitHub shows it as text. Use ``<a id="..."></a>`` before the heading.
+So when a page of ``docs/`` links to another, or to itself, with a relative link, the anchor must
+exist in both. For any other link, the place it leads to counts. ``mkdocs build --strict`` fails on
+a missing page but not on a missing anchor, and it reads only ``docs/`` and the part of README.md
+that docs/index.md includes. An ``{ #id }`` after a heading is a fault, because GitHub shows it as
+text. Use ``<a id="..."></a>`` before the heading.
 
 Exit codes: ``0`` every link leads somewhere; ``1`` one does not, and each fault is printed.
 """
@@ -32,11 +36,17 @@ SITE = "https://schubydoo.github.io/scratchsmith/"
 FENCE = re.compile(r"^ *(?:> ?)*(`{3,}|~{3,}).*?^ *(?:> ?)*\1[`~]* *$", re.S | re.M)
 CODE = re.compile(r"(?<!`)(`+)(?!`)((?:(?!\n\s*\n).)+?)(?<!`)\1(?!`)", re.S)
 COMMENT = re.compile(r"<!--.*?-->", re.S)
-HEADING = re.compile(r"^ {0,3}#{1,6} +(.*?)(?: +#+)? *$", re.M)
+HEADING = re.compile(
+    r"^[ >]*(?:[-*+] +|\d+\. +)?#{1,6} +(.*?)(?: +#+)? *$"
+    r"|^ {0,3}([^\s#>|-][^\n]*)\n {0,3}(?:=+|--+) *$",  # underlined
+    re.M,
+)
 LINK = re.compile(
     r"""\]\(\s*<?([^)\s>]+)>?(?:\s+["'(][^\n]*?["')])?\s*\)"""  # [text](target "title")
     r"""|^ {0,3}\[[^\]^][^\]]*\]:\s+<?([^\s>]+)"""  # [name]: target
-    r"""|\b(?:href|src)=["']([^"']+)["']""",  # HTML
+    r"""|\b(?:href|src)=["']([^"']+)["']"""  # HTML
+    # A bare address, without the punctuation after it.
+    rf"""|(?<![\w("'=])((?:{re.escape(GITHUB)}|{re.escape(SITE)})[^\s<>"'()\[\]|*]*[\w/#-])""",
     re.M,
 )
 
@@ -48,20 +58,26 @@ def blank(match: re.Match[str]) -> str:
 
 def slugs(text: str) -> tuple[set[str], set[str]]:
     """Return the anchors of a page on GitHub and on the docs site."""
+    text = re.sub(r"\A---\n.*?\n---\n", blank, text, flags=re.S)  # front matter
     text = COMMENT.sub(blank, FENCE.sub(blank, text))
     github = set(re.findall(r"""<[a-z][^>]*\s(?:id|name)=["']([^"']+)["']""", CODE.sub("", text)))
     site = set(github)
-    for heading in HEADING.findall(text):
+    for heading in ("".join(groups) for groups in HEADING.findall(text)):
         plain = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", heading)
         # A tag in code is text.
         parts = re.split(r"(`[^`]*`)", plain)
-        plain = "".join(p.strip("`") if p[:1] == "`" else re.sub(r"<[^>]+>", "", p) for p in parts)
+        plain = "".join(p.strip("`") if p[:1] == "`" else unmarked(p) for p in parts)
         plain = html.unescape(plain).strip()
         add(github, re.sub(r"[^\w\- ]", "", plain.lower()).replace(" ", "-"), "-")
         ascii_only = unicodedata.normalize("NFKD", plain).encode("ascii", "ignore").decode()
         word = re.sub(r"[^\w\s-]", "", ascii_only).strip().lower()
         add(site, re.sub(r"[-\s]+", "-", word), "_")
     return github, site
+
+
+def unmarked(text: str) -> str:
+    """Take the HTML tags and the underscores of _emphasis_ out of a text with no code."""
+    return re.sub(r"(?<!\w)_+(?=\S)(.+?)(?<=\S)_+(?!\w)", r"\1", re.sub(r"<[^>]+>", "", text))
 
 
 def add(found: set[str], slug: str, joint: str) -> None:
@@ -76,7 +92,10 @@ def add(found: set[str], slug: str, joint: str) -> None:
 def resolve(page: str, target: str) -> tuple[str, str, bool] | None:
     """Return the file, the anchor, and whether the link is to the site. None is not checked."""
     path, _, anchor = target.partition("#")
-    path, anchor = unquote(path), unquote(anchor)
+    path, anchor = unquote(path.partition("?")[0]), unquote(anchor)
+    # A line of a file, or the top of a page. Neither is an anchor of the text.
+    if re.fullmatch(r"L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?|top", anchor):
+        anchor = ""
     if target.startswith(SITE):
         version, _, rest = path[len(SITE) :].partition("/")
         if version not in ("latest", "dev") or "." in rest:
@@ -89,6 +108,8 @@ def resolve(page: str, target: str) -> tuple[str, str, bool] | None:
     # GitHub reads a leading slash from the root of the repository.
     base = "" if path.startswith("/") else posixpath.dirname(page)
     joined = posixpath.normpath(posixpath.join(base, path.lstrip("/")))
+    if joined.startswith(".."):
+        return None  # An address of GitHub, not a file.
     return (joined if path else page), anchor, False
 
 
@@ -100,12 +121,15 @@ def check(pages: dict[str, str], files: set[str]) -> list[str]:
         prose = COMMENT.sub(blank, FENCE.sub(blank, text))
         if page.startswith("docs/"):
             for heading in HEADING.finditer(prose):
-                if re.search(r"\{:? *[#.][^}]*\}$", heading[1]):
+                if re.search(r"\{:? *[#.][^}]*\}$", heading[1] or heading[2]):
                     line = prose.count("\n", 0, heading.start()) + 1
-                    faults.append(f"{page}:{line}: GitHub shows the braces of this heading as text")
+                    faults.append(
+                        f"{page}:{line}: GitHub shows the braces of this heading as text: "
+                        'put <a id="..."></a> before it instead'
+                    )
         prose = CODE.sub(blank, prose)
         for link in LINK.finditer(prose):
-            target = html.unescape(link[1] or link[2] or link[3])
+            target = html.unescape(next(filter(None, link.groups())))
             found = resolve(page, target)
             if found is None:
                 continue

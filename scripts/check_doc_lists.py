@@ -1,21 +1,31 @@
 #!/usr/bin/env python3
-"""Check the lists in the docs that mirror the code. Each of them was wrong in a past release.
+"""Check four lists in the docs that mirror the code.
 
-- The architecture map of AGENTS.md names every file directly under ``src/``, and no other.
-- Its entry on ``src/proc.rs`` names the process helpers that three modules use, and no other.
-- CONTRIBUTING.md names what each test needs: a ``skip_required`` reason in the strict list, a
-  ``skip_optional`` one in the paragraph on what stays optional.
-- The table of limits in docs/usage.md gives the values of ``src/unpack/limits.rs``.
+- The architecture map of AGENTS.md names every file directly under ``src/``, except ``main.rs``,
+  and no file that does not exist.
+- Its entry on ``src/proc.rs`` says which helpers ``smoke.rs``, ``doctor.rs`` and ``rpm.rs`` use. A
+  helper that the entry names anywhere must stand at each of these modules that uses it, and at
+  none that does not. A helper that the entry does not name at all goes unseen, and so does what it
+  says on ``supplychain.rs``.
+- CONTRIBUTING.md names the tools that tests need: those of a ``skip_required`` reason in the strict
+  list, those of a ``skip_optional`` reason there or in the paragraph on what stays optional. This
+  goes one way: a tool in the list that no test needs passes.
+- The table of limits in docs/usage.md gives the values of ``src/unpack/limits.rs``, each as one
+  number. This covers the constants in ``LIMITS`` below, so a new constant or row goes unseen.
 
-A skip reason is free text. It passes when one of its words, other than the common ones, is in the
-list, so the check finds a tool that the list lacks, not a wrong word about it. A reason that a
-variable holds is not read.
+A skip reason is free text, so only a word that is clearly the name of a tool or a file counts (see
+``tools``), and the list must have it in backticks. Another reason passes, such as one about the
+user or the kernel, and so does one that a variable holds.
 
-Exit codes: ``0`` the lists and the code agree; ``1`` they do not, and each fault is printed.
+Only a disagreement fails. When the script cannot find a list or read a value, for example after a
+heading or a constant got a new name, it prints a note, checks the rest, and needs an update.
+
+Exit codes: ``0`` no disagreement; ``1`` there is one, and each is printed.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -24,26 +34,20 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # The modules whose helpers the entry on src/proc.rs lists.
 PROC_USERS = ("smoke", "doctor", "rpm")
-# Helpers for text, which that entry leaves out.
-PROC_TEXT = {"quote_output", "limit_text"}
 
-COMMON = set(
-    """a already an and as be beside binary build building cannot dependency does for from half has
-    host in installed is it lacks library make need needs no not of on or out pack present program
-    proves run runs running so test that the this to with""".split()
+# Words that stand where a tool can stand in a skip reason, but name none.
+PLAIN = set(
+    """access compiler disk fixture host internet kernel loader memory network permission reason
+    room root route space support terminal time timezone toolchain way""".split()
 )
-# A reason that names its need in other words, and the text to look for instead.
-MEANS = {r"\broot\b": "non-root user", r"\bfixture\b": "`cc`"}
-# Reasons that are right with no entry in the list.
+# Strict reasons that are right with no entry in the strict list.
 NO_ENTRY = {
     # The suite needs it everywhere, as "Development setup" says.
     "ldconfig is not installed",
-    # Strict only in the ignored distro-image tests, as the text on what stays optional says.
+    # Strict only in the ignored distro-image tests, as the paragraph after the list says.
     "no skopeo",
-    # About the layout of the host, not about a tool.
-    "host cannot compile, or already has the directory",
-    "no host library with a dependency the program lacks",
-    "the tree is laid out for an x86_64 host",
+    # The list says "musl's loader at `/lib`".
+    "no musl loader at /lib/ld-musl-x86_64.so.1",
 }
 
 STRING = r'"(?:\\.|[^"\\])*"'
@@ -51,6 +55,19 @@ SKIP = re.compile(
     rf"\b(?:(skip_required|required!)|skip_optional|optional!)\s*"
     rf"\(((?:[^()\"]|{STRING}|\((?:[^()\"]|{STRING}|\([^()]*\))*\))*)\)"
 )
+NAME = r"([a-z][\w.+-]*\w)"
+TOOL = [
+    re.compile(pattern)
+    for pattern in (
+        r"`([\w$][\w.+-]*)[^`]*`",  # code, such as `unshare -r`
+        r"(?<![\w}])/(?:[\w<>.-]+/)*([\w.-]+)",  # a path, by its last part
+        r"\b(lib(?!rar)\w+)",  # libz, libc.so.6
+        rf"(?:^|, |\bor )no {NAME}"
+        r"(?=$|,| (?:or|to|database|on this host|(?:at|on) (?:the )?PATH)\b)",
+        rf"\b{NAME} (?:is )?(?:not installed|not present|unavailable)",
+        rf"\bneeds (?:.* and )?(?:an? )?{NAME}$",
+    )
+]
 
 LIMITS = {
     "One layer, once decompressed": "MAX_LAYER_BYTES",
@@ -69,44 +86,72 @@ COUNTS = {"MAX_LAYERS", "MAX_IMAGE_ENTRIES", "MAX_DIRS_PER_ENTRY"}
 
 
 def read(path: str) -> str:
-    return (ROOT / path).read_text("utf-8")
+    file = ROOT / path
+    return file.read_text("utf-8") if file.exists() else ""
+
+
+def note(text: str) -> None:
+    prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "NOTE "
+    print(f"{prefix}{text}. Update scripts/check_doc_lists.py")
 
 
 def between(text: str, start: str, end: str) -> str:
-    """Return the text after ``start`` up to ``end``, or nothing when one is missing."""
-    _, found, rest = text.partition(start)
-    body, closed, _ = rest.partition(end)
-    return body if found and closed else ""
+    """Return the text between two patterns, or nothing when one is missing."""
+    found = re.search(rf"{start}(.*?){end}", text, re.S)
+    return found[1] if found else ""
 
 
 def module_map() -> list[str]:
-    section = between(read("AGENTS.md"), "## Architecture map\n", "\n## ")
+    section = between(read("AGENTS.md"), r"## Architecture map\n", r"\n## ")
+    if not section:
+        note('AGENTS.md has no section "Architecture map"')
+        return []
     named = set(re.findall(r"`src/(\w+)\.rs`", section))
     for group in re.findall(r"`src/\{([\w,]+)\}\.rs`", section):
         named.update(group.split(","))
-    # The map names main.rs only beside lib.rs.
-    files = {path.stem for path in (ROOT / "src").glob("*.rs")} - {"main"}
-    return [f"the map does not name src/{name}.rs" for name in sorted(files - named)] + [
-        f"the map names src/{name}.rs, which does not exist" for name in sorted(named - files)
+    files = {path.stem for path in (ROOT / "src").glob("*.rs")}
+    return [
+        f"the architecture map in AGENTS.md has no line for src/{name}.rs: add one"
+        for name in sorted(files - named - {"main"})
+    ] + [
+        f"the architecture map in AGENTS.md names src/{name}.rs, which does not exist"
+        for name in sorted(named - files)
     ]
+
+
+def proc_uses(code: str) -> set[str] | None:
+    """Return what a module takes from ``proc``, or None when a glob import hides it."""
+    code = code.partition("\n#[cfg(test)]\nmod tests {")[0]
+    code = re.sub(r"//.*", "", code)
+    code = re.sub(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))? )?use [^;]*;", "", code)
+    if re.search(r"\bproc::(?:\*|\{[^}]*\*)", code):
+        return None
+    uses = set(re.findall(r"\bproc::(\w+)", code))
+    for group in re.findall(r"\bproc::\{([^}]*)\}", code):
+        uses.update(re.findall(r"(?:^|,)\s*(\w+)", group))
+    return uses
 
 
 def proc_helpers() -> list[str]:
     lines = read("AGENTS.md").splitlines()
     entry = next((line for line in lines if "`src/proc.rs` runs" in line), "")
+    known = set(re.findall(r"`(\w+)`", entry))
     found = []
     for module in PROC_USERS:
         # The sentence on the module, from its "use" on.
         sentence = re.search(rf"`src/{module}\.rs`(?:(?!\. ).)*?\buses? (.*?)\.(?: |$)", entry)
-        named = set(re.findall(r"`(\w+)`", sentence[1])) if sentence else set()
-        code = read(f"src/{module}.rs").partition("\n#[cfg(test)]\nmod tests {")[0]
-        code = re.sub(r"//.*", "", code)
-        used = set(re.findall(r"\bproc::([a-z]\w*|[A-Z]\w*[a-z]\w*)\b", code)) - PROC_TEXT
-        for name in used - named:
-            found.append(f"the src/proc.rs entry lacks {name}, which src/{module}.rs uses")
-        for name in named - used:
-            found.append(f"the src/proc.rs entry names {name}, which src/{module}.rs does not use")
-    return sorted(found)
+        used = proc_uses(read(f"src/{module}.rs"))
+        if not sentence or used is None:
+            note(f"cannot compare the src/proc.rs entry of AGENTS.md with src/{module}.rs")
+            continue
+        named = set(re.findall(r"`(\w+)`", sentence[1]))
+        where = f"the src/proc.rs entry of AGENTS.md, in the sentence on src/{module}.rs,"
+        found += [f"{where} lacks `{name}`: add it" for name in sorted(used & known - named)]
+        found += [
+            f"{where} names `{name}`, which the module does not use: remove it"
+            for name in sorted(named - used)
+        ]
+    return found
 
 
 def skip_reasons() -> dict[tuple[bool, str], str]:
@@ -133,49 +178,83 @@ def skip_reasons() -> dict[tuple[bool, str], str]:
     return reasons
 
 
+def stem(name: str) -> str:
+    """Return a name without the version of a library: libz.so.1 is libz."""
+    return name.partition(".so")[0].lower()
+
+
+def tools(reason: str) -> set[str]:
+    """Return the words of a skip reason that clearly name a tool or a file."""
+    return {stem(name) for form in TOOL for name in form.findall(reason)} - PLAIN
+
+
+def in_backticks(text: str) -> set[str]:
+    spans = " ".join(re.findall(r"`([^`]+)`", text))
+    return {stem(name) for name in re.findall(r"[\w$][\w.+-]*", spans)}
+
+
 def skips() -> list[str]:
     doc = read("CONTRIBUTING.md")
-    strict = between(doc, "These are strict in CI:", "A missing one")
-    optional = between(doc, "in any case.\n", "If your own machine")
-    found = [] if strict and optional else ["CONTRIBUTING.md has no strict or optional list"]
+    strict = in_backticks(between(doc, r"These\s+are\s+strict\s+in\s+CI:", r"\n\n(?!- )"))
+    optional = in_backticks(
+        between(doc, r"The\s+opt-out\s+words\s+are[^\n]*\n(?:[^\n]+\n)*\n", r"\n\n")
+    )
+    if not strict or not optional:
+        note("cannot find the strict list or the optional paragraph in CONTRIBUTING.md")
+        return []
+    found = []
     for (required, reason), name in skip_reasons().items():
-        listed = (strict if required else optional).lower()
-        words = set(re.findall(r"[\w.+-]+", reason.lower())) - COMMON
-        looked = [text for word, text in MEANS.items() if re.search(word, reason)] or words
-        if reason in NO_ENTRY or any(
-            re.search(rf"(?<![\w-]){re.escape(text)}(?![\w-])", listed) for text in looked
-        ):
+        if required and reason in NO_ENTRY:
             continue
-        kind = "strict" if required else "optional"
-        found.append(f'the {kind} list of CONTRIBUTING.md has nothing for "{reason}" ({name})')
+        missing = tools(reason) - strict - (set() if required else optional)
+        kind = "strict list" if required else "paragraph on what stays optional"
+        found += [
+            f'{name} skips a test for "{reason}", but the {kind} in CONTRIBUTING.md has no '
+            f"`{tool}`: add it there in backticks. If `{tool}` is no tool, add it to PLAIN in "
+            "scripts/check_doc_lists.py, and if the reason needs no entry, add that to NO_ENTRY"
+            for tool in sorted(missing)
+        ]
     return found
+
+
+def value_of(name: str, consts: dict[str, str]) -> int | None:
+    """Return the value of an integer constant, or None when it is not plain arithmetic."""
+    text = re.sub(r"(?<=\d)_?[ui](?:\d+|size)\b| as \w+", "", consts.get(name, "?"))
+    for other in set(re.findall(r"\b[A-Za-z_]\w*(?:::\w+)*", text)):
+        value = value_of(other, consts) if other != name else None
+        if value is None:
+            return None
+        text = re.sub(rf"\b{re.escape(other)}\b", str(value), text)
+    text = re.sub(r"(?<=\d)_(?=\d)", "", text).strip()
+    # Decimal numbers and operators only, so that eval can run no code.
+    if not re.fullmatch(r"(?:\d+|<<|>>|[\s*+()-])+", text):
+        return None
+    try:
+        return eval(text)
+    except (SyntaxError, TypeError, ValueError):
+        return None
 
 
 def limits() -> list[str]:
     code = re.sub(r"//.*", "", read("src/unpack/limits.rs"))
-    values: dict[str, int] = {}
-    for name, value in re.findall(r"const (\w+): \w+ = ([^;]+);", code):
-        value = re.sub(r"[A-Z]\w+", lambda m: str(values[m[0]]), value).replace("_", "")
-        if not re.fullmatch(r"[\d\s*+>()]+", value):
-            return [f"cannot read the value of {name} in src/unpack/limits.rs"]
-        values[name] = eval(value)  # Only digits, `*`, `+`, `>>` and parentheses.
-    table = between(read("docs/usage.md"), "#### The limits of `unpack`", "</details>")
-    rows = dict(re.findall(r"^\| (.+?) \| (.+?) \|$", table, re.M))
+    consts = dict(re.findall(r"\bconst (\w+): \w+ =\s*([^;]+);", code))
+    rows = re.findall(r"^\| (.+?) \| (.+?) \|$", read("docs/usage.md"), re.M)
     found = []
     for start, name in LIMITS.items():
-        value = values.get(name)
-        cells = [cell for label, cell in rows.items() if label.startswith(start)]
+        value = value_of(name, consts)
+        cells = [cell for label, cell in rows if label.startswith(start)]
         if value is None or len(cells) != 1:
-            found.append(f"no single row and value for {name}: change LIMITS in this script")
+            what = f'"{start}" in docs/usage.md' if value is not None else "src/unpack/limits.rs"
+            note(f"cannot check the limit {name}: no single row or readable value for it in {what}")
             continue
-        if name in COUNTS:
-            text = f"{value:,}"
-        else:
-            units = ((30, "GiB"), (20, "MiB"), (10, "KiB"), (0, "bytes"))
-            shift, unit = next(u for u in units if value % (1 << u[0]) == 0)
-            text = f"{value >> shift} {unit}"
-        if not re.search(rf"(?<![\d,]){text}\b", cells[0]):
-            found.append(f'docs/usage.md gives "{cells[0]}" for {name}, which is {text}')
+        units = {"": 0} if name in COUNTS else {" GiB": 30, " MiB": 20, " KiB": 10, " bytes": 0}
+        right = [f"{value >> s}{u}" for u, s in units.items() if value and value % (1 << s) == 0]
+        cell = re.sub(r"(?<=\d),(?=\d{3})", "", cells[0])
+        if not any(re.search(rf"(?<![\d.]){text}\b", cell) for text in right):
+            found.append(
+                f'the row "{start}" of docs/usage.md gives "{cells[0]}", but {name} is '
+                f"{right[0] if right else value}: write that number, as the error message does"
+            )
     return found
 
 

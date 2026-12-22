@@ -5,17 +5,19 @@ Usage: removed_names.py [BASE [HEAD]]   (default: origin/main HEAD)
 
 The diff is ``BASE...HEAD``, so it starts at the merge base. A name is a function, test, type,
 trait, constant, static, module or macro of a Rust file, or a function, class or constant of a
-Python file. It counts as removed when a definition goes away and HEAD defines the name nowhere
-else. When HEAD still defines it in another place, the name is listed on one line with no places.
+Python file. It counts as removed when the diff takes a line that defines it away and HEAD defines
+the name nowhere. When HEAD still defines it, in another place or in the same one with a changed
+signature, the name stands only in the last line of the output.
 
 It searches the tracked files of HEAD for the whole word, without CHANGELOG.md, the lock file and
 the released goldens. For a plain word, such as ``apply``, it prints only the places that look like
-code: `apply`, ``x::apply``, ``.apply``, ``apply(``, and the names of tests that hold the word.
+code: `apply`, ``x::apply``, ``.apply``, ``apply(``, and the names of functions, tests included,
+that hold the word.
 
 It only prints. A place can be right, so a person or an agent judges each one. It cannot see text
 that describes moved code without its name, or that names a function whose work moved.
 
-Exit codes: ``0`` it ran, with or without a hit; ``2`` git failed.
+Exit codes: ``0`` it ran, with or without a hit; ``2`` git failed or the arguments are wrong.
 """
 
 from __future__ import annotations
@@ -23,7 +25,9 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 RUST = re.compile(
     r"\s*(?:pub(?:\([^)]*\))?\s+)?"
     r'(?:async\s+|unsafe\s+|const\s+(?=unsafe\b|extern\b|fn\b)|extern\s+"[^"]*"\s+)*'
@@ -36,7 +40,7 @@ SKIP = ("CHANGELOG.md", "Cargo.lock", "tests/*.released.*")
 
 
 def git(*args: str) -> str:
-    run = subprocess.run(["git", *args], stdout=subprocess.PIPE)
+    run = subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE)
     # `git grep` exits 1 when it finds nothing.
     if run.returncode and not (args[0] == "grep" and run.returncode == 1):
         sys.exit(2)
@@ -73,8 +77,8 @@ def place(name: str, line: str) -> str | None:
     """Return the text around the name, or None when the line does not mean the removed name."""
     pattern = rf"\b{name}\b"
     if is_word(name):
-        in_test_name = rf"\bfn (?:\w+_)?{name.lower()}(?:_\w+)?\("
-        pattern = rf"`{name}`|(?:::|\.){name}\b|\b{name}\(|{in_test_name}"
+        in_fn_name = rf"\bfn (?:\w+_)?{name.lower()}(?:_\w+)?\("
+        pattern = rf"`{name}`|(?:::|\.){name}\b|\b{name}\(|{in_fn_name}"
     found = re.search(pattern, line)
     return line[max(found.start() - 60, 0) : found.end() + 80].strip() if found else None
 
@@ -91,7 +95,7 @@ def main() -> int:
     if not names:
         print("the diff removes no name")
         return 0
-    # An underscore ends a word here, so a test name that holds the word is found too.
+    # An underscore ends a word here, so a function name that holds the word is found too.
     pattern = f"(^|[^A-Za-z0-9])({'|'.join(names)})([^A-Za-z0-9]|$)"
     skip = [f":(exclude){path}" for path in SKIP]
     found = git("grep", "-nIiE", "--no-color", pattern, head, "--", ".", *skip)

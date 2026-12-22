@@ -2,7 +2,8 @@
 """Check the changeset fragments, ``.changeset/*.md``, that knope turns into the changelog.
 
 Each one needs the front matter ``default: <type>`` with a type that knope knows (``major``,
-``minor``, ``patch`` and the extra sections of ``knope.toml``), then a ``####`` heading. A
+``minor``, ``patch`` and the extra sections of ``knope.toml``), because knope leaves another one out
+of the changelog without an error. Then comes a heading, of any level. A
 ``.changeset/README.md`` aborts prepare-release. A ``security`` fragment whose heading says
 "refuses", or that names the security exception or the missing deprecation cycle, must link to its
 entry in ``docs/deprecations.md`` (COMPATIBILITY.md asks for the entry).
@@ -21,21 +22,26 @@ import tomllib
 from pathlib import Path
 
 ENTRY = re.compile(r"/deprecations/#[\w-]+")
-EXCEPTION = re.compile(r"\A[^\n]*\brefuses?\b|security\s+exception|deprecation\s+cycle", re.I)
+EXCEPTION = re.compile(
+    r"\A[^\n]*(?<!no longer )\brefuses?\b|security\s+exception|deprecation\s+cycle", re.I
+)
 
 
 def faults(text: str, types: set[str]) -> list[str]:
-    fragment = re.match(r"---\ndefault: (\S+)\n---\n\n?(.*)", text, re.S)
+    fragment = re.match(r"---\s*\ndefault: (\S+)\s*\n---\s*\n(.*)", text, re.S)
     if not fragment:
         return ["does not start with `---`, `default: <type>`, `---`"]
     kind, body = fragment[1], fragment[2]
     found = []
     if kind not in types:
         found.append(f"has the type `{kind}`; knope knows {', '.join(sorted(types))}")
-    if not re.match(r"#### \S", body):
-        found.append("has no `#### ` heading right after the front matter")
+    if not re.match(r"#{1,6} +\S", body):
+        found.append("has no heading right after the front matter: write `#### <summary>`")
     if kind == "security" and EXCEPTION.search(body) and not ENTRY.search(body):
-        found.append("uses the security exception, but links to no entry of docs/deprecations.md")
+        found.append(
+            "announces a security refusal, but links to no entry of the Deprecations page: add "
+            "https://schubydoo.github.io/scratchsmith/latest/deprecations/#<entry>"
+        )
     return found
 
 

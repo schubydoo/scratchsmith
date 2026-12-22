@@ -6,21 +6,25 @@ Usage: prose_words.py [BASE [HEAD]]   (default: origin/main HEAD)
 The prose files are the tracked Markdown files, without the changesets and CHANGELOG.md. A word is
 what `wc -w` counts, so code blocks and tables count too. The diff is ``BASE...HEAD``, so it starts
 at the merge base and leaves out uncommitted changes. It prints one line for each file, then the
-sum. It sets no limit: the person or agent that writes the pull request judges the number.
+sum. Above 300 net words, the limit for a pull request in decision-135, it prints a note. The note
+fails nothing: the person or agent that writes the pull request judges the number.
 
-Exit codes: ``0`` it ran; ``2`` git failed.
+Exit codes: ``0`` it ran, above the limit too; ``2`` git failed or the arguments are wrong.
 """
 
 from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+LIMIT = 300
 PROSE = ("*.md", ":(exclude).changeset", ":(exclude)CHANGELOG.md")
 
 
 def git(*args: str) -> str:
-    run = subprocess.run(["git", *args], stdout=subprocess.PIPE)
+    run = subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE)
     if run.returncode:
         sys.exit(2)
     return run.stdout.decode("utf-8", "replace")
@@ -49,6 +53,8 @@ def main() -> int:
         total += net
         print(f"{net:+6} {path}")
     print(f"{total:+6} net words of prose")
+    if total > LIMIT:
+        print(f"NOTE above the limit of {LIMIT} net words: shorten the text, or say why")
     return 0
 
 
