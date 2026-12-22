@@ -949,8 +949,9 @@ own root.)</p>
    <code>stdin</code> for its own libc. Scratchsmith fails the pack on a glibc libc in a musl graph, and
    maps a copy of musl's libc to the loader.</li>
 <li><strong>No skip on class or machine.</strong> glibc skips a library file of another ELF class or
-   machine and keeps searching. musl opens the first file of the needed name and fails to load
-   it. Scratchsmith takes that file too, and warns.</li>
+   machine and keeps searching. musl opens the first file of the needed name. It misreads
+   one of another class, and so refuses it. It does not check the machine, so there the program can
+   fail to start, or crash. Scratchsmith takes that file too, and warns.</li>
 </ol>
 <p>musl has no NSS: it reads <code>/etc/passwd</code>, <code>/etc/group</code>, <code>/etc/hosts</code> and <code>/etc/resolv.conf</code>
 directly. A musl image always gets the minimal <code>/etc/passwd</code> and <code>/etc/group</code>, and no
