@@ -868,18 +868,26 @@ pub(crate) mod tests {
         end(start(test, env, false), signal)
     }
 
-    // Start the stand-in and wait until its tool and grandchild are ready. With `ignore_int` it
-    // starts with SIGINT ignored, as a shell's background job does.
-    fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = std::env::current_exe().unwrap();
+    // This test binary, started with SIGINT ignored, as a shell's background job is, or with its
+    // default action, whatever this run itself started with (TASK-676).
+    fn this_binary(ignore_int: bool) -> Command {
         let mut command = if ignore_int {
             let mut c = Command::new("sh");
-            c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
+            c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]);
             c
         } else {
-            Command::new(exe)
+            let mut c = Command::new("env");
+            c.arg("--default-signal=INT");
+            c
         };
+        command.arg(std::env::current_exe().unwrap());
+        command
+    }
+
+    // Start the stand-in and wait until its tool and grandchild are ready.
+    fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = this_binary(ignore_int);
         command
             .args([test, "--exact"])
             .env(STAND_IN, dir.path())
@@ -957,6 +965,20 @@ pub(crate) mod tests {
             ended.status.signal(),
             Some(rustix::process::Signal::INT.as_raw())
         );
+    }
+
+    #[test]
+    fn an_interrupt_test_passes_in_a_run_that_ignores_sigint() {
+        // TASK-676. The stand-in inherited the ignored signal and ran on.
+        let out = this_binary(true)
+            .args([
+                "proc::tests::an_interrupt_stops_a_hook_and_what_it_started",
+                "--exact",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("test result: ok. 1 passed;"), "{out:?}");
     }
 
     #[test]
