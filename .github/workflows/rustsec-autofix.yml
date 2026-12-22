@@ -182,7 +182,9 @@ jobs:
             echo "PR $existing already has these lockfiles. Nothing to push."
             head="$remote_head"
             view="$(gh pr view --repo "$GITHUB_REPOSITORY" "$existing" --json body,labels,autoMergeRequest)"
-            # With the marker there, any other difference in the text is a person's edit: keep it.
+            # With the marker there, keep the text. A difference is a person's edit, or a detail
+            # that changes with no new tree, such as the age of a version. The label has no such
+            # guard: it always follows the fragment.
             text_done="$(jq --arg marker "$marker" '.body | contains($marker)' <<<"$view")"
             labeled="$(jq 'any(.labels[]; .name == "no-changelog")' <<<"$view")"
             # Never turn auto-merge off here: a person may have turned it on after a review of
@@ -237,11 +239,13 @@ jobs:
             exit 0
           fi
           # An advisory fix: lockfile-only and semver-compatible, so it lands once every
-          # required check passes. Best-effort: after a failure, the next run tries again.
-          # --match-head-commit: auto-merge only the commit that this job pushed.
+          # required check passes. Best-effort: after a failure, a later run tries again. A run
+          # that pushes nothing does not, if a person was the last to turn auto-merge off.
+          # --match-head-commit: auto-merge only the commit that this run pushed, or the branch
+          # head whose tree it compared above.
           if ! gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --auto --squash \
             --match-head-commit "$head"; then
-            echo "::warning::could not enable auto-merge on PR $pr. The next run tries again, or merge it manually."
+            echo "::warning::could not enable auto-merge on PR $pr. A later run usually tries again. You can also merge it manually."
           fi
       - name: Fail on advisories or yanks still in the lockfiles
         # Report even if the PR step failed: this list is the signal a person must see.
