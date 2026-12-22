@@ -1953,14 +1953,14 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   `packages` key names `report`, because the text report leaves `report` out unless you name
   it. The file is removed when the `post-pack` hooks finish, so copy it to keep it. If
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
-- **Output.** A hook reads no input. Its output goes to standard error, so standard output
-  stays the report, and `--format json` stays one JSON value. Scratchsmith prints each
-  command on standard error before it runs. In GitHub Actions, a workflow command in hook
-  output does nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)).
-  Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
-  prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
-  its own earlier lines before it starts a hook, and `timeout-secs` does not count that wait. It
-  also writes out the whole output of a hook before it goes on, however slow the reader is. A
+- **Output.** A hook reads no input. Its output goes to standard error, so standard output stays
+  the report, and `--format json` stays one JSON value. Scratchsmith prints each command on
+  standard error before it runs. In GitHub Actions, a workflow command in hook output does
+  nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)). Pass a secret to
+  a hook in an environment variable, not in its command, since scratchsmith prints the command
+  before the hook can mask anything. In GitHub Actions, scratchsmith writes out its own earlier
+  lines on standard error before it starts a hook, and `timeout-secs` does not count that wait.
+  It also writes out the whole output of a hook before it goes on, however slow the reader is. A
   process that the hook leaves running can keep that output open. It then delays the pack by 5
   seconds after the hook, or by up to 10 if it writes in that time. If it writes later, it can
   delay the pack once more, at the end or before an archive on the same stream. To avoid this,

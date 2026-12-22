@@ -712,13 +712,13 @@ the filter changes, and the pack fails with exit `1`. No working image depends o
 2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
 So in GitHub Actions, an archive on a pipe suits only a very small image.
 
-Before such an archive, the filter writes out the text that came before it, unless the stream goes
-to `/dev/null`. A process that scratchsmith started can still hold the stream open. The filter can
-then get text from that process, or get no text and write none for 5 seconds. Then the pack warns
-and writes the archive. If that process writes to the stream while the archive goes out, the pack
-fails with exit `1`. Otherwise it exits `0`. In every earlier release, such text went into the
-middle of the archive, so that archive was always broken too. In GitHub Actions, the dependable
-choice is a file path for `--oci-archive`.
+Before an archive at a path that opens the filter's pipe, the filter writes out the text that came
+before it, unless the stream goes to `/dev/null`. A process that scratchsmith started can still hold
+the stream open. The filter can then get text from that process, or get no text and write none for 5
+seconds. Then the pack warns and writes the archive. If that process writes to the stream while the
+archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
+text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
+the dependable choice is a file path for `--oci-archive`.
 
 </details>
 
