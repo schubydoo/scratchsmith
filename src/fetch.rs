@@ -298,7 +298,7 @@ pub struct Fetched {
     pub source: PackedSource,
     /// Environment settings that were ignored, and a checksum database that did not apply.
     pub warnings: Vec<String>,
-    /// Labels for the image, `KEY=VALUE`: the repository and the version.
+    /// Labels for the image, `KEY=VALUE`: the module or repository, and the version.
     pub labels: Vec<String>,
     /// Holds the program, so it must live until the pack ends.
     _dir: tempfile::TempDir,

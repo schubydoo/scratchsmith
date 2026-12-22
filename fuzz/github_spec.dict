@@ -1,5 +1,7 @@
 # libFuzzer dictionary for github_spec: the fixed strings that the `pack github` spec parse
-# branches on. A spec is "<owner>/<repo>@<tag>", and the tag follows Git's rules for a ref name.
+# branches on, and for the checks of the other options. A NUL splits the input into the spec, the
+# release file, the program in it and the hash. A spec is "<owner>/<repo>@<tag>", and the tag
+# follows Git's rules for a ref name.
 "cli/cli@"
 "@"
 "/"
@@ -21,3 +23,12 @@
 "#"
 "%2F"
 "%"
+"\x00"
+"cli/cli@v1\x00tool\x00"
+"cli/cli@v1\x00t.tar.gz\x00bin/tool\x00"
+".tar.gz"
+".tgz"
+"./"
+"../"
+"sha256:"
+"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"

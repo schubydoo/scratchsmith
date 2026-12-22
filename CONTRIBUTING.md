@@ -1,9 +1,9 @@
 # Contributing to Scratchsmith
 
-Thanks for your interest! Scratchsmith is a Rust CLI that packs a prebuilt **dynamic
-glibc or musl Linux** ELF binary (plus its resolved shared libraries), or a Go program it builds
-from its module (`pack go`), into a minimal `FROM scratch` OCI image. This guide covers how to
-propose changes.
+Thanks for your interest! Scratchsmith is a Rust CLI that packs a prebuilt **dynamic glibc or
+musl Linux** ELF binary (plus its resolved shared libraries), a Go program it builds from its
+module (`pack go`), or a GitHub release file (`pack github`), into a minimal `FROM scratch` OCI
+image. This guide covers how to propose changes.
 
 Report bugs and request features through the [issue tracker][issues] first. For a bug,
 use the Bug Report template. For an idea, use the Feature Request template.

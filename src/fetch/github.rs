@@ -22,9 +22,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a server may go quiet while it answers.
 const READ_TIMEOUT: Duration = Duration::from_mins(1);
 
-/// The most a release's JSON may hold. A release with 683 files takes 1.2 MB, and GitHub allows
-/// 1000 files.
-const RELEASE_MAX: u64 = 16 << 20;
+/// The most a release's JSON may hold. A release with 683 files takes 1.2 MB.
+const RELEASE_MAX: u64 = 16_000_000;
 
 /// The most file names one error lists.
 const LISTED: usize = 30;
@@ -163,10 +162,12 @@ impl Request {
             "a GitHub source needs the SHA-256 of the release file. Pass --sha256 <HEX>, or set \
              `sha256` in [fetch]. GitHub shows the hash beside the file on the release page",
         )?;
-        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        // GitHub shows a hash as `sha256:<hex>`, and so does the report.
+        let hex = sha256.strip_prefix("sha256:").unwrap_or(&sha256);
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!(
-                "--sha256 (or `sha256` in [fetch]) takes 64 hex digits, with no `sha256:` in \
-                 front, not {}",
+                "--sha256 (or `sha256` in [fetch]) takes 64 hex digits, with or without \
+                 `sha256:` in front, not {}",
                 quoted(&sha256)
             ));
         }
@@ -197,7 +198,7 @@ impl Request {
             spec,
             asset,
             member: options.member,
-            sha256: sha256.to_ascii_lowercase(),
+            sha256: hex.to_ascii_lowercase(),
         })
     }
 }
@@ -309,15 +310,15 @@ impl Server {
         Self {
             api: Url::parse("https://api.github.com").expect("a constant address"),
             may_follow: is_asset_host,
-            asset_max: 512 << 20,
-            unpacked_max: 2 << 30,
+            asset_max: 500_000_000,
+            unpacked_max: 2_000_000_000,
             limit: Duration::from_mins(30),
         }
     }
 }
 
-// GitHub serves release files from `release-assets.githubusercontent.com`, and before 2025 from
-// `objects.` in the same domain, so the rule is the domain.
+// GitHub sends a download on to a host of this domain, such as `release-assets.`. The rule is the
+// domain, so another host name in it still works.
 fn is_asset_host(url: &Url) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
@@ -711,6 +712,7 @@ fn take_program(
         let tar = Capped {
             inner: flate2::read::MultiGzDecoder::new(std::io::BufReader::new(file)),
             left: server.unpacked_max,
+            max: server.unpacked_max,
         };
         let member = extract_member(tar, request.member.as_deref(), &mut out)
             .with_context(|| format!("reading the archive {}", quoted(&request.asset)))?;
@@ -740,17 +742,19 @@ fn take_program(
     Ok((binary, name, member))
 }
 
-// Fails once more than `left` bytes come out, so a small archive cannot fill the disk.
+// Fails once more than `max` bytes come out, so a small archive cannot fill the disk.
 struct Capped<R> {
     inner: R,
     left: u64,
+    max: u64,
 }
 
 impl<R: Read> Read for Capped<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
         self.left = self.left.checked_sub(n as u64).ok_or_else(|| {
-            std::io::Error::other("it unpacks to more than scratchsmith reads from an archive")
+            let max = crate::report::human_size(self.max);
+            std::io::Error::other(format!("it unpacks to more than the limit of {max}"))
         })?;
         Ok(n)
     }

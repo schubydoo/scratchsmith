@@ -25,7 +25,7 @@ pub struct StagedTree {
     /// `None` when it could not be read; the image then takes the host's.
     pub machine: Option<u16>,
     /// The path the user named, in the image, when it is not `entrypoint`: a link to the
-    /// binary on the host. `None` for a binary placed at a fixed path (`pack go`).
+    /// binary on the host. `None` for a binary placed at a fixed path (`pack go`, `pack github`).
     pub named: Option<PathBuf>,
     /// `named` is in the image (any `--symlinks` but `copy-all`): a link to the entrypoint,
     /// unless something is staged at `named` already. Then no link is made, and that stays.
@@ -1252,8 +1252,8 @@ pub fn stage(
 pub struct Placement<'a> {
     /// How links among the resolved files are kept (`--symlinks`).
     pub symlinks: SymlinkMode,
-    /// Places the binary at this image path instead of its own, for a program built in a
-    /// temporary directory (`pack go`). Its libraries are found as before.
+    /// Places the binary at this image path instead of its own, for a program in a
+    /// temporary directory (`pack go`, `pack github`). Its libraries are found as before.
     pub at: Option<&'a Path>,
     /// The path the user named, as `pack` gives `binary` by its real path, found in the root under
     /// `--sysroot` (TASK-339). The link back to the binary goes here; with `None`, at `binary`.

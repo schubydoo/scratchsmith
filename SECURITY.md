@@ -87,8 +87,8 @@ code and dependencies you would run as you, or build in an account or container 
 secrets. A pack there cannot `--push` with your registry login, so write the image
 with `--oci-archive` and push it from where the login lives.
 
-For `pack github`, report a file that is opened with another SHA-256 than you gave, or a
-`GITHUB_TOKEN` that reaches a host other than `api.github.com`.
+For `pack github`, report a release file that is opened although its SHA-256 is not the one you
+gave. Also report a `GITHUB_TOKEN` that reaches a host other than `api.github.com`.
 
 A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
 after the pack. Treat a `--config` file like a script: pass only a file you trust, and in CI

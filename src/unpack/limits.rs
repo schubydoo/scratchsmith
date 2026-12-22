@@ -71,7 +71,7 @@ pub(super) struct Budget {
     pub(super) source: Source,
 }
 
-// The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
+// The most one tar meta entry in an archive may hold: a GNU long name or long link, a PAX
 // header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
 // `read_archive` sees the entry it describes, so no budget there charges it (TASK-363). An OCI
 // layout's names are a few hundred bytes.

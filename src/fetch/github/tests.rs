@@ -222,13 +222,22 @@ fn a_request_needs_a_file_and_its_hash() {
     let good = new(Some("t.tar.gz"), Some("./bin/t"), Some(&hash)).unwrap();
     assert_eq!(good.sha256, "ab".repeat(32));
     assert!(new(Some("tool-linux-amd64"), None, Some(&hash)).is_ok());
+    // As GitHub's release page and scratchsmith's own report show it.
     let prefixed = format!("sha256:{hash}");
+    let same = new(Some("t.tar.gz"), Some("./bin/t"), Some(&prefixed)).unwrap();
+    assert_eq!(same, good);
+    let twice = format!("sha256:{prefixed}");
     for (asset, member, sha256, says) in [
         (None, None, Some(&*hash), "--asset <NAME>"),
         (Some("t"), None, None, "--sha256 <HEX>"),
         (Some("t"), None, Some(""), "takes 64 hex digits"),
         (Some("t"), None, Some(&hash[1..]), "takes 64 hex digits"),
-        (Some("t"), None, Some(&*prefixed), "no `sha256:` in front"),
+        (
+            Some("t"),
+            None,
+            Some(&*twice),
+            "with or without `sha256:` in front",
+        ),
         (
             Some("t"),
             None,
@@ -641,7 +650,10 @@ fn a_download_stops_at_its_limits() {
     // The size in the JSON was enough to refuse it.
     assert_eq!(sent(&fake.api).len(), 1);
     let err = limited(|s| s.unpacked_max = 1000);
-    assert!(err.contains("it unpacks to more than"), "{err}");
+    assert!(
+        err.contains("it unpacks to more than the limit of 1.0 KB"),
+        "{err}"
+    );
 
     // A size that the JSON plays down is caught on the way.
     let lying = Fake::new();
@@ -673,7 +685,8 @@ fn a_download_stops_at_its_limits() {
 
     let real = Server::github();
     assert_eq!(real.api.as_str(), "https://api.github.com/");
-    assert_eq!((real.asset_max, real.unpacked_max), (512 << 20, 2 << 30));
+    let shown = [real.asset_max, real.unpacked_max].map(crate::report::human_size);
+    assert_eq!(shown, ["500.0 MB", "2.0 GB"]);
     assert_eq!(real.limit, Duration::from_mins(30));
 }
 

@@ -1,9 +1,9 @@
-//! Bound what the tar crate reads of the OCI archive before `read_archive` sees an entry.
+//! Bound what the tar crate reads of an untrusted archive before its reader sees an entry.
 
 use super::limits::{gib, Budget, Source, MAX_PIPE_BYTES, META_MAX};
 use std::io::Read;
 
-// The OCI archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
+// An archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
 // headers and skipped entries too, and following the tar structure as it passes, so a meta entry
 // over `META_MAX` fails before tar reads its body (TASK-363). It walks the archive as tar 0.4
 // does: a PAX header's `size` sets the length of the next entry that is not an extension header,

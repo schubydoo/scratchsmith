@@ -720,8 +720,8 @@ Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`.
   can pass vulnerabilities that it never counted.
 - scratchsmith tells a Go program by the build info that Go writes into it. `strip` keeps that
   build info, and `pack go` always builds one.
-- If you give the binary by path, the pack refuses it when it reads the binary. That is after any
-  `pre-pack` hook.
+- The pack refuses a binary that you give by path when it reads the binary. That is after any
+  `pre-pack` hook. It refuses a program from `pack github` after the download.
 
 Deprecated: `--upx` with `--sbom` or `--scan`, for every program, and `--upx` with
 `--scan-fail-on` for a program that is not Go.
@@ -795,7 +795,7 @@ Each entry names one package and the files in the image that it owns:
 ```
 
 - `source` is the source package, which is the name that security advisories use. (It is not
-  the report's top-level `source`, which `pack go` and `pack github` set.)
+  the report's top-level `source`.)
 - `type` is `deb` on a dpkg host and `rpm` on an rpm host.
 - On an rpm host, `version` is the version and the release with a hyphen between them, such as
   `2.34-83.el9.7`. If the package has an epoch, the epoch and a colon come first.
@@ -1251,13 +1251,35 @@ scratchsmith pack github cli/cli@v2.80.0 \
 
 - `--asset` is the exact file name: the program itself, or a `.tar.gz` or `.tgz` archive.
 - `--asset-member` is the program's path in the archive, needed when there is more than one file.
-- `--sha256` is required. GitHub shows the hash beside each file on the release page. For an older
-  file with no hash, download it, check it, and run `sha256sum`. A wrong hash exits `1` before
-  scratchsmith opens the file. The hash proves that you got that file, not who made it.
+  Only the program is taken from the archive. Its libraries come from this host, as for any binary.
+- `--sha256` is required, with or without `sha256:` in front. GitHub shows the hash beside each file
+  on the release page. For an older file with no hash, download it, check it, and run `sha256sum`.
+  A wrong hash exits `1` before scratchsmith opens the file. The hash proves that you got that
+  file, not who made it.
 
-The image path, labels and refusals are those of `pack go`, with the repository and tag as source
-and version. Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to
-`api.github.com`. The limits are 512 MiB for the file, 2 GiB unpacked and 30 minutes.
+The program sits at `/usr/local/bin/<name>` in the image, and that is the default entrypoint.
+`<name>` is the program's file name in the archive. For a file that is the program itself, it is the
+`--asset` name, such as `tool-linux-amd64`. `--entrypoint` sets another entrypoint, but it does not
+move the program.
+
+The labels and the image name work as with `pack go`, with the repository and tag as source and
+version. `latest` exits `2`, because it names no exact release. `--watch`, and a `[hooks]` table that
+lists a command, are refused in the same way.
+
+Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
+The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download.
+
+The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
+each architecture, so give each architecture a profile:
+
+```toml
+[fetch]
+ecosystem = "github"
+source = "cli/cli@v2.80.0"
+asset = "gh_2.80.0_linux_amd64.tar.gz"
+asset-member = "gh_2.80.0_linux_amd64/bin/gh"
+sha256 = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"
+```
 
 ### Pack against a sysroot
 
@@ -2054,8 +2076,8 @@ and it drops the reports after the first failed write.
 - `--no-build`. That sink stages into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.
 - `--format json`. Each pack prints a text report.
-- A program from a source, with `pack go`, `pack github` or the `[fetch]` table. It has no file on the
-  host to watch.
+- A program from a source (`pack go`, `pack github` or `[fetch]`). It has no file on the host to
+  watch.
 - [Hooks](#run-your-own-steps-before-and-after-a-pack) from the configuration file, when
   `[hooks]` lists a command to run. A hook that writes the binary would start the next pack.
   Pass `--no-hooks`, or set `enabled = false` in `[hooks]`.
@@ -2125,8 +2147,9 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   `[hooks]` turns them off in the file, and in a profile it turns off the base's. The values
   are still checked: `timeout-secs = 0` or an empty command exits `2` even with the hooks off.
 - **Not yet.** Hooks run only for `pack`, and in this version not with a program from a
-  source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit code `2`
-  when `[hooks]` lists a command to run, until you pass `--no-hooks` or set `enabled = false`.
+  source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit
+  code `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
+  `enabled = false`.
 
 ### In CI
 
@@ -2424,7 +2447,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
 | `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
-| `total_ms` | The whole pack, from the first read of the binary (for a program from a source, from the start of the build or download) to the finished report. Hook run time is not counted |
+| `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
 is built. The phases add up to a little less than `total_ms`. The text report does not show the
@@ -2618,7 +2641,8 @@ anonymous access and the plain HTTP rule.
 
 If the host has no CA certificate store that works, such as a minimal container, `--push`,
 `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
-warning when they do. To use your own certificates, set `SSL_CERT_FILE`. The
+warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
+same rules. The
 [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) works the same way.
 
 <details markdown="1">
@@ -2657,6 +2681,9 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 ### Temporary directories
 
-`pack` stages the image, the archive it hands the engine, the rpm database for `--packages`, and a
-`pack go` build or `pack github` program in directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700,
-and 0600 for the archive), whatever your umask.
+`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image, the archive it
+hands the engine, the rpm database for `--packages`, and the program of `pack go` or `pack github`.
+Only your user can open them (mode 0700, and 0600 for the archive), whatever your umask.
+
+If a signal ends scratchsmith, the directory of the program can stay behind: `scratchsmith-go-*` or
+`scratchsmith-github-*`. The second holds up to 2 GB. You can remove it.

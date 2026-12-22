@@ -17,6 +17,7 @@ fn scratchsmith() -> Command {
     command
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .env_remove("https_proxy")
+        .env_remove("http_proxy")
         .env("NO_PROXY", "")
         .env_remove("no_proxy");
     command
@@ -155,40 +156,51 @@ fn one_positional_github_is_still_a_file() {
 }
 
 // The real address, seen by a proxy that refuses it: the first request goes to the API over TLS,
-// and the token is inside the tunnel, not in the request for it.
+// so a token is inside the tunnel and not in the request for it. The second run holds the token
+// back, because it is for another server.
 #[test]
 fn the_request_goes_to_the_github_api_and_a_failure_exits_1() {
-    let tmp = tempfile::tempdir().unwrap();
-    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", proxy.local_addr().unwrap());
-    let seen = std::thread::spawn(move || {
-        let (stream, _) = proxy.accept().unwrap();
-        BufReader::new(stream)
-            .lines()
-            .map_while(Result::ok)
-            .take_while(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-    });
-    let out = scratchsmith()
-        .args(["pack", "github", "o/r@v1", "--asset", "tool"])
-        .args(["--sha256", HASH, "--oci-archive"])
-        .arg(tmp.path().join("x.tar"))
-        .env("HTTPS_PROXY", address)
-        .env("TMPDIR", tmp.path())
-        .env("GITHUB_TOKEN", "t0ken")
-        .env("GITHUB_SERVER_URL", "https://ghe.example")
-        .output()
-        .unwrap();
-    let stderr = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("connecting to api.github.com"), "{stderr}");
-    assert!(!stderr.contains("t0ken"), "{stderr}");
-    let kept = "warning: GITHUB_TOKEN was not used, because GITHUB_SERVER_URL names another";
-    assert!(stderr.contains(kept), "{stderr}");
-    let seen = seen.join().unwrap();
-    assert_eq!(seen[0], "CONNECT api.github.com:443 HTTP/1.1");
-    assert!(!seen.concat().contains("t0ken"), "{seen:?}");
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    const KEPT: &str =
+        "warning: GITHUB_TOKEN was not used, because GITHUB_SERVER_URL names another";
+    for server in [None, Some("https://ghe.example")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let (stream, _) = proxy.accept().unwrap();
+            BufReader::new(stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let mut command = scratchsmith();
+        command
+            .args(["pack", "github", "o/r@v1", "--asset", "tool"])
+            .args(["--sha256", HASH, "--oci-archive"])
+            .arg(tmp.path().join("x.tar"))
+            // An address with no TLS would show the token to the proxy.
+            .env("HTTP_PROXY", &address)
+            .env("HTTPS_PROXY", &address)
+            .env("TMPDIR", tmp.path())
+            .env("GITHUB_TOKEN", "t0ken")
+            .env_remove("GITHUB_API_URL")
+            .env_remove("GITHUB_SERVER_URL");
+        if let Some(server) = server {
+            command.env("GITHUB_SERVER_URL", server);
+        }
+        let out = command.output().unwrap();
+        let stderr = stderr(&out);
+        let seen = seen.join().unwrap();
+        assert!(!seen.concat().contains("t0ken"), "{seen:?}");
+        assert!(!stderr.contains("t0ken"), "{stderr}");
+        assert_eq!(seen[0], "CONNECT api.github.com:443 HTTP/1.1");
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("connecting to api.github.com"), "{stderr}");
+        // With no warning in the first run, the token was in play there.
+        assert_eq!(stderr.contains(KEPT), server.is_some(), "{stderr}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]

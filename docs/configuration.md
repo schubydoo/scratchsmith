@@ -8,11 +8,11 @@ have none), and **a command-line value overrides the file**.
 |---|---|---|
 | `binary` | *(positional arg)* | The ELF binary to pack. |
 | `fetch.ecosystem` | *(first of two positional args)* | In the `[fetch]` table: get the program from a source instead of packing a file: `go` or `github`. Needs `fetch.source`. A file that sets both `binary` and `[fetch]` (after any profile layers over it) fails the pack with exit code 2. See Usage for [`go`](usage.md#fetch-and-pack-a-go-module) and [`github`](usage.md#fetch-and-pack-a-github-release-file). |
-| `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source, `<package>@<version>` for `go`, such as `github.com/owner/repo/cmd/tool@v1.4.2`, or `<owner>/<repo>@<tag>` for `github`. A version that is not exact fails the pack with exit code 2. Needs `fetch.ecosystem`. |
+| `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source, `<package>@<version>` for `go`, such as `github.com/owner/repo/cmd/tool@v1.4.2`, or `<owner>/<repo>@<tag>` for `github`. For `go`, a version that is not exact fails the pack with exit code 2. So does the tag `latest` for `github`. Needs `fetch.ecosystem`. |
 | `fetch.cgo` | `--cgo` | In the `[fetch]` table: build the Go program with cgo on. Default `false`. Set it only for code you trust. See [More about `fetch.cgo` and `packages`](#more-about-fetchcgo-and-packages) and [Usage](usage.md#build-with-cgo). |
 | `fetch.asset` | `--asset` | For `github`: the release file's name. Required. |
 | `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. |
-| `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits. Required. |
+| `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's real path, after symlinks). In 3.0, the default for a link that `pack` warns about becomes the path you name (see [Deprecations](deprecations.md#linked-name-entrypoint)). The binary keeps its real host path in the image (a program from a source sits at `/usr/local/bin/<name>`), so an entrypoint that runs it must name that path. |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. The image always sets `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. An `env` entry for `PATH` replaces it. |

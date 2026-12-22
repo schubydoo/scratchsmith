@@ -646,7 +646,8 @@ pub struct PackOptions {
     pub locale_set_in: Option<String>,
     /// The root the libraries are read under: `--sysroot`, canonical, or the host's `/`.
     pub sysroot: Root,
-    /// Where a fetched binary came from (`pack go`): its image path, and the report's `source`.
+    /// Where a fetched binary came from (`pack go`, `pack github`): its image path, and the
+    /// report's `source`.
     pub source: Option<crate::fetch::PackedSource>,
 }
 

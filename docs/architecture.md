@@ -4,10 +4,11 @@
 
 With `pack go`, `pack github` or a `[fetch]` table, a step comes first. **Fetch**: `go install
 <package>@<version>` builds the program into a temporary directory with cgo off (on with
-`--cgo`), for Linux on the host's architecture. `pack github` downloads
-the program instead. It is then packed like any other binary. Only its image path
-(`/usr/local/bin/<name>`), its two OCI labels, the SBOM's subject and the report's `source` differ
-(see [Usage](usage.md#fetch-and-pack-a-go-module)).
+`--cgo`), for Linux on the host's architecture. `pack github` downloads the program instead. It is
+then packed like any other binary. Only its image path (`/usr/local/bin/<name>`), its two OCI
+labels, the SBOM's subject and the report's `source` differ (see Usage for
+[Go](usage.md#fetch-and-pack-a-go-module) and
+[GitHub](usage.md#fetch-and-pack-a-github-release-file)).
 
 A `[hooks]` `pre-pack` command runs before Resolve, and a `post-pack` command after the image is
 delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).

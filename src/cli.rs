@@ -427,8 +427,8 @@ pub struct PackArgs {
     /// file.
     #[arg(long, value_name = "PATH")]
     pub asset_member: Option<String>,
-    /// The SHA-256 that the --asset file must have, 64 hex digits. Always needed with it: the
-    /// file is not opened before its hash is checked.
+    /// The SHA-256 that the --asset file must have: 64 hex digits, with or without `sha256:` in
+    /// front. Always needed with it: the file is not opened before its hash is checked.
     #[arg(long, value_name = "HEX")]
     pub sha256: Option<String>,
     /// Skip the `[hooks]` commands of the config file for this pack.

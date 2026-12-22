@@ -127,7 +127,16 @@ fn replay_go_build_info() {
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_github_spec() {
     for b in corpus("github_spec") {
-        let _ = scratchsmith::fetch::github::parse_release_spec(&String::from_utf8_lossy(&b));
+        // The split of the target, without its asserts.
+        let text = String::from_utf8_lossy(&b);
+        let mut parts = text.split('\0');
+        let spec = parts.next().unwrap_or_default();
+        let options = scratchsmith::fetch::github::Options {
+            asset: parts.next().map(Into::into),
+            member: parts.next().filter(|m| !m.is_empty()).map(Into::into),
+            sha256: Some("0".repeat(64)),
+        };
+        let _ = scratchsmith::fetch::github::Request::new(spec, options);
     }
 }
 
