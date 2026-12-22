@@ -2215,7 +2215,8 @@ scratchsmith graph --verbose ./app
 If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
 `graph` also gives the path that scratchsmith read. That path starts at the directory of the file
 that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`, the path
+that file is the binary. Only a [relative loader path](deprecations.md#relative-loader-path) is read
+from the current directory. If a glibc library needs a name that starts with `$ORIGIN/`, the path
 starts at the directory where the loader finds that library, which can hold only a link to it. For
 a library path in a `--sysroot` root, absolute names included, the error gives the path as that
 root sees it, and names the root.

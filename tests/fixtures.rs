@@ -1520,6 +1520,86 @@ fn a_library_needed_by_two_objects_packs_when_only_the_program_has_runpath() {
     assert_eq!(foos, vec![staged]);
 }
 
+// TASK-691. The kernel reads a relative PT_INTERP from the working directory, and scratchsmith from
+// its own. 2.x still packs such a program, says that 3.0 will not, and names the folder.
+#[test]
+fn a_relative_loader_path_is_deprecated_and_names_the_folder_it_was_read_from() {
+    let Some((_, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    // The folder's name must not start a line of its own.
+    let (here, empty) = (base.join("a\nwarning: b"), base.join("empty"));
+    std::fs::create_dir_all(here.join("lib")).unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(base.join("main.c"), "int main(void){return 0;}").unwrap();
+    let main = base.join("main.c");
+    let scratchsmith = |dir: &Path, args: &[&str], app: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let out = cmd.args(args).arg(app).current_dir(dir).output().unwrap();
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    for (cc, name) in [
+        ("cc", glibc.as_str()),
+        ("musl-gcc", "/lib/ld-musl-x86_64.so.1"),
+    ] {
+        let file = Path::new(name).file_name().unwrap().to_str().unwrap();
+        let (loader, app) = (format!("lib/{file}"), here.join(cc));
+        std::fs::copy(name, here.join(&loader)).unwrap();
+        let built = Command::new(cc)
+            .arg(format!("-Wl,--dynamic-linker={loader}"))
+            .args([Path::new("-o"), &app, &main])
+            .status();
+        assert!(built.unwrap().success());
+        // The kernel's reading, from both folders.
+        assert!(Command::new(&app)
+            .current_dir(&here)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new(&app).current_dir(&empty).status().is_err());
+
+        let want = format!(
+            "warning: the loader path (PT_INTERP) `{loader}` is relative, so it was read from the \
+             current directory, {}/a\\nwarning: b. This is deprecated, and 3.0 will refuse such a \
+             program. Link it with an absolute loader path\n",
+            base.display()
+        );
+        let pack = ["pack", "--format", "json", "--oci-archive", "app.tar"];
+        for args in [&["graph"][..], &pack] {
+            let (code, _, stderr) = scratchsmith(&here, args, &app);
+            assert_eq!((code, &stderr), (Some(0), &want), "{args:?}");
+            let (code, _, stderr) = scratchsmith(&empty, args, &app);
+            let read = format!(
+                "\"{loader}\" (read from the current directory as \"{}/{loader}\")",
+                empty.display()
+            );
+            assert_eq!(code, Some(1), "{stderr}");
+            assert!(stderr.contains(&read), "{stderr}");
+            assert!(!stderr.contains("deprecated"), "{stderr}");
+        }
+        // The image has the loader under `/`, so another working directory does not reach it.
+        for (workdir, warns) in [("/", false), ("/srv", true)] {
+            let args = [&pack[..], &["--workdir", workdir]].concat();
+            let (code, report, stderr) = scratchsmith(&here, &args, &app);
+            assert_eq!(code, Some(0), "{stderr}");
+            let shown = report.contains("so the kernel reads it from the working directory");
+            assert_eq!(
+                report.contains("no such file under /srv. Drop --workdir"),
+                warns
+            );
+            assert_eq!(shown, warns, "{report}");
+        }
+    }
+}
+
 #[test]
 fn a_truncated_program_interpreter_gives_graph_and_pack_the_same_error() {
     // libc.so.6 lists the host loader as DT_NEEDED, not this copy, so only PT_INTERP reaches it.

@@ -398,6 +398,21 @@ fn workdir_warnings<'a>(
     })
 }
 
+// A warning when the kernel cannot open a relative PT_INTERP, which is staged under `/`.
+fn loader_warning(interp: Option<&str>, dest: &Path, workdir: Option<&str>) -> Option<String> {
+    let interp = interp.filter(|interp| Path::new(interp).is_relative())?;
+    let workdir = Path::new("/").join(workdir.unwrap_or("/"));
+    (!stager::opens_file(dest, &workdir.join(interp))).then(|| {
+        format!(
+            "the program's loader path (PT_INTERP) `{}` is relative, so the kernel reads it from \
+             the working directory, and the image has no such file under {}. Drop --workdir, or \
+             link the program with an absolute loader path",
+            display::escape_for_display(interp),
+            display::printable(&workdir),
+        )
+    })
+}
+
 // The binary's real path, and the name the user typed.
 fn locate_binary(binary: &Path, opts: &PackOptions) -> Result<(PathBuf, PathBuf)> {
     let root = opts.sysroot.path();
@@ -449,6 +464,7 @@ fn resolve_libraries(
     let mut resolution = resolver::resolve_start(start, &sysroot, &opts.includes)?;
     let (added_libs, added) =
         add_binary_libs(binary, start, &mut resolution, &opts.add_binaries, &sysroot)?;
+    resolution.print_deprecations();
     resolution.print_notes();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
@@ -1290,6 +1306,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     )?;
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
+    warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
     let unopened = origin_warnings(&origin_needs, &dest);
     warnings.extend(unopened.iter().cloned());
     will_not_start.extend(unopened);

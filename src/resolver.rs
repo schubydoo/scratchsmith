@@ -656,6 +656,9 @@ pub struct Resolution {
     /// The dynamic loader. `None` only for a static binary or when the loader is
     /// absent from the sysroot.
     pub interpreter: Option<ResolvedInterp>,
+    /// A relative `PT_INTERP` and the current directory, which a pack from the host reads it
+    /// from. `None` for an absolute one, and under a `--sysroot` root, where it names no file.
+    pub relative_loader: Option<(String, PathBuf)>,
     /// Every transitive shared library, deduplicated by real path.
     pub libs: Vec<ResolvedLib>,
     /// Sonames that could not be located. Non-empty means the image would be broken,
@@ -994,8 +997,15 @@ impl Resolution {
                 needs.entry(&e.soname).or_default().push(e);
             }
         }
+        let relative = self.relative_loader.as_ref();
+        let relative = relative.filter(|_| self.interpreter.is_none());
         let shown = self.missing.iter().map(|soname| {
             let mut reads = Vec::new();
+            if let Some((_, dir)) = relative.filter(|(name, _)| name == soname) {
+                let at = dir.join(soname);
+                let at = quoted(&at.to_string_lossy());
+                reads.push(format!("read from the current directory as {at}"));
+            }
             for edge in needs.get(soname.as_str()).into_iter().flatten() {
                 if let Some(read) = read_for_display(edge, self.root()) {
                     push_unique(&mut reads, read);
@@ -1042,6 +1052,19 @@ impl Resolution {
         }
     }
 
+    /// Print the deprecation of a relative `PT_INTERP` that names a file (decision-132).
+    pub fn print_deprecations(&self) {
+        if let (Some((interp, dir)), Some(_)) = (&self.relative_loader, &self.interpreter) {
+            crate::stderr::line(format_args!(
+                "warning: the loader path (PT_INTERP) `{}` is relative, so it was read from the \
+                 current directory, {}. This is deprecated, and 3.0 will refuse such a program. \
+                 Link it with an absolute loader path",
+                escape_for_display(interp),
+                printable(dir)
+            ));
+        }
+    }
+
     /// Print each note as one stderr line, the way `print_hints` does.
     pub fn print_notes(&self) {
         for n in &self.notes {
@@ -1059,6 +1082,7 @@ impl Resolution {
         let Resolution {
             // One loader per image: `pack` refuses an added program whose loader differs.
             interpreter: _,
+            relative_loader: _,
             libs,
             missing,
             edges,
@@ -2094,6 +2118,10 @@ fn load_interpreter(
     root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<(PathBuf, ElfInfo)>> {
+    if sysroot.root.is_host() && Path::new(interp).is_relative() {
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        resolution.relative_loader = Some((interp.to_owned(), dir));
+    }
     let Some((loader, info, pin)) = find_loader(sysroot, interp, root_path, source)? else {
         resolution.missing.push(interp.to_owned());
         return Ok(None);
