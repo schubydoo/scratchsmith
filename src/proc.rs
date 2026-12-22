@@ -958,8 +958,8 @@ pub(crate) mod tests {
         end(start(test, env, false), signal)
     }
 
-    // This test binary, started with SIGINT ignored, as a shell's background job is, or with its
-    // default action, whatever this run itself started with (TASK-676).
+    // This test binary, started with SIGINT ignored, as a shell's background job is, or with the
+    // default action of SIGINT and SIGTERM, whatever this run itself started with (TASK-676).
     fn this_binary(ignore_int: bool) -> Command {
         let mut command = if ignore_int {
             let mut c = Command::new("sh");
@@ -967,7 +967,7 @@ pub(crate) mod tests {
             c
         } else {
             let mut c = Command::new("env");
-            c.arg("--default-signal=INT");
+            c.arg("--default-signal=INT,TERM");
             c
         };
         command.arg(std::env::current_exe().unwrap());
@@ -1198,7 +1198,8 @@ pub(crate) mod tests {
         // TASK-415. The signal lands after the main thread's own `rm -f` and before the drop, so
         // the drop runs while `end_by` runs the command.
         let dir = tempfile::tempdir().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        // With SIGTERM ignored, the child would wait for its command for ever.
+        let status = this_binary(false)
             .args(["proc::tests::drops_an_at_signal_while_ending", "--exact"])
             .env("AT_SIGNAL_RUNNING", dir.path().join("running"))
             .stdout(Stdio::null())

@@ -1,4 +1,39 @@
 {
+  "$defs": {
+    "PrivilegedPath": {
+      "properties": {
+        "gid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "uid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "gid",
+        "mode",
+        "path",
+        "uid"
+      ],
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "dir": {
@@ -14,6 +49,12 @@
       "minimum": 0,
       "type": "integer"
     },
+    "privileged_paths": {
+      "items": {
+        "$ref": "#/$defs/PrivilegedPath"
+      },
+      "type": "array"
+    },
     "source": {
       "type": "string"
     },
@@ -28,6 +69,7 @@
     "dir",
     "files",
     "layers",
+    "privileged_paths",
     "source",
     "stripped_setid"
   ],
