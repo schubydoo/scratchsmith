@@ -4599,10 +4599,10 @@ fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
     assert!(report.ends_with("staged to out\n"), "{report}");
 }
 
-// decision-150: strip, upx and ldconfig say only in words that they had no room, so the kernel
-// decides. syft, grype and rpmdb work in `$TMPDIR` too, so the pack asks before it runs them. It
-// never runs again after another failure, such as that of the scan gate: in the output directory
-// another user could hide a file from the second scan.
+// decision-150: syft, grype and rpmdb work in `$TMPDIR` too, so the pack looks for room before it
+// runs them. If strip, upx, ldconfig, syft or grype fails there, the pack stages again in the output
+// directory. It never does so after a gate, a missing tool or a time limit: there another user could
+// hide a file from the second scan.
 #[test]
 fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() {
     let Some((bin, _)) = common::glibc_fixture() else {
@@ -4632,7 +4632,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
     if Command::new("strip").arg("--version").output().is_ok() {
         let (code, said, dir) = packed("real", &tight, &[], "out --packages none --strip").unwrap();
         assert_eq!(code, Some(0), "{said}");
-        assert!(said.contains("(strip failed there)"), "{said}");
+        assert!(said.contains("(strip failed on "), "{said}");
         assert!(dir.join("out").join(&bin[1..]).exists());
     } else {
         skip_required("no strip on this host");
@@ -4784,7 +4784,7 @@ fn the_timings_count_a_stage_that_was_given_up() {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("(upx failed there)"), "{said}");
+    assert!(said.contains("(upx failed on "), "{said}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     for field in ["stage_ms", "total_ms"] {
         let ms = report["timings"][field].as_u64().unwrap();
@@ -4878,9 +4878,10 @@ fn a_tool_that_cannot_read_the_private_directory_gets_the_output_directory() {
         let dir = tmp.path().join(name);
         let (code, said, calls) = pack_logged(&dir, &[(tool, &body)], flags, bin);
         assert_eq!(code, Some(0), "{name}: {said}");
-        assert!(said.contains(&format!("({tool} failed there)")), "{said}");
-        let hint = format!("Set TMPDIR to a writable directory that {tool} can read, with room");
-        assert!(said.contains(&hint), "{said}");
+        assert!(said.contains(&format!("({tool} failed")), "{said}");
+        assert!(said.contains(": no luck), so the pack"), "{said}");
+        assert!(said.contains(&format!("If {tool} cannot read ")), "{said}");
+        assert!(said.contains("set TMPDIR to a writable directory that it can read, with room"));
         assert!(
             calls.starts_with(&format!("{tool} private")),
             "{name}: {calls}"
