@@ -35,6 +35,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each value equals the field of the line it comes from: the last `path` line, the last `mod` line, and every `dep` line in order. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. A miss sent a password login through oci-client, which asks the realm with no https check. |
 | `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it, or where it is blocked. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
+| `stage_files` | `stager::stage` | The staging of a pack's files: the path of each `DT_NEEDED` name, `PT_INTERP` and musl search path, with links from an earlier stage on the way. Asserts that no file, folder or link lands outside the output folder, and that each link that staging makes is relative and ends inside it. It runs no `ldconfig`. Structured input. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from
@@ -61,9 +62,9 @@ carries a character that breaks a line.
 ## Seeds
 
 A target whose entry point parses a concrete format starts from a seed corpus. The
-`Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`, `ld_cache`, `walk_in_root`) synthesize
-their own structure, so they take no seed. `.clusterfuzzlite/build.sh` generates the seeds
-in CI, and they are not committed:
+`Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`, `ld_cache`, `walk_in_root`,
+`stage_files`) synthesize their own structure, so they take no seed.
+`.clusterfuzzlite/build.sh` generates the seeds in CI, and they are not committed:
 
 - `parse_elf_info`, `glibc_versions` and `analyze_hardening`: a real dynamic executable plus link-variant ELFs
   (RPATH, RUNPATH with `$ORIGIN`, a shared object, a static PIE, and a full-RELRO build), plus
@@ -126,9 +127,10 @@ cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 
 `tests/fuzz_corpus_replay.rs` replays the byte-in corpora from `fuzz/corpus/`. It is
 `#[ignore]`d, so a normal `cargo test` and CI skip it. The `resolve_graph`, `unpack_structured`,
-`ld_cache` and `walk_in_root` targets take structured input, so the local replay skips them.
+`ld_cache`, `walk_in_root` and `stage_files` targets take structured input, so the local replay
+skips them.
 The local replay also skips `workflow_commands` and `bearer_realm`, which have no replay test
-yet. The weekly report covers all six, because it replays every target's stored corpus.
+yet. The weekly report covers all seven, because it replays every target's stored corpus.
 
 ## Checking it compiles
 
