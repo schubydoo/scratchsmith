@@ -160,9 +160,10 @@ A change that breaks one of these is wrong, even with every test green:
    beside or above it.
    CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
    also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
-   release with it through curl and through wget, runs clippy on the fuzz
-   targets (see `fuzz/README.md`), tests the shell completions, and packs and runs three real
-   third-party tools (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
+   release with it through curl and through wget, tests that it refuses a missing or bad
+   signature bundle, runs clippy on the fuzz targets (see `fuzz/README.md`), tests the shell
+   completions, and packs and runs three real third-party tools
+   (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
    `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (arbitre) and
@@ -173,6 +174,8 @@ A change that breaks one of these is wrong, even with every test green:
    workflow needs a `setup-rust-toolchain` step with the same value.
    `scripts/check_rust_toolchains.py` fails on another value, but it cannot see a job that runs
    cargo with no such step, on the Rust of the runner.
+   A new file under `src/` needs a component in `codecov.yml`, unless its folder is listed there.
+   `scripts/check_codecov_components.py` checks this.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.

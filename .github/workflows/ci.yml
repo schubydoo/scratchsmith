@@ -68,6 +68,8 @@ jobs:
       # a new workflow file, and which is not a required check.
       - name: One Rust toolchain
         run: python3 scripts/check_rust_toolchains.py
+      - name: Every source file has a Codecov component
+        run: python3 scripts/check_codecov_components.py
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
@@ -289,7 +291,8 @@ jobs:
     # TASK-434: install.sh finds the latest release from the web redirect of
     # /releases/latest, not the REST API (60 anonymous calls an hour per address). Run that
     # path with curl and, with curl hidden, with wget; a wrapper logs every call either tool
-    # makes, and none may go to api.github.com. Then a pinned VERSION without its `v`.
+    # makes, and none may go to api.github.com. Then a pinned VERSION without its `v`,
+    # and last the refusal of a missing or bad signature bundle.
     name: install.sh
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -354,6 +357,86 @@ jobs:
           dir="$(mktemp -d)"
           VERSION=2.5.0 BIN_DIR="$dir" bash install.sh
           [ "$("$dir/scratchsmith" --version)" = "scratchsmith 2.5.0" ]
+      # With cosign present, a signature bundle that does not verify must stop the install, and so
+      # must a missing one unless INSECURE_ALLOW_MISSING_SIGNATURE=1 is set (TASK-702). Stand-ins
+      # for curl and cosign serve a made-up release, so the bundle can be left out or spoiled, and
+      # no case needs the network.
+      - name: Stop on a missing or bad signature bundle
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          export RELEASE="$work/release"
+          name=scratchsmith-v9.9.9-linux-amd64
+          mkdir -p "$RELEASE/$name" "$work/tools"
+          printf '#!/bin/sh\necho scratchsmith 9.9.9\n' > "$RELEASE/$name/scratchsmith"
+          chmod +x "$RELEASE/$name/scratchsmith"
+          tar -C "$RELEASE" -czf "$RELEASE/$name.tar.gz" "$name"
+          (cd "$RELEASE" && sha256sum "$name.tar.gz" > checksums.txt)
+          bundle="$RELEASE/checksums.txt.sigstore.json"
+          # Like `curl -f`, it exits 22 for a file that the release does not have.
+          cat > "$work/tools/curl" <<'EOF'
+          #!/bin/sh
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o) out="$2"; shift ;;
+              https://*) url="$1" ;;
+            esac
+            shift
+          done
+          cp "$RELEASE/${url##*/}" "$out" 2>/dev/null || exit 22
+          EOF
+          # Accepts only a bundle that reads `good`, with GitHub's issuer and an identity pattern
+          # that matches the release workflow on main and none of the other identities below.
+          cat > "$work/tools/cosign" <<'EOF'
+          #!/bin/sh
+          [ "$1 $2" = "verify-blob checksums.txt" ] || exit 1
+          shift 2
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              --bundle) bundle="$2" ;;
+              --certificate-identity-regexp) identity="$2" ;;
+              --certificate-oidc-issuer) issuer="$2" ;;
+            esac
+            shift 2
+          done
+          trusts() { echo "$1" | grep -qE -- "$identity"; }
+          repo=https://github.com/schubydoo/scratchsmith/.github/workflows
+          [ "$(cat "$bundle")" = good ] || exit 1
+          [ "$issuer" = https://token.actions.githubusercontent.com ] || exit 1
+          trusts "$repo/knope-release.yml@refs/heads/main" || exit 1
+          for other in "$repo/ci.yml@refs/heads/main" "$repo/knope-prepare.yml@refs/heads/main" \
+            "$repo/knope-release.yml@refs/heads/main-2" \
+            "https://evil.example/?$repo/knope-release.yml@refs/heads/main" \
+            https://github.com/someone/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main; do
+            ! trusts "$other" || exit 1
+          done
+          EOF
+          chmod +x "$work/tools/curl" "$work/tools/cosign"
+          # check <case> <installs|stops> <text the output must hold> [VAR=value]
+          check() {
+            local got=installs out
+            rm -rf "${work:?}/bin"
+            out="$(env VERSION=9.9.9 BIN_DIR="$work/bin" PATH="$work/tools:$PATH" "${@:4}" \
+              bash install.sh 2>&1)" || got=stops
+            if [ "$got" = stops ] && [ -e "$work/bin/scratchsmith" ]; then
+              got="stops, but only after the install"
+            fi
+            if [ "$got" != "$2" ] || ! grep -qF -- "$3" <<<"$out"; then
+              echo "::error::install.sh with $1: got '$got', want '$2' and the text '$3'"
+              echo "$out"
+              exit 1
+            fi
+            echo "ok: with $1 install.sh $got"
+          }
+          opt_out=INSECURE_ALLOW_MISSING_SIGNATURE=1
+          echo good > "$bundle"
+          check "a good bundle" installs "cosign signature verified"
+          echo bad > "$bundle"
+          check "a bad bundle" stops "cosign signature verification FAILED"
+          check "a bad bundle and the opt-out" stops "cosign signature verification FAILED" "$opt_out"
+          rm "$bundle"
+          check "no bundle" stops "refusing to install an unverified binary"
+          check "no bundle and the opt-out" installs "$opt_out is set, so verified the SHA-256 only" "$opt_out"
 
   completions:
     # Generate the shell completion scripts and prove each one sources cleanly
@@ -619,12 +702,13 @@ jobs:
           ./usage --version | grep -qx "usage ${USAGE_VERSION}"
           echo "$RUNNER_TEMP/usage" >> "$GITHUB_PATH"
       # The baseline changes only on knope's release PR, or in a PR that the maintainer reviews
-      # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md). A
-      # change anywhere else gets a warning, not a failure, so that review sees it. On the
-      # release PR the two specs must be equal: a release-pinned PR is not refreshed by later
-      # merges, so a CLI change merged after it would leave the next baseline stale. This relies
-      # on the main ruleset's strict required-status-checks policy: the release PR must be up to
-      # date with main before it merges, so this check runs again after each later merge.
+      # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md), or
+      # as a usage version bump (CONTRIBUTING.md). A change on any PR but the release PR gets a
+      # warning, not a failure, so that review sees it. On the release PR the two specs must be
+      # equal: a release-pinned PR is not refreshed by later merges, so a CLI change merged after
+      # it would leave the next baseline stale. This relies on the main ruleset's strict
+      # required-status-checks policy: the release PR must be up to date with main before it
+      # merges, so this check runs again after each later merge.
       - name: Check the baseline
         if: github.event_name == 'pull_request'
         env:
@@ -637,14 +721,14 @@ jobs:
           current=tests/scratchsmith.usage.kdl
           if [ "$HEAD_REF" = release ] && [ "$HEAD_REPO" = "$REPO" ]; then
             if ! cmp -s "$released" "$current"; then
-              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR."
+              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR. If the PR has the release-pinned label, set the same override_version again, or the release can get a lower version."
               exit 1
             fi
             echo "release PR: the released spec equals the current spec"
             exit 0
           fi
           if ! git diff --quiet HEAD^1 HEAD -- "$released"; then
-            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR or a reviewed major-release removal (or a security-exception refusal) re-baselines it. See COMPATIBILITY.md."
+            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR, a reviewed major-release removal, a security-exception refusal or a usage version bump re-baselines it. See COMPATIBILITY.md and CONTRIBUTING.md."
           fi
       - name: Diff the CLI spec against the last release
         run: |

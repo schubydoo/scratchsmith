@@ -263,8 +263,8 @@ fn dpkg_available_in(root: &Path) -> bool {
 /// the list joins with the rest of the report. A path no package owns (the user's own
 /// binary, a library under /opt) is simply absent from the result.
 ///
-/// `conventions` are `(package, image path)` pairs for files that no package owns but one
-/// package is the source of: the CA bundle is generated on the host from `ca-certificates`.
+/// `conventions` are `(package, image path)` pairs for files named with no lookup, because a
+/// host may have no owner for them: Debian generates the CA bundle from `ca-certificates`.
 /// Such a package is named only if it is installed. The package name must be a literal:
 /// `dpkg-query -W` reads its argument as a name pattern, as `-S` reads a path pattern.
 ///

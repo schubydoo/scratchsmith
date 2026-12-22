@@ -35,7 +35,7 @@ gh attestation verify scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/sc
 # Checksums signature (one cosign signature covers every tarball through its hash)
 cosign verify-blob checksums.txt \
   --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@' \
+  --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum -c --ignore-missing checksums.txt   # then check the hashes of the files you downloaded
 

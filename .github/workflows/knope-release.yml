@@ -30,7 +30,7 @@ name: Knope Release
 # The CycloneDX SBOM (scratchsmith-vX.Y.Z.cdx.json) is listed in checksums.txt, so
 # the cosign signature + SLSA provenance over checksums.txt cover it transitively.
 #   cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
-#     --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@' \
+#     --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@refs/heads/main$' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 #
 # The binaries are reproducible: reproduce.yml rebuilds them from the tag and compares them
@@ -70,8 +70,8 @@ jobs:
     uses: $/.github/workflows/release-binaries.yml
     with:
       # The squash commit that landed on main carries the bumped Cargo.toml, so its
-      # `version` names the tarballs (not github.ref_name, which is `main`/the PR
-      # merge ref here, never the tag).
+      # `version` names the tarballs (not github.ref_name, which is `main`
+      # here, never the tag).
       ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
   # Sign the checksums, stage every asset fail-closed, then publish via knope.
@@ -127,11 +127,10 @@ jobs:
           cosign sign-blob --bundle checksums.txt.sigstore.json checksums.txt --yes
           # Verify what we just signed: a bundle cosign cannot read would otherwise
           # ship green and only surface as a user bug report. The identity is this
-          # workflow (signing runs at PR-merge, so the ref is the merge ref, not a
-          # tag) — SLSA provenance is the ref-agnostic primary verification.
+          # workflow on main: the merged release PR and the manual run both have that ref.
           cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
-            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@" \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - name: Stage signed assets + fail-closed gate
         run: |
