@@ -99,8 +99,8 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is a
       file that was not a regular file at its first read. It must still be the kind of ELF that was
       read first. Under `--sysroot`, each of the stager's opens of a file in the root stays inside
-      the root. The `--deny` and `--require` check, the `--add-binary` libc check and the glibc
-      version check also use what the resolver read of each library. The glibc version check uses
+      the root. The `--deny` and `--require` check, the `--add-binary` libc check and the library
+      version check also use what the resolver read of each library. The library version check uses
       its read of the loader too. That check and the libc check use the one read of the binary and
       of each `--add-binary` file. So a file swapped in at one of these paths does not change what
       they judge.

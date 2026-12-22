@@ -146,7 +146,7 @@ inputs:
     required: false
     default: ""
   entrypoint:
-    description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks.
+    description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks. In 3.0, the default for a link that `pack` warns about becomes the path you name.
     required: false
     default: ""
   cmd:
