@@ -678,12 +678,13 @@ jobs:
           ./usage --version | grep -qx "usage ${USAGE_VERSION}"
           echo "$RUNNER_TEMP/usage" >> "$GITHUB_PATH"
       # The baseline changes only on knope's release PR, or in a PR that the maintainer reviews
-      # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md). A
-      # change anywhere else gets a warning, not a failure, so that review sees it. On the
-      # release PR the two specs must be equal: a release-pinned PR is not refreshed by later
-      # merges, so a CLI change merged after it would leave the next baseline stale. This relies
-      # on the main ruleset's strict required-status-checks policy: the release PR must be up to
-      # date with main before it merges, so this check runs again after each later merge.
+      # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md), or
+      # as a usage version bump (CONTRIBUTING.md). A change on any PR but the release PR gets a
+      # warning, not a failure, so that review sees it. On the release PR the two specs must be
+      # equal: a release-pinned PR is not refreshed by later merges, so a CLI change merged after
+      # it would leave the next baseline stale. This relies on the main ruleset's strict
+      # required-status-checks policy: the release PR must be up to date with main before it
+      # merges, so this check runs again after each later merge.
       - name: Check the baseline
         if: github.event_name == 'pull_request'
         env:
@@ -696,14 +697,14 @@ jobs:
           current=tests/scratchsmith.usage.kdl
           if [ "$HEAD_REF" = release ] && [ "$HEAD_REPO" = "$REPO" ]; then
             if ! cmp -s "$released" "$current"; then
-              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR."
+              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR. If the PR has the release-pinned label, set the same override_version again, or the release can get a lower version."
               exit 1
             fi
             echo "release PR: the released spec equals the current spec"
             exit 0
           fi
           if ! git diff --quiet HEAD^1 HEAD -- "$released"; then
-            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR or a reviewed major-release removal (or a security-exception refusal) re-baselines it. See COMPATIBILITY.md."
+            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR, a reviewed major-release removal, a security-exception refusal or a usage version bump re-baselines it. See COMPATIBILITY.md and CONTRIBUTING.md."
           fi
       - name: Diff the CLI spec against the last release
         run: |
