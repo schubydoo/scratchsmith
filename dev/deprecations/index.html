@@ -565,10 +565,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-smoke-run-after-a-library-version-warning-the-pack-only-warns" class="md-nav__link">
+  <a href="#a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A --smoke run after a library version warning: the pack only warns
+        A --smoke run after a warning that a file will not start: the pack only warns
       
     </span>
   </a>
@@ -1442,10 +1442,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-smoke-run-after-a-library-version-warning-the-pack-only-warns" class="md-nav__link">
+  <a href="#a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A --smoke run after a library version warning: the pack only warns
+        A --smoke run after a warning that a file will not start: the pack only warns
       
     </span>
   </a>
@@ -2150,10 +2150,10 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 <td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (<code>--cmd</code>) can pack without <code>--smoke</code></td>
 </tr>
 <tr>
-<td><a href="#smoke-version-gap">A <code>--smoke</code> run after the pack warned of a library version the image lacks</a>, such as in an <code>--add-binary</code> file</td>
-<td>2.6.0 (glibc), 2.7.0 (libstdc++)</td>
+<td><a href="#smoke-version-gap">A <code>--smoke</code> run after the pack warned that a file will not start</a>, such as an <code>--add-binary</code> file</td>
+<td>2.6.0 (glibc version), 2.7.0 (libstdc++ version, <code>$ORIGIN/</code> path)</td>
 <td>Fails the pack</td>
-<td>Pack on a host whose glibc or libstdc++ has the version that the warning names, or leave out the object that needs it</td>
+<td>Do what the warning says, or leave out the object that it names</td>
 </tr>
 <tr>
 <td><a href="#upx-with-sbom-or-scan"><code>--upx</code> (or <code>upx = true</code>) with <code>--sbom</code> or <code>--scan</code></a> (or the <code>sbom</code> and <code>scan</code> keys), and with <code>--scan-fail-on</code> (or <code>scan-fail-on</code>) for a program that is not Go</td>
@@ -2224,12 +2224,17 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 </details>
 <details id="smoke-version-gap">
 <summary>
-<h3 id="a-smoke-run-after-a-library-version-warning-the-pack-only-warns">A <code>--smoke</code> run after a library version warning: the pack only warns<a class="headerlink" href="#a-smoke-run-after-a-library-version-warning-the-pack-only-warns" title="Permanent link">&para;</a></h3>
+<h3 id="a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns">A <code>--smoke</code> run after a warning that a file will not start: the pack only warns<a class="headerlink" href="#a-smoke-run-after-a-warning-that-a-file-will-not-start-the-pack-only-warns" title="Permanent link">&para;</a></h3>
 </summary>
-<p>A pack whose binary or a library it loads lacks a library version
+<p><code>pack</code> warns that a file will not start when the image lacks one of these:</p>
+<ul>
+<li>a glibc or libstdc++ version that the file needs</li>
+<li>the file that the loader opens for a library needed as <code>$ORIGIN/&lt;name&gt;</code></li>
+</ul>
+<p>If that file is the binary, or a library it loads, the pack
 <a href="#smoke-run-whose-loader-refused-a-library-version">already fails <code>--smoke</code></a>, because the loader
-refuses to start it. An <code>--add-binary</code> file, or a library that only such a
-file loads, is one the program may never run, so a version gap there warns until 3.0.</p>
+refuses to start it. The program may never load or run an <code>--add-binary</code> file, an <code>--include</code>
+library, or a library that only one of those loads, so the smoke run only warns until 3.0.</p>
 </details>
 <details id="upx-with-sbom-or-scan">
 <summary>

@@ -796,6 +796,11 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
   <code>DT_SONAME</code>. That name then resolves to that object with no search, as <code>ld.so</code> does. A library found
   through a symlink expands <code>$ORIGIN</code> to the directory that holds the symlink, as <code>ld.so</code>
   does, and stages from its real file.</li>
+<li>A needed name that starts with <code>$ORIGIN/</code>, such as <code>$ORIGIN/libx.so</code>, is a path from the
+  directory of the object that needs it, as in <code>ld.so</code>. Scratchsmith tries every name as
+  written first, which <code>ld.so</code> does not. It then expands only a <code>$ORIGIN/</code> at the start. A name
+  with any other token that is not found as written is missing, with a hint. If a <code>$ORIGIN/</code>
+  name is found as written and the image lacks the expanded path, <code>pack</code> warns.</li>
 <li>A file of another ELF class or machine than the binary, such as a 32-bit copy in <code>lib</code> ahead
   of the 64-bit one in <code>lib64</code>, is skipped and the search goes on, as <code>ld.so</code> skips it. When
   every copy is of another arch, or the binary names the file by path, that file still stages.
@@ -926,7 +931,8 @@ own root.)</p>
 <li><strong>RPATH and RUNPATH are one value.</strong> RUNPATH wins when both are set, and either one is
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
-   is dropped whole for that object, and <code>pack</code> prints a note.</li>
+   is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
+   <code>$ORIGIN</code> included.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>, the <code>--sysroot</code> root), split on
    <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its last two parts. With no such
    file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When a library came from a directory outside

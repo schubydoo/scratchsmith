@@ -1037,7 +1037,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>include</code></td>
 <td></td>
-<td>Extra libraries to force-stage, for example <code>dlopen</code>'d plugins, one soname/path per line. A relative path starts at the directory of the binary's real file. A relative path with a directory in it, such as <code>plugins/libplugin.so.1</code>, needs scratchsmith v2.6.5 or later.</td>
+<td>Extra libraries to force-stage, for example <code>dlopen</code>'d plugins, one soname/path per line. A relative path starts at the directory of the binary's real file. A relative path with a directory in it, such as <code>plugins/libplugin.so.1</code>, needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>

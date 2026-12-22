@@ -3301,9 +3301,10 @@ whatever <code>--symlinks</code> says, so a symlinked <code>SRC</code> brings it
 <li>is not an ELF. Add such a file with <code>--add-file</code>.</li>
 </ul>
 <p>A static ELF, or a shared library, names no interpreter, so the interpreter check passes.</p>
-<p><code>$ORIGIN</code> in an added file's RPATH or RUNPATH names its real directory on the host, and the
-loader reads it from the program's directory in the image. So the pack fails when a program that
-uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names the <code>DST</code> to use.</p>
+<p><code>$ORIGIN</code> in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
+host, and the loader reads it from the program's directory in the image. So the pack fails when a
+program that uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names the <code>DST</code>
+to use.</p>
 <details>
 <summary>
 <h4 id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run<a class="headerlink" href="#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run" title="Permanent link">&para;</a></h4>
@@ -3318,8 +3319,8 @@ this order:</p>
 <li>musl's system path</li>
 </ul>
 <p><code>--smoke</code> starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library needs a version the image lacks, the smoke run passes with a deprecation
-warning, and 3.0 fails it. To check the library, run the image on a path that loads it.</p>
+that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
+it. To check the library, run the image on a path that loads it.</p>
 </details>
 <h3 id="add-a-library-loaded-with-dlopen">Add a library loaded with dlopen<a class="headerlink" href="#add-a-library-loaded-with-dlopen" title="Permanent link">&para;</a></h3>
 <p>A program can open a library at run time with <code>dlopen</code>, for example a plugin. scratchsmith sees
@@ -3342,7 +3343,8 @@ with <code>graph</code> first, then pack:</p>
   <code>--include /opt/app/plugins/libplugin.so.1</code> or <code>--include plugins/libplugin.so.1</code>.</li>
 <li>A relative path is read from the directory of the binary's real file, not from the current
   directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs <code>--workdir</code> set to that directory.</li>
+  path also needs <code>--workdir</code> set to that directory. For a glibc program, a path can also start
+  with <code>$ORIGIN/</code>, which here always names that directory. Put it in single quotes in a shell.</li>
 <li>The libraries that the added library needs are staged too.</li>
 <li>A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.</li>
@@ -3746,8 +3748,9 @@ another architecture runs under an emulator, as
 <p>Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
 them. One exits with code 125, which the container engine uses when it cannot run the image,
 though a program may also exit 125 itself. The other follows a pack that already warned that the
-binary, an <code>--add-binary</code> file or a staged library needs a library version the image lacks: the
-program started, but that object will not. The warning quotes the engine's messages for a 125.</p>
+binary, an <code>--add-binary</code> file or a staged library will not start, because the image lacks a
+library version or a <code>$ORIGIN/</code> path that it needs: the program started, but that object will
+not. The warning quotes the engine's messages for a 125.</p>
 <h3 id="check-the-hardening-of-a-binary">Check the hardening of a binary<a class="headerlink" href="#check-the-hardening-of-a-binary" title="Permanent link">&para;</a></h3>
 <p><code>lint</code> reports the ELF hardening of a binary. With <code>--fail-on</code>, it is a gate for CI:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>./app<span class="w">   </span><span class="c1"># hardening gate for CI</span>
@@ -4944,12 +4947,15 @@ object searches. See <a href="#inspect-the-dependency-graph">Inspect the depende
 <p>If the missing name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of <code>pack</code> and
 <code>graph</code> also gives the path that scratchsmith read. That path starts at the directory of the file
 that needs the library, with links followed, and not at the current directory. For an <code>--include</code>,
-that file is the binary. For a library path in a <code>--sysroot</code> root, absolute names included, the
-error gives the path as that root sees it, and names the root.</p>
+that file is the binary. If a glibc library needs a name that starts with <code>$ORIGIN/</code>, the path
+starts at the directory where the loader finds that library, which can hold only a link to it. For
+a library path in a <code>--sysroot</code> root, absolute names included, the error gives the path as that
+root sees it, and names the root.</p>
 <p><strong>The container fails with <code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code>
 (musl), but the pack succeeded.</strong> If the pack warned that the loader opens a path from the working
-directory, set the <code>--workdir</code> that the warning names. Otherwise, the program probably opens that
-library with <code>dlopen</code>. See <a href="#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
+directory, set the <code>--workdir</code> that the warning names. If it warned that a file will not start, do
+what that warning says. Otherwise, the program probably opens that library with <code>dlopen</code>. See
+<a href="#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
 <p><strong>You want to know at pack time whether the image starts.</strong> Add <code>--smoke</code>. It runs the image once,
 and the pack fails if the binary cannot start. See
 <a href="#smoke-run-the-image">which results fail it</a>.</p>
@@ -5117,13 +5123,10 @@ that still holds a character that breaks or reorders a line.</p>
 <p>Some errors end with <code>at path</code> and a path in double quotes, often of a temporary file. There, an
 apostrophe shows as it is, and a byte that is not UTF-8 shows as <code>\xFF</code>, for example.</p>
 <p>The text reports, such as those of <code>pack</code>, <code>index</code>, <code>unpack</code> and <code>verify</code>, escape a path, a
-reference, an identity or an issuer only when it holds such a character. So do the errors about a
-<code>--locale</code> name, a size, an identity pattern, a profile, a required or denied library, or an
-<code>--add-file</code> or <code>--add-binary</code> value that is not a valid <code>SRC:DST</code>. Without such a character, these
-show the value as you typed it, a quote or a backslash included. An error about the file itself,
-such as one that cannot be read, escapes its path as in the list above. So does the error about a
-<code>locale</code> in the config file that is a path and not a name. An error from the command-line parser
-itself, such as one for an unknown flag, shows your text unescaped.</p>
+reference, an identity or an issuer only when it holds a character that breaks or reorders a line.
+So do most errors about a value that you typed, that the config file holds or that Go reported. An
+error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
+the file itself, such as one that cannot be read, escapes its path as in the list above.</p>
 </details>
 <h3 id="the-tools-that-scratchsmith-runs">The tools that scratchsmith runs<a class="headerlink" href="#the-tools-that-scratchsmith-runs" title="Permanent link">&para;</a></h3>
 <p>syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
