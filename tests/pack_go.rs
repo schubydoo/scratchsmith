@@ -1180,7 +1180,7 @@ fn terminate(pack: &std::process::Child) {
 // pipes on the way, so the build ends at once. It waits in a loop of its own: a `sleep` that the
 // signal meets before its exec would live on until the SIGKILL.
 #[test]
-fn a_signal_loses_no_output_of_a_confined_build() {
+fn a_signal_still_copies_the_last_output_of_a_confined_build() {
     use std::io::Read;
     use std::os::unix::process::ExitStatusExt;
     if !can_confine() {
