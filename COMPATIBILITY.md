@@ -130,8 +130,8 @@ That abort was a crash, not an exit code the contract promises.
 In 2.6.0 to 2.6.4, under GitHub Actions, scratchsmith waited at most 5 seconds at the end for its
 output filter to write the rest of the output. A reader slower than that lost the rest, and the run
 still exited `0`. From 2.6.5, the wait follows the rule in the list above, and a run that loses the
-start of a last line of standard output after the 5 seconds exits `1`. This shipped as a fix under
-the wrong-exit-`0` rule.
+start of a last line of standard output after the 5 seconds exits `1`, where it exited `0`. This
+shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
@@ -139,8 +139,8 @@ the wrong-exit-`0` rule.
 <summary>Up to 2.6.4, outside GitHub Actions: standard output open only for reading</summary>
 
 Up to 2.6.4, outside GitHub Actions, a run whose standard output was open only for reading
-(`1< file`) lost its output and still exited `0`. From 2.6.5, it exits `1`. This shipped as a fix
-under the wrong-exit-`0` rule.
+(`1< file`) lost its output and still exited `0`. `pack --oci-archive /dev/stdout 1< file` lost only
+its report. From 2.6.5, such a run exits `1`. This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
