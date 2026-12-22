@@ -92,6 +92,9 @@ def limits() -> list[str]:
     for text, _ in rows:
         if not text.startswith(tuple(LIMITS)):
             note(f'scripts/check_doc_lists.py does not compare the limit "{text}" of docs/usage.md')
+    for name in re.findall(r"\bconst (MAX_\w+):", code):
+        if name not in LIMITS.values():
+            note(f"scripts/check_doc_lists.py does not compare {name}: is it in docs/usage.md?")
     for label, name in LIMITS.items():
         cells = [cell.replace(",", "") for text, cell in rows if text.startswith(label)]
         cell = CELL.fullmatch(cells[0]) if len(cells) == 1 else None

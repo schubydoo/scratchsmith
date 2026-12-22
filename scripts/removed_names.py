@@ -3,9 +3,9 @@
 
 Usage: removed_names.py [BASE [HEAD]]   (default: origin/main HEAD; the diff is BASE...HEAD)
 
-It reads the definitions of functions, types, constants and modules in Rust and Python files, and
-searches the tracked files of HEAD, except CHANGELOG.md, Cargo.lock and the released specs. It only
-prints, and a place that it prints can be right.
+It reads the definitions of functions, types and constants in Rust and Python files, and of Rust
+modules. It searches the tracked files of HEAD, except CHANGELOG.md, Cargo.lock and the released
+specs. It only prints, and a place that it prints can be right.
 Exit codes: ``0`` it ran; ``2`` git failed or the arguments are wrong.
 """
 
@@ -30,6 +30,8 @@ KEYWORDS = [
     for word in "fn struct enum union trait type const static mod macro_rules def class".split()
     for arg in ("-e", word)
 ] + ["-e", "="]
+# The user's git configuration can add colors or a column number to `git grep`.
+PLAIN = ("--no-color", "--no-column")
 SKIP = ("CHANGELOG.md", "Cargo.lock", "tests/*.released.*")
 
 
@@ -84,8 +86,8 @@ def main() -> int:
         print("the diff removes no name")
         return 0
     # `path:line` of each line that holds a keyword of a definition.
-    lines = git("grep", "-IF", "--no-color", *KEYWORDS, head, "--", "*.rs", "*.py").splitlines()
-    split = (line[len(head) + 1 :].partition(":") for line in lines)
+    lines = git("grep", "-IF", *PLAIN, "--no-line-number", *KEYWORDS, head, "--", "*.rs", "*.py")
+    split = (line[len(head) + 1 :].partition(":") for line in lines.splitlines())
     kept = names.keys() & {name_in(path, text) for path, _, text in split}
     gone = {name: pattern(name) for name in sorted(names.keys() - kept)}
     places: dict[str, list[str]] = {name: [] for name in gone}
@@ -93,7 +95,7 @@ def main() -> int:
         # Fixed strings, because one large pattern takes git minutes.
         words = [arg for name in gone for arg in ("-e", name)]
         skip = [f":(exclude){path}" for path in SKIP]
-        found = git("grep", "-nIiF", "--no-color", *words, head, "--", ".", *skip)
+        found = git("grep", "-nIiF", *PLAIN, *words, head, "--", ".", *skip)
         for hit in found.splitlines():
             path, number, line = hit[len(head) + 1 :].split(":", 2)
             for name in gone:
