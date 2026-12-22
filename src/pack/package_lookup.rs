@@ -39,14 +39,15 @@ fn missing_tool_error(asked: &str, why: &str, tool: &str) -> String {
 // The root whose package database names the owners: `--sysroot` in the canonical form the
 // resolver's host paths start with, or the host's `/`.
 pub(super) fn database_root(opts: &PackOptions) -> Result<PathBuf> {
-    match opts.sysroot.is_host() {
-        true => Ok(PathBuf::from("/")),
-        false => std::fs::canonicalize(opts.sysroot.path()).with_context(|| {
+    if opts.sysroot.is_host() {
+        Ok(PathBuf::from("/"))
+    } else {
+        std::fs::canonicalize(opts.sysroot.path()).with_context(|| {
             format!(
                 "reading --sysroot {}",
                 display::printable(opts.sysroot.path())
             )
-        }),
+        })
     }
 }
 
@@ -261,7 +262,7 @@ pub(super) fn drop_unread_sbom(
 // or the host could not answer. An empty list is a real answer: dpkg was asked, and no
 // package owns any bundled file. A gate must be able to tell the two apart.
 pub(super) fn report_packages(
-    selection: &PackagesSelection,
+    selection: PackagesSelection,
     owners: Option<Owners>,
 ) -> Option<Vec<Package>> {
     owners.filter(|_| selection.report).map(|o| o.packages)
@@ -435,10 +436,10 @@ mod tests {
 
         // "Not known" and "known to be none" must stay apart in the report.
         let on = PackagesSelection::default();
-        assert_eq!(report_packages(&on, None), None);
-        assert_eq!(report_packages(&on, Some(Owners::default())), Some(vec![]));
+        assert_eq!(report_packages(on, None), None);
+        assert_eq!(report_packages(on, Some(Owners::default())), Some(vec![]));
         assert_eq!(
-            report_packages(&select(&[Image]), Some(Owners::default())),
+            report_packages(select(&[Image]), Some(Owners::default())),
             None
         );
     }

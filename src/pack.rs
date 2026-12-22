@@ -193,7 +193,7 @@ impl Clock {
 }
 
 fn millis(since: Instant) -> u64 {
-    since.elapsed().as_millis() as u64
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 // Run one phase and return its result with how long it took. A failure returns early, so
@@ -219,9 +219,10 @@ fn build_rootfs(
     };
     let (real, named) = locate_binary(binary, opts)?;
     // What a message calls it.
-    let binary = match opts.sysroot.is_host() {
-        true => binary,
-        false => real.as_path(),
+    let binary = if opts.sysroot.is_host() {
+        binary
+    } else {
+        real.as_path()
     };
     let root = opts.sysroot.path();
     #[cfg(test)]
@@ -247,14 +248,15 @@ fn build_rootfs(
     if !opts.sysroot.is_host() {
         refuse_for_sysroot(binary, info, opts.sysroot.path())?;
     }
-    let strip = match opts.strip {
-        true => Some(strip_program(
+    let strip = if opts.strip {
+        Some(strip_program(
             binary,
             info,
             !opts.sysroot.is_host(),
             tool_runs,
-        )?),
-        false => None,
+        )?)
+    } else {
+        None
     };
     let (resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
     let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
@@ -552,6 +554,7 @@ fn enforce_max_size(dir: &Path, max_size: Option<u64>) -> Result<()> {
 /// argument list) so new options — sbom, runtime extras, later push/upx — don't keep
 /// widening every call site.
 #[derive(Debug, Default, Clone)]
+#[allow(clippy::struct_excessive_bools)] // each is one named CLI flag
 pub struct PackOptions {
     pub smoke: bool,
     pub strip: bool,
@@ -686,6 +689,7 @@ impl Sink {
     /// The first rule that `opts`, `--watch` and its JSON output break for this sink. Every
     /// sink-versus-option rule lives here, in the order the CLI has always reported them, so a
     /// caller that runs this before staging refuses every one of them before any work.
+    #[must_use]
     pub fn conflict(&self, opts: &PackOptions, watch: bool, json: bool) -> Option<Conflict> {
         let push = matches!(self, Self::Push(_));
         if opts.smoke && matches!(self, Self::Rootfs(_)) {
@@ -710,6 +714,12 @@ impl Sink {
 
 /// Pack `binary` and deliver it via `sink` — the single entry point the CLI dispatches
 /// to. `Rootfs` stops after staging; the image sinks build the scratch image and deliver.
+///
+/// # Errors
+///
+/// Fails with a usage error when `sink` cannot honour an option in `opts`. Also fails when the
+/// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, and
+/// when the delivery does not succeed.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
@@ -1097,6 +1107,10 @@ fn claim_output_dir(out_dir: &Path) -> Result<()> {
 }
 
 /// Stage `binary`'s rootfs into `out_dir` and stop — no image is built (`-n -o`).
+///
+/// # Errors
+///
+/// As [`pack`] with [`Sink::Rootfs`], such as when `out_dir` is not empty.
 pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<PackReport> {
     pack(binary, opts, Sink::Rootfs(out_dir.to_path_buf()))
 }
@@ -1137,7 +1151,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         warnings,
         sbom,
         scan,
-        packages: report_packages(&opts.packages, owners),
+        packages: report_packages(opts.packages, owners),
         clock,
     };
     Ok((delivered, common))
@@ -1247,7 +1261,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         match user.split(':').next() {
             Some("") => crate::stderr::line(format_args!("warning: {EMPTY_UID_DEPRECATION}")),
             Some(uid) if uid.trim().is_empty() => {
-                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"))
+                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"));
             }
             _ => {}
         }
@@ -1276,7 +1290,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         scan,
         interpreter,
         libc,
-        packages: report_packages(&opts.packages, owners),
+        packages: report_packages(opts.packages, owners),
         clock,
     })
 }
@@ -1284,6 +1298,10 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
 /// Pack `binary` into a scratch image loaded in the local container engine. With
 /// `opts.smoke`, run the image once afterwards and fail if the dynamic loader could
 /// not start it — the guard against a silently broken image.
+///
+/// # Errors
+///
+/// As [`pack`], a failed smoke-run included.
 pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
     pack(binary, opts, Sink::EngineLoad)
 }
@@ -1477,9 +1495,10 @@ fn linked_name_warning(
     // would run when pasted.
     let fix = match (shell_word(named), builds_image) {
         (Some(word), true) => {
-            let flag = match keeps_link {
-                true => "",
-                false => "--symlinks copy-unsafe ",
+            let flag = if keeps_link {
+                ""
+            } else {
+                "--symlinks copy-unsafe "
             };
             format!("add `{flag}--entrypoint {word}`.")
         }
@@ -1497,26 +1516,28 @@ fn linked_name_warning(
                 None => "give the link a UTF-8 path, as an entrypoint is text, then ",
             };
             let keep = keep_the_link(keeps_link);
-            match builds_image {
-                true => format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}"),
-                false => format!(
+            if builds_image {
+                format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}")
+            } else {
+                format!(
                     "{rename}{keep}make the link the entrypoint of the image you build from \
                      this tree. An --entrypoint flag stops this warning.{NO_COMMAND}"
-                ),
+                )
             }
         }
     };
-    Some(match builds_image {
-        true => format!(
+    Some(if builds_image {
+        format!(
             "{shown} is a link to {real}, and the image runs {real}. A program that acts on \
              the name it runs as, such as busybox, runs as {real_name} there. To run it as \
              {name}, {fix}"
-        ),
-        false => format!(
+        )
+    } else {
+        format!(
             "{shown} is a link to {real}, and the staged entrypoint is {real}. A program that \
              acts on the name it runs as, such as busybox, runs as {real_name} when that is the \
              entrypoint. To run it as {name}, {fix}"
-        ),
+        )
     })
 }
 
@@ -1524,9 +1545,10 @@ const NO_COMMAND: &str =
     " The link's path holds characters that cannot be pasted safely, so no command is given.";
 
 fn keep_the_link(keeps_link: bool) -> &'static str {
-    match keeps_link {
-        true => "",
-        false => "keep the link with `--symlinks copy-unsafe` and ",
+    if keeps_link {
+        ""
+    } else {
+        "keep the link with `--symlinks copy-unsafe` and "
     }
 }
 
@@ -1681,9 +1703,9 @@ mod tests {
     fn an_added_programs_library_swapped_after_resolution_ships_what_was_read() {
         use resolver::LinkInfoSource;
         let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let mut into = resolver::resolve(bin, &resolver::Sysroot::new(Path::new("/"))).unwrap();
-        let libc = into.libs.iter().find(|l| l.soname == "libc.so.6").unwrap();
-        let loader = into.interpreter.as_ref().unwrap().source.clone();
+        let mut ours = resolver::resolve(bin, &resolver::Sysroot::new(Path::new("/"))).unwrap();
+        let libc = ours.libs.iter().find(|l| l.soname == "libc.so.6").unwrap();
+        let loader = ours.interpreter.as_ref().unwrap().source.clone();
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
         // The added program's own library, which the packed binary does not need.
@@ -1698,9 +1720,9 @@ mod tests {
         });
         theirs.elf_types.insert(lib.clone(), info.unwrap().e_type);
         theirs.pins.insert(lib.clone(), pin);
-        into.merge(theirs);
+        ours.merge(theirs);
         assert!(
-            into.pins.get(&lib).is_some(),
+            ours.pins.get(&lib).is_some(),
             "the added library is not held"
         );
         // Another shared object of the same type at its path, so only the bytes tell.
@@ -1708,8 +1730,8 @@ mod tests {
         std::fs::remove_file(&lib).unwrap();
         std::fs::copy(&loader, &lib).unwrap();
         let out = base.join("out");
-        crate::stager::stage(bin, &into, &out, Default::default()).unwrap();
-        let staged = out.join(into.image_path(&lib).strip_prefix("/").unwrap());
+        crate::stager::stage(bin, &ours, &out, stager::SymlinkMode::default()).unwrap();
+        let staged = out.join(ours.image_path(&lib).strip_prefix("/").unwrap());
         assert!(
             std::fs::read(&staged).unwrap() == original,
             "the added library was not staged from what the resolver read"
@@ -2282,12 +2304,6 @@ mod tests {
         // TASK-455. The gates read each library again by path, so a file swapped in after the
         // walk chose what they judged. They now take what the resolver read.
         use crate::test_support::optional;
-        let host = |lib: &str| std::fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
-        let libz = optional!(
-            host("libz.so.1").ok(),
-            "no host libz to read a DT_SONAME from"
-        );
-        let libm = optional!(host("libm.so.6").ok(), "no host libm to swap in");
         // The program is scripted: it names libz by its development link, so only the DT_SONAME
         // of the file gives the name `libz.so.1`. Each library is read by the real reader.
         struct Program(PathBuf);
@@ -2321,6 +2337,12 @@ mod tests {
                 resolver::GoblinSource.read_object_in(root, path, regular_only)
             }
         }
+        let host = |lib: &str| std::fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
+        let libz = optional!(
+            host("libz.so.1").ok(),
+            "no host libz to read a DT_SONAME from"
+        );
+        let other = optional!(host("libm.so.6").ok(), "no host libm to swap in");
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let exe = root.join("app/exe");
@@ -2333,7 +2355,7 @@ mod tests {
         assert_eq!(res.libs.len(), 1, "{res:?}");
         // Another library takes the path after the walk, as a rename does.
         let swap = root.join("app/lib/swap");
-        std::fs::copy(libm, &swap).unwrap();
+        std::fs::copy(other, &swap).unwrap();
         std::fs::rename(&swap, &lib).unwrap();
         let deny = |name: &str| {
             check_lib_policy(
@@ -2410,7 +2432,7 @@ mod tests {
     fn an_added_programs_library_keeps_its_dt_soname_for_the_gate() {
         // An --add-binary walk's libraries join the packed one's with what their walk read, so
         // a library named by another link is still denied by its DT_SONAME.
-        let mut into = resolution(&[]);
+        let mut ours = resolution(&[]);
         let lib = PathBuf::from("/opt/added/lib/libsecret.so.9.1");
         let mut theirs = resolver::Resolution::default();
         theirs.libs.push(resolver::ResolvedLib {
@@ -2429,7 +2451,7 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             libc: None,
         };
-        let versions = Default::default();
+        let versions = resolver::SymbolVersions::default();
         // Their walk pins what it read, as a real walk does, so the record survives only when
         // the pins merge comes after the record loops.
         theirs
@@ -2438,9 +2460,9 @@ mod tests {
         theirs
             .objects
             .insert(lib, resolver::Object { info, versions });
-        into.merge(theirs);
+        ours.merge(theirs);
         let denied = check_lib_policy(
-            &into,
+            &ours,
             &[],
             &[],
             LibPolicy {
@@ -2458,9 +2480,9 @@ mod tests {
     fn an_added_walks_record_of_a_path_whose_pin_is_ours_is_not_kept() {
         // The packed binary's walk holds the pin of a file it took as no ELF. A later added
         // walk that read an ELF there read other bytes: its record must not describe ours.
-        let mut into = resolution(&[]);
+        let mut ours = resolution(&[]);
         let path = PathBuf::from("/opt/shared/data.bin");
-        into.pins
+        ours.pins
             .insert(path.clone(), Some(resolver::Pin::Digest([7; 32])));
         let mut theirs = resolver::Resolution::default();
         let info = resolver::ElfInfo {
@@ -2475,21 +2497,21 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             libc: None,
         };
-        let versions = Default::default();
+        let versions = resolver::SymbolVersions::default();
         theirs
             .objects
             .insert(path.clone(), resolver::Object { info, versions });
         theirs
             .elf_types
             .insert(path.clone(), goblin::elf::header::ET_DYN);
-        into.merge(theirs);
+        ours.merge(theirs);
         assert!(
-            !into.objects.contains_key(&path),
+            !ours.objects.contains_key(&path),
             "a record of other bytes than the pinned ones was kept"
         );
         // Its type goes with its record: an ELF type with no record trips `object_of`.
-        assert!(!into.elf_types.contains_key(&path), "{:?}", into.elf_types);
-        assert!(object_of(&into, &path).is_none());
+        assert!(!ours.elf_types.contains_key(&path), "{:?}", ours.elf_types);
+        assert!(object_of(&ours, &path).is_none());
     }
 
     #[test]
@@ -2527,7 +2549,7 @@ mod tests {
         let mut res = resolution(&[]);
         // What the resolver read of the file, which the gate takes its DT_SONAME from.
         let info = resolver::parse_elf_info(&std::fs::read(&real).unwrap()).unwrap();
-        let versions = Default::default();
+        let versions = resolver::SymbolVersions::default();
         let object = resolver::Object { info, versions };
         res.objects.insert(real.clone(), object);
         res.libs = vec![lib("/opt/app/libcompat.so.1")];
@@ -2692,6 +2714,7 @@ mod tests {
 
     #[test]
     fn shell_word_gives_a_word_only_for_an_allowlisted_path() {
+        use std::os::unix::ffi::OsStrExt;
         // TASK-615: a word only for ASCII letters, digits, space and `/ . _ + -`. Every other
         // character, of any shell's syntax or not ASCII, gives none, so the fix comes in words.
         for b in 0u8..128 {
@@ -2708,7 +2731,6 @@ mod tests {
             let path = format!("/srv/a{c}b/id");
             assert_eq!(shell_word(Path::new(&path)), None, "{path:?}");
         }
-        use std::os::unix::ffi::OsStrExt;
         let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xffc"));
         assert_eq!(shell_word(lossy), None);
         // Plain stays bare; a space, a `+` or a `...` (nushell expands it) takes quotes.

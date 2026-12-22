@@ -120,7 +120,7 @@ pub(super) mod tests {
                 .collect(),
             defined: Vec::new(),
         };
-        let defines = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let defines = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
         let provided = HashMap::from([
             (
                 "libc.so.6".to_string(),
