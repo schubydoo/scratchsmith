@@ -235,7 +235,7 @@ jobs:
       # Enforce the line floor (baseline ~94.5%) and emit lcov. cargo-llvm-cov
       # writes lcov.info before the threshold check, so the upload still runs on a
       # floor failure.
-      # upx isn't preinstalled; without it the --upx pack tests skip and their lines look uncovered.
+      # upx isn't preinstalled; without it, the --upx pack tests fail in CI.
       # tini is here only, so the --init path is covered and the test job still runs the
       # tini-absent refusal.
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
