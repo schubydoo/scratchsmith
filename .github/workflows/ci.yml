@@ -108,6 +108,9 @@ jobs:
           rustflags: ""
           build-warnings: warn
       - run: cargo build --all-features
+      # std's escape_debug keeps a combining mark raw here and escapes it on the release toolchain,
+      # so only a run on the MSRV shows that src/display.rs escapes it on both (TASK-696).
+      - run: cargo test --lib display::tests
 
   test:
     # Linux-only: scratchsmith packs Linux ELF binaries and its integration tests
