@@ -776,8 +776,8 @@ Each entry names one package and the files in the image that it owns:
 - If `--symlinks` staged an `--add-file` entry as a link, that entry is not in the list. A link
   carries none of the package's content.
 - The `--ca-certs` bundle is a special case. A Debian host generates that file, so no package
-  owns its path there. Scratchsmith names the `ca-certificates` package for it on every host,
-  because the bundle comes from that package. This one entry is a convention and not a lookup.
+  owns its path there. Scratchsmith names the `ca-certificates` package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
   With `--sysroot`, only a bundle read from the root gets this entry.
 - A locale from `--locale` is not in the list.
 - A file that no package owns, such as a binary that you built, is not in the list.
