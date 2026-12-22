@@ -291,7 +291,8 @@ jobs:
     # TASK-434: install.sh finds the latest release from the web redirect of
     # /releases/latest, not the REST API (60 anonymous calls an hour per address). Run that
     # path with curl and, with curl hidden, with wget; a wrapper logs every call either tool
-    # makes, and none may go to api.github.com. Then a pinned VERSION without its `v`.
+    # makes, and none may go to api.github.com. Then a pinned VERSION without its `v`,
+    # and last the refusal of a missing or bad signature bundle.
     name: install.sh
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -356,9 +357,10 @@ jobs:
           dir="$(mktemp -d)"
           VERSION=2.5.0 BIN_DIR="$dir" bash install.sh
           [ "$("$dir/scratchsmith" --version)" = "scratchsmith 2.5.0" ]
-      # With cosign present, a signature bundle that is missing or does not verify must stop the
-      # install (TASK-702). Stand-ins for curl and cosign serve a made-up release, so the bundle
-      # can be left out or spoiled, and no case needs the network.
+      # With cosign present, a signature bundle that does not verify must stop the install, and so
+      # must a missing one unless INSECURE_ALLOW_MISSING_SIGNATURE=1 is set (TASK-702). Stand-ins
+      # for curl and cosign serve a made-up release, so the bundle can be left out or spoiled, and
+      # no case needs the network.
       - name: Stop on a missing or bad signature bundle
         run: |
           set -euo pipefail
@@ -383,10 +385,26 @@ jobs:
           done
           cp "$RELEASE/${url##*/}" "$out" 2>/dev/null || exit 22
           EOF
-          # Accepts only a bundle that reads `good`.
+          # Accepts only a bundle that reads `good`, with GitHub's issuer and an identity pattern
+          # that matches the release workflow on main, but no other workflow or repository.
           cat > "$work/tools/cosign" <<'EOF'
           #!/bin/sh
-          [ "$1 $2 $3" = "verify-blob checksums.txt --bundle" ] && [ "$(cat "$4")" = good ]
+          [ "$1 $2" = "verify-blob checksums.txt" ] || exit 1
+          shift 2
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              --bundle) bundle="$2" ;;
+              --certificate-identity-regexp) identity="$2" ;;
+              --certificate-oidc-issuer) issuer="$2" ;;
+            esac
+            shift 2
+          done
+          trusts() { echo "https://github.com/$1@refs/heads/main" | grep -qE -- "$identity"; }
+          [ "$(cat "$bundle")" = good ] || exit 1
+          [ "$issuer" = https://token.actions.githubusercontent.com ] || exit 1
+          trusts schubydoo/scratchsmith/.github/workflows/knope-release.yml || exit 1
+          ! trusts schubydoo/scratchsmith/.github/workflows/ci.yml || exit 1
+          ! trusts someone/scratchsmith/.github/workflows/knope-release.yml || exit 1
           EOF
           chmod +x "$work/tools/curl" "$work/tools/cosign"
           # check <case> <installs|stops> <text the output must hold> [VAR=value]
