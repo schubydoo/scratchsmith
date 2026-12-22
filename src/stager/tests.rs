@@ -791,15 +791,16 @@ fn a_libc_or_loader_swapped_after_the_resolution_is_not_read_again() {
     );
 }
 
-// TASK-594. The Debian path wins, then the RHEL family's two in order, on the host and
-// inside a root. With none, the error names each path.
+// TASK-594, TASK-734. The Debian path wins, then the RHEL family's two in order, then
+// openSUSE's, on the host and inside a root. With none, the error names each path.
 #[test]
-fn the_ca_bundle_is_found_at_the_debian_path_then_the_rhel_ones() {
+fn the_ca_bundle_is_found_at_the_debian_path_then_the_others_in_order() {
     // Spelled out, so a change of the order in `CA_BUNDLE_SOURCES` fails here.
     let images = [
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
         "/etc/ssl/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
     ];
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();

@@ -110,11 +110,13 @@ impl ExtrasFrom<'_> {
 /// Where `--ca-certs` stages the CA bundle, and the first path it is read from.
 pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-// Where `--ca-certs` looks for the bundle, in order: the Debian path, then the RHEL family's.
-const CA_BUNDLE_SOURCES: [&str; 3] = [
+// Where `--ca-certs` looks for the bundle, in order: the Debian path, the RHEL family's, then
+// openSUSE's.
+const CA_BUNDLE_SOURCES: [&str; 4] = [
     CA_BUNDLE,
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
 ];
 
 /// Where Alpine's OpenSSL and curl look for the CA bundle. `--ca-certs` links it to
@@ -229,15 +231,16 @@ fn find_ca_bundle(
     }
     let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
     let Some(src) = on_host.into_iter().find(|src| src.is_file()) else {
-        let [first, second, third] = CA_BUNDLE_SOURCES;
+        let [first, second, third, fourth] = CA_BUNDLE_SOURCES;
         let tried = if from.sysroot() {
             format!(", in --sysroot {} or on this host", printable(from.root))
         } else {
             String::new()
         };
         bail!(
-            "--ca-certs: CA bundle not found at {first}, {second} or {third}{tried}. Install \
-             ca-certificates, or drop --ca-certs and use --add-file BUNDLE:{CA_BUNDLE}"
+            "--ca-certs: CA bundle not found at {first}, {second}, {third} or \
+             {fourth}{tried}. Install ca-certificates, or drop --ca-certs and use --add-file \
+             BUNDLE:{CA_BUNDLE}"
         );
     };
     Ok((src, from.host_note("--ca-certs", "CA bundle")))
