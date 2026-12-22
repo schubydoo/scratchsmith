@@ -1632,7 +1632,7 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
             .arg("--strip-unneeded")
             .args(chunk)
             .output()
-            .with_context(|| format!("running {program} (install binutils?)"))?;
+            .map_err(|e| not_started(program, "install binutils?", e))?;
         let more = match chunk.len() - 1 {
             0 => String::new(),
             n => format!(" and {n} more"),
@@ -1713,7 +1713,7 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
         .arg(flag)
         .arg(path)
         .output()
-        .with_context(|| format!("running {program} ({hint})"))?;
+        .map_err(|e| not_started(program, hint, e))?;
     if !out.status.success() {
         bail!(
             "{program} failed on {}:{}",
@@ -1722,6 +1722,18 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
         );
     }
     Ok(())
+}
+
+// Why `program` did not start. `strip_all` sizes its argument list to half the room that the
+// environment leaves, so E2BIG means the environment, and to install the tool would not help.
+fn not_started(program: &str, hint: &str, e: std::io::Error) -> anyhow::Error {
+    let why = match e.kind() {
+        std::io::ErrorKind::ArgumentListTooLong => {
+            "the environment is too large to start it, so unset some variables"
+        }
+        _ => hint,
+    };
+    anyhow::Error::new(e).context(format!("running {program} ({why})"))
 }
 
 // Show a staged file by its image-absolute path, not the temp staging prefix.
@@ -5365,6 +5377,26 @@ mod tests {
         let hint = format!("running {program} (install binutils?)");
         assert!(err.starts_with(&hint), "{err}");
         assert_eq!(err.matches(&hint).count(), 1, "{err}");
+    }
+
+    // TASK-692. The environment cannot grow here without a race, so an argument list over the
+    // kernel's highest limit (6 MiB) gives the same E2BIG.
+    #[test]
+    fn a_strip_too_large_to_start_blames_the_environment_and_gives_no_install_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (program, log) = fake_strip(tmp.path(), "");
+        // One long argument, well under the limit for one, many times.
+        let target = tmp.path().join("x".repeat(4000));
+        let paths = vec![target.as_path(); 2000];
+
+        let err = strip_all(&program, &paths, usize::MAX).unwrap_err();
+
+        let err = format!("{err:#}");
+        let want = format!("running {program} (the environment is too large to start it");
+        assert!(err.starts_with(&want), "{err}");
+        assert!(err.contains("os error 7"), "{err}");
+        assert!(!err.contains("install"), "{err}");
+        assert_eq!(calls(&log), [] as [String; 0]);
     }
 
     #[test]
