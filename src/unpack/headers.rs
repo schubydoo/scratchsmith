@@ -7,7 +7,8 @@ use std::io::Read;
 
 // Refuse an entry that a Go-based runtime reads another way than tar does here, before anything
 // is written. `Ok(true)` is a PAX global header, which carries no file: Docker and containerd
-// skip it, so the caller skips it too (TASK-312).
+// skip it, so the caller skips it too (TASK-312). tar itself refuses one between an extension
+// header and its entry (TASK-753).
 // - A header that is neither ustar 00 nor GNU (TASK-328). tar folds `L`, `K` and `x` headers into
 //   the next entry only under those two formats, so under another one they become entries of
 //   their own. No layer writer that Docker or BuildKit uses emits one.

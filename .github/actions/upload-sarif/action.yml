@@ -89,9 +89,23 @@ runs:
         sarif_b64="$(jq --arg id "$CATEGORY/" '.runs[].automationDetails.id = $id' "$SARIF_FILE" \
           | gzip -c | base64 -w0)"
         checkout_uri="file://$(realpath "$WORKSPACE/$CHECKOUT_PATH")"
-        sarif_id="$(printf '%s' "$sarif_b64" | gh api "repos/$REPO/code-scanning/sarifs" \
-          -f "commit_sha=$COMMIT_SHA" -f "ref=$REF" -f "checkout_uri=$checkout_uri" \
-          -F "sarif=@-" --jq .id)"
+        # A 5xx is mostly a short outage, so try again (a single 502 failed run 51123965989). A
+        # second copy of the same upload does no harm: it replaces the first.
+        err="$(mktemp)"
+        for wait in 10 30 0; do
+          if sarif_id="$(printf '%s' "$sarif_b64" | gh api "repos/$REPO/code-scanning/sarifs" \
+            -f "commit_sha=$COMMIT_SHA" -f "ref=$REF" -f "checkout_uri=$checkout_uri" \
+            -F "sarif=@-" --jq .id 2>"$err")"; then
+            break
+          fi
+          echo "$sarif_id" >&2
+          cat "$err" >&2
+          if [ "$wait" -eq 0 ] || ! grep -q 'HTTP 5[0-9][0-9]' "$err"; then
+            exit 1
+          fi
+          echo "::warning title=SARIF upload::$CATEGORY got a server error, trying again in $wait s"
+          sleep "$wait"
+        done
         echo "Uploaded $CATEGORY SARIF (id $sarif_id); waiting for GitHub to process it."
         for _ in $(seq 1 30); do
           status="$(gh api "repos/$REPO/code-scanning/sarifs/$sarif_id" --jq .processing_status \
