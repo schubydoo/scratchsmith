@@ -1232,6 +1232,8 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   the module and its dependencies wrote, and only [`--cgo --cgo-confine`](#build-with-cgo) limits
   what they can read. So with cgo off too, an assembly file in a module can `#include` any text file
   that you can read. The build log can then show parts of that file, such as the first word of a line.
+  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
+  the program, and so in the image, with no message.
 - **The checksum database.** Go checks each module against a public checksum database, which
   records the hash of each module version. `GOSUMDB` names that database, and the default is
   `sum.golang.org`. Go skips the check in these cases:
