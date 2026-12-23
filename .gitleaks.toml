@@ -12,8 +12,8 @@
 useDefault = true
 
 [allowlist]
-description = "The generated mkdocs-material search index (gh-pages), and the made-up login of one test"
+description = "The generated mkdocs-material search index (gh-pages), and the made-up login of the mock registry tests"
 paths = ['''(^|/)search/search_index\.json$''']
 # `tests/pack_push_mock.rs` writes a Docker config whose `auth` is base64 of the made-up login
 # `u:s3cret`, for a mock registry on a loopback address. `generic-api-key` matches it.
-regexes = ['''dTpzM2NyZXQ=''']
+regexes = ['''^dTpzM2NyZXQ=$''']
