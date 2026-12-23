@@ -2634,7 +2634,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#a-sysroot">A sysroot</a></td>
 <td><code>pack</code>, <code>graph</code></td>
-<td>A path under <code>--sysroot</code> that leads out of the root, and for <code>pack</code> a package database that does so or cannot be listed</td>
+<td>A path under <code>--sysroot</code> that leads out of the root, and for <code>pack</code> a package database that does so, cannot be listed or cannot be copied</td>
 </tr>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
@@ -2783,6 +2783,12 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
 <li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
 <li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
+</ul>
+</li>
+<li>Through 2.7.0:<ul>
+<li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
+  a FIFO, a socket or a device in place of a database file that the tool reads, and a database of
+  more than 4 GiB</li>
 </ul>
 </li>
 </ul>
@@ -3032,10 +3038,23 @@ such as Fedora's <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is r
 named the host's packages and not the root's, so no working image depends on it. Replace the link
 with the file it names in the root, or pack with <code>--packages none</code>.</p>
 <p>A database directory that scratchsmith cannot list, or a directory one level down in it, is
-refused the same way. The tool still opens the files in such a directory by name, so a link
-there that the check cannot see would read a host file. dpkg and rpm install their databases
-readable, so no working image depends on one that cannot be listed. Make the directory
+refused the same way, because the check cannot see a link there. dpkg and rpm install their
+databases readable, so no working image depends on one that cannot be listed. Make the directory
 readable, or pack with <code>--packages none</code>.</p>
+<p>Through 2.7.0, the tool opened the database under the root in place. So a root could make the
+host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
+pack forever. Now the tool reads <a href="../usage/#packages-from-the-database-of-the-root">a private copy</a> of
+the files that it needs. A FIFO, a socket or a device in place of a database file that the tool
+reads is refused, also one that may be missing, such as an rpm index or dpkg's <code>triggers/File</code>. The
+exit codes are the same. Files of more than 4 GiB in all are refused too. The <code>info/&lt;package&gt;.list</code>
+file of a dpkg package is refused only when <code>dpkg-query</code> fails on it. dpkg and rpm write only
+regular files there, and the database of a distro image takes tens of megabytes, so no working image
+depends on such a database. Replace the file, or pack with <code>--packages none</code>. A FIFO, a socket or a
+device at the name of another database format beside a real database, or at <code>rpmdb.sqlite-wal</code>, is
+left out of the copy and not refused.</p>
+<p>The lookup also fails if neither <code>$TMPDIR</code> nor
+<a href="../usage/#packages-from-the-database-of-the-root">another private place</a> can take the copy. Set
+<code>TMPDIR</code> to a writable directory with room for it.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
 <p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype

@@ -3933,6 +3933,15 @@ happens without one depends on what you asked for:</p>
 </tr>
 </tbody>
 </table>
+<p>An rpm database can be damaged, or in a format that this host's <code>rpm</code> does not know:</p>
+<ul>
+<li>If <code>rpm</code> finds the package that provides <code>rpm</code> but can name no package, the pack warns, also for an
+  explicit <code>sbom</code> or <code>image</code>, and goes on with what <code>rpm</code> answers for each file.</li>
+<li>Otherwise, if <code>rpm</code> ends with an error and names no package, or makes a new database beside the old
+  one because it does not know the format, the lookup fails. The default and <code>report</code> then warn, and
+  an explicit <code>sbom</code> or <code>image</code> fails as above.</li>
+<li><code>rpm</code> reads some damaged databases as empty, with no error. An empty database counts as none.</li>
+</ul>
 <p>If scratchsmith needs the records for one of those outputs and cannot write them, the pack
 also fails.</p>
 <p><code>scratchsmith doctor</code> tells you before you pack. On an rpm host that cannot write the records,
@@ -4416,9 +4425,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <li>the stager's copies, NSS modules, locale files and <code>--add-file</code> sources</li>
 <li>the value of an <code>--add-file</code> link that <code>--symlinks</code> keeps</li>
 <li>the os-release that <code>--packages</code> copies</li>
+<li>the copy of the package database that <code>dpkg-query</code> and <code>rpm</code> read</li>
 </ul>
-<p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.
-<code>dpkg-query</code> and <code>rpm</code> open their database files under <code>DIR</code> by name, as before.</p>
+<p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.</p>
 </li>
 <li>
 <p>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
@@ -4455,15 +4464,36 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   message names the one to install.</li>
 <li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
   <code>sbom</code> or <code>image</code> fails the pack.</li>
-<li>The host tool follows links the host's way. So a link in the database that leads out of
-  <code>DIR</code>, or an absolute one, reads a host file. Scratchsmith refuses such a database before the
-  tool runs, and the error names the link. An explicit <code>sbom</code> or <code>image</code> fails the pack with
-  exit <code>1</code>. Otherwise the report warns and names no packages. Replace the link in <code>DIR</code> with
-  the file it names, or pack with <code>--packages none</code>.</li>
-<li>A relative link that stays in <code>DIR</code> is fine.</li>
-<li>A database directory that scratchsmith cannot list, or a directory one level down in it, is
-  refused the same way. The check cannot see the links in it, but the tool still opens its
-  files by name. Make the directory readable, or pack with <code>--packages none</code>.</li>
+<li>The tool never opens the database under <code>DIR</code>. Scratchsmith copies the files that the tool needs
+  to a private directory in <code>$TMPDIR</code>, and the tool reads that copy. So nothing in <code>DIR</code> can make
+  the tool write a file outside the copy, and the lookup does not change <code>DIR</code>. Other files in the
+  database directory, such as a <code>DB_CONFIG</code> file of Berkeley DB, have no effect. A link that leads
+  nowhere is left out.</li>
+<li>If <code>$TMPDIR</code> is not usable or has too little room for the copy, scratchsmith makes the private
+  directory in the first of these that works: the <code>--no-build</code> output directory, <code>/var/tmp</code>, <code>/tmp</code>
+  and <code>/dev/shm</code>. It skips a place where another user could replace that directory, and a link at one
+  of the last three names. <code>/dev/shm</code>, and on many systems <code>/tmp</code>, keep the copy in memory. If no
+  place works, the lookup fails. The directory is removed after the lookup, but
+  <a href="#temporary-directories">can stay behind</a> if a signal ends scratchsmith.</li>
+<li>Scratchsmith refuses some databases, and the error names the file or directory. An explicit
+  <code>sbom</code> or <code>image</code> then fails the pack with exit <code>1</code>. Otherwise the report warns and names no
+  packages. Fix what the error names, or pack with <code>--packages none</code>. It refuses:<ul>
+<li>a link in the database that leads out of <code>DIR</code>, or an absolute one, if its target exists in
+  <code>DIR</code> or on this host. Replace it with the file that it names in <code>DIR</code>. A relative link that
+  stays in <code>DIR</code> is fine.</li>
+<li>a database directory that scratchsmith cannot list, or a directory one level down in it,
+  because it cannot check the links there</li>
+<li>a FIFO, a socket or a device in place of a database file that the tool reads, also one that
+  may be missing, such as an rpm index or dpkg's <code>triggers/File</code>. The <code>info/&lt;package&gt;.list</code> file
+  of a dpkg package is refused only when <code>dpkg-query</code> fails on it. In each other refused case,
+  the tool does not run on the database. A FIFO, a socket or a device at the name of another
+  database format beside a real database, or at <code>rpmdb.sqlite-wal</code>, is left out of the copy and
+  not refused.</li>
+<li>files to copy of more than 4 GiB in all</li>
+</ul>
+</li>
+<li>A damaged rpm database, or one in a format that this host's <code>rpm</code> does not know, is treated as
+  <a href="#hosts-with-no-package-database">on a host</a>.</li>
 </ul>
 </details>
 <h4 id="a-root-from-a-distro-image">A root from a distro image<a class="headerlink" href="#a-root-from-a-distro-image" title="Permanent link">&para;</a></h4>
@@ -5693,10 +5723,13 @@ way.</p>
 </details>
 <h3 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
-rootfs, the archive it hands the engine, the rpm database for <code>--packages</code>, what syft and grype unpack
-or copy, and the program of <code>pack go</code> or <code>pack github</code>. Only your user can open them (mode 0700, and
-0600 for the archive), whatever your umask. If there is no room for the rootfs, a <code>--no-build</code> pack
-<a href="#stage-a-rootfs-directory-and-build-no-image">stages it in the output directory</a>. The program of
+rootfs, the archive it hands the engine, the rpm database for <code>--packages</code>, the copy of the package
+database under <code>--sysroot</code>, what syft and grype unpack or copy, and the program of <code>pack go</code> or
+<code>pack github</code>. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
+umask. If there is no room for the rootfs, a <code>--no-build</code> pack
+<a href="#stage-a-rootfs-directory-and-build-no-image">stages it in the output directory</a>. If <code>$TMPDIR</code>
+cannot take the copy of the package database, that copy goes to
+<a href="#packages-from-the-database-of-the-root">another place</a>. The program of
 <code>pack go</code> or <code>pack github</code> must fit under <code>$TMPDIR</code>, beside what the build or the download needs
 there, or the pack exits <code>1</code>.</p>
 <p><code>pack github</code> also keeps the release file there, up to 500 MB, until it has taken the program out,
@@ -5705,7 +5738,9 @@ That file has no name, so it is gone when scratchsmith ends, however it ends.</p
 <p>If a signal ends scratchsmith, its directories can stay behind, and so can an <code>--output</code> directory
 that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
 you pack again. The directory of the program is <code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>. The
-second holds up to 2 GB. You can remove the directories under <code>$TMPDIR</code> too.</p>
+second holds up to 2 GB. The copy of a package database is <code>scratchsmith-db-*</code>, and it can also be in
+<a href="#packages-from-the-database-of-the-root">one of the other places</a>. You can remove that copy and the
+directories under <code>$TMPDIR</code> too.</p>
 
 
 
