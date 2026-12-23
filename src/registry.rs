@@ -25,8 +25,8 @@ use std::time::Duration;
 /// # Errors
 ///
 /// Fails on a bad reference, a rootfs or a login that cannot be read, a login that is refused, except
-/// where `login_with_password` goes on without it, and an upload that does not succeed. A digest mismatch is not an error here: [`Pushed::digest`]
-/// holds it.
+/// where `login_with_password` goes on without it, and an upload that does not succeed. A digest
+/// mismatch is not an error here: [`Pushed::digest`] holds it.
 pub fn push_to_registry(
     staged: &StagedTree,
     reference: &str,
@@ -928,7 +928,9 @@ async fn login_with_password(
     user: String,
     pass: String,
 ) -> Result<RegistryAuth> {
-    // The parts of `why` are escaped where they are made. This keeps one line if a part is missed.
+    // Text from a registry or token host in `why` is escaped where it is made, so escaping all of it
+    // again would double each backslash. A transport error's own text is not. This keeps one line
+    // either way.
     let without_login = |why: &str| {
         let why = crate::display::escape_if_line_breaking(why);
         crate::stderr::line(format_args!(

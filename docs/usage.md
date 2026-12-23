@@ -2877,8 +2877,8 @@ An identity token needs a Bearer challenge. Without one, the command fails with 
 
 A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
-to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails, it
-prints a warning and goes on without the username and password.
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with
+a username and password, it prints a warning and goes on without them.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
