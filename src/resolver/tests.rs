@@ -5831,7 +5831,7 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
     };
     let plugins = ["/one/plugin.so", "/two/plugin.so"];
     let from_cache = "The loader finds a copy only through the image's /etc/ld.so.cache";
-    let no_start = "So the program cannot start. This is deprecated, and 3.0 will refuse the pack";
+    let no_start = "Without a copy from --add-file or --add-binary, the program cannot start";
     for interp in BOTH_LOADERS {
         let warnings = |tree: Tree| {
             let (_, res) = staged_from(interp, tree, &plugins).unwrap();
@@ -5848,7 +5848,8 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
                 let effect = if interp == GLIBC_LOADER && x == "libx.so" {
                     from_cache
                 } else if start.is_empty() {
-                    "So the program cannot open an --include library that loads /own/libdep.so, \
+                    "Without a copy from --add-file or --add-binary, the program cannot open an \
+                     --include library that loads /own/libdep.so, \
                      unless another one has loaded /own/libdep.so before"
                 } else {
                     no_start
@@ -5873,7 +5874,7 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
         for part in [
             "leads past a file that Scratchsmith refuses: ",
             "/own/libx.so",
-            "If it cannot start, 3.0 will refuse the pack",
+            "a real library. The program can fail to start",
         ] {
             assert!(refused[0].contains(part), "{interp} {part}: {refused:?}");
         }

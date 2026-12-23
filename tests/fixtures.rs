@@ -2504,7 +2504,8 @@ fn a_library_of_two_plugins_is_searched_through_the_chain_of_each() {
 }
 
 // `dir/app`, and two plugins that both lead to a library which needs `x`. The search path of
-// `one/plugin.so` finds it. `own` says what the program's own directory holds under that name.
+// `one/plugin.so` finds it. `own` says what the program's own directory holds under that name, or
+// how ldconfig sees the copies.
 fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start: bool) {
     let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
         build_object(libc, dir, file, body, needs, rpath);
@@ -2547,51 +2548,107 @@ fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start:
     } else {
         object("app", &opener(""), &[], "");
     }
+    // After the links, which would record the DT_SONAME.
+    let with_soname = |file: &str, soname: &str| {
+        let (out, src) = (dir.join(file), dir.join("object.c"));
+        std::fs::write(&src, "int x(void){return 0;}").unwrap();
+        let soname = format!("-Wl,-soname,{soname}");
+        let (out, src) = (out.to_str().unwrap(), src.to_str().unwrap());
+        build_for(libc, &["-shared", "-fPIC", &soname, "-o", out, src]);
+    };
+    let third = |name: &str| {
+        let need = format!("three/{name}");
+        object(&need, "int x(void){return 0;}", &[], "");
+        let run = "int x(void);int run(void){return x();}";
+        object("three/plugin.so", run, &[&need], "$ORIGIN");
+    };
+    match own {
+        "soname" => with_soname(&one_x, "libother.so"),
+        "soname, and a third plugin's copy" => {
+            third(x);
+            with_soname(&one_x, "libother.so");
+        }
+        "a third plugin's library with the soname" => {
+            third("libthird.so");
+            with_soname("three/libthird.so", x);
+        }
+        "link" => {
+            let file = format!("{one_x}.1");
+            with_soname(&file, &format!("{x}.1"));
+            std::fs::remove_file(dir.join(&one_x)).unwrap();
+            std::os::unix::fs::symlink(format!("{x}.1"), dir.join(&one_x)).unwrap();
+        }
+        _ => {}
+    }
 }
+
+const FROM_CACHE: &str = "only through the image's /etc/ld.so.cache";
+const NO_START: &str = "the program cannot start";
+const NO_OPEN: &str = "the program cannot open an --include";
+const CAN_FAIL: &str = "The program can fail to start";
+
+// The name of the library, `own` of `build_plugin_that_finds`, whether the program needs it at its
+// start, then the warning and the exit code on glibc and on musl. ldconfig caches no `x.so`.
+type PluginFindsCase = (&'static str, &'static str, bool, [(&'static str, i32); 2]);
+const PLUGIN_FINDS: [PluginFindsCase; 10] = [
+    ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),
+    ("x.so", "none", true, [(NO_START, 127), (NO_START, 127)]),
+    ("libx.so", "text", true, [(CAN_FAIL, 0), (CAN_FAIL, 127)]),
+    ("libx.so", "none", false, [(FROM_CACHE, 0), (NO_OPEN, 99)]),
+    ("x.so", "none", false, [(NO_OPEN, 99), (NO_OPEN, 99)]),
+    ("libx.so", "library", true, [("", 0), ("", 0)]),
+    (
+        "libx.so",
+        "soname",
+        true,
+        [(NO_START, 127), (NO_START, 127)],
+    ),
+    ("libx.so", "link", true, [(FROM_CACHE, 0), (NO_START, 127)]),
+    (
+        "libx.so",
+        "soname, and a third plugin's copy",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    (
+        "x.so",
+        "a third plugin's library with the soname",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+];
 
 // TASK-785. A library that only a plugin's search path finds still packs, and the warning says what
 // the loader does with the image.
 #[test]
 fn a_library_that_only_a_plugin_finds_warns_of_what_the_image_does() {
-    let from_cache = "only through the image's /etc/ld.so.cache";
-    let (no_start, no_open) = (
-        "the program cannot start",
-        "the program cannot open an --include",
-    );
-    let can_fail = "The program can fail to start";
-    // The name of the library, the file in the program's own directory, whether the program needs
-    // it at its start, then the warning and the exit code on glibc and on musl. ldconfig caches no
-    // `x.so`.
-    let cases = [
-        ("libx.so", "none", true, [(from_cache, 0), (no_start, 127)]),
-        ("x.so", "none", true, [(no_start, 127), (no_start, 127)]),
-        ("libx.so", "text", true, [(can_fail, 0), (can_fail, 127)]),
-        ("libx.so", "none", false, [(from_cache, 0), (no_open, 99)]),
-        ("x.so", "none", false, [(no_open, 99), (no_open, 99)]),
-        ("libx.so", "library", true, [("", 0), ("", 0)]),
-    ];
     for (i, libc) in ["glibc", "musl"].into_iter().enumerate() {
         if !can_build_for(libc) {
             return;
         }
-        for (x, own, at_start, effects) in cases {
+        for (x, own, at_start, effects) in PLUGIN_FINDS {
             let (warning, exit) = effects[i];
             let case = format!("{libc} {x} {own} {at_start}");
             let tmp = tempfile::tempdir().unwrap();
             let dir = &tmp.path().canonicalize().unwrap();
             build_plugin_that_finds(libc, dir, x, own, at_start);
             let at = |file: &str| dir.join(file).to_str().unwrap().to_string();
-            let (app, one, two, rootfs) = (
+            let (app, one, two, three, rootfs) = (
                 at("app"),
                 at("one/plugin.so"),
                 at("two/plugin.so"),
+                at("three/plugin.so"),
                 at("rootfs"),
             );
             let scratchsmith = |args: &[&str]| {
-                let includes = ["--include", &one, "--include", &two, &app];
+                let mut includes = vec!["--include", &one, "--include", &two];
+                if Path::new(&three).exists() {
+                    includes.extend(["--include", &three]);
+                }
                 let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
                     .args(args)
                     .args(includes)
+                    .arg(&app)
                     .output()
                     .expect("run scratchsmith");
                 let stderr = String::from_utf8_lossy(&out.stderr).into_owned();

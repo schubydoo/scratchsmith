@@ -2198,11 +2198,11 @@ enum Order {
 
 // Walk in the loader's order. If that fails and the old order finds every library, stage what both
 // found, with a warning: a file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached`
-// says whether the image's ld.so.cache leads the loader to a file by a name.
+// says whether the image's ld.so.cache leads the loader to a library of a walk by a name.
 fn walk_in_order(
     root_path: &Path,
     includes: bool,
-    cached: impl Fn(&str, &Path) -> bool,
+    cached: impl Fn(&Resolution, &str) -> bool,
     walk: impl Fn(Order) -> Result<Resolution>,
 ) -> Result<Resolution> {
     let resolution = walk(Order::AsLoaded);
@@ -2229,7 +2229,11 @@ fn walk_in_order(
             return Ok(merged);
         }
     };
-    let warnings = missing_in_order(&resolution.edges, &merged.edges, root_path, cached);
+    let warnings = missing_in_order(
+        &resolution,
+        |name| cached(&resolution, name) || cached(&merged, name),
+        root_path,
+    );
     // The merged walk found each of these.
     resolution.missing.clear();
     resolution.hints.clear();
@@ -2245,40 +2249,39 @@ fn walk_in_order(
 // The warning for a file that the walk in the loader's order refused, and the old order never met.
 // The image can hold another copy that the loader finds, so the effect is only possible.
 fn refused_in_order(error: &anyhow::Error) -> String {
+    let error = format!("{error:#}");
     format!(
         "only the search path of an --include library leads past a file that Scratchsmith refuses: \
-         {error:#}. The program can fail to start, or to open an --include library. If it cannot \
-         start, 3.0 will refuse the pack. Replace or remove that file"
+         {}. The program can fail to start, or to open an --include library. Replace or remove that \
+         file",
+        error.trim_end_matches('.')
     )
 }
 
 // A warning for each name that the walk in the loader's order did not find, with what that costs in
 // the image. An --include library that finds it can be opened first, and then the object is loaded
-// with it, so only a name that the start needs is sure to stop the program.
+// with it, so only a name that the start needs stops the program. An added file is not known here.
 fn missing_in_order(
-    edges: &[DepEdge],
-    merged: &[DepEdge],
+    resolution: &Resolution,
+    cached: impl Fn(&str) -> bool,
     root_path: &Path,
-    cached: impl Fn(&str, &Path) -> bool,
 ) -> Vec<String> {
-    let at_start = loaded_at_start(edges, root_path);
-    let missed = edges.iter().filter(|e| e.to.is_none());
+    let at_start = loaded_at_start(&resolution.edges, root_path);
+    let missed = resolution.edges.iter().filter(|e| e.to.is_none());
     let warn = |miss: &DepEdge| {
-        let found = merged
-            .iter()
-            .filter(|e| e.from == miss.from && e.soname == miss.soname)
-            .find_map(|e| e.to.as_deref());
         let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
-        let effect = if found.is_some_and(|to| cached(&miss.soname, to)) {
+        let effect = if cached(&miss.soname) {
             "The loader finds a copy only through the image's /etc/ld.so.cache".to_owned()
-        } else if miss.from == root_path || at_start.contains(miss.from.as_path()) {
-            "So the program cannot start. This is deprecated, and 3.0 will refuse the pack"
-                .to_owned()
         } else {
-            format!(
-                "So the program cannot open an --include library that loads {from}, unless another \
-                 one has loaded {from} before"
-            )
+            let fails = if miss.from == root_path || at_start.contains(miss.from.as_path()) {
+                "start".to_owned()
+            } else {
+                format!(
+                    "open an --include library that loads {from}, unless another one has loaded \
+                     {from} before"
+                )
+            };
+            format!("Without a copy from --add-file or --add-binary, the program cannot {fails}")
         };
         format!(
             "{from} needs `{name}`, which only the search path of an --include library finds. \
@@ -2286,6 +2289,42 @@ fn missing_in_order(
         )
     };
     missed.map(warn).collect()
+}
+
+// Whether ldconfig caches a library of `resolution` under `name`, by the rules of `search_dir` in
+// `ldcache`: the key is the DT_SONAME, or the file name if there is none. A `.so` link whose name
+// starts the DT_SONAME is a key too.
+fn caches(
+    resolution: &Resolution,
+    name: &str,
+    root_info: &ElfInfo,
+    source: &dyn LinkInfoSource,
+) -> bool {
+    let root = resolution.root();
+    let files = resolution
+        .libs
+        .iter()
+        .map(|lib| (lib.path.clone(), lib.path.as_path()));
+    let links = resolution.opened_paths().map(|(_, at, real)| (at, real));
+    // Only the directory of each real file is in the image's ld.so.conf.
+    let mut listed = files.chain(links.filter(|(at, real)| at.parent() == real.parent()));
+    listed.any(|(at, real)| {
+        let Some(file) = at.file_name().and_then(|file| file.to_str()) else {
+            return false;
+        };
+        if !is_dso(file.as_bytes()) || !arch_fits(source, root, real, root_info) {
+            return false;
+        }
+        let Ok(Some(info)) = source.read_regular_in(root, real) else {
+            return false;
+        };
+        let link = at != real && file.as_bytes().ends_with(b".so");
+        match &info.soname {
+            Some(own) if link && own.starts_with(file) => name == file,
+            Some(own) => name == own,
+            None => name == file,
+        }
+    })
 }
 
 // Drop each item from `start` on that `seen` holds, and add the others to it.
@@ -2483,12 +2522,8 @@ fn walk_from(
     root_info.needed.extend(includes.names);
     let has_includes = root_info.needed.len() > declared_needed;
     // musl has no cache.
-    let cached = |name: &str, real: &Path| {
-        let root = sysroot.root.path();
-        !root_info.is_musl()
-            && is_bare(name)
-            && arch_fits(source, root, real, &root_info)
-            && cache_miss(name, real, source, root).is_none()
+    let cached = |resolution: &Resolution, name: &str| {
+        !root_info.is_musl() && is_bare(name) && caches(resolution, name, &root_info, source)
     };
     walk_in_order(root_path, has_includes, cached, |order| {
         let build_includes = includes.from_build.clone();
