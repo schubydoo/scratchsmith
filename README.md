@@ -126,7 +126,7 @@ Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table 
 | **Watch mode**: `pack --watch` (pack again each time the binary changes) | ✅ |
 | **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with a program from a source or `--watch` yet) | ✅ |
 | Shell completions: `--completions <bash\|zsh\|fish>` | ✅ |
-| **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch GHCR image | ✅ |
+| **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch image on GHCR and, from v2.7.0 on, Docker Hub | ✅ |
 | **`:toolbox` image**: a runnable image (Wolfi + the tools `pack` uses; no Go, so not `pack go`) that runs `pack` *inside* a container | ✅ |
 | **Dynamic musl/Alpine binaries**: x86_64, by musl's own loader rules (no NSS and no glibc locales; `lint` cannot read fortify) | ✅ |
 | **Daemonless OCI archive**: `--oci-archive <file>` (no daemon, and skopeo/buildah/registry-ready) | ✅ |

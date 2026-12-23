@@ -137,24 +137,36 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. If
-something else puts an entry in the output directory before the copy, or changes a directory before
-the pack fills it, the pack fails. Another user who can write there can still change an entry once it
-is copied, so use a directory that only you can write to. In a chroot with no `/proc`, a file with
-two names is copied twice.
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
+syft and grype read it in the private folder. If your syft or grype runs in a container and sees
+only some folders, set `TMPDIR` to one of them, or the pack runs twice.
 
-The pack warns and stages in the output directory itself if it cannot make the private folder, or if
-one of these does not fit:
+If something else changes the output directory while the pack runs, the pack
+[can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
+only you can write to.
+
+The pack warns and stages in the output directory itself in these cases:
+
+- `$TMPDIR` is the output directory, or the pack cannot make the private folder.
+- strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
+  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  for a missing tool, or when `--scan-fail-on` or a severity limit in grype's own configuration
+  refuses the tree.
+- An entry of your own takes a name of the tree before the pack copies it, in a directory that only
+  you can change.
+
+It also does so if there is too little room for:
 
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
-- with `--sbom`, `--scan` or `--packages image`, room there for four more copies of the tree and
-  16 MiB. syft and grype unpack archives in `$TMPDIR`, and give no message when they leave out one
-  that does not fit
+- four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
+  `--packages image`. syft and grype unpack archives there, and give no message when they leave out
+  one that does not fit
 - the copy in the output directory
 
-This is [deprecated](deprecations.md#output-staged-in-place) when another user can change the output
-directory.
+When the pack stages in the output directory itself, it does not look for changes by something else.
+So this is [deprecated](deprecations.md#output-staged-in-place) when another user can change the
+output directory.
 
 The program of `pack go` or `pack github` has no such fallback. Without a writable `$TMPDIR` that
 [has room for it](#temporary-directories), the pack exits `1`.
@@ -1192,8 +1204,8 @@ on the command line replaces it. `pack go` builds for Linux on the host's archit
     no warning.
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
-- **Settings it keeps.** The rest of your Go environment applies, except `GOCACHE`,
-  `GOCACHEPROG` and `GOTMPDIR` with `--cgo-confine`. So `GOPROXY`, `GOPRIVATE`,
+- **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
+  gets only [a part of it](#build-with-cgo) after the download. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. Go's own output goes to standard error, so `--format json` stays clean on
   standard output.
@@ -1270,6 +1282,23 @@ through Go's own resolver.
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
+    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`:
+        - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
+        - the Go settings that a build uses, such as `CC` and `CGO_CFLAGS`, also from `go env -w`
+        - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
+        - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+          `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
+          `LD_LIBRARY_PATH`, `LD_RUN_PATH` and `SOURCE_DATE_EPOCH`
+        - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
+          `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
+          `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
+    - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
+      `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
+      `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
+    - If your compiler runs through ccache, ccache is off.
+
+    With `--verbose`, the pack names each variable of yours that the build does not get, or gets
+    with another value.
 
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
@@ -1278,14 +1307,16 @@ through Go's own resolver.
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
   as a private module in your module cache. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:
-    - read the build's environment variables, and see that a file exists
+    - read the environment variables that the build gets, and see that a file exists
     - change a file's metadata, such as its permissions and times
     - send signals to your other processes
     - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
     - use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
       such as Docker's
 
-    The packed program is not confined.
+    A later minor release can stop more of these (see
+    [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)). The
+    packed program is not confined.
 
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
@@ -1672,7 +1703,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
-| `warnings` | For a glibc program, a line for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+| `warnings` | A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -1709,6 +1740,8 @@ scratchsmith graph --verbose ./app
   it writes)
 - for `pack --push`: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded
+- for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
+  with another value
 
 Standard output and every other line stay as they are without the flag, so `--format json` still
 prints only JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change
@@ -2481,7 +2514,7 @@ The other fields of the pack report:
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run and some deprecations.
+  such as those of a `--smoke` run, those about the `--output` directory and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -2781,5 +2814,6 @@ so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
 If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
-that is empty or partly filled. The directory of the program is `scratchsmith-go-*` or
-`scratchsmith-github-*`. The second holds up to 2 GB. You can remove what stayed behind.
+that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
+you pack again. The directory of the program is `scratchsmith-go-*` or `scratchsmith-github-*`. The
+second holds up to 2 GB. You can remove the directories under `$TMPDIR` too.
