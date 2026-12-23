@@ -4488,6 +4488,12 @@ fn with_small_tmpdir(
     can.then(|| mounted(script).unwrap())
 }
 
+// The program is staged at its real path, which is not `/usr/bin/id` where that is a link.
+fn staged_at(bin: &str) -> std::path::PathBuf {
+    let real = std::fs::canonicalize(bin).unwrap();
+    real.strip_prefix("/").unwrap().to_path_buf()
+}
+
 // `$TMPDIR` is a private directory in the output directory otherwise, which the pack would then
 // report as an entry that it did not stage.
 #[test]
@@ -4533,7 +4539,7 @@ fn an_output_directory_that_is_the_tmpdir_is_staged_in_place() {
         assert!(said.contains("(it is the output directory)"), "{case}");
         assert!(said.contains("Set TMPDIR to another"), "{case}");
         assert!(!said.contains("directory in  ("), "{case}");
-        assert!(out.join(&bin[1..]).exists(), "{case}");
+        assert!(out.join(staged_at(bin)).exists(), "{case}");
         let names = std::fs::read_dir(&out).unwrap().flatten();
         let mut hidden = names.filter(|e| e.file_name().as_encoded_bytes().starts_with(b"."));
         assert!(hidden.next().is_none(), "{case}");
@@ -4550,15 +4556,16 @@ fn a_file_size_limit_does_not_end_a_pack_that_stays_below_it() {
     };
     // Not in `/tmp`: a tmpfs gets no reservation.
     let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let tools = tempfile::tempdir().unwrap();
     let out = Command::new("sh")
-        // 8 MiB, in blocks of 512 bytes.
-        .args(["-c", r#"ulimit -f 16384; exec "$0" "$@""#])
+        // 16 MiB, in blocks of 512 bytes: more than `id`, and less than the reservation.
+        .args(["-c", r#"ulimit -f 32768; exec "$0" "$@""#])
         .args([env!("CARGO_BIN_EXE_scratchsmith"), "pack", "-n", "-o"])
         .args(["out", "--packages", "none", "--sbom", "--sbom-file"])
         .args(["sbom.json", bin])
         .current_dir(tmp.path())
         .env("TMPDIR", tmp.path())
-        .env("PATH", fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]))
+        .env("PATH", fake_tools(tools.path(), &[("syft", FAKE_SYFT)]))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
@@ -4633,7 +4640,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
         let (code, said, dir) = packed("real", &tight, &[], "out --packages none --strip").unwrap();
         assert_eq!(code, Some(0), "{said}");
         assert!(said.contains("(strip failed on "), "{said}");
-        assert!(dir.join("out").join(&bin[1..]).exists());
+        assert!(dir.join("out").join(staged_at(bin)).exists());
     } else {
         skip_required("no strip on this host");
     }
@@ -4676,7 +4683,7 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     std::fs::create_dir_all(dir.join("t")).unwrap();
     let path = fake_tools(&dir, &[("syft", &greedy)]);
     let pack = r#"TMPDIR=$PWD/t HOME=$PWD/small/out/etc "$0" pack -n -o small/out \
-        --packages none --sbom --sbom-file sbom.json "$1" && test -s "small/out$1""#;
+        --packages none --sbom --sbom-file sbom.json "$1" && test -s "small/out$(readlink -f "$1")""#;
     let out = with_small_tmpdir(&dir, &tight, &path, pack, bin).unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{said}");
@@ -5233,7 +5240,7 @@ fn pack_logged(
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
-    assert!(dir.join("out").join(&bin[1..]).exists(), "{said}");
+    assert!(dir.join("out").join(staged_at(bin)).exists(), "{said}");
     (out.status.code(), said, calls.trim().replace('\n', ", "))
 }
 
@@ -5371,6 +5378,45 @@ fn a_pipe_gets_only_the_sbom_of_the_second_run() {
     assert_eq!(piped, "{}\n", "{said}");
 }
 
+// TASK-396: ext4 gives an entry that is removed and made again its old inode number. `out/tmp` is
+// empty in the tree, so only the directory itself can show the change. On a tmpfs, which repeats no
+// number, this passes in any case.
+#[test]
+fn an_entry_that_is_removed_and_made_again_is_a_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for (name, script) in [
+        (
+            "out/etc/passwd",
+            "rm out/etc/passwd; echo own > out/etc/passwd",
+        ),
+        ("out/tmp", "rmdir out/tmp; mkdir out/tmp"),
+        ("out/lnk", "rm out/lnk; ln -s /none out/lnk"),
+    ] {
+        // Not in `/tmp`, which can be a tmpfs.
+        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        std::os::unix::fs::symlink("usr", tmp.path().join("lnk")).unwrap();
+        std::fs::create_dir(tmp.path().join("out")).unwrap();
+        let shared = std::fs::Permissions::from_mode(0o777);
+        std::fs::set_permissions(tmp.path().join("out"), shared).unwrap();
+        // Later than the clock tick in which the copy made it.
+        let tools = tempfile::tempdir().unwrap();
+        let out = pack_while(tools.path(), &format!("sleep 0.1; {script}"), bin)
+            .current_dir(tmp.path())
+            .args(["--tmp", "--symlinks", "preserve", "--add-file"])
+            .arg(format!("{}/lnk:/lnk", tmp.path().display()))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {said}");
+        let want = format!("something else changed {name} while");
+        assert!(said.contains(&want), "{name}: {said}");
+    }
+}
+
 // TASK-396: 2.6.5 left such a cache in the tree and exited 0. The staged tree is the same.
 #[test]
 fn a_tool_cache_in_the_output_directory_stays_with_a_warning() {
@@ -5427,7 +5473,10 @@ fn a_tool_cache_in_the_output_directory_stays_with_a_warning() {
         assert!(said.starts_with(&warning), "{name}: {said}");
         assert_eq!(said.lines().count(), 1, "{name}: {said}");
         assert!(tmp.path().join(there).symlink_metadata().is_ok(), "{name}");
-        assert!(tmp.path().join("out").join(&bin[1..]).exists(), "{name}");
+        assert!(
+            tmp.path().join("out").join(staged_at(bin)).exists(),
+            "{name}"
+        );
     }
 }
 
@@ -5491,7 +5540,7 @@ fn an_entry_at_a_name_that_the_pack_copies_fails_the_pack_only_in_a_shared_direc
         assert!(said.contains(want), "{name}: {said}");
         assert!(!said.contains("deprecated"), "{name}: {said}");
         assert!(out_dir.join("etc/other").exists(), "{name}");
-        assert!(out_dir.join(&bin[1..]).exists(), "{name}");
+        assert!(out_dir.join(staged_at(bin)).exists(), "{name}");
         // One SBOM, of one tree.
         let calls = std::fs::read_to_string(tmp.path().join("calls")).unwrap_or_default();
         let once = usize::from(name != "shared, early");
