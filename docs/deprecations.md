@@ -1222,7 +1222,7 @@ Through 2.7.0, the 1 MiB limit did not apply inside a layer. So an archive of 1 
 name of 1 GiB in a gzip layer, took 2 GiB of memory. Now `unpack` holds the layers to the same
 limit, and refuses such a layer with exit `1` before it writes or deletes any file for that layer.
 Linux opens no path over 4096 bytes, and Go's tar library, with which Docker extracts a layer, has
-refused a longer name or PAX header since Go 1.19.2, so no working image needs more.
+refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image needs more.
 
 </details>
 

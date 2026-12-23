@@ -873,6 +873,7 @@ fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
 fn a_sparse_map_joined_from_two_empty_values_is_not_empty() {
     let records = pax(&[
         ("GNU.sparse.name", "index.json"),
+        ("GNU.sparse.numblocks", "1"),
         ("GNU.sparse.offset", ""),
         ("GNU.sparse.numbytes", ""),
     ]);
