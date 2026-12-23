@@ -65,7 +65,7 @@ You get a non-root image without a hand-written multi-stage build. Add `--sbom` 
 - Stage: it copies the loader and the libraries, and recreates the soname symlinks. It adds minimal `passwd` and `group` files. For glibc, it also stages the NSS modules and a working `nsswitch.conf`.
 - Assemble: it builds a non-root image with reproducible layers.
 
-`pack go` adds a fetch step in front: it builds a Go package at an exact version with your Go toolchain, cgo off, then packs the result. [Architecture](docs/architecture.md) has the details.
+`pack go` adds a fetch step in front: it builds a Go package at an exact version with your Go toolchain, cgo off, then packs the result. `pack github` downloads a file of a GitHub release, checks it against the SHA-256 you give, and packs the program in it. [Architecture](docs/architecture.md) has the details.
 
 ## Usage
 
@@ -124,7 +124,7 @@ Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table 
 | **Pluggable runtime**: `--runtime` (docker / podman / nerdctl) for the default load sink | ✅ |
 | **Package provenance**: `--packages` (name the distribution package behind each bundled library, in the report, the SBOM, or the image) | ✅ |
 | **Watch mode**: `pack --watch` (pack again each time the binary changes) | ✅ |
-| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with `pack go` or `--watch` yet) | ✅ |
+| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with a program from a source or `--watch` yet) | ✅ |
 | Shell completions: `--completions <bash\|zsh\|fish>` | ✅ |
 | **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch image on GHCR and, from v2.7.0 on, Docker Hub | ✅ |
 | **`:toolbox` image**: a runnable image (Wolfi + the tools `pack` uses; no Go, so not `pack go`) that runs `pack` *inside* a container | ✅ |
@@ -137,6 +137,7 @@ Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table 
 | **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
 | **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first, and compare their `privileged_paths` lists for setuid changes) | ✅ |
 | **Fetch and pack a Go program**: `pack go <package>@<version>` (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless `--cgo`, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program) | ✅ |
+| **Fetch and pack a GitHub release file**: `pack github <owner>/<repo>@<tag> --asset <name> --sha256 <hex>` (the program, or a `.tar.gz` that holds it) | ✅ |
 | **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers of an OCI archive or a `docker save` archive from Docker 25 or later to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
 
 <!-- --8<-- [end:capabilities] -->

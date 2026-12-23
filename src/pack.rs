@@ -270,10 +270,9 @@ fn build_rootfs(
     } else {
         real.as_path()
     };
-    let root = opts.sysroot.path();
     #[cfg(test)]
     tests::run_hook(&tests::AFTER_LOCATE, &real);
-    let (start, bytes) = resolver::read_start(root, &real, binary)?;
+    let (start, bytes) = read_binary(&real, binary, opts)?;
     #[cfg(test)]
     tests::run_hook(&tests::AFTER_READ, &real);
     let info = &start.object.info;
@@ -304,7 +303,10 @@ fn build_rootfs(
     } else {
         None
     };
-    let (resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
+    let (mut resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
+    // The stager copies the binary from its real path, which `place_at` can have replaced.
+    let pin = Some(start.pin.clone());
+    resolution.pins.insert(real.clone(), pin);
     let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
     let added = added_files(&start, added, &resolution, opts);
     warnings.extend(will_not_start.iter().cloned());
@@ -526,6 +528,21 @@ fn locate_binary(binary: &Path, opts: &PackOptions) -> Result<(PathBuf, PathBuf)
     Ok((real, named))
 }
 
+// The one read of the binary at `real`, which a message calls `shown`. A program from a source is in a
+// temporary directory, so its libraries are looked for from its place in the image.
+fn read_binary(real: &Path, shown: &Path, opts: &PackOptions) -> Result<(StartFile, Vec<u8>)> {
+    let root = opts.sysroot.path();
+    let (mut start, bytes) = resolver::read_start(root, real, shown)?;
+    if let Some(source) = &opts.source {
+        start.place_at(root, &source.image_path);
+        // 2.x reads a relative `--include` from there. `pack github` never did.
+        if source.report.ecosystem == crate::fetch::Ecosystem::Go {
+            start.built_at = Some(real.to_path_buf());
+        }
+    }
+    Ok((start, bytes))
+}
+
 // What a pack of this binary cannot promise, whatever its libraries are.
 fn binary_caveats(info: &resolver::ElfInfo, opts: &PackOptions) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -568,12 +585,37 @@ fn resolve_libraries(
     resolution.print_notes();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
+        if let Some(source) = &opts.source {
+            crate::stderr::line(format_args!(
+                "note: {}",
+                only_the_program(source, &opts.sysroot)
+            ));
+        }
         bail!(
             "cannot pack: unresolved dependencies: {}",
             resolution.missing_for_display()
         );
     }
     Ok((resolution, added_libs, added))
+}
+
+// Where the libraries of a program from a source come from, for a pack that misses one.
+fn only_the_program(source: &crate::fetch::PackedSource, sysroot: &Root) -> String {
+    use crate::fetch::Ecosystem;
+    let origin = match source.report.ecosystem {
+        Ecosystem::Go => "the Go build",
+        Ecosystem::Github => "the release",
+    };
+    let root = if sysroot.is_host() {
+        "this host"
+    } else {
+        "the --sysroot root"
+    };
+    format!(
+        "only the program comes from {origin}. Its libraries come from {root}, where its `$ORIGIN` \
+         is {}, its directory in the image",
+        display::printable(source.image_path.parent().unwrap_or(Path::new("/")))
+    )
 }
 
 // `loadable` stays empty when no file can get a `sysroot_prefix_warning`, which alone asks it.
@@ -788,7 +830,8 @@ pub struct PackOptions {
     pub locale_set_in: Option<String>,
     /// The root the libraries are read under: `--sysroot`, canonical, or the host's `/`.
     pub sysroot: Root,
-    /// Where a fetched binary came from (`pack go`): its image path, and the report's `source`.
+    /// Where a fetched binary came from (`pack go`, `pack github`): its image path, and the
+    /// report's `source`.
     pub source: Option<crate::fetch::PackedSource>,
 }
 
@@ -1071,7 +1114,7 @@ fn finish_staging(
     match goes {
         Goes::To(_) if reads_tree || selection.image => output::room_for_tools(dest)?,
         Goes::Stays { warned: false } if reads_tree => {
-            if let Some(warning) = output::room_warning(dest) {
+            if let Some(warning) = output::room_warning(dest, opts.source.as_ref()) {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
         }
@@ -1426,7 +1469,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         Ok(common) => common?,
         Err(why) => {
             let tools = reads_tree || opts.packages.image;
-            let mut warning = output.in_place_warning(&why, tools);
+            let mut warning = output.in_place_warning(&why, tools, opts.source.as_ref());
             let warned = reads_tree && output::is_about_temp_dir(&why);
             if warned {
                 warning += ". syft and grype unpack archives and copy files of the image in \
@@ -1984,6 +2027,7 @@ fn init_entrypoint(tini: &str, base: Vec<String>) -> Vec<String> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::fetch::Ecosystem;
     use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
     use crate::test_support::required;
 
@@ -2007,11 +2051,14 @@ mod tests {
     fn apply_fetched_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
         let source = crate::fetch::PackedSource {
             image_path: "/usr/local/bin/hello".into(),
+            size: 0,
             report: crate::fetch::SourceReport {
                 ecosystem: crate::fetch::Ecosystem::Go,
                 spec: "example.com/hello@v1.0.0".into(),
                 name: "example.com/hello".into(),
                 version: "v1.0.0".into(),
+                asset: None,
+                asset_member: None,
                 digest: None,
                 builder: "host:go1.24.7".into(),
                 verified: vec![],
@@ -3313,22 +3360,15 @@ mod tests {
         }
     }
 
-    // TASK-563. A pack holds its `--sysroot` root: each `open_in` and `lstat_in` in the root
-    // starts from that one fd, so none of them looks the root's path up again during the pack.
-    #[test]
-    fn a_sysroot_pack_opens_its_root_once() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
-        let root = base.join("root");
-        // The host's files for `id`, copied to the same paths in the root.
+    // Copy the host's loader and libraries for `bin` to the same paths in `root`.
+    fn mirror_libraries(bin: &Path, root: &Path) {
         let mirror = |path: &Path| {
             let at = root.join(path.strip_prefix("/").unwrap());
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::copy(path, &at).unwrap();
         };
         let resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        let interp = resolution.interpreter.as_ref().expect("a dynamic id");
+        let interp = resolution.interpreter.as_ref().expect("a dynamic program");
         mirror(Path::new(&interp.image_path));
         for lib in &resolution.libs {
             mirror(&lib.path);
@@ -3337,6 +3377,381 @@ mod tests {
                 mirror(&soname);
             }
         }
+    }
+
+    pub(super) fn fetched_by(ecosystem: crate::fetch::Ecosystem) -> crate::fetch::PackedSource {
+        crate::fetch::PackedSource {
+            image_path: "/usr/local/bin/tool".into(),
+            size: 2_200_001,
+            report: crate::fetch::SourceReport {
+                ecosystem,
+                spec: String::new(),
+                name: String::new(),
+                version: String::new(),
+                asset: None,
+                asset_member: None,
+                digest: None,
+                builder: String::new(),
+                verified: vec![],
+            },
+            fetch_ms: 0,
+        }
+    }
+
+    // How a program finds `libfoo.so`: its linker flags, the name that it needs, and an
+    // `--include` in place of a needed name.
+    struct Finds {
+        flags: &'static [&'static str],
+        needed: &'static str,
+        include: Option<&'static str>,
+        musl_too: bool,
+    }
+
+    const FINDS: [Finds; 7] = [
+        Finds {
+            flags: &["-Wl,--enable-new-dtags,-rpath,$ORIGIN/../lib"],
+            needed: "libfoo.so",
+            include: None,
+            musl_too: true,
+        },
+        Finds {
+            flags: &["-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib"],
+            needed: "libfoo.so",
+            include: None,
+            musl_too: true,
+        },
+        Finds {
+            flags: &["-Wl,-rpath,$ORIGIN"],
+            needed: "libfoo.so",
+            include: None,
+            musl_too: true,
+        },
+        // glibc's loader reads it from the working directory, and the resolver from the program's.
+        Finds {
+            flags: &["-Wl,-rpath,../lib"],
+            needed: "libfoo.so",
+            include: None,
+            musl_too: false,
+        },
+        Finds {
+            flags: &[],
+            needed: "$ORIGIN/../lib/libfoo.so",
+            include: None,
+            musl_too: false,
+        },
+        Finds {
+            flags: &[],
+            needed: "../lib/libfoo.so",
+            include: None,
+            musl_too: true,
+        },
+        Finds {
+            flags: &[],
+            needed: "libfoo.so",
+            include: Some("../lib/libfoo.so"),
+            musl_too: true,
+        },
+    ];
+
+    // `$ORIGIN/../lib` of a program in a directory under `$TMPDIR` is `$TMPDIR/lib`, which every
+    // local user can write with the default `$TMPDIR`, `/tmp`. Each case first packs the same file
+    // by its path, which finds the planted library, so the case can fail.
+    #[test]
+    fn a_fetched_program_finds_no_library_through_its_temporary_directory() {
+        fetched_programs_with_planted_libraries("cc", false);
+    }
+
+    #[test]
+    fn a_fetched_musl_program_finds_no_library_through_its_temporary_directory() {
+        fetched_programs_with_planted_libraries("musl-gcc", true);
+    }
+
+    // Up to 2.6.5 `pack go` read a relative --include from the directory of the build, and 2.x still
+    // does. Only the named file comes from there: a library that an ELF names is still looked for
+    // from the program's place in the image.
+    #[test]
+    fn a_relative_include_of_a_go_program_is_read_beside_the_build() {
+        relative_includes_of_a_go_program("cc", false);
+    }
+
+    #[test]
+    fn a_relative_include_of_a_musl_go_program_is_read_beside_the_build() {
+        relative_includes_of_a_go_program("musl-gcc", true);
+    }
+
+    // A program at its place in a `$TMPDIR` of `temp`, as `pack go` builds it, with libraries that
+    // someone put beside its directory. Returns the roots to pack against.
+    fn plant_libraries_to_include(compiler: &str, musl: bool, temp: &Path) -> Vec<Root> {
+        let root = temp.with_file_name("root");
+        for dir in ["scratchsmith-x/bin", "lib", "link"] {
+            std::fs::create_dir_all(temp.join(dir)).unwrap();
+        }
+        let at = |name: &str| temp.join(name).to_str().unwrap().to_owned();
+        let cc = |code: &str, args: &[&str], out: &str| {
+            std::fs::write(at("m.c"), code).unwrap();
+            let mut cc = std::process::Command::new(compiler);
+            let built = cc.args([&at("m.c"), "-o", &at(out)]).args(args);
+            let built = built.output().unwrap();
+            assert!(built.status.success(), "{built:?}");
+        };
+        let shared = ["-shared", "-fPIC"];
+        cc("int foo(void) { return 0; }", &shared, "lib/libfoo.so");
+        cc("int bar(void) { return 0; }", &shared, "lib/libbar.so");
+        std::os::unix::fs::symlink("lib", temp.join("liblink")).unwrap();
+        // A DT_NEEDED without the directory.
+        let bar = ["-L", &at("lib"), "-Wl,--no-as-needed", "-lbar"];
+        let needs_bar = [&shared[..], &bar].concat();
+        cc("int inherits;", &needs_bar, "lib/libinherits.so");
+        let own = [&needs_bar[..], &["-Wl,-rpath,$ORIGIN"]].concat();
+        cc("int own;", &own, "lib/libown.so");
+        // A library that the program includes inherits its RPATH.
+        let main = "int main(void) { return 0; }";
+        let rpath = "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../../lib";
+        cc(main, &[rpath], "scratchsmith-x/bin/tool");
+        let soname = [&shared[..], &["-Wl,-soname,../../lib/libfoo.so"]].concat();
+        cc("int foo(void) { return 0; }", &soname, "link/libfoo.so");
+        let needs_foo = ["-Wl,--no-as-needed", &at("link/libfoo.so")];
+        cc(main, &needs_foo, "scratchsmith-x/bin/needs");
+
+        let mut sysroots = vec![Root::default()];
+        // --sysroot refuses a musl program.
+        if !musl {
+            mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
+            for dir in ["usr/local/bin", "usr/lib"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            // At the place in the image that `../../lib` leads to.
+            let there = "../root/usr/lib/libthere.so";
+            cc("int foo(void) { return 1; }", &shared, there);
+            let host = root.join("usr/lib/libhost.so");
+            std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
+            sysroots.push(Root::new(root));
+        }
+        sysroots
+    }
+
+    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
+        let version = std::process::Command::new(compiler)
+            .arg("--version")
+            .output();
+        required!(version.ok(), "no cc or no musl-gcc");
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let temp = base.join("temp");
+        let sysroots = plant_libraries_to_include(compiler, musl, &temp);
+        for (n, sysroot) in sysroots.into_iter().enumerate() {
+            let packed = |program: &str, include: &str, source| {
+                let opts = PackOptions {
+                    sysroot: sysroot.clone(),
+                    includes: vec![include.to_owned()],
+                    source,
+                    ..PackOptions::default()
+                };
+                let program = temp.join("scratchsmith-x/bin").join(program);
+                let out = tempfile::tempdir_in(&base).unwrap();
+                let result = pack(&program, &opts, Sink::Rootfs(out.path().into()));
+                let staged = crate::walk(out.path()).into_iter().flatten();
+                let mut staged: Vec<_> = staged
+                    .filter(|e| !e.file_type().is_dir())
+                    .filter_map(|e| {
+                        let name = e.path().strip_prefix(out.path()).ok()?.to_owned();
+                        let ours = Path::new("/").join(name);
+                        let same = std::fs::read(&ours).ok()? == std::fs::read(e.path()).ok()?;
+                        (same && ours.starts_with(&base)).then_some(ours)
+                    })
+                    .collect();
+                staged.sort();
+                result.map(|_| staged).map_err(|e| format!("{e:#}"))
+            };
+            let go = || Some(fetched_by(Ecosystem::Go));
+            let lib = |name: &str| temp.join("lib").join(name);
+            assert_eq!(
+                packed("tool", "../../lib/libfoo.so", go()),
+                Ok(vec![lib("libfoo.so")]),
+                "{n}"
+            );
+            // The program can open the library by the path that names it, directory link included.
+            let linked = temp.join("liblink/libfoo.so");
+            assert_eq!(
+                packed("tool", "../../liblink/libfoo.so", go()),
+                Ok(vec![lib("libfoo.so"), linked]),
+                "{n}"
+            );
+            // Its own search path is that of the same file by its absolute path.
+            assert_eq!(
+                packed("tool", "../../lib/libown.so", go()),
+                Ok(vec![lib("libbar.so"), lib("libown.so")]),
+                "{n}"
+            );
+            // The program itself ships in any case.
+            for &ecosystem in Ecosystem::ALL {
+                let source = Some(fetched_by(ecosystem));
+                assert_eq!(packed("tool", "./tool", source), Ok(vec![]), "{n}");
+            }
+            let again = packed("tool", "../bin/../bin/tool", go());
+            assert_eq!(again, Ok(vec![]), "{n}");
+            // One path has one meaning. No file there is no file, also when the image's place has
+            // one, as the host has `/usr/bin/env`.
+            let err = packed("tool", "../../bin/env", go()).unwrap_err();
+            assert!(err.contains("unresolved dependencies"), "{n}: {err}");
+            let err = packed("tool", "../../lib/libthere.so", go()).unwrap_err();
+            let read = format!("(read as \"{}\")", lib("libthere.so").display());
+            assert!(err.contains(&read), "{n}: {err}");
+            let opts = PackOptions {
+                sysroot: sysroot.clone(),
+                source: go(),
+                ..PackOptions::default()
+            };
+            let program = temp.join("scratchsmith-x/bin/tool");
+            let (start, _) = read_binary(&program, &program, &opts).unwrap();
+            let there = ["../../lib/libthere.so".to_owned()];
+            let walked = resolver::resolve_start(&start, &opts.sysroot(), &there).unwrap();
+            let hint = walked.hints.join(" ");
+            assert!(hint.contains("Write an absolute path"), "{n}: {hint}");
+            assert_eq!(hint.contains("in the --sysroot root"), n == 1, "{hint}");
+            if n == 1 {
+                let github = Some(fetched_by(Ecosystem::Github));
+                packed("tool", "../../lib/libthere.so", github).unwrap();
+                // From outside the root the path is a host path, also when it leads into the root.
+                let inside = |name: &str| base.join("root/usr/lib").join(name);
+                assert_eq!(
+                    packed("tool", "../../../root/usr/lib/libthere.so", go()),
+                    Ok(vec![inside("libthere.so")])
+                );
+                assert_eq!(
+                    packed("tool", "../../../root/usr/lib/libhost.so", go()),
+                    Ok(vec![inside("libhost.so"), lib("libfoo.so")])
+                );
+            }
+            for (program, include, missing) in [
+                ("tool", "../../lib/libinherits.so", "libbar.so"),
+                ("needs", "../../lib/libfoo.so", "../../lib/libfoo.so"),
+            ] {
+                packed(program, include, None).expect("the plant does not work");
+                let err = packed(program, include, go()).expect_err(include);
+                assert!(err.contains("unresolved dependencies"), "{n}: {err}");
+                assert!(err.contains(missing), "{n}: {err}");
+            }
+        }
+    }
+
+    fn fetched_programs_with_planted_libraries(compiler: &str, musl: bool) {
+        let version = std::process::Command::new(compiler)
+            .arg("--version")
+            .output();
+        required!(version.ok(), "no cc or no musl-gcc");
+        let cc = |args: &[&str], out: &Path| {
+            let mut cc = std::process::Command::new(compiler);
+            let built = cc.args(args).arg("-o").arg(out).output().unwrap();
+            assert!(built.status.success(), "{built:?}");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (src, lib_src) = (base.join("m.c"), base.join("foo.c"));
+        std::fs::write(&lib_src, "int foo(void) { return 0; }\n").unwrap();
+        for (i, finds) in FINDS.iter().filter(|f| f.musl_too || !musl).enumerate() {
+            let base = base.join(i.to_string());
+            let program = base.join("scratchsmith-x/tool");
+            let link = base.join("link/libfoo.so");
+            for dir in ["scratchsmith-x", "link", "lib"] {
+                std::fs::create_dir_all(base.join(dir)).unwrap();
+            }
+            let shared = |soname: &str, src: &Path, out: &Path| {
+                let soname = format!("-Wl,-soname,{soname}");
+                cc(&["-shared", "-fPIC", &soname, src.to_str().unwrap()], out);
+            };
+            shared(finds.needed, &lib_src, &link);
+            let planted = base.join("lib/libfoo.so");
+            shared("libfoo.so", &lib_src, &planted);
+            std::fs::copy(&planted, program.with_file_name("libfoo.so")).unwrap();
+            let (call, linked) = match finds.include {
+                Some(_) => ("", None),
+                None => ("int foo(void);\n#define CALL foo()\n", link.to_str()),
+            };
+            let main = format!(
+                "{call}#ifndef CALL\n#define CALL 0\n#endif\nint main(void) {{ return CALL; }}\n"
+            );
+            std::fs::write(&src, main).unwrap();
+            let args = [src.to_str().unwrap()].into_iter().chain(linked);
+            let args: Vec<_> = args.chain(finds.flags.iter().copied()).collect();
+            cc(&args, &program);
+
+            let root = base.join("root");
+            let mut sysroots = vec![Root::default()];
+            // --sysroot refuses a musl program.
+            if !musl {
+                // With no library of its own, so the host has every library that it needs.
+                let plain = base.join("plain");
+                std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+                cc(&[src.to_str().unwrap()], &plain);
+                mirror_libraries(&plain, &root);
+                sysroots.push(Root::new(root.clone()));
+            }
+            for (n, sysroot) in sysroots.into_iter().enumerate() {
+                let opts = |source| PackOptions {
+                    sysroot: sysroot.clone(),
+                    includes: finds.include.iter().map(ToString::to_string).collect(),
+                    source,
+                    ..PackOptions::default()
+                };
+                let what = format!("{:?} {} {n}", finds.flags, finds.needed);
+                let out = base.join(format!("by-path-{n}"));
+                pack(&program, &opts(None), Sink::Rootfs(out))
+                    .unwrap_or_else(|e| panic!("the plant does not work: {what}: {e:#}"));
+                // `a_relative_include_of_a_go_program_is_read_beside_the_build` has the other case.
+                let go_include = |e: &&_| finds.include.is_some() && **e == Ecosystem::Go;
+                for &ecosystem in Ecosystem::ALL.iter().filter(|e| !go_include(e)) {
+                    let out = base.join(format!("{n}-{ecosystem:?}"));
+                    let opts = opts(Some(fetched_by(ecosystem)));
+                    let result = pack(&program, &opts, Sink::Rootfs(out));
+                    let err = format!("{:#}", result.expect_err(&what));
+                    assert!(err.contains("unresolved dependencies"), "{what}: {err}");
+                    assert!(err.contains("libfoo.so"), "{what}: {err}");
+                    assert!(!err.contains("scratchsmith-x"), "{what}: {err}");
+                }
+            }
+
+            if musl {
+                continue;
+            }
+            // The library at the place that the image's loader reads: found, and not the planted one.
+            let at = if finds.flags == ["-Wl,-rpath,$ORIGIN"] {
+                "usr/local/bin/libfoo.so"
+            } else {
+                "usr/local/lib/libfoo.so"
+            };
+            std::fs::create_dir_all(root.join("usr/local/bin")).unwrap();
+            std::fs::create_dir_all(root.join("usr/local/lib")).unwrap();
+            let ours = b"int foo(void) { return 0; }\nint ours;\n";
+            std::fs::write(&src, ours).unwrap();
+            shared("libfoo.so", &src, &root.join(at));
+            let opts = PackOptions {
+                sysroot: Root::new(root.clone()),
+                includes: finds.include.iter().map(ToString::to_string).collect(),
+                source: Some(fetched_by(Ecosystem::Github)),
+                ..PackOptions::default()
+            };
+            let out = base.join("found");
+            pack(&program, &opts, Sink::Rootfs(out.clone())).unwrap();
+            let read = |path: PathBuf| std::fs::read(path).unwrap();
+            assert!(read(out.join(at)) == read(root.join(at)), "{at}");
+            let staged: Vec<_> = crate::walk(&out).into_iter().flatten().collect();
+            let planted = read(planted);
+            for file in staged.iter().filter(|e| e.file_type().is_file()) {
+                assert!(read(file.path().to_path_buf()) != planted, "{file:?}");
+            }
+        }
+    }
+
+    // TASK-563. A pack holds its `--sysroot` root: each `open_in` and `lstat_in` in the root
+    // starts from that one fd, so none of them looks the root's path up again during the pack.
+    #[test]
+    fn a_sysroot_pack_opens_its_root_once() {
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        mirror_libraries(bin, &root);
         let opts = PackOptions {
             sysroot: Root::new(root.clone()),
             ..Default::default()
@@ -3455,6 +3870,64 @@ mod tests {
         for image in [base.join("app"), "/usr/local/bin/tool".into()] {
             let staged = std::fs::read(out.join(image.strip_prefix("/").unwrap())).unwrap();
             assert!(staged == original, "{image:?}");
+        }
+    }
+
+    // A program from a source is walked at its place in the image, and its copy is still of the one
+    // read of the temporary file: past the cap on held files, a replaced one is refused.
+    #[test]
+    fn a_fetched_binary_replaced_after_its_read_never_ships() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        for (cap, replaced) in [(None, true), (Some(0), true), (Some(0), false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let app = base.join("app");
+            std::fs::copy(id, &app).unwrap();
+            std::fs::copy("/bin/sh", base.join("app.new")).unwrap();
+            let opts = PackOptions {
+                source: Some(fetched_by(crate::fetch::Ecosystem::Github)),
+                ..PackOptions::default()
+            };
+            let out = base.join("out");
+            resolver::PIN_CAP.with(|c| c.set(cap));
+            AFTER_READ.with(|hook| hook.set(replaced.then_some(replace_with_newer as fn(&Path))));
+            let result = pack(&app, &opts, Sink::Rootfs(out.clone()));
+            AFTER_READ.with(|hook| hook.set(None));
+            resolver::PIN_CAP.with(|c| c.set(None));
+            if cap.is_some() && replaced {
+                let err = format!("{:#}", result.unwrap_err());
+                assert!(err.contains("app changed while"), "{err}");
+                continue;
+            }
+            result.unwrap();
+            let staged = std::fs::read(out.join("usr/local/bin/tool")).unwrap();
+            assert!(staged == std::fs::read(id).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_missing_library_of_a_fetched_program_says_where_libraries_come_from() {
+        use crate::fetch::Ecosystem;
+        for (ecosystem, sysroot, said) in [
+            (
+                Ecosystem::Go,
+                "/",
+                "the Go build. Its libraries come from this host, where",
+            ),
+            (
+                Ecosystem::Github,
+                "/sr",
+                "the release. Its libraries come from the --sysroot root, where",
+            ),
+        ] {
+            let note = only_the_program(&fetched_by(ecosystem), &Root::new(sysroot));
+            assert_eq!(
+                note,
+                format!(
+                    "only the program comes from {said} its `$ORIGIN` is /usr/local/bin, its \
+                     directory in the image"
+                )
+            );
         }
     }
 

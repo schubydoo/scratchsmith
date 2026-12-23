@@ -75,8 +75,8 @@ the size:
 The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short one like `/app`.
 
-The action packs a file. It has no input for a source, so it does not run `pack go`. To pack a
-Go program from its module in a workflow, set up Go, install the CLI (see
+The action packs a file. It has no input for a source, so it does not run `pack go` or
+`pack github`. To pack a Go program from its module in a workflow, set up Go, install the CLI (see
 [Installation](installation.md)) and run it in a `run` step, or build the program first and
 pass its path as `binary`:
 

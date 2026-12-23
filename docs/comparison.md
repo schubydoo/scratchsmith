@@ -26,7 +26,7 @@ Every tool here builds smaller and safer images. They differ mainly in **what yo
 
 | | Input | No Dockerfile | Prebuilt **dynamic glibc or musl** binaries | Built-in SBOM + hardening | Daemonless build |
 |---|---|---|---|---|---|
-| **Scratchsmith** | a prebuilt dynamic ELF binary, or a Go package and exact version (`pack go`, with or without cgo) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink loads into the container engine) |
+| **Scratchsmith** | a prebuilt dynamic ELF binary, a Go package and exact version (`pack go`, with or without cgo), or a GitHub release file (`pack github`) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink loads into the container engine) |
 | Static + `FROM scratch` | source you can static-link | ✅ (`COPY`) | ❌ must be static | ❌ | ✅ |
 | Docker multi-stage | a Dockerfile + source | ❌ | ✅ (you hand-craft it) | ❌ | ❌ needs daemon / BuildKit |
 | [apko](https://github.com/chainguard-dev/apko) | apk packages | ✅ | ❌ needs apk packaging | ✅ | ✅ |
@@ -69,7 +69,7 @@ cannot hold such a program.
   cosign signs a registry image. Release *artifacts* are separately cosign-signed with SLSA
   provenance ([Verifying releases](verifying.md)).
 - **`pack go` builds Go only, for the host's architecture, with the host's Go.** Other languages
-  are not fetched yet.
+  are not built yet.
     - Requirements: it needs `go` on your PATH. It builds with cgo off unless you pass `--cgo`,
       and it takes exact versions only (a semver tag or a pseudo-version).
     - Refusals: `--cgo` links against the host's libc, so it cannot go with `--sysroot` (exit

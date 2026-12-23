@@ -6,6 +6,7 @@
 use super::SbomRequest;
 use crate::display::printable;
 use crate::error::ToolFailed;
+use crate::fetch::PackedSource;
 use crate::{stager, supplychain};
 use anyhow::{bail, Context, Result};
 use rustix::fs::{Access, AtFlags, FallocateFlags, FileType, Mode, OFlags, StatxFlags};
@@ -378,9 +379,13 @@ impl<'a> Output<'a> {
     }
 
     /// Why the pack stages in the output directory itself, as through 2.6.5 (decision-150).
-    /// `tools` says whether it asks for `room_for_tools`. The room in the hint is enough for each check
-    /// of the next run.
-    pub(super) fn in_place_warning(&self, why: &anyhow::Error, tools: bool) -> String {
+    /// `tools` says whether it asks for `room_for_tools`.
+    pub(super) fn in_place_warning(
+        &self,
+        why: &anyhow::Error,
+        tools: bool,
+        source: Option<&PackedSource>,
+    ) -> String {
         let temp = shown_temp_dir();
         let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
@@ -391,12 +396,7 @@ impl<'a> Output<'a> {
             (_, Some(e)) => std::io::Error::kind(e).to_string(),
             _ => why.to_string(),
         };
-        // The second tree is the copy on the same file system, or what strip or upx writes.
-        let need = if tools {
-            TOOLS_ROOM
-        } else {
-            "twice the rootfs, with the rootfs at its size before --strip or --upx"
-        };
+        let need = enough_room(tools, source);
         let cause = why.downcast_ref();
         let warning = if let Some(StageInPlace::Taken) = cause {
             format!(
@@ -679,9 +679,22 @@ fn tool_failure(err: &anyhow::Error) -> Option<&ToolFailed> {
     err.chain().find_map(<dyn std::error::Error>::downcast_ref)
 }
 
-// Room in `$TMPDIR` that is enough for each check of a pack with tools that work there.
-const TOOLS_ROOM: &str =
-    "six times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx";
+// Room in `$TMPDIR` that is enough for each check of the next run. `tools` says whether tools work
+// there. That run puts a program from a source there again.
+fn enough_room(tools: bool, source: Option<&PackedSource>) -> String {
+    // The second tree is the copy on the same file system, or what strip or upx writes.
+    let trees = if tools {
+        "six times the rootfs and 16 MiB"
+    } else {
+        "twice the rootfs"
+    };
+    let program = source.map(|source| {
+        let size = source.size.div_ceil(1_000_000);
+        format!(", and {size} MB more for the program (its build or download can need more)")
+    });
+    let program = program.unwrap_or_default();
+    format!("{trees}, with the rootfs at its size before --strip or --upx{program}")
+}
 
 /// `$TMPDIR` for a message.
 pub(super) fn shown_temp_dir() -> String {
@@ -701,15 +714,16 @@ pub(super) fn is_about_temp_dir(why: &anyhow::Error) -> bool {
 }
 
 /// The warning when `$TMPDIR` has too little room for syft and grype, which read `rootfs`.
-pub(super) fn room_warning(rootfs: &Path) -> Option<String> {
+pub(super) fn room_warning(rootfs: &Path, source: Option<&PackedSource>) -> Option<String> {
     let temp = std::env::temp_dir().join(".");
     let temp = open_dir(rustix::fs::CWD, &temp, OFlags::empty()).ok()?;
     lacks_room(&temp, tools_need(tree_size(rootfs))).then(|| {
         format!(
             "{} has too little room for syft and grype, which unpack archives and copy files of \
              the image there, and leave out what does not fit. Set TMPDIR to a writable directory \
-             with room for {TOOLS_ROOM}",
-            shown_temp_dir()
+             with room for {}",
+            shown_temp_dir(),
+            enough_room(true, source)
         )
     })
 }
@@ -1067,7 +1081,7 @@ fn names_in(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
 // display escaping, and the lib build without cfg(test) still checks production code.
 #[allow(clippy::disallowed_methods)]
 mod tests {
-    use super::super::tests::{glibc_id, AFTER_COPY, AFTER_READ, NO_GLIBC_ID};
+    use super::super::tests::{fetched_by, glibc_id, AFTER_COPY, AFTER_READ, NO_GLIBC_ID};
     use super::super::{pack, PackOptions, Sink};
     use super::*;
     use crate::test_support::required;
@@ -1088,6 +1102,42 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    // The child packs with a `TMPDIR` that does not exist. A program from a source goes there too in
+    // the next run.
+    #[test]
+    fn the_in_place_warning_counts_the_program_of_a_source() {
+        const CHILD: &str = "SCRATCHSMITH_TEST_IN_PLACE_PROGRAM";
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        if let Some(base) = std::env::var_os(CHILD) {
+            for source in [None, Some(fetched_by(crate::fetch::Ecosystem::Github))] {
+                let out = Path::new(&base).join(if source.is_some() { "source" } else { "path" });
+                let opts = PackOptions {
+                    source,
+                    ..PackOptions::default()
+                };
+                pack(id, &opts, Sink::Rootfs(out)).unwrap();
+            }
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let child = crate::test_support::rerun(
+            "pack::output::tests::the_in_place_warning_counts_the_program_of_a_source",
+            [
+                (CHILD, tmp.path().to_path_buf()),
+                ("TMPDIR", tmp.path().join("missing")),
+            ],
+        );
+        let said = String::from_utf8(child.unwrap().stderr).unwrap();
+        let ends: Vec<_> = said
+            .lines()
+            .filter_map(|line| line.split_once("before --strip or --upx"))
+            .map(|(_, end)| end.split(". Another user").next().unwrap())
+            .collect();
+        // Rounded up, so that who takes it literally has enough.
+        let program = ", and 3 MB more for the program (its build or download can need more)";
+        assert_eq!(ends, ["", program], "{said}");
     }
 
     // An SBOM path in the output directory by each spelling that the system reads as such.
@@ -1234,7 +1284,7 @@ mod tests {
             let said = crate::proc::quote_output(said.as_bytes(), crate::proc::QUOTED_LINES);
             let err = anyhow::anyhow!("grype failed:{said}");
             let err = crate::error::tool_failed(Some("grype"), err);
-            let warning = output.in_place_warning(&err, true);
+            let warning = output.in_place_warning(&err, true, None);
             assert!(warning.contains(reason), "{warning}");
             assert!(
                 !warning.contains(crate::display::breaks_a_line),

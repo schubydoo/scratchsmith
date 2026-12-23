@@ -2,6 +2,7 @@
   "$defs": {
     "Ecosystem": {
       "enum": [
+        "github",
         "go"
       ],
       "type": "string"
@@ -9,6 +10,18 @@
     "Fetch": {
       "additionalProperties": false,
       "properties": {
+        "asset": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset-member": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cgo": {
           "default": false,
           "type": "boolean"
@@ -19,6 +32,12 @@
         },
         "ecosystem": {
           "$ref": "#/$defs/Ecosystem"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "source": {
           "type": "string"

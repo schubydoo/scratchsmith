@@ -24,8 +24,10 @@ use self::archive::{read_archive, Layout};
 use self::blobs::{
     copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
 };
+pub(crate) use self::headers::is_sparse;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
+pub(crate) use self::limits::escape_tar_err;
 use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::platform::Platform;
@@ -257,6 +259,16 @@ fn compression_of(bytes: &[u8]) -> Option<&'static str> {
 /// module's own errors show it.
 pub(crate) fn shown_archive_text(text: &str) -> String {
     shown(text, SHOWN_MAX)
+}
+
+/// `tar` with its extension entries bounded, for another reader of an untrusted tar: the tar crate
+/// reads each long name and PAX header whole into memory. The caller bounds the whole stream.
+pub(crate) fn bound_tar_meta<R: Read>(tar: R) -> impl Read {
+    let budget = limits::Budget {
+        left: u64::MAX,
+        source: Source::File,
+    };
+    tar_guard::TarGuard::new(tar, &budget)
 }
 
 // Run by `run_within` once `read_archive` has verified every blob, so a test can rewrite the

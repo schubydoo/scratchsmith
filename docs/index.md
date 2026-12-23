@@ -18,7 +18,8 @@ pieces nothing else remembers (NSS modules, a working `nsswitch.conf`, minimal
 
 For a Go program published as a module, name its package and an exact version instead:
 `scratchsmith pack go example.com/tool@v1.2.3` builds it with your Go toolchain, cgo off, and
-packs the result the same way.
+packs the result the same way. For a program in a GitHub release, `scratchsmith pack github`
+downloads the file, checks it against the SHA-256 you give, and packs the program in it.
 
 <img src="demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532">
 

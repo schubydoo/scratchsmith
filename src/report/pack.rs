@@ -15,7 +15,8 @@ use std::fmt::Write as _; // a write to a String cannot fail, so its result is d
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Timings {
-    /// Fetching and building the program (`pack go`). `null` for a binary on disk.
+    /// Fetching the program (`pack github`), or building it too (`pack go`). `null` for a
+    /// binary on disk.
     pub fetch_ms: Option<u64>,
     /// Reading the ELF and resolving its dependency graph.
     pub resolve_ms: u64,
@@ -85,8 +86,34 @@ pub struct PackReport {
     /// database, or the lookup failed. An empty list is an answer: the package manager was
     /// asked and owns none of them. Not shown in the text report.
     pub packages: Option<Vec<crate::packages::Package>>,
-    /// Where a fetched program came from (`pack go`). `None` for a binary on disk.
+    /// Where a fetched program came from (`pack go`, `pack github`). `None` for a binary on disk.
     pub source: Option<crate::fetch::SourceReport>,
+}
+
+// What a fetched program is and where it came from, as one line.
+fn source_line(source: &crate::fetch::SourceReport) -> String {
+    let spec = shown(&source.spec);
+    if let Some(asset) = &source.asset {
+        let member = source
+            .asset_member
+            .as_ref()
+            .map_or_else(String::new, |member| format!("{} in ", shown(member)));
+        let digest = source.digest.as_deref().unwrap_or_default();
+        return format!(
+            "downloaded {member}{} from {spec} ({})\n",
+            shown(asset),
+            shown(digest)
+        );
+    }
+    let builder = match source.builder.strip_prefix("host:") {
+        Some(go) => format!("{go} on this host"),
+        None => source.builder.clone(),
+    };
+    format!(
+        "built {spec} (module {}) with {}\n",
+        shown(&source.name),
+        shown(&builder)
+    )
 }
 
 impl TextReport for PackReport {
@@ -110,17 +137,7 @@ impl TextReport for PackReport {
         // The paths below can hold any character. The checks on the source spec, the tag and the
         // references keep a line break out of those, but nothing here enforces that.
         if let Some(source) = &self.source {
-            let builder = match source.builder.strip_prefix("host:") {
-                Some(go) => format!("{go} on this host"),
-                None => source.builder.clone(),
-            };
-            let _ = writeln!(
-                out,
-                "built {} (module {}) with {}",
-                shown(&source.spec),
-                shown(&source.name),
-                shown(&builder)
-            );
+            out.push_str(&source_line(source));
         }
         out.push_str("payload size:\n");
         let _ = writeln!(out, "{}", self.size);

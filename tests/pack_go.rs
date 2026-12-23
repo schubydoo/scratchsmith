@@ -5,6 +5,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::{cc_available, fake_tools, skip_required, small_fixture};
+use common::{cc_available, fake_tools, room_of, skip_required, small_fixture, with_small_tmpdir};
 
 fn scratchsmith() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -834,6 +835,271 @@ fn pack_cgo_with(
         .status();
     let name = package.rsplit('/').next().unwrap();
     (out, out_dir.join("usr/local/bin").join(name))
+}
+
+// A module sets the search path of its cgo program, and `$ORIGIN/../../lib` is `$TMPDIR/lib` from
+// the directory of the build, where every local user can write.
+#[test]
+fn a_cgo_program_takes_no_library_from_the_temporary_directory() {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go or no C compiler for a cgo build");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    let proxy = at("proxy");
+    let main = format!(
+        "package main\n\n// #cgo LDFLAGS: -L{} -lfoo -Wl,-rpath,$ORIGIN -Wl,-rpath,$ORIGIN/../../lib\n\
+         // int foo(void);\nimport \"C\"\n\nfunc main() {{ println(C.foo()) }}\n",
+        at("link").display()
+    );
+    let module = "example.com/planted";
+    publish(&proxy, module, "v1.0.0", "1.21", &[("main.go", &main)]);
+    std::fs::write(proxy.join(module).join("@v/list"), "v1.0.0\n").unwrap();
+    let goenv = format!("GOPROXY=file://{}\n", proxy.display());
+    std::fs::write(at("goenv"), goenv).unwrap();
+    std::fs::write(at("foo.c"), "int foo(void) { return 1; }\n").unwrap();
+    // `go version -m` runs between the build and the pack. There the fake looks for the planted
+    // library as the loader does, and plants another beside the program.
+    let found = Command::new("sh").args(["-c", "command -v go"]).output();
+    let real_go = String::from_utf8(found.unwrap().stdout).unwrap();
+    let go = format!(
+        "if [ \"$1\" = version ]; then\n  for program; do :; done\n  \
+         dir=$(dirname \"$program\")\n  \
+         [ -z \"$PLANT\" ] || cp \"$PLANT\" \"$dir\"\n  \
+         ls \"$dir/libfoo.so\" \"$dir/../../lib/libfoo.so\" 2>/dev/null >\"$SEEN\"\nfi\n\
+         exec {} \"$@\"",
+        real_go.trim()
+    );
+    let path = fake_tools(tmp.path(), &[("go", &go)]);
+
+    let mut compilers = vec!["cc"];
+    if common::tool_available("musl-gcc") {
+        compilers.push("musl-gcc");
+    } else {
+        skip_required("no musl-gcc");
+    }
+    for compiler in compilers {
+        for dir in ["link", "temp/lib", "empty"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        let built = Command::new(compiler)
+            .args(["-shared", "-fPIC", "-Wl,-soname,libfoo.so", "-o"])
+            .args([at("link/libfoo.so"), at("foo.c")])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        std::fs::copy(at("link/libfoo.so"), at("temp/lib/libfoo.so")).unwrap();
+        for (temp, plant) in [("temp", None), ("empty", Some(at("link/libfoo.so")))] {
+            let set = |pack: &mut Command| {
+                pack.env("CC", compiler)
+                    .env("TMPDIR", at(temp))
+                    .env("PATH", &path)
+                    .env("SEEN", at("seen"))
+                    .env("PLANT", plant.unwrap_or_default());
+            };
+            let (out, _) = pack_cgo_with(set, tmp.path(), module, &[], "out");
+            let said = stderr(&out);
+            let seen = std::fs::read_to_string(at("seen")).unwrap();
+            assert_eq!(seen.lines().count(), 1, "{compiler} {temp}: {seen}");
+            assert_eq!(out.status.code(), Some(1), "{compiler} {temp}: {said}");
+            assert!(
+                said.contains("unresolved dependencies: \"libfoo.so\""),
+                "{compiler} {temp}: {said}"
+            );
+            assert!(
+                said.contains("only the program comes from the Go build"),
+                "{said}"
+            );
+        }
+    }
+}
+
+// A `$TMPDIR` in `base` with a library that someone put there, and an empty root.
+fn plant_library(base: &Path) {
+    let at = |name: &str| base.join(name);
+    for dir in ["temp/lib", "root"] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    std::fs::write(at("foo.c"), "int foo(void) { return 1; }\n").unwrap();
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([at("temp/lib/libfoo.so.1"), at("foo.c")])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    std::os::unix::fs::symlink("libfoo.so.1", at("temp/lib/libfoo.so")).unwrap();
+    std::os::unix::fs::symlink("lib", at("temp/liblink")).unwrap();
+}
+
+// Up to 2.6.5 a relative --include was read from the directory of the build, so `../../lib` is
+// `$TMPDIR/lib`. 2.x still reads it there, with a warning that says what to write.
+#[test]
+fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go to build a module with or no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let proxy = file_proxy(&base.join("proxy"));
+    plant_library(&base);
+    std::fs::write(at("fetch.toml"), "include = [\"../../lib/libfoo.so\"]\n").unwrap();
+    let modcache = at("modcache");
+    let temporary = std::cell::Cell::new(OsStr::new("temp"));
+    let pack = |name: &str, args: &[&str]| {
+        let archive = base.join(name);
+        let out = scratchsmith()
+            .args(["pack", "go", "example.com/hello@v1.0.0"])
+            .args(["--packages", "none"])
+            .args(args)
+            .arg("--oci-archive")
+            .arg(&archive)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", &modcache)
+            .env("GOCACHE", at("gocache"))
+            .env("TMPDIR", base.join(temporary.get()))
+            .output()
+            .unwrap();
+        let said = stderr(&out);
+        if name == "missing" {
+            assert_eq!(out.status.code(), Some(1), "{said}");
+            return (vec![], said);
+        }
+        assert!(out.status.success(), "{name}: {said}");
+        (layer_digests(&archive), said)
+    };
+    let absolute = at("temp/lib/libfoo.so");
+    let relative = ["--include", "../../lib/libfoo.so"];
+    let warning = |fix: &str| {
+        format!(
+            "warning: the --include (or `include` key) path \"../../lib/libfoo.so\" is relative, so \
+             it was read from the temporary directory of the Go build, as {absolute}. This is \
+             deprecated, and 3.0 will read it from /usr/local/bin, the program's directory in the \
+             image. {fix}\n"
+        )
+    };
+    let (layers, said) = pack("absolute", &["--include", &absolute]);
+    assert!(!said.contains("deprecated"), "{said}");
+    let instead = warning("Write that absolute path instead");
+    let config = at("fetch.toml");
+    for args in [&relative[..], &["--config", &config]] {
+        let (same, said) = pack("relative", args);
+        assert_eq!(same, layers, "{args:?}");
+        assert!(said.contains(&instead), "{args:?}: {said}");
+    }
+    let twice = [relative, relative].concat();
+    let (_, said) = pack("twice", &twice);
+    assert_eq!(said.matches("is relative").count(), 1, "{said}");
+    // A directory link on the path stays in the image.
+    let by_link = at("temp/liblink/libfoo.so");
+    let (layers, _) = pack("absolute-link", &["--include", &by_link]);
+    let (same, said) = pack("relative-link", &["--include", "../../liblink/libfoo.so"]);
+    assert_eq!(same, layers);
+    assert!(said.contains(&by_link), "{said}");
+    let (_, said) = pack("missing", &["--include", "../../lib/libmiss.so"]);
+    let hint =
+        "note: the --include (or `include` key) path \"../../lib/libmiss.so\" is relative, so it \
+                is read from the temporary directory of the Go build, and it names no file there. \
+                Write an absolute path instead\n";
+    assert!(said.contains(hint), "{said}");
+    assert!(!said.contains("deprecated"), "{said}");
+    let root = at("root");
+    let (_, said) = pack("sysroot", &[&relative[..], &["--sysroot", &root]].concat());
+    let copy = "Copy the file into the --sysroot root and write its absolute path instead";
+    assert!(said.contains(&warning(copy)), "{said}");
+    // The absolute path of a file in the root names that file.
+    std::fs::copy(at("temp/lib/libfoo.so.1"), at("root/libin.so")).unwrap();
+    let into = ["--include", "../../../root/libin.so", "--sysroot", &root];
+    let (_, said) = pack("into-the-root", &into);
+    let written = at("temp/../root/libin.so");
+    assert!(said.contains(&format!("as {written}. This")), "{said}");
+    assert!(said.contains("Write that absolute path instead"), "{said}");
+    pack("written", &["--include", &written, "--sysroot", &root]);
+    // `--include` cannot name the absolute path when it is not UTF-8.
+    temporary.set(OsStr::from_bytes(b"temp-\xff"));
+    std::fs::create_dir_all(base.join(temporary.get()).join("lib")).unwrap();
+    let there = base.join(temporary.get()).join("lib/libfoo.so");
+    std::fs::copy(at("temp/lib/libfoo.so"), there).unwrap();
+    let (_, said) = pack("not-utf-8", &relative);
+    assert!(
+        said.contains("in the image. Write an absolute path instead\n"),
+        "{said}"
+    );
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+}
+
+// The program lies in `$TMPDIR` beside the tree in the next run too, so the room that the warning names
+// must hold both.
+#[test]
+fn the_room_that_the_warning_names_is_enough_for_the_next_run() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let grype = r#"echo '{"matches":[]}'"#;
+    let path = fake_tools(tmp.path(), &[("grype", grype)]);
+    let packed = |size: u64, flags: &str| {
+        let pack = format!(
+            r#"GOPROXY={proxy} GOSUMDB=off GOFLAGS=-modcacherw GOMODCACHE="$PWD/modcache" \
+            GOCACHE="$PWD/gocache" "$0" pack go example.com/hello@v1.0.0 --packages none {flags}"#
+        );
+        let out = with_small_tmpdir(tmp.path(), &size.to_string(), &path, &pack, "")?;
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "{flags}: {said}");
+        Some(said)
+    };
+    if packed(256 << 20, "-n -o size").is_none() {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let tree = room_of(&tmp.path().join("size"));
+    let said = packed(4 * tree + (16 << 20), "--scan --oci-archive a.tar").unwrap();
+    let (_, hint) = said.split_once("small has too little room").expect(&said);
+    let (_, hint) = hint
+        .split_once("six times the rootfs and 16 MiB")
+        .expect(&said);
+    let (_, program) = hint.split_once(", and ").expect(&said);
+    let (program, _) = program.split_once(" MB more for the program").expect(&said);
+    let room = 6 * tree + (16 << 20) + program.parse::<u64>().unwrap() * 1_000_000;
+    // The second needs all of it: the program, the stage, its copy and the room for grype.
+    for next in ["--scan --oci-archive b.tar", "--scan -n -o small/out"] {
+        let said = packed(room, next).unwrap();
+        assert!(!said.contains("TMPDIR"), "{next}: {said}");
+    }
+}
+
+// What the build leaves in `$TMPDIR` takes room from the pack.
+#[test]
+fn a_confined_cgo_build_leaves_only_the_program() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    std::fs::create_dir(tmp.path().join("temp")).unwrap();
+    let grype = r#"(cd "$TEMP" && find scratchsmith-go-* -type f) > "$TEMP/../left"
+echo '{"matches":[]}'"#;
+    let change = |pack: &mut Command| {
+        pack.env("GOPROXY", &proxy)
+            .env("PATH", fake_tools(tmp.path(), &[("grype", grype)]))
+            .env("TMPDIR", tmp.path().join("temp"))
+            .env("TEMP", tmp.path().join("temp"));
+    };
+    let flags = ["--cgo-confine", "--scan"];
+    let package = "example.com/hello/hellocgo";
+    let (out, _) = pack_cgo_with(change, tmp.path(), package, &flags, "out");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let left = std::fs::read_to_string(tmp.path().join("left")).unwrap();
+    assert_eq!(left.lines().count(), 1, "{left}");
+    assert!(left.ends_with("/bin/hellocgo\n"), "{left}");
 }
 
 // TASK-391. The assembler's `.incbin` copies any file that the build can read into the program.

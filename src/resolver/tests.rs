@@ -6411,3 +6411,18 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
         Some(libdir.join("./libx.so.1"))
     );
 }
+
+#[test]
+fn a_relative_include_leaves_the_build_and_keeps_the_rest_as_written() {
+    for (name, at) in [
+        ("./tool", "/t/x/bin/tool"),
+        ("../bin/../bin/tool", "/t/x/bin/../bin/tool"),
+        (".././/../link/../a.so", "/t/link/../a.so"),
+        ("../../../r/a.so", "/t/../r/a.so"),
+        ("../../a.so/", "/t/a.so/"),
+    ] {
+        // As text, because `Path` takes `a.so/` and `a.so` as equal.
+        let path = from_program(Path::new("/t/x/bin/tool"), name);
+        assert_eq!(path.to_str().unwrap(), at, "{name}");
+    }
+}

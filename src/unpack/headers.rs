@@ -238,7 +238,7 @@ fn pax_read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<()> {
 // `GNU.sparse.*` records). tar does not expand the PAX kind, so it would write the sparse map
 // under a different name than the runtime does. A record that does not parse fails: tar skips
 // it, but Go's reader (and so Docker) refuses the layer.
-pub(super) fn is_sparse<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
+pub(crate) fn is_sparse<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
     if e.header().entry_type().is_gnu_sparse() {
         return Ok(true);
     }

@@ -7,16 +7,19 @@ have none), and **a command-line value overrides the file**.
 | `scratchsmith.toml` key | CLI flag | What it does |
 |---|---|---|
 | `binary` | *(positional arg)* | The ELF binary to pack. |
-| `fetch.ecosystem` | *(first of two positional args)* | In the `[fetch]` table: build the program from a source instead of packing a file. `go` is the one value. Needs `fetch.source`. A file that sets both `binary` and `[fetch]` (after any profile layers over it) fails the pack with exit code 2. See [Usage](usage.md#fetch-and-pack-a-go-module). |
-| `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source to build, `<package>@<version>` with an exact version, such as `github.com/owner/repo/cmd/tool@v1.4.2`. A version that is not exact fails the pack with exit code 2. Needs `fetch.ecosystem`. |
+| `fetch.ecosystem` | *(first of two positional args)* | In the `[fetch]` table: get the program from a source instead of packing a file: `go` or `github`. Needs `fetch.source`. A file that sets both `binary` and `[fetch]` (after any profile layers over it) fails the pack with exit code 2. See Usage for [`go`](usage.md#fetch-and-pack-a-go-module) and [`github`](usage.md#fetch-and-pack-a-github-release-file). |
+| `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source, `<package>@<version>` for `go`, such as `github.com/owner/repo/cmd/tool@v1.4.2`, or `<owner>/<repo>@<tag>` for `github`. For `go`, a version that is not exact fails the pack with exit code 2. So does the tag `latest` for `github`. Needs `fetch.ecosystem`. |
 | `fetch.cgo` | `--cgo` | In the `[fetch]` table: build the Go program with cgo on. Default `false`. Set it only for code you trust. See [More about `fetch.cgo` and `packages`](#more-about-fetchcgo-and-packages) and [Usage](usage.md#build-with-cgo). |
 | `fetch.cgo-confine` | `--cgo-confine` | In the `[fetch]` table: confine the cgo build with Landlock. Default `false`. See [Usage](usage.md#build-with-cgo). |
-| `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's real path, after symlinks). In 3.0, the default for a link that `pack` warns about becomes the path you name (see [Deprecations](deprecations.md#linked-name-entrypoint)). The binary keeps its real host path in the image (a program that `pack go` built sits at `/usr/local/bin/<name>`), so an entrypoint that runs it must name that path. |
+| `fetch.asset` | `--asset` | For `github`: the release file's name. Required. |
+| `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. |
+| `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. |
+| `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's real path, after symlinks). In 3.0, the default for a link that `pack` warns about becomes the path you name (see [Deprecations](deprecations.md#linked-name-entrypoint)). The binary keeps its real host path in the image (a program from a source sits at `/usr/local/bin/<name>`), so an entrypoint that runs it must name that path. |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. The image always sets `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. An `env` entry for `PATH` replaces it. |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
 | `user` | `--user` | Image user `UID[:GID]`. Defaults to a non-root UID. A root user prints a warning. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
-| `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. A program that `pack go` built also gets `org.opencontainers.image.source` and `org.opencontainers.image.version` labels unless you set them. |
+| `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. A program from a source also gets `org.opencontainers.image.source` and `org.opencontainers.image.version` labels unless you set them. |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It runs inside the scratch image, so it must name an executable present there, typically the packed binary. Interval, timeout and retries use Docker's defaults, and you cannot change them. A runtime that reads only the OCI image config ignores the healthcheck. |
 | `strip` | `--strip` | Strip symbols from the binary and libraries. A non-ELF `--include` file ships unchanged. |
 | `upx` | `--upx` | Compress the packed binary with UPX (it self-decompresses at runtime). Cannot go with `scan-fail-on` for a Go program. With `sbom` or `scan` it is deprecated, except the refused Go gate pair, and 3.0 refuses it (see [Compress with UPX](usage.md#compress-with-upx)). |
@@ -34,7 +37,7 @@ have none), and **a command-line value overrides the file**.
 | `add-binary` | `--add-binary` | Copy a host ELF into the image with the shared libraries it needs (list, same `SRC:DST` or `SRC` form as `add-file`). A program's libraries are resolved by its own loader's rules (glibc's or musl's). An added shared library's libraries follow the rules of the packed binary's libc. They are staged once. These fail the pack: an ELF for another architecture, a program for another loader, and a program or library that uses the other libc. So does a file that uses `$ORIGIN` with a `DST` outside its real directory. With `sysroot`, [Usage](usage.md#add-a-program-with-its-libraries) names the `DST` to use. |
 | `locale` | `--locale` | Stage a compiled glibc locale under `/usr/lib/locale` (list). Name it as glibc does, such as `en_US.UTF-8`. glibc only. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `symlinks` | `--symlinks` | What a symlink you name becomes in the image: `copy-all` (default), `preserve`, `copy-unsafe`, or `skip-unsafe`. Covers the packed binary path and each `add-file` source. See [Usage](usage.md) for the mode table. |
-| `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). A relative path starts at the directory of the binary's real file. |
+| `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). A relative path starts at the directory of the binary's real file (for `pack github`, at `/usr/local/bin`; for `pack go`, at the temporary directory of the build [until 3.0](deprecations.md#go-relative-include)). |
 | `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix, but until 3.0 an `add-file` or `add-binary` entry with no `DST` [keeps it](deprecations.md#sysroot-source-no-dst). Must be a directory, or the pack fails with exit code `2`. Not with `fetch.cgo` or `--cgo` (exit code `2`). See [Usage](usage.md#pack-against-a-sysroot). |
 | `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups: `files`, `dns`, or `none` (list). Default: `files` and `dns`. Fewer modules trim CVE surface. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files: `report`, `sbom`, `image`, or `none` (list). Default: `report,sbom` (`report` before 2.0, see [Deprecations](deprecations.md#removed-in-200)). See [More about `fetch.cgo` and `packages`](#more-about-fetchcgo-and-packages). |
@@ -45,16 +48,19 @@ have none), and **a command-line value overrides the file**.
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line (`--push`, `--oci-archive` or `--no-build`) replaces this key. If the file also sets `sign`, `--oci-archive` or `--no-build` leaves it no push target, and the pack fails with exit code 2. |
 | `max-size` | `--max-size` | If the packed image exceeds this size, the pack fails. The packed image is the fully-staged rootfs: payload + NSS includes + runtime extras + added files + locales + the `--packages image` records. Write the size as `12MB`, `512KiB`, or a bare byte count (K/M/G are ×1000, Ki/Mi/Gi are ×1024). The number can have a decimal part, such as `1.5MB`, and `B` is also a unit. The unit ignores case. A bad size or an unknown unit fails the pack with exit code 2. |
 | `runtime` | `--runtime` | Container engine for the default load sink and the `--smoke` run: `docker` (default), `podman`, or `nerdctl`. The daemonless sinks (`--oci-archive`, `--push`) never invoke a runtime, so this is ignored there. |
-| `hooks.pre-pack` | *(none; `--no-hooks` skips the hooks)* | In the `[hooks]` table: commands to run in order before the pack reads the binary (a list of lists). Each command is a list that starts with the program, run with no shell. An empty command, as in `pre-pack = [[]]`, fails the pack with exit code 2, even with the hooks off. A command to run, with `[fetch]`, `pack go` or `--watch`, fails the pack with exit code 2 in this release. See [Hooks](#hooks). |
+| `hooks.pre-pack` | *(none; `--no-hooks` skips the hooks)* | In the `[hooks]` table: commands to run in order before the pack reads the binary (a list of lists). Each command is a list that starts with the program, run with no shell. An empty command, as in `pre-pack = [[]]`, fails the pack with exit code 2, even with the hooks off. A command to run, with a program from a source or `--watch`, fails the pack with exit code 2 in this release. See [Hooks](#hooks). |
 | `hooks.post-pack` | *(none; `--no-hooks` skips the hooks)* | In the `[hooks]` table: commands to run in order after the image is delivered, when the pack succeeded. Same form as `hooks.pre-pack`. See [Hooks](#hooks). |
 | `hooks.timeout-secs` | *(none)* | In the `[hooks]` table: the time limit for each hook command, in seconds. Default `600`. `0` fails the pack with exit code 2, even with the hooks off. |
 | `hooks.enabled` | *(none; `--no-hooks` skips the hooks)* | In the `[hooks]` table: `false` turns the hooks off. A profile sets it to turn off the base's hooks. |
 
 A key that is not in this table, a value of the wrong type, or a `[fetch]` table without both
-`ecosystem` and `source` fails the pack with exit code 1.
+`ecosystem` and `source` fails the pack with exit code 1. A `[fetch]` key that is set for the other
+ecosystem, such as `cgo = true` with `github`, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is `include`: a relative path there starts at the directory of
-the binary's real file.
+the binary's real file. Whether `[fetch]` or the command line names the source, that is
+`/usr/local/bin` for `github`, and for `go` the temporary directory of the build
+[until 3.0](deprecations.md#go-relative-include).
 
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 
@@ -103,7 +109,7 @@ scratchsmith pack --config scratchsmith.toml --push ghcr.io/you/app:dev ./other 
 ```
 
 To build a Go program from its module instead of packing a file, set the `[fetch]` table in
-place of `binary`. A path or `pack go <source>` on the command line replaces whichever of the two
+place of `binary`. A path or a source on the command line replaces whichever of the two
 the file sets:
 
 ```toml
@@ -257,7 +263,7 @@ output or standard error) does nothing. A line that starts with `::add-mask::`, 
 after any leading whitespace, still masks its value, and file commands such as `$GITHUB_OUTPUT`
 still work (see [Usage](usage.md#in-ci)). A config file with hooks makes this host run its
 commands, so pass `--config` only for a file you trust. In this release, hooks cannot run with
-`[fetch]`, `pack go` or `--watch`. If `[hooks]` lists a command, those packs exit with code 2.
+a program from a source or `--watch`. If `[hooks]` lists a command, those packs exit with code 2.
 For those packs, pass `--no-hooks` or set `enabled = false`.
 [Usage](usage.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
 is given, and what a failure does.

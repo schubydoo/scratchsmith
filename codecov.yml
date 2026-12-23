@@ -147,9 +147,10 @@ component_management:
       paths:
         - src/tempdir.rs
     - component_id: fetch
-      name: fetch (pack go source builds)
+      name: fetch (pack go source builds, pack github downloads)
       paths:
         - src/fetch.rs
+        - src/fetch/
     - component_id: proc
       name: proc (child processes, signals)
       paths:

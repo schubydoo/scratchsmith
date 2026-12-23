@@ -93,6 +93,9 @@ dependencies you would run as you, or build in an account or container that hold
 registry login is such a secret, so write the image with `--oci-archive` there and push it from
 elsewhere.
 
+For `pack github`, report a release file that is opened although its SHA-256 is not the one you
+gave. Also report a `GITHUB_TOKEN` that reaches a host other than `api.github.com`.
+
 A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
 after the pack. Treat a `--config` file like a script: pass only a file you trust, and in CI
 not one from a pull request you have not read. Report a hook that runs without `--config`, runs

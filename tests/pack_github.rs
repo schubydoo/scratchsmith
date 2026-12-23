@@ -1,0 +1,257 @@
+//! `pack github <owner>/<repo>@<tag>` on the command line and in the config: the refusals, which
+//! come before any request, and the one path to the network. The downloads themselves are tested
+//! in `src/fetch/github/tests.rs`, against a local server.
+
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Output};
+
+const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn scratchsmith() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    // A request that a refusal should have prevented fails here, and never leaves the host.
+    command
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env_remove("https_proxy")
+        .env_remove("http_proxy")
+        .env("NO_PROXY", "")
+        .env_remove("no_proxy");
+    command
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn refusals_exit_2_before_any_request() {
+    let hash = ["--sha256", HASH];
+    let tool = ["--asset", "tool"];
+    let github = ["github", "o/r@v1"];
+    let cases: [(&[&[&str]], &str); 16] = [
+        (&[&github], "--asset <NAME>"),
+        (&[&github, &hash], "--asset <NAME>"),
+        (&[&github, &tool], "--sha256 <HEX>"),
+        (
+            &[&github, &tool, &["--sha256", "00"]],
+            "takes 64 hex digits",
+        ),
+        (&[&["github", "o/r"], &tool, &hash], "has no tag"),
+        (&[&["github", "o/r@latest"], &tool, &hash], "`latest` moves"),
+        (
+            &[&["github", "r@v1"], &tool, &hash],
+            "does not name a repository",
+        ),
+        (
+            &[&["GitHub", "o/r@v1"], &tool, &hash],
+            "is not an ecosystem",
+        ),
+        (
+            &[&github, &tool, &hash, &["--cgo"]],
+            "this is pack github. Drop --cgo, or",
+        ),
+        (
+            &[&github, &tool, &hash, &["--cgo-confine"]],
+            "confines the cgo build of a Go program, and this is pack github. Drop --cgo-confine,",
+        ),
+        (
+            &[&github, &tool, &hash, &["--cgo", "--cgo-confine"]],
+            "this is pack github. Drop --cgo --cgo-confine, or",
+        ),
+        (
+            &[&["go", "a.com/b@v1.0.0"], &hash],
+            "this is pack go. Drop them",
+        ),
+        (
+            &[&["./app"], &tool],
+            "\"./app\" is a file to pack, not a source. Drop them",
+        ),
+        (&[&github, &tool, &hash, &["--watch"]], "--watch"),
+        (
+            &[&github, &tool, &hash, &["--sign"]],
+            "--sign needs a push target",
+        ),
+        (
+            &[&github, &tool, &hash, &["--asset-member", "t"]],
+            "is neither",
+        ),
+    ];
+    for (args, says) in cases {
+        let args = args.concat();
+        let out = scratchsmith().arg("pack").args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn the_config_names_the_same_file_and_a_flag_wins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("c.toml");
+    let github = "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\n";
+    let file = "asset = \"t.tgz\"\nasset-member = \"t\"\n";
+    let pinned = format!("{github}{file}sha256 = \"{HASH}\"\n");
+    let go = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\n";
+    let connects = "connecting to api.github.com";
+    let cases: [(String, &[&str], i32, &str); 13] = [
+        (pinned.clone(), &[], 1, connects),
+        (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
+        (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
+        (
+            github.into(),
+            &[],
+            2,
+            "Pass --asset <NAME>, or set `asset` in [fetch]",
+        ),
+        (
+            pinned.clone(),
+            &["--sha256", "00"],
+            2,
+            "takes 64 hex digits",
+        ),
+        (pinned.clone(), &["--asset", "t"], 2, "\"t\" is neither"),
+        (pinned.replace("@v1", "@latest"), &[], 2, "`latest` moves"),
+        (format!("{pinned}cgo = true\n"), &[], 2, "are for `go`"),
+        (
+            format!("{pinned}cgo-confine = true\n"),
+            &[],
+            2,
+            "has `ecosystem = \"github\"`, and `cgo` and `cgo-confine` are for `go`. Remove them",
+        ),
+        (
+            pinned.clone(),
+            &["--cgo"],
+            2,
+            "has `ecosystem = \"github\"`. Drop --cgo, or",
+        ),
+        (
+            pinned.clone(),
+            &["--cgo-confine"],
+            2,
+            "has `ecosystem = \"github\"`. Drop --cgo-confine, or",
+        ),
+        (format!("{go}{file}"), &[], 2, "are for `github`"),
+        (
+            go.into(),
+            &["--asset", "t"],
+            2,
+            "has `ecosystem = \"go\"`. Drop them",
+        ),
+    ];
+    for (body, args, code, says) in cases {
+        std::fs::write(&config, &body).unwrap();
+        let out = scratchsmith()
+            .args(["pack", "--config"])
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(code), "{body}{args:?}: {stderr}");
+        assert!(stderr.contains(says), "{body}{args:?}: {stderr}");
+    }
+    // A source on the command line replaces the whole table.
+    std::fs::write(&config, &pinned).unwrap();
+    let out = scratchsmith()
+        .args(["pack", "github", "o/r@v2", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--asset <NAME>"), "{}", stderr(&out));
+    // So a key set there would not help.
+    assert!(!stderr(&out).contains("[fetch]"), "{}", stderr(&out));
+    // Also a `cgo-confine` key. No cgo build runs here, so there is nothing to warn about.
+    std::fs::write(&config, format!("{go}cgo = true\ncgo-confine = true\n")).unwrap();
+    let out = scratchsmith()
+        .args(["pack", "github", "o/r@v2", "--asset", "t"])
+        .args(["--sha256", HASH, "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains(connects), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("cgo"), "{}", stderr(&out));
+}
+
+#[test]
+fn one_positional_github_is_still_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = scratchsmith()
+        .args(["pack", "github"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("pack github <owner>/<repo>@<tag>"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+// The real address, seen by a proxy that refuses it: the first request goes to the API over TLS,
+// so a token is inside the tunnel and not in the request for it. The second run holds the token
+// back, because it is for another server.
+#[test]
+fn the_request_goes_to_the_github_api_and_a_failure_exits_1() {
+    const KEPT: &str =
+        "warning: GITHUB_TOKEN was not used, because GITHUB_SERVER_URL names another";
+    for server in [None, Some("https://ghe.example")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let (stream, _) = proxy.accept().unwrap();
+            BufReader::new(stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let mut command = scratchsmith();
+        command
+            .args(["pack", "github", "o/r@v1", "--asset", "tool"])
+            .args(["--sha256", HASH, "--oci-archive"])
+            .arg(tmp.path().join("x.tar"))
+            // An address with no TLS would show the token to the proxy.
+            .env("HTTP_PROXY", &address)
+            .env("HTTPS_PROXY", &address)
+            .env("TMPDIR", tmp.path())
+            .env("GITHUB_TOKEN", "t0ken")
+            .env_remove("GITHUB_API_URL")
+            .env_remove("GITHUB_SERVER_URL");
+        if let Some(server) = server {
+            command.env("GITHUB_SERVER_URL", server);
+        }
+        let out = command.output().unwrap();
+        let stderr = stderr(&out);
+        let seen = seen.join().unwrap();
+        assert!(!seen.concat().contains("t0ken"), "{seen:?}");
+        assert!(!stderr.contains("t0ken"), "{stderr}");
+        assert_eq!(seen[0], "CONNECT api.github.com:443 HTTP/1.1");
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("connecting to api.github.com"), "{stderr}");
+        // With no warning in the first run, the token was in play there.
+        assert_eq!(stderr.contains(KEPT), server.is_some(), "{stderr}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_ca_file_that_cannot_be_read_is_not_replaced_by_the_bundled_roots() {
+    let out = scratchsmith()
+        .args(["pack", "github", "o/r@v1", "--asset", "tool"])
+        .args(["--sha256", HASH])
+        .env("SSL_CERT_FILE", "/nonexistent-ca-file")
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .unwrap();
+    let stderr = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("SSL_CERT_FILE is set, so"), "{stderr}");
+}

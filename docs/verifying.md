@@ -116,6 +116,11 @@ either one wins over it. Go's checksum
 database checks the module's contents when it applies (the report's `source.verified`), but
 nothing here proves that the module's publisher signed off on the build.
 
+The same holds for `pack github`: the signature says who packed the file, not who made it. The two
+labels and the SBOM's subject record the repository and the release's tag, and a `--label` wins there
+too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
+not that the repository's owner made it.
+
 Scratchsmith runs `cosign sign` and `cosign attest` with no key, so the signature carries the
 OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of that signer:
 

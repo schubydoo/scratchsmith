@@ -227,6 +227,8 @@ fn pack_and_index_text_escape_every_untrusted_value() {
         spec: evil("spec"),
         name: evil("module"),
         version: evil("version"),
+        asset: None,
+        asset_member: None,
         digest: None,
         builder: evil("host:go"),
         verified: vec![],

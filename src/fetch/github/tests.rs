@@ -1,0 +1,917 @@
+use super::*;
+use crate::error::is_usage;
+use crate::image::hex;
+use crate::test_support::required;
+use sha2::Sha256;
+use tar::EntryType;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const PROGRAM: &[u8] = b"\x7fELF and the rest of a program";
+const RELEASE: &str = "/repos/o/r/releases/tags/v1.0.0";
+const FILE: &str = "/repos/o/r/releases/assets/7";
+const STORED: &str = "/stored/file";
+
+// A tar of (path, kind, content or link target).
+fn tar_of(entries: &[(&str, EntryType, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, kind, data) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(*kind);
+        header.set_mode(if data.starts_with(b"\x7fELF") {
+            0o4755
+        } else {
+            0o4644
+        });
+        // By hand: `set_path` refuses the paths that these tests need.
+        header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+        let mut body: &[u8] = data;
+        if kind.is_symlink() || kind.is_hard_link() {
+            header.as_old_mut().linkname[..data.len()].copy_from_slice(data);
+            body = b"";
+        }
+        header.set_size(body.len() as u64);
+        if kind.is_gnu_sparse() {
+            header.as_gnu_mut().unwrap().realsize = *b"00000000000\0";
+        }
+        header.set_cksum();
+        tar.append(&header, body).unwrap();
+    }
+    tar.into_inner().unwrap()
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(data).unwrap();
+    gz.finish().unwrap()
+}
+
+fn sha256(data: &[u8]) -> String {
+    hex(Sha256::digest(data))
+}
+
+fn request(asset: &str, member: Option<&str>, sha256: String) -> Request {
+    let options = Options {
+        asset: Some(asset.into()),
+        member: member.map(Into::into),
+        sha256: Some(sha256),
+    };
+    Request::new("o/r@v1.0.0", options, NamedIn::CommandLine).unwrap()
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+// The API and the host it sends downloads on to. Each mock server runs on a thread of its own.
+struct Fake {
+    api: MockServer,
+    files: MockServer,
+}
+
+impl Fake {
+    fn new() -> Self {
+        block_on(async {
+            Self {
+                api: MockServer::start().await,
+                files: MockServer::start().await,
+            }
+        })
+    }
+
+    // The release `v1.0.0` with the one file `asset`, served by way of a redirect.
+    fn serving(asset: &str, body: &[u8]) -> Self {
+        let fake = Self::new();
+        fake.release(&serde_json::json!({
+            "tag_name": "v1.0.0",
+            "assets": [{ "id": 7, "name": asset, "size": body.len() }],
+        }));
+        fake.redirect(&format!("{}{STORED}?sig=secret", fake.files.uri()));
+        fake.stored(ResponseTemplate::new(200).set_body_bytes(body));
+        fake
+    }
+
+    fn release(&self, json: &serde_json::Value) {
+        self.on_api(RELEASE, ResponseTemplate::new(200).set_body_json(json));
+    }
+
+    fn redirect(&self, to: &str) {
+        self.on_api(
+            FILE,
+            ResponseTemplate::new(302).insert_header("location", to),
+        );
+    }
+
+    fn on_api(&self, at: &str, answer: ResponseTemplate) {
+        let mock = Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(answer);
+        block_on(mock.mount(&self.api));
+    }
+
+    fn stored(&self, answer: ResponseTemplate) {
+        let mock = Mock::given(method("GET"))
+            .and(path(STORED))
+            .respond_with(answer);
+        block_on(mock.mount(&self.files));
+    }
+
+    fn server(&self) -> Server {
+        Server {
+            api: Url::parse(&self.api.uri()).unwrap(),
+            may_follow: |url| url.host_str() == Some("127.0.0.1"),
+            ..Server::github()
+        }
+    }
+
+    fn fetch(&self, request: &Request) -> Result<Fetched> {
+        fetch_from(&self.server(), request, |_| None)
+    }
+
+    // The error of a fetch, which is a failure (exit 1) and never a usage error (exit 2).
+    fn refusal(&self, request: &Request) -> String {
+        refused(self.fetch(request))
+    }
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T>) -> String {
+    let err = result.unwrap_err();
+    assert!(!is_usage(&err), "{err:#}");
+    let text = format!("{err:#}");
+    assert!(!text.chars().any(crate::display::breaks_a_line), "{text:?}");
+    text
+}
+
+fn sent(server: &MockServer) -> Vec<wiremock::Request> {
+    block_on(server.received_requests()).unwrap()
+}
+
+#[test]
+fn a_spec_is_a_repository_and_an_exact_tag() {
+    let api = Url::parse("https://api.github.com").unwrap();
+    for (spec, tag, url_tag) in [
+        ("cli/cli@v2.80.0", "v2.80.0", "v2.80.0"),
+        (
+            "o/r.x-y_z@kustomize/v5.6.0",
+            "kustomize/v5.6.0",
+            "kustomize%2Fv5.6.0",
+        ),
+        ("o/r@pkg@1.2.3", "pkg@1.2.3", "pkg@1.2.3"),
+        ("o/r@a#b%2Fc&d", "a#b%2Fc&d", "a%23b%252Fc&d"),
+        ("o_corp/r@latest-1", "latest-1", "latest-1"),
+    ] {
+        let parsed = parse_release_spec(spec).unwrap();
+        assert_eq!(parsed.spec, spec);
+        assert_eq!(parsed.tag, tag);
+        assert_eq!(
+            release_url(&api, &parsed).as_str(),
+            format!(
+                "https://api.github.com/repos/{}/{}/releases/tags/{url_tag}",
+                parsed.owner, parsed.repo
+            )
+        );
+    }
+    for (spec, says) in [
+        ("o/r", "has no tag"),
+        ("o/r@", "has no tag"),
+        ("o/r@latest", "`latest` moves"),
+        ("", "does not name a repository"),
+        ("r@v1", "does not name a repository"),
+        ("/r@v1", "does not name a repository"),
+        ("o/@v1", "does not name a repository"),
+        ("o/..@v1", "does not name a repository"),
+        ("../r@v1", "does not name a repository"),
+        ("o/r/x@v1", "does not name a repository"),
+        ("github.com/o/r@v1", "does not name a repository"),
+        ("https://github.com/o/r@v1", "does not name a repository"),
+        ("o/r?x@v1", "does not name a repository"),
+        ("o/r@v1 ", "has the character ' '"),
+        ("o/r@v1\n", "has the character '\\n'"),
+        ("o/r@v\u{e9}", "has the character '\u{e9}'"),
+    ] {
+        let err = parse_release_spec(spec).unwrap_err();
+        assert!(err.contains(says), "{spec:?}: {err}");
+    }
+    for tag in [
+        "..", ".", "a/../b", "a..b", "a/./b", ".a", "a/.b", "a.", "/a", "a/", "a//b", "a?b", "a*b",
+        "a[b", "a~b", "a^b", "a:b", "a\\b", "a@{b", "a.lock", "a.lock/b",
+    ] {
+        let err = parse_release_spec(&format!("o/r@{tag}")).unwrap_err();
+        assert!(
+            err.contains("a tag that Git does not allow"),
+            "{tag}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_request_needs_a_file_and_its_hash() {
+    let hash = "AB".repeat(32);
+    let new = |asset: Option<&str>, member: Option<&str>, sha256: Option<&str>| {
+        let options = Options {
+            asset: asset.map(Into::into),
+            member: member.map(Into::into),
+            sha256: sha256.map(Into::into),
+        };
+        let request = Request::new("o/r@v1", options.clone(), NamedIn::CommandLine);
+        // Only a source in the config makes its keys count, so only then does an error name one.
+        match (&request, Request::new("o/r@v1", options, NamedIn::Config)) {
+            (Err(cli), Err(config)) => {
+                assert!(!cli.contains("[fetch]"), "{cli}");
+                assert!(config.contains("` in [fetch]"), "{config}");
+            }
+            (cli, config) => assert!(cli.is_ok() && config.is_ok()),
+        }
+        request
+    };
+    let good = new(Some("t.tar.gz"), Some("./bin/t"), Some(&hash)).unwrap();
+    assert_eq!(good.sha256, "ab".repeat(32));
+    assert!(new(Some("tool-linux-amd64"), None, Some(&hash)).is_ok());
+    // As GitHub's release page and scratchsmith's own report show it.
+    let prefixed = format!("sha256:{hash}");
+    let same = new(Some("t.tar.gz"), Some("./bin/t"), Some(&prefixed)).unwrap();
+    assert_eq!(same, good);
+    let twice = format!("sha256:{prefixed}");
+    for (asset, member, sha256, says) in [
+        (None, None, Some(&*hash), "--asset <NAME>"),
+        (Some("t"), None, None, "--sha256 <HEX>"),
+        (Some("t"), None, Some(""), "takes 64 hex digits"),
+        (Some("t"), None, Some(&hash[1..]), "takes 64 hex digits"),
+        (
+            Some("t"),
+            None,
+            Some(&*twice),
+            "with or without `sha256:` in front",
+        ),
+        (
+            Some("t"),
+            None,
+            Some(&*"zz".repeat(32)),
+            "takes 64 hex digits",
+        ),
+        (Some(""), None, Some(&*hash), "plain name of a release file"),
+        (
+            Some("../t"),
+            None,
+            Some(&*hash),
+            "plain name of a release file",
+        ),
+        (
+            Some(".t"),
+            None,
+            Some(&*hash),
+            "plain name of a release file",
+        ),
+        (Some("t.zip"), Some("t"), Some(&*hash), "is neither"),
+        (
+            Some("t.tgz"),
+            Some("/bin/t"),
+            Some(&*hash),
+            "path of the program",
+        ),
+        (
+            Some("t.tgz"),
+            Some("../t"),
+            Some(&*hash),
+            "path of the program",
+        ),
+        (
+            Some("t.tgz"),
+            Some("bin/-t"),
+            Some(&*hash),
+            "path of the program",
+        ),
+        (
+            Some("t.tgz"),
+            Some("."),
+            Some(&*hash),
+            "path of the program",
+        ),
+        (Some("t.tgz"), Some("a\nb"), Some(&*hash), "not \"a\\nb\""),
+    ] {
+        let err = new(asset, member, sha256).unwrap_err();
+        assert!(err.contains(says), "{asset:?} {member:?}: {err}");
+    }
+}
+
+#[test]
+fn a_raw_program_is_fetched_and_the_token_goes_to_the_api_alone() {
+    let fake = Fake::serving("tool-linux-amd64", PROGRAM);
+    let request = request("tool-linux-amd64", None, sha256(PROGRAM).to_uppercase());
+    let var = |key: &str| (key == "GITHUB_TOKEN").then(|| " t0ken\n".to_string());
+    let fetched = fetch_from(&fake.server(), &request, var).unwrap();
+    assert_eq!(std::fs::read(&fetched.binary).unwrap(), PROGRAM);
+    let mode = std::fs::metadata(&fetched.binary).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o7777, 0o755);
+    let dir = fetched.binary.parent().unwrap();
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    let source = &fetched.source;
+    assert_eq!(
+        source.image_path,
+        Path::new("/usr/local/bin/tool-linux-amd64")
+    );
+    assert_eq!(
+        serde_json::to_value(&source.report).unwrap(),
+        serde_json::json!({
+            "ecosystem": "github",
+            "spec": "o/r@v1.0.0",
+            "name": "o/r",
+            "version": "v1.0.0",
+            "asset": "tool-linux-amd64",
+            "asset_member": null,
+            "digest": format!("sha256:{}", sha256(PROGRAM)),
+            "builder": "none",
+            "verified": ["user-sha256"],
+        })
+    );
+    assert_eq!(
+        fetched.labels,
+        [
+            "org.opencontainers.image.source=https://github.com/o/r",
+            "org.opencontainers.image.version=v1.0.0",
+        ]
+    );
+    assert_eq!(fetched.warnings, [""; 0]);
+
+    let api = sent(&fake.api);
+    assert_eq!(api.len(), 2);
+    for (sent, accept) in api
+        .iter()
+        .zip(["application/vnd.github+json", "application/octet-stream"])
+    {
+        assert_eq!(sent.headers["authorization"], "Bearer t0ken");
+        assert_eq!(sent.headers["accept"], accept);
+        assert!(sent.headers["user-agent"]
+            .to_str()
+            .unwrap()
+            .starts_with("scratchsmith/"));
+    }
+    let files = sent(&fake.files);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].url.query(), Some("sig=secret"));
+    assert!(!files[0].headers.contains_key("authorization"));
+}
+
+#[test]
+fn the_program_in_an_archive_is_fetched_by_its_path_or_alone() {
+    let dir = EntryType::Directory;
+    let file = EntryType::Regular;
+    let many = gzip(&tar_of(&[
+        ("./", dir, b""),
+        ("./bin/", dir, b""),
+        ("../../etc/passwd", file, b"never written"),
+        ("/abs", file, b"never written"),
+        ("link", EntryType::Symlink, b"/etc/passwd"),
+        ("./README", file, b"text"),
+        ("./bin/tool", file, PROGRAM),
+    ]));
+    let fake = Fake::serving("t.tar.gz", &many);
+    let fetched = fake
+        .fetch(&request("t.tar.gz", Some("bin/tool"), sha256(&many)))
+        .unwrap();
+    assert_eq!(std::fs::read(&fetched.binary).unwrap(), PROGRAM);
+    // The archive says 04755.
+    let mode = std::fs::metadata(&fetched.binary).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o7777, 0o755);
+    assert_eq!(fetched.source.image_path, Path::new("/usr/local/bin/tool"));
+    let report = &fetched.source.report;
+    assert_eq!(report.asset_member.as_deref(), Some("bin/tool"));
+    assert_eq!(report.digest, Some(format!("sha256:{}", sha256(&many))));
+
+    let err = fake.refusal(&request("t.tar.gz", None, sha256(&many)));
+    assert!(
+        err.contains("more than one file. Name the program with --asset-member <PATH>")
+            && err.ends_with("Its executable files: \"./bin/tool\""),
+        "{err}"
+    );
+    assert!(!err.contains("[fetch]"), "{err}");
+    let in_config = Request {
+        named_in: NamedIn::Config,
+        ..request("t.tar.gz", None, sha256(&many))
+    };
+    let err = fake.refusal(&in_config);
+    assert!(
+        err.contains("--asset-member <PATH>, or set `asset-member` in [fetch]. Its exec"),
+        "{err}"
+    );
+    let err = fake.refusal(&request("t.tar.gz", Some("tool"), sha256(&many)));
+    assert!(
+        err.contains("it has no file \"tool\". Its executable files:"),
+        "{err}"
+    );
+    let err = fake.refusal(&request("t.tar.gz", Some("README"), sha256(&many)));
+    assert!(err.contains("\"README\" is not an ELF program"), "{err}");
+
+    // One file, in a gzip of two parts.
+    let one = tar_of(&[("tool-1/", dir, b""), ("tool-1/tool", file, PROGRAM)]);
+    let one = [gzip(&one[..700]), gzip(&one[700..])].concat();
+    let fetched = Fake::serving("t.tgz", &one)
+        .fetch(&request("t.tgz", None, sha256(&one)))
+        .unwrap();
+    assert_eq!(std::fs::read(&fetched.binary).unwrap(), PROGRAM);
+    let report = &fetched.source.report;
+    assert_eq!(report.asset_member.as_deref(), Some("tool-1/tool"));
+}
+
+#[test]
+fn an_archive_entry_that_is_not_one_plain_file_is_refused() {
+    let file = EntryType::Regular;
+    let extract = |tar: &[u8], wanted: Option<&str>| {
+        let mut out = Vec::new();
+        let member = extract_member(tar, wanted, NamedIn::CommandLine, &mut out)?;
+        assert_eq!(out, PROGRAM);
+        anyhow::Ok(member)
+    };
+    let tool = |kind, data| tar_of(&[("bin/tool", kind, data)]);
+    let mut sparse = tar::Header::new_gnu();
+    sparse.set_path("bin/tool").unwrap();
+    sparse.set_size(4);
+    sparse.set_cksum();
+    let mut pax_sparse = tar::Builder::new(Vec::new());
+    pax_sparse
+        .append_pax_extensions([("GNU.sparse.major", &b"1"[..])])
+        .unwrap();
+    pax_sparse.append(&sparse, &b"data"[..]).unwrap();
+    let whole = tool(file, PROGRAM);
+    for (tar, says) in [
+        (
+            tool(EntryType::Symlink, b"/etc/passwd"),
+            "not a regular file",
+        ),
+        (tool(EntryType::Link, b"/etc/passwd"), "not a regular file"),
+        (tool(EntryType::Directory, b""), "not a regular file"),
+        (tool(EntryType::Fifo, b""), "not a regular file"),
+        (tool(EntryType::Char, b""), "not a regular file"),
+        (tool(EntryType::GNUSparse, b""), "not a regular file"),
+        (
+            tar_of(&[("bin/tool/", file, PROGRAM)]),
+            "not a regular file",
+        ),
+        (pax_sparse.into_inner().unwrap(), "sparse file"),
+        (
+            tar_of(&[("bin/tool", file, PROGRAM), ("./bin//tool", file, b"x")]),
+            "more than once",
+        ),
+        (
+            tar_of(&[
+                ("bin/tool", file, PROGRAM),
+                ("bin/tool", EntryType::Symlink, b"/etc/passwd"),
+            ]),
+            "more than once",
+        ),
+        (tar_of(&[("/bin/tool", file, PROGRAM)]), "it has no file"),
+        (
+            tar_of(&[("x/../bin/tool", file, PROGRAM)]),
+            "it has no file",
+        ),
+        (tar_of(&[]), "it has no file \"bin/tool\". Its files: none"),
+        (
+            whole[..512 + 10].to_vec(),
+            "\"bin/tool\": the archive ends inside it",
+        ),
+        (vec![b'x'; 1024], "numeric field"),
+    ] {
+        let err = extract(&tar, Some("bin/tool")).unwrap_err();
+        let err = refused::<Member>(Err(err));
+        assert!(err.contains(says), "{says}: {err}");
+    }
+    // With no path given, only the one file's own path matters.
+    for (path, says) in [
+        ("/bin/tool", "is absolute"),
+        ("../tool", "is absolute, has a `..` part"),
+        ("bin/-tool", "no plain name"),
+        ("bin/to\x1b[2Jol", "bin/to\\u{1b}[2Jol"),
+    ] {
+        let err = extract(&tar_of(&[(path, file, PROGRAM)]), None).unwrap_err();
+        assert!(refused::<Member>(Err(err)).contains(says), "{path:?}");
+    }
+    let texts = tar_of(&[("../a", file, b"a"), ("/b\n", file, b"b")]);
+    let err = refused(extract(&texts, None));
+    assert!(err.ends_with("Its files: \"../a\", \"/b\\n\""), "{err}");
+    let err = refused(extract(&tar_of(&[]), None));
+    assert_eq!(err, "it holds no file");
+    assert_eq!(extract(&whole, None).unwrap().path, "bin/tool");
+    // A long name is read whole into memory, so its size is bounded.
+    let long = tar_of(&[(
+        "././@LongLink",
+        EntryType::GNULongName,
+        &vec![b'a'; 2 << 20],
+    )]);
+    let err = refused(extract(&long, None));
+    assert!(
+        err.contains("refusing a GNU long name of 2097152 bytes"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_hash_is_compared_before_the_file_is_read() {
+    // Not a gzip file, so opening it would give another error.
+    let fake = Fake::serving("t.tar.gz", b"not an archive");
+    let other = sha256(b"another file");
+    let err = fake.refusal(&request("t.tar.gz", None, other.clone()));
+    assert!(
+        err.contains(&format!(
+            "the SHA-256 of \"t.tar.gz\" is {}, not the {other} you gave. The file was not opened",
+            sha256(b"not an archive")
+        )),
+        "{err}"
+    );
+    let err = fake.refusal(&request("t.tar.gz", None, sha256(b"not an archive")));
+    assert!(
+        err.starts_with("reading the archive \"t.tar.gz\": "),
+        "{err}"
+    );
+    let fake = Fake::serving("tool", b"#!/bin/sh\n");
+    let err = fake.refusal(&request("tool", None, sha256(b"#!/bin/sh\n")));
+    assert!(err.contains("\"tool\" is not an ELF program"), "{err}");
+}
+
+#[test]
+fn a_missing_release_file_or_repository_is_told_apart_from_a_rate_limit() {
+    let hash = || sha256(PROGRAM);
+    let err = Fake::serving("other\u{1b}[2J", PROGRAM).refusal(&request("tool", None, hash()));
+    assert_eq!(
+        err,
+        "the release \"v1.0.0\" has no file \"tool\". Its files: \"other\\u{1b}[2J\""
+    );
+    let many = Fake::new();
+    let assets: Vec<_> = (0..LISTED + 2)
+        .map(|n| serde_json::json!({ "id": n, "name": format!("f{n}"), "size": 1 }))
+        .collect();
+    many.release(&serde_json::json!({ "tag_name": "v1.0.0", "assets": assets }));
+    let err = many.refusal(&request("tool", None, hash()));
+    assert!(err.ends_with("\"f29\", and 2 more"), "{err}");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let reset = (now.as_secs() + 90).to_string();
+    let answer = ResponseTemplate::new;
+    let message = r#"{"message":"Resource protected\u001b[2J by SSO"}"#;
+    let token = Some("t0ken");
+    for (answer, token, says) in [
+        (answer(404), None, "GitHub has no public release o/r@v1.0.0 (404 Not Found). For a private repository, set GITHUB_TOKEN"),
+        (answer(404), token, "GitHub has no release o/r@v1.0.0 that this GITHUB_TOKEN can read"),
+        (answer(401), token, "GitHub refused the GITHUB_TOKEN (401"),
+        (answer(429), None, "GitHub's rate limit stopped the request for the release o/r@v1.0.0 (429 Too Many Requests). Try again later, or set GITHUB_TOKEN"),
+        (
+            answer(403)
+                .insert_header("x-ratelimit-remaining", "0")
+                .insert_header("x-ratelimit-reset", &*reset),
+            None,
+            "(403 Forbidden). Try again in 2 min, or set GITHUB_TOKEN",
+        ),
+        (answer(403).insert_header("retry-after", "30"), token, "Try again in 1 min"),
+        (
+            answer(403).insert_header("x-ratelimit-remaining", "9").set_body_string(message),
+            token,
+            "(403 Forbidden): \"Resource protected\\u{1b}[2J by SSO\"",
+        ),
+        (answer(500), None, "GitHub refused the request for the release o/r@v1.0.0 (500 Internal Server Error)"),
+        (answer(301), None, "the repository o/r has moved"),
+        (answer(200).set_body_string("{}"), None, "reading GitHub's description of the release: missing field"),
+        (
+            answer(200).set_body_string(r#"{"tag_name":"v2\n","assets":[]}"#),
+            None,
+            "answered with the release \"v2\\n\", not v1.0.0",
+        ),
+    ] {
+        let fake = Fake::new();
+        fake.on_api(RELEASE, answer);
+        let var = |key: &str| token.filter(|_| key == "GITHUB_TOKEN").map(Into::into);
+        let err = refused(fetch_from(&fake.server(), &request("tool", None, hash()), var));
+        assert!(err.contains(says), "{says}: {err}");
+        assert!(!err.contains("t0ken"), "{err}");
+    }
+}
+
+// It never gets the token, so its refusal must not blame one, or ask for one.
+#[test]
+fn a_refusal_of_the_file_server_does_not_blame_the_token() {
+    let tool = request("tool", None, sha256(PROGRAM));
+    for token in [None, Some("t0ken")] {
+        for (status, says) in [
+            (401, "(401 Unauthorized)"),
+            (404, "(404 Not Found)"),
+            (429, "(429 Too Many Requests). Try again later"),
+        ] {
+            let fake = Fake::new();
+            fake.release(&serde_json::json!({
+                "tag_name": "v1.0.0",
+                "assets": [{ "id": 7, "name": "tool", "size": 1 }],
+            }));
+            fake.redirect(&format!("{}{STORED}", fake.files.uri()));
+            fake.stored(ResponseTemplate::new(status));
+            let var = |key: &str| token.filter(|_| key == "GITHUB_TOKEN").map(Into::into);
+            let err = refused(fetch_from(&fake.server(), &tool, var));
+            assert!(err.ends_with(says), "{err}");
+            assert!(err.contains("the release file \"tool\""), "{err}");
+            assert!(!err.contains("GITHUB_TOKEN"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn a_download_is_sent_on_only_once_and_only_to_the_hosts_of_github() {
+    for (url, ok) in [
+        ("https://release-assets.githubusercontent.com/x?sig=1", true),
+        ("https://objects.githubusercontent.com/x", true),
+        ("http://release-assets.githubusercontent.com/x", false),
+        ("https://release-assets.githubusercontent.com:8443/x", false),
+        ("https://u@release-assets.githubusercontent.com/x", false),
+        ("https://githubusercontent.com.evil.example/x", false),
+        ("https://evilgithubusercontent.com/x", false),
+        ("https://127.0.0.1/x", false),
+        ("file:///etc/passwd", false),
+    ] {
+        assert_eq!(is_asset_host(&Url::parse(url).unwrap()), ok, "{url}");
+    }
+    let tool = request("tool", None, sha256(PROGRAM));
+    let fake = Fake::serving("tool", PROGRAM);
+    let strict = Server {
+        may_follow: is_asset_host,
+        ..fake.server()
+    };
+    let err = refused(fetch_from(&strict, &tool, |_| None));
+    assert!(
+        err.contains(&format!(
+            "sent the release file \"tool\" on to \"{}\", which is not an https address",
+            fake.files.uri()
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("secret"), "{err}");
+    assert!(sent(&fake.files).is_empty());
+
+    let release = serde_json::json!({
+        "tag_name": "v1.0.0",
+        "assets": [{ "id": 7, "name": "tool", "size": 1 }],
+    });
+    let again = Fake::new();
+    again.release(&release);
+    again.redirect(&format!("{}{STORED}", again.files.uri()));
+    again.stored(ResponseTemplate::new(302).insert_header("location", "/other"));
+    let err = again.refusal(&tool);
+    assert!(err.contains("sent it on again"), "{err}");
+    let nowhere = Fake::new();
+    nowhere.release(&release);
+    nowhere.on_api(FILE, ResponseTemplate::new(302));
+    let err = nowhere.refusal(&tool);
+    assert!(err.contains("on to no readable address"), "{err}");
+    // The API may also answer with the file itself.
+    let direct = Fake::new();
+    direct.release(&release);
+    direct.on_api(FILE, ResponseTemplate::new(200).set_body_bytes(PROGRAM));
+    assert!(direct.fetch(&tool).is_ok());
+    // A failed connection does not print the signed address.
+    let gone = Fake::new();
+    gone.release(&release);
+    gone.redirect("http://127.0.0.1:1/x?sig=secret");
+    let err = gone.refusal(&tool);
+    assert!(err.starts_with("connecting to 127.0.0.1: "), "{err}");
+    assert!(!err.contains("secret"), "{err}");
+}
+
+#[test]
+fn a_download_stops_at_its_limits() {
+    let tar = gzip(&tar_of(&[("tool", EntryType::Regular, PROGRAM)]));
+    let fake = Fake::serving("t.tgz", &tar);
+    let request = request("t.tgz", None, sha256(&tar));
+    let limited = |change: fn(&mut Server)| {
+        let mut server = fake.server();
+        change(&mut server);
+        refused(fetch_from(&server, &request, |_| None))
+    };
+    let err = limited(|s| s.asset_max = 20);
+    assert_eq!(
+        err,
+        "the release file \"t.tgz\" is larger than the limit of 20 B"
+    );
+    // The size in the JSON was enough to refuse it.
+    assert_eq!(sent(&fake.api).len(), 1);
+    let err = limited(|s| s.release_max = 20);
+    assert_eq!(
+        err,
+        "GitHub's description of the release is larger than the limit of 20 B"
+    );
+    let err = limited(|s| s.unpacked_max = 1000);
+    assert!(
+        err.contains("it unpacks to more than the limit of 1.0 KB"),
+        "{err}"
+    );
+
+    // A size that the JSON plays down is caught on the way.
+    let lying = Fake::new();
+    lying.release(&serde_json::json!({
+        "tag_name": "v1.0.0",
+        "assets": [{ "id": 7, "name": "t.tgz", "size": 1 }],
+    }));
+    lying.on_api(FILE, ResponseTemplate::new(200).set_body_bytes(&*tar));
+    let server = Server {
+        asset_max: 20,
+        ..lying.server()
+    };
+    let err = refused(fetch_from(&server, &request, |_| None));
+    assert!(err.contains("is larger than the limit of 20 B"), "{err}");
+
+    // An error's answer is read up to a limit, and its message is left out past that.
+    for (pad, says) in [
+        (0, "(403 Forbidden): \"no\""),
+        (64 << 10, "(403 Forbidden)"),
+    ] {
+        let fake = Fake::new();
+        let body = serde_json::json!({ "message": "no", "pad": "x".repeat(pad) });
+        fake.on_api(RELEASE, ResponseTemplate::new(403).set_body_json(body));
+        let err = fake.refusal(&request);
+        assert!(err.ends_with(says), "{err}");
+    }
+
+    let slow = Fake::new();
+    slow.on_api(
+        RELEASE,
+        ResponseTemplate::new(200).set_delay(Duration::from_mins(1)),
+    );
+    let server = Server {
+        limit: Duration::from_secs(1),
+        ..slow.server()
+    };
+    let started = Instant::now();
+    let err = refused(fetch_from(&server, &request, |_| None));
+    assert!(err.contains("took longer than 1 second"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+
+    let real = Server::github();
+    assert_eq!(real.api.as_str(), "https://api.github.com/");
+    let shown =
+        [real.release_max, real.asset_max, real.unpacked_max].map(crate::report::human_size);
+    assert_eq!(shown, ["16.0 MB", "500.0 MB", "2.0 GB"]);
+    assert_eq!(real.limit, Duration::from_mins(30));
+}
+
+#[test]
+fn a_token_of_another_server_is_kept_back() {
+    let with = |set: &'static [(&str, &str)]| {
+        token(move |key| {
+            set.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_string())
+        })
+    };
+    let (none, warnings) = with(&[("GITHUB_TOKEN", " ")]).unwrap();
+    assert!(none.is_none() && warnings.is_empty());
+    let (sent, warnings) = with(&[
+        ("GITHUB_TOKEN", "t0ken"),
+        ("GITHUB_SERVER_URL", "https://GitHub.com/"),
+        ("GITHUB_API_URL", "https://api.github.com"),
+    ])
+    .unwrap();
+    let sent = sent.unwrap();
+    assert_eq!(warnings, [""; 0]);
+    assert_eq!(sent, "Bearer t0ken");
+    assert!(!format!("{sent:?}").contains("t0ken"));
+    for (set, key) in [
+        (
+            &[
+                ("GITHUB_TOKEN", "t0ken"),
+                ("GITHUB_SERVER_URL", "https://ghe.example"),
+            ][..],
+            "GITHUB_SERVER_URL",
+        ),
+        (
+            &[
+                ("GITHUB_TOKEN", "t0ken"),
+                ("GITHUB_API_URL", "https://ghe.example/api/v3"),
+            ][..],
+            "GITHUB_API_URL",
+        ),
+    ] {
+        let (sent, warnings) = with(set).unwrap();
+        assert!(sent.is_none());
+        assert!(
+            warnings.len() == 1
+                && warnings[0].contains("GITHUB_TOKEN was not used")
+                && warnings[0].contains(key),
+            "{warnings:?}"
+        );
+    }
+    let err = refused(with(&[("GITHUB_TOKEN", "t0\nken")]));
+    assert_eq!(err, "GITHUB_TOKEN holds a character that no token has");
+}
+
+// The child fetches with `TMPDIR` set to a directory of the parent, which then looks for leftovers.
+#[test]
+fn a_failed_fetch_leaves_no_file_behind() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_LEFTOVERS";
+    if std::env::var_os(CHILD).is_some() {
+        let tar = gzip(&tar_of(&[("tool", EntryType::Regular, b"text")]));
+        let fake = Fake::serving("t.tgz", &tar);
+        fake.refusal(&request("t.tgz", None, sha256(b"other")));
+        fake.refusal(&request("t.tgz", None, sha256(&tar)));
+        fake.refusal(&request("t.tgz", Some("no"), sha256(&tar)));
+        // The instrument sees a file: a fetched program is there until it is dropped.
+        let good = Fake::serving("tool", PROGRAM);
+        let fetched = good.fetch(&request("tool", None, sha256(PROGRAM))).unwrap();
+        assert_eq!(std::fs::read_dir(std::env::temp_dir()).unwrap().count(), 1);
+        drop(fetched);
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    crate::test_support::rerun(
+        "fetch::github::tests::a_failed_fetch_leaves_no_file_behind",
+        [
+            (CHILD, std::ffi::OsStr::new("1")),
+            ("TMPDIR", tmp.path().as_os_str()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_fetched_program_is_packed_at_its_fixed_path() {
+    let id = Path::new("/usr/bin/id");
+    let id = required!(id.exists().then_some(id), "no /usr/bin/id");
+    let body = std::fs::read(id).unwrap();
+    let tar = gzip(&tar_of(&[("x/my-id", EntryType::Regular, &body)]));
+    let fake = Fake::serving("id.tar.gz", &tar);
+    let fetched = fake
+        .fetch(&request("id.tar.gz", None, sha256(&tar)))
+        .unwrap();
+    let mut opts = crate::pack::PackOptions::default();
+    opts.apply_fetched(&fetched);
+    let out = tempfile::tempdir().unwrap();
+    let sink = crate::pack::Sink::Rootfs(out.path().join("rootfs"));
+    let report = crate::pack::pack(&fetched.binary, &opts, sink).unwrap();
+    assert_eq!(report.entrypoint, "/usr/local/bin/my-id");
+    let staged = out.path().join("rootfs/usr/local/bin/my-id");
+    assert_eq!(std::fs::read(staged).unwrap(), body);
+    assert_eq!(fetched.source.size, body.len() as u64);
+    assert_eq!(report.source, Some(fetched.source.report.clone()));
+    assert!(report.timings.fetch_ms.is_some());
+}
+
+// The child fetches with `TMPDIR` set to a directory of the parent, whose `lib` holds a library that
+// `$ORIGIN/../lib` leads to from the directory of the program.
+#[test]
+fn a_release_program_takes_no_library_from_the_temporary_directory() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_PLANTED";
+    let Some(program) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+        std::fs::create_dir(at("lib")).unwrap();
+        std::fs::write(at("foo.c"), "int foo(void) { return 0; }").unwrap();
+        let main = "int foo(void); int main(void) { return foo(); }";
+        std::fs::write(at("main.c"), main).unwrap();
+        let cc = |args: &[&str]| std::process::Command::new("cc").args(args).output();
+        let lib = at("lib/libfoo.so");
+        let built = cc(&[
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libfoo.so",
+            &at("foo.c"),
+            "-o",
+            &lib,
+        ]);
+        let built = required!(built.ok(), "no C compiler");
+        assert!(built.status.success(), "{built:?}");
+        let rpath = "-Wl,-rpath,$ORIGIN:$ORIGIN/../lib";
+        let built = cc(&[&at("main.c"), &lib, rpath, "-o", &at("tool")]).unwrap();
+        assert!(built.status.success(), "{built:?}");
+        crate::test_support::rerun(
+            "fetch::github::tests::a_release_program_takes_no_library_from_the_temporary_directory",
+            [(CHILD, at("tool")), ("TMPDIR", at(""))],
+        )
+        .unwrap();
+        return;
+    };
+    let body = std::fs::read(program).unwrap();
+    let fake = Fake::serving("tool", &body);
+    let fetched = fake.fetch(&request("tool", None, sha256(&body))).unwrap();
+    let temp = std::env::temp_dir();
+    let dir = fetched.binary.parent().unwrap();
+    assert!(dir.join("../lib/libfoo.so").is_file(), "{dir:?}");
+    let out = tempfile::tempdir().unwrap();
+    let mut opts = crate::pack::PackOptions::default();
+    let mut pack = |fetched: Option<&Fetched>, name: &str| {
+        if let Some(fetched) = fetched {
+            opts.apply_fetched(fetched);
+        }
+        let sink = crate::pack::Sink::Rootfs(out.path().join(name));
+        crate::pack::pack(&dir.join("tool"), &opts, sink)
+    };
+    // By its path it finds the planted library, so the plant works.
+    pack(None, "by-path").unwrap();
+    for name in ["beside", "in the directory"] {
+        let err = format!("{:#}", pack(Some(&fetched), name).unwrap_err());
+        assert_eq!(
+            err, "cannot pack: unresolved dependencies: \"libfoo.so\"",
+            "{name}"
+        );
+        std::fs::copy(temp.join("lib/libfoo.so"), dir.join("libfoo.so")).unwrap();
+    }
+}

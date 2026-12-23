@@ -71,7 +71,7 @@ pub(super) struct Budget {
     pub(super) source: Source,
 }
 
-// The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
+// The most one tar meta entry in an archive may hold: a GNU long name or long link, a PAX
 // header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
 // `read_archive` sees the entry it describes, so no budget there charges it (TASK-363). An OCI
 // layout's names are a few hundred bytes.
@@ -79,7 +79,7 @@ pub(super) const META_MAX: u64 = 1024 * 1024;
 
 // tar quotes archive bytes (entry paths, link names, raw header fields) in its own errors, so
 // escape the whole cause chain before it joins ours. It is a whole message, so no quotes.
-pub(super) fn escape_tar_err(err: std::io::Error) -> anyhow::Error {
+pub(crate) fn escape_tar_err(err: std::io::Error) -> anyhow::Error {
     let err = anyhow::Error::from(err);
     let (text, cut) = bounded(format_args!("{err:#}"), TAR_ERR_MAX);
     anyhow::Error::msg(text + &cut)

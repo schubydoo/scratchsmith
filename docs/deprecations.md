@@ -49,6 +49,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
 | [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory that syft and grype can read, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
+| [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
 Each row has a section below that explains the problem with the input.
@@ -228,6 +229,26 @@ from starting.
 
 </details>
 
+<details markdown="1" id="go-relative-include">
+<summary markdown="block">
+
+### A relative `--include` path with `pack go`: it is read from a directory with a random name
+
+</summary>
+
+`--include` reads a relative path from the directory of the binary. `pack go` builds the program in
+a new directory under `$TMPDIR`, or `/tmp`, so `../../lib/libplugin.so` is `/tmp/lib/libplugin.so` by
+default. Every local user can put a file there. 2.x still reads the path only there, with or without
+`--cgo`, and warns when it names a file. A path that names the program itself does nothing. 3.0
+reads the path from `/usr/local/bin`, the program's directory in the image, as `pack github` does.
+
+An absolute path has the same meaning in 2.x and 3.0. With `--sysroot`, it is read under the root,
+so first copy a file from outside the root into it. For a file that is already in the root, the
+absolute path puts the library only at its path in the root. Unless `$TMPDIR` is in the root too, the
+relative path also gives the image a link at the library's path on the host.
+
+</details>
+
 <details markdown="1" id="sysroot-source-no-dst">
 <summary markdown="block">
 
@@ -275,7 +296,7 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
@@ -381,6 +402,7 @@ release is under each of them, with the part that changed.
 - Through 2.6.5:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
+    - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
@@ -593,6 +615,30 @@ A refused copy: a swap needs write access to the directory while `pack` runs, an
 place needs write access to the file. That can be someone else, or a build that is still writing
 the file. No working pack depends on either. After a build that was still writing, pack again
 once the write is done. The refused copy is removed, so an `--output` tree keeps no part of it.
+
+</details>
+
+<details markdown="1" id="library-through-the-directory-of-a-go-build">
+<summary markdown="block">
+
+#### A library found through the temporary directory of a Go build
+
+</summary>
+
+`pack go` builds the program in a new directory under `$TMPDIR`, or `/tmp`. With `--cgo`, a module
+can set the program's library search path. Through 2.6.5, `pack` read `$ORIGIN` in that path, and a
+relative path, from the directory of the build. So by default `$ORIGIN/../../lib` was `/tmp/lib`,
+where every local user can put a library. `pack` staged that library with no warning and exited `0`,
+and on glibc the image loaded it.
+
+Now `pack` reads both from `/usr/local/bin`, the program's directory in the image, which is also what
+the image's loader takes for `$ORIGIN`. So `$ORIGIN/../lib` is `/usr/local/lib`. A library that is
+only in the old place is an unresolved dependency, and the pack exits `1`. A relative `--include`
+path has [a deprecation](#go-relative-include) instead.
+
+Go puts nothing but the program in that directory, so a library beside it is never part of the
+build. If you put a library in `$TMPDIR/lib` yourself, install it in a directory that the search path
+names from `/usr/local/bin`, or in a default library directory such as `/usr/lib`.
 
 </details>
 

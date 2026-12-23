@@ -10,13 +10,14 @@
 //!   `cd .. && cargo llvm-cov --test fuzz_corpus_replay -- --ignored`
 //!
 //! Only the byte-in targets are replayable here; `resolve_graph`, `unpack_structured`,
-//! `ld_cache`, `walk_in_root` and `stage_files` take `Arbitrary`-structured input, so measure
-//! those with `cargo +nightly fuzz coverage` (also from `fuzz/`).
+//! `ld_cache`, `walk_in_root`, `stage_files` and `github_archive` take `Arbitrary`-structured
+//! input, so measure those with `cargo +nightly fuzz coverage` (also from `fuzz/`).
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use scratchsmith::fetch::github::{NamedIn, Options, Request};
 use std::fs;
 use std::path::Path;
 
@@ -120,5 +121,36 @@ fn replay_source_spec() {
 fn replay_go_build_info() {
     for b in corpus("go_build_info") {
         let _ = scratchsmith::fetch::parse_build_info(&String::from_utf8_lossy(&b));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_github_spec() {
+    for b in corpus("github_spec") {
+        // The split of the target, with a file name and a good hash where the input has none. No
+        // asserts.
+        let text = String::from_utf8_lossy(&b);
+        let mut parts = text.split('\0');
+        let spec = parts.next().unwrap_or_default();
+        let asset = parts.next().unwrap_or("tool");
+        let member = parts.next().filter(|member| !member.is_empty());
+        let sha256 = parts.next().filter(|hash| !hash.is_empty());
+        let options = Options {
+            asset: Some(asset.into()),
+            member: member.map(Into::into),
+            sha256: Some(sha256.map_or_else(|| "0".repeat(64), Into::into)),
+        };
+        let _ = Request::new(spec, options, NamedIn::Config);
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_github_release() {
+    for b in corpus("github_release") {
+        if let Ok(release) = scratchsmith::fetch::github::parse_release(&b) {
+            let _ = release.asset("tool");
+        }
     }
 }

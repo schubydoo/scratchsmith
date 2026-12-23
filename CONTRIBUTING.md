@@ -1,9 +1,9 @@
 # Contributing to Scratchsmith
 
-Thanks for your interest! Scratchsmith is a Rust CLI that packs a prebuilt **dynamic
-glibc or musl Linux** ELF binary (plus its resolved shared libraries), or a Go program it builds
-from its module (`pack go`), into a minimal `FROM scratch` OCI image. This guide covers how to
-propose changes.
+Thanks for your interest! Scratchsmith is a Rust CLI that packs a prebuilt **dynamic glibc or
+musl Linux** ELF binary (plus its resolved shared libraries), a Go program it builds from its
+module (`pack go`), or a GitHub release file (`pack github`), into a minimal `FROM scratch` OCI
+image. This guide covers how to propose changes.
 
 Report bugs and request features through the [issue tracker][issues] first. For a bug,
 use the Bug Report template. For an idea, use the Feature Request template.
@@ -15,9 +15,9 @@ use the Bug Report template. For an idea, use the Feature Request template.
 Scratchsmith deliberately targets prebuilt **dynamic** binaries: glibc, and musl/Alpine on
 x86_64. With `--sysroot`, it packs an x86_64 or aarch64 glibc binary on a host of the other
 architecture, from a root of the binary's own. `pack go` also builds a Go program from its
-module, with cgo off (on with `--cgo`), and packs it. It does **not** pack musl binaries for
-other architectures or from a `--sysroot`, or build programs from source beyond that one Go
-path. Please check a proposal against that scope.
+module, with cgo off (on with `--cgo`), and packs it, and `pack github` packs a GitHub
+release file. It does **not** pack musl binaries for other architectures or from a `--sysroot`,
+or build programs from source beyond that one Go path. Please check a proposal against that scope.
 
 ## Development setup
 

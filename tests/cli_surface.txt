@@ -30,6 +30,8 @@
 [pack]
   --add-binary  value=true  multiple=true  required=false
   --add-file  value=true  multiple=true  required=false
+  --asset  value=true  multiple=false  required=false
+  --asset-member  value=true  multiple=false  required=false
   <binary>  value=true  multiple=false  required=false
   --ca-certs  value=false  multiple=false  required=false
   --cgo  value=false  multiple=false  required=false
@@ -62,6 +64,7 @@
   --sbom-format  value=true  multiple=false  required=false  values=[cyclonedx-json,spdx-json]
   --scan  value=false  multiple=false  required=false
   --scan-fail-on  value=true  multiple=false  required=false  values=[negligible,low,medium,high,critical]
+  --sha256  value=true  multiple=false  required=false
   --sign  value=false  multiple=false  required=false
   --smoke  value=false  multiple=false  required=false
   <source>  value=true  multiple=false  required=false
@@ -92,3 +95,4 @@
 
 [pack ecosystems]
   go
+  github

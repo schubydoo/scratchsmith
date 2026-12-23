@@ -4,7 +4,8 @@
 
 `pack` takes these steps. Each name links to the details.
 
-1. [**Fetch**](#fetch), only for `pack go` or a `[fetch]` table: build the program from its source.
+1. [**Fetch**](#fetch), only for `pack go`, `pack github` or a `[fetch]` table: build the program
+   from its source, or download it.
 2. [**Resolve**](#resolve): find the loader and every library that the program needs, by the rules
    of that loader.
 3. [**Stage**](#stage): copy them and the program into an empty tree. Add the files for name
@@ -40,9 +41,17 @@ after all of this.
 
 ### Fetch
 
-With `pack go` or a `[fetch]` table, `go install` builds the program into a temporary directory. The
-build is then packed like any other binary. [Usage](usage.md#fetch-and-pack-a-go-module) has the
-rules, and what the image, the SBOM and the report record.
+With `pack go`, `go install` builds the program into a temporary directory. `pack github` downloads
+it there from a GitHub release instead. A `[fetch]` table can ask for either. The program is then
+packed like any other binary, at `/usr/local/bin/<name>` in the image.
+
+Its `$ORIGIN` and a relative path start from that directory in the image, not from the temporary one.
+The exception is a relative `--include` with `pack go`, which is
+[deprecated](deprecations.md#go-relative-include).
+
+Usage has the rules for [Go](usage.md#fetch-and-pack-a-go-module) and for
+[GitHub](usage.md#fetch-and-pack-a-github-release-file), and what the image, the SBOM and the report
+record.
 
 ### Resolve
 
@@ -51,7 +60,8 @@ itself. A musl binary follows [other rules](#the-musl-backend). Scratchsmith nev
 `ld.so.cache`, or `LD_LIBRARY_PATH` of the host, so the result is deterministic.
 
 RPATH and RUNPATH are lists of directories stored in the ELF that tell the loader where to look.
-`$ORIGIN` in them stands for the directory of the object that names it.
+`$ORIGIN` in them stands for the directory of the object that names it. For a
+[fetched program](#fetch), that is its directory in the image.
 
 - **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the

@@ -118,6 +118,40 @@ pub fn fake_tools_dir(dir: &Path, tools: &[(&str, &str)]) -> std::path::PathBuf 
     bin
 }
 
+/// Run the shell line `script` in `dir`, where `small` is a tmpfs of `size` and `$TMPDIR`. The
+/// tmpfs is mounted in a namespace of its own, and goes with it. `$0` is scratchsmith and `$1` is
+/// `bin`. `None` when the host lets no user do that.
+pub fn with_small_tmpdir(
+    dir: &Path,
+    size: &str,
+    path: &std::ffi::OsStr,
+    script: &str,
+    bin: &str,
+) -> Option<Output> {
+    std::fs::create_dir_all(dir.join("small")).unwrap();
+    let mounted = |script: &str| {
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c"])
+            .arg(format!(
+                "mount -t tmpfs -o size={size} tmpfs small && {script}"
+            ))
+            .current_dir(dir)
+            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
+            .env("TMPDIR", dir.join("small"))
+            .env("PATH", path)
+            .output()
+    };
+    let can = mounted("true").is_ok_and(|out| out.status.success());
+    can.then(|| mounted(script).unwrap())
+}
+
+/// The room that a tree takes, in blocks of 4 KiB. `id` has 11.8 MB on Ubuntu 26.04.
+pub fn room_of(tree: &Path) -> u64 {
+    let files = walkdir::WalkDir::new(tree).into_iter();
+    let files = files.map(|entry| entry.unwrap().metadata().unwrap());
+    files.map(|m| m.len().next_multiple_of(4096)).sum()
+}
+
 /// A `PATH` whose first directory is `fake_tools_dir`. The host `PATH` follows, so a fake
 /// shadows the real tool and everything else stays.
 pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
