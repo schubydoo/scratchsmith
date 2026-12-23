@@ -348,7 +348,7 @@ fn a_probe_that_keeps_failing_pushes_without_the_login_and_says_so() {
 #[test]
 fn a_realm_that_refuses_the_login_behind_a_redirect_does_not_fail_the_push() {
     // TASK-808. With 2.7.0 a stale login failed the push only at a registry that names its realm
-    // in the first answer. A redirect from the realm fails it in both cases.
+    // in the first answer. Now a redirect from the realm fails it in both cases.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;

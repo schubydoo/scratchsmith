@@ -947,25 +947,21 @@ one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the pa
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An `http` realm there, or a redirect from it, fails the command with exit `1`.
 
-Through 2.7.0, scratchsmith read only the first answer of the registry's `/v2/` address and followed
-no redirect there. If that answer named no Bearer challenge, it passed the password to the registry
-client, which asked `/v2/` again and followed redirects. A Bearer challenge in the later answer got the
-password sent to its realm with no check. Now the registry client never gets a password that it can
-send to a realm. scratchsmith follows the redirects of `/v2/` itself, without the login, and
-[asks again after a failed try](usage.md#logins-and-token-servers). For a Bearer challenge that it
-finds that way, these fail the command with exit `1`:
+Through 2.7.0, if the first answer of the registry's `/v2/` address named no Bearer challenge,
+scratchsmith passed the password to the registry client. That client asked `/v2/` again, followed
+redirects, and sent the password to the realm of a Bearer challenge there with no check. Now
+scratchsmith follows the redirects itself, without the login, and
+[asks again after a failed try](usage.md#logins-and-token-servers). If that leads to a Bearer
+challenge, these fail the command with exit `1`:
 
+- No realm, or a realm that is not a URL.
 - A realm that is not `https`, other than an `http` one on a loopback address for a local registry.
-- A challenge with no realm, or with one that is not a URL.
 - A redirect from the realm.
-- A redirect of `/v2/` that leads through an `http` address, other than a loopback one for a local
-  registry, also if the realm at the end is `https`. Anyone on the network path could change the realm
-  there. 2.7.0 accepted this, so a push through such a redirect stops working. Make the registry, or
-  the proxy before it, redirect to `https`.
+- A redirect of `/v2/` through an `http` address, other than a loopback one for a local registry, even
+  if the realm is `https`: anyone on the network path could change the realm. 2.7.0 accepted this. Make
+  the registry, or the proxy before it, redirect to `https`.
 
-If the registry changes its answer after that, the new answer moves no password. After a Basic
-challenge, scratchsmith sends the password only to the registry itself. After no challenge, it sends
-the password nowhere.
+A later change of the registry's answer sends the password to no other address.
 
 </details>
 

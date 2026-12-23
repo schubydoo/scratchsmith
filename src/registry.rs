@@ -24,8 +24,8 @@ use std::time::Duration;
 ///
 /// # Errors
 ///
-/// Fails on a bad reference, a rootfs or a login that cannot be read, a login that is refused, and
-/// an upload that does not succeed. A digest mismatch is not an error here: [`Pushed::digest`]
+/// Fails on a bad reference, a rootfs or a login that cannot be read, a login that is refused, except
+/// where `login_with_password` goes on without it, and an upload that does not succeed. A digest mismatch is not an error here: [`Pushed::digest`]
 /// holds it.
 pub fn push_to_registry(
     staged: &StagedTree,
@@ -344,8 +344,8 @@ pub fn parse_image_reference(image: &str) -> Result<Reference> {
 ///
 /// # Errors
 ///
-/// Fails when the login cannot be read or is refused, and when the registry serves no readable
-/// manifest for `reference`.
+/// Fails when the login cannot be read or is refused, except where `login_with_password` goes on
+/// without it, and when the registry serves no readable manifest for `reference`.
 pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let image = reference.whole();
     let Session { client, rt, auth } = open_session(reference, Access::Pull)?;
@@ -421,8 +421,9 @@ const CHILD_MANIFEST_TYPES: &[&str] = &[
 /// # Errors
 ///
 /// A bad reference, or a source outside the target's repository, is a usage error. Also fails with
-/// no sources, when a source is itself an index, when two sources have one platform, and when the
-/// login, a pull or the push does not succeed.
+/// no sources, when a source is itself an index, when two sources have one platform, when a pull or
+/// the push does not succeed, and when the login does not, except where `login_with_password` goes on
+/// without it.
 pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
     if sources.is_empty() {
         bail!("no source images given to assemble into an index");
@@ -927,7 +928,9 @@ async fn login_with_password(
     user: String,
     pass: String,
 ) -> Result<RegistryAuth> {
+    // The parts of `why` are escaped where they are made. This keeps one line if a part is missed.
     let without_login = |why: &str| {
+        let why = crate::display::escape_if_line_breaking(why);
         crate::stderr::line(format_args!(
             "warning: {why}; scratchsmith goes on without the stored login for {endpoint}"
         ));
@@ -1227,7 +1230,7 @@ fn first_with_realm<'a>(challenges: &[&'a str]) -> Option<&'a str> {
 /// Exchange a Docker identity token (an OAuth 2.0 refresh token) for a short-lived bearer
 /// access token, per the Docker token-auth spec. oci-client only knows how to obtain a token
 /// from Basic creds, so we run the `grant_type=refresh_token` POST ourselves and hand the
-/// result back as `RegistryAuth::Bearer`. Two calls: read the Bearer challenge from `/v2/`
+/// result back as `RegistryAuth::Bearer`. Two steps: read the Bearer challenge from `/v2/`
 /// to find the realm (`auth_challenge`), then POST the grant.
 async fn exchange_identity_token(
     http: &reqwest::Client,
@@ -3090,9 +3093,11 @@ mod tests {
     }
 
     // TASK-808. Resolve `plan` against a mock whose `/v2/` redirects to `hop` and whose `/moved`
-    // asks for a token at `realm`. `{port}` in either is the mock's port.
+    // asks for a token at `realm`. `{port}` in either is the mock's port. `/v2/` answers 503
+    // `failures` times first.
     fn auth_via_redirect(
         plan: CredentialPlan,
+        failures: u64,
         hop: &str,
         realm: &str,
     ) -> (Result<RegistryAuth>, Vec<wiremock::Request>) {
@@ -3101,6 +3106,13 @@ mod tests {
             let port = server.address().port().to_string();
             let hop = hop.replace("{port}", &port);
             let challenge = format!(r#"Bearer realm="{}""#, realm.replace("{port}", &port));
+            if failures > 0 {
+                Mock::given(path("/v2/"))
+                    .respond_with(ResponseTemplate::new(503))
+                    .up_to_n_times(failures)
+                    .mount(&server)
+                    .await;
+            }
             for (at, answer) in [
                 (
                     "/v2/",
@@ -3137,14 +3149,27 @@ mod tests {
         let plain_hop = "http://0.0.0.0:{port}/moved";
         for plan in [password, identity_token] {
             for hop in ["/moved", "http://127.0.0.1:{port}/moved"] {
-                let (got, _) = auth_via_redirect(plan(), hop, good);
+                let (got, _) = auth_via_redirect(plan(), 0, hop, good);
                 assert_eq!(bearer(got.expect(hop)), "tok");
             }
-            for (hop, realm, needle) in [
-                ("/moved", "http://0.0.0.0:{port}/token", "names the realm"),
-                (plain_hop, good, "redirects its auth challenge to"),
+            // A repeated probe gets the same checks.
+            for (failures, hop, realm, needle) in [
+                (
+                    0,
+                    "/moved",
+                    "http://0.0.0.0:{port}/token",
+                    "names the realm",
+                ),
+                (
+                    1,
+                    "/moved",
+                    "http://0.0.0.0:{port}/token",
+                    "names the realm",
+                ),
+                (0, plain_hop, good, "redirects its auth challenge to"),
+                (1, plain_hop, good, "redirects its auth challenge to"),
             ] {
-                let (got, seen) = auth_via_redirect(plan(), hop, realm);
+                let (got, seen) = auth_via_redirect(plan(), failures, hop, realm);
                 let err = format!("{:#}", got.expect_err("must be refused"));
                 assert!(err.contains(needle) && err.contains("not https"), "{err}");
                 assert!(seen.iter().any(|r| r.url.path() == "/moved"), "{err}");
@@ -3160,10 +3185,54 @@ mod tests {
             ("/v2/", PROBE_REDIRECTS + 1),
             ("http://127.0.0.1:1/", PROBE_WAITS.len()),
         ] {
-            let (got, seen) = auth_via_redirect(password(), hop, "https://auth.example.com/");
+            let (got, seen) = auth_via_redirect(password(), 0, hop, "https://auth.example.com/");
             assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
             assert_eq!(probes(&seen), asked, "{hop}");
         }
+    }
+
+    // TASK-808. A registry that answers one probe with 503 and then takes no connection.
+    #[test]
+    fn a_registry_that_goes_away_between_probes_is_a_failed_probe() {
+        for plan in [password, identity_token] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = listener.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let (mut conn, _) = listener.accept().unwrap();
+                drop(listener);
+                let _ = conn.read(&mut [0; 4096]).unwrap();
+                conn.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            });
+            let http = test_token_client();
+            let token = plan();
+            let password = matches!(token, CredentialPlan::Login(..));
+            let got = block_on(resolve_auth(token, &endpoint, "app", Access::Push, &http));
+            server.join().unwrap();
+            if password {
+                assert!(matches!(got, Ok(RegistryAuth::Anonymous)));
+            } else {
+                let err = format!("{:#}", got.expect_err("no Bearer challenge"));
+                assert!(
+                    err.contains("probing http://") && err.contains("cannot exchange"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    // TASK-808. A realm that takes no connection (nothing listens on port 1).
+    #[test]
+    fn an_unreachable_realm_fails_the_login_only_if_the_first_answer_names_it() {
+        let dead = "http://127.0.0.1:1/token";
+        let (got, _) = auth_via_redirect(password(), 1, "/moved", dead);
+        assert!(matches!(got, Ok(RegistryAuth::Anonymous)));
+        let (got, _) = login_via_mock(Some(&format!(r#"Bearer realm="{dead}""#)), token_ok());
+        let err = format!("{:#}", got.expect_err("the first answer names the realm"));
+        assert!(err.contains("logging in at"), "{err}");
     }
 
     // TASK-808. `/v2/` answers 503 `failures` times, then with a Bearer challenge.

@@ -2825,7 +2825,7 @@ anonymous access and the plain HTTP rule.
 `--push`, `index` and `verify` use these time limits:
 
 - Connection: if a registry or token host does not accept the connection within 30 seconds, the
-  command gives up. The error names the endpoint. For an address behind a redirect,
+  command gives up. The error names the endpoint.
   [Logins and token servers](#logins-and-token-servers) says when the command goes on instead.
 - Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
   fails.
@@ -2862,31 +2862,27 @@ repeated realm, the two can find different realms, or only one of them finds a r
 [Deprecations](deprecations.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
 
 Before scratchsmith uses a stored login, it asks the registry's `/v2/` address for the challenge,
-without the login. If the registry answers with a redirect and no challenge, scratchsmith follows it,
-up to 10 times. The answer at the end decides what happens to the login:
+without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
+answer decides what happens to the login, and no later one sends it to another address:
 
-- A Bearer challenge: the token exchange, also if the registry offers Basic too. If a redirect on the
-  way led to an `http` address, other than a loopback one for a local registry, the command fails
-  with exit code 1. In that case, make the registry, or the proxy before it, redirect to `https`.
+- A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
+  through an `http` address, other than a loopback one for a local registry, the command fails with
+  exit code 1. Make the registry, or the proxy before it, redirect to `https`.
 - Another challenge, such as Basic: the registry itself gets the username and password, as Basic
-  auth. An identity token cannot be used there, so the command fails with exit code 1.
-- No challenge: scratchsmith sends no username and password, not even to the registry itself, and
-  goes on without a login. If the registry then refuses a request that the command needs, the command
-  fails with that refusal, such as a `401`. If your registry needs the login, configure it to answer
-  `/v2/` with a `WWW-Authenticate` header. With an identity token, the command fails with exit code 1.
+  auth.
+- No challenge: scratchsmith goes on without the username and password. If the command then fails
+  with a `401`, configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
 
-An answer with status 429 or 5xx and no challenge decides nothing. The same goes for a redirect to an
-address that gives no answer. scratchsmith then asks again, up to three times, with waits of 3.25
-seconds in all. If each try fails, it prints a warning with the reason and goes on without the username
-and password. With an identity token, the command fails with exit code 1.
+An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.
 
-If the token exchange for a username and password fails, the command fails with exit code 1. There is
-one exception: scratchsmith found the realm only behind a redirect of `/v2/` or after a failed try,
-and the realm did not answer with a redirect. Then it prints a warning with the reason and goes on
-without the login.
+A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
+answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails, it
+prints a warning and goes on without the username and password.
 
-The registry client in scratchsmith can ask `/v2/` again later, always without the login. No later
-answer sends the login to another address.
+If the token exchange fails, the command fails with exit code 1. The exception is a username and
+password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
+it prints a warning and goes on without them, unless the realm answered with a redirect.
 
 A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
