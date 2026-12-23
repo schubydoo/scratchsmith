@@ -2076,6 +2076,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
+| The paths of one layer's entries and whiteouts, in all | 256 MiB |
 | Parent directories that one entry makes, or that its path in a layer names | 1,024 |
 | The setuid, setgid and restricted directory paths and the hard link names that `unpack` records, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |

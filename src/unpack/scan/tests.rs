@@ -550,3 +550,70 @@ fn a_tar_meta_entry_over_the_limit_refuses_the_layer() {
     layer.extend(after);
     scan_layer(Cursor::new(&ended(layer))).unwrap();
 }
+
+// One entry over and over, so a test needs no memory for a large layer.
+struct Repeated {
+    entry: Vec<u8>,
+    left: usize,
+    at: usize,
+}
+
+impl Read for Repeated {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            return Ok(0);
+        }
+        let n = (&self.entry[self.at..]).read(buf)?;
+        self.at += n;
+        if self.at == self.entry.len() {
+            (self.at, self.left) = (0, self.left - 1);
+        }
+        Ok(n)
+    }
+}
+
+// TASK-807: the scan holds every path of a layer, so 16,000 of 64 KiB took 1 GiB of memory.
+#[test]
+fn the_paths_of_a_layer_are_bounded_in_all() {
+    use tar::EntryType::{GNULongName, Regular};
+    let name = "a".repeat(MAX_IMAGE_PATH);
+    let mut entry = raw_entry(GNULongName, "x", MAX_IMAGE_PATH as u64, name.as_bytes());
+    entry.extend(raw_entry(Regular, "x", 0, &[]));
+    let most = usize::try_from(MAX_LAYER_PATHS).unwrap() / MAX_IMAGE_PATH;
+    let layer = |left| Repeated {
+        entry: entry.clone(),
+        left,
+        at: 0,
+    };
+    assert_eq!(scan_layer(layer(most)).unwrap().entries.len(), 1);
+    let Err(err) = scan_layer(layer(most + 1)) else {
+        panic!("a layer past the limit passed the scan");
+    };
+    assert!(
+        format!("{err:#}").contains("paths take more than 256 MiB in all"),
+        "{err:#}"
+    );
+}
+
+// The check of the paths reads what lies below each one, and shares what it read with the next.
+#[test]
+fn a_lower_link_is_found_beneath_each_of_several_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+    std::os::unix::fs::symlink("b", tmp.path().join("a/z")).unwrap();
+    for (names, refused) in [
+        (&["a/b/c/f", "a/b/f", "a/x/f", "q/f"][..], false),
+        (&["a/b/c/f", "a/z/f"], true),
+        (&["a/b/f", "a/x/c/f", "a/z/c/f", "q/f"], true),
+        (&["a/b/.wh.f", "a/z/.wh.f"], true),
+        (&["a/b/.wh.f", "q/.wh.f"], false),
+    ] {
+        let layer: Vec<_> = names.iter().map(|n| (*n, &b""[..])).collect();
+        let scan = scan_layer(Cursor::new(&tar_of(&layer))).unwrap();
+        let read = read_paths_two_ways(tmp.path(), &scan.entries, &scan.markers);
+        assert_eq!(read.is_err(), refused, "{names:?}: {read:?}");
+        if let Err(err) = read {
+            assert!(err.to_string().contains("beneath \"a/z\""), "{err}");
+        }
+    }
+}

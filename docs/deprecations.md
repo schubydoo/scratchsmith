@@ -417,7 +417,7 @@ release is under each of them, with the part that changed.
     - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
       the 1 MiB limit inside a layer
     - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
-      a path that names more than 1,024 parent directories
+      a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
 
 </details>
 
@@ -1517,6 +1517,11 @@ deep path took more than 1 GiB of memory. Now `unpack` also refuses a layer in w
 entry or a whiteout names more than 1,024 parent directories, even when they exist already. It
 exits `1` before it writes or deletes any file for that layer. No image that we know of nests
 directories near that deep.
+
+Through 2.7.0, nothing bounded the paths of one layer in all, and `unpack` holds them in memory. So
+an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now `unpack` refuses a layer
+whose paths, whiteouts included, take more than 256 MiB in all, in the same way. A layer of 2.6
+million files with paths of 100 bytes stays under that limit.
 
 </details>
 

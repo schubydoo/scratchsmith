@@ -193,7 +193,7 @@ fn a_deep_path_in_a_layer_does_not_multiply_in_memory() {
 // when the check copied each. It reads whiteouts in order, so the last one, which names a file of
 // the same layer, refuses the layer only after the others.
 #[test]
-fn long_paths_under_the_limits_do_not_multiply_in_memory() {
+fn long_whiteouts_under_the_limits_do_not_multiply_in_memory() {
     assert_refused_in_little_memory(
         |out| {
             let mut ar = tar::Builder::new(out);
@@ -323,4 +323,29 @@ fn the_spool_is_beside_the_target_not_in_tmpdir() {
         &[("TMPDIR", unwritable.to_str().unwrap())],
     );
     assert_eq!(std::fs::read(dest.join("f")).unwrap(), [0, 0, 0]);
+}
+
+// TASK-807: the scan kept a record of each directory above an entry or a whiteout. 3,000 of them,
+// each beneath 1,023 directories of its own, are 6 MiB of text and made 3 million records. The
+// whiteout at the image root is read last, and refuses the layer.
+#[test]
+fn many_deep_paths_under_the_limits_do_not_multiply_in_memory() {
+    for name in ["f", ".wh.f"] {
+        assert_refused_in_little_memory(
+            |out| {
+                let mut ar = tar::Builder::new(out);
+                let mut put = |name: &str| {
+                    let mut h = tar::Header::new_gnu();
+                    h.set_size(0);
+                    ar.append_data(&mut h, name, &b""[..]).unwrap();
+                };
+                for n in 0..3000 {
+                    put(&format!("{n}/{}{name}", "a/".repeat(1022)));
+                }
+                put(".wh..wh..opq");
+                ar.finish().unwrap();
+            },
+            "an opaque whiteout at the image root",
+        );
+    }
 }

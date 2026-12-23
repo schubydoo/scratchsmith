@@ -38,6 +38,11 @@ pub(super) const MAX_IMAGE_PATH: usize = 64 * 1024;
 // that the path of a layer's entry may name, whether they exist or not (TASK-807).
 pub(super) const MAX_DIRS_PER_ENTRY: usize = 1024;
 
+// The most bytes that the paths of one layer's entries and whiteouts may take in all, since the
+// scan holds them in memory. A path that repeats counts each time. 2.6 million paths of 100 bytes
+// fit (TASK-807).
+pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
+
 // The most files, directories and links all of an image's layers may make together, counting
 // the parent directories that an entry's path makes, so a small archive cannot fill a
 // filesystem's inodes or directory blocks (TASK-352).
