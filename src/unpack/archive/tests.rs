@@ -697,17 +697,46 @@ fn an_entry_beneath_a_link_refuses_the_archive() {
     }
 }
 
-// TASK-852: the names of the links are held in memory, so they have a limit.
+// TASK-852: `\xff` and `\xfe` both read as U+FFFD, but they are two names to Docker, so the file
+// does not replace the link.
 #[test]
-fn the_link_names_of_an_archive_are_bounded_in_all() {
-    let name = "n".repeat(1 << 20);
-    let mut links = Links::default();
-    let mut put = || links.follow(tar::EntryType::Symlink, &name, "stored");
-    for _ in 0..MAX_RECORD_BYTES >> 20 {
-        put().unwrap();
+fn a_file_whose_name_only_looks_like_a_links_does_not_replace_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("link.tar");
+    let mut link = raw_name(b"d\xff", b"");
+    link.0.set_entry_type(tar::EntryType::Symlink);
+    link.0.set_link_name(".").unwrap();
+    let read = |second: &[u8], third: &[u8]| {
+        let entries = vec![
+            raw_name(b"index.json", b"{}"),
+            link.clone(),
+            raw_name(second, b""),
+            raw_name(third, b""),
+        ];
+        std::fs::write(&path, tar_raw(entries)).unwrap();
+        read_archive(&path, spool_file(tmp.path()).unwrap())
+    };
+    for beneath in [&b"d\xff/manifest.json"[..], b"./x/..//d\xff/f"] {
+        let err = read(b"d\xfe", beneath).unwrap_err().to_string();
+        assert!(err.contains("lies beneath"), "{err}");
     }
-    let err = put().unwrap_err().to_string();
-    assert!(err.contains("take more than 64 MiB in all"), "{err}");
+    read(b"x", b"d\xfe/f").unwrap();
+    read(b"d\xff", b"x").unwrap();
+}
+
+// TASK-852: the links are held in memory, so they have a limit, for long names and for many.
+#[test]
+fn the_links_of_an_archive_are_bounded_in_all() {
+    for len in [1 << 20, 4] {
+        let name = "n".repeat(len).into_bytes();
+        let mut links = Links::default();
+        let mut put = || links.follow(tar::EntryType::Symlink, &name, "stored");
+        for _ in 0..MAX_RECORD_BYTES / (len as u64 + LINK_COST) {
+            put().unwrap();
+        }
+        let err = put().unwrap_err().to_string();
+        assert!(err.contains("take more than 64 MiB of memory"), "{err}");
+    }
 }
 
 // TASK-422 (criterion 2): a regular file that reads past its length, as a /proc file does,

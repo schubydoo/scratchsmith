@@ -2103,8 +2103,8 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
-- an entry beneath a name that an earlier entry stores as a link, because `docker load` can follow
-  the link
+- an entry beneath a name that an earlier entry stores as a link, because `docker load` with the
+  classic image store follows the link
 - anything but a plain directory at `blobs/` or `blobs/sha256/`
 - a PAX header, other than a global one, that `docker load` cannot split into records
 - an entry whose data ends at another place to `docker load` than to `unpack`
@@ -2129,7 +2129,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The paths of one layer's entries and whiteouts, in all | 256 MiB |
 | Parent directories that one entry makes, or that its path in a layer names | 1,024 |
 | The setuid, setgid and restricted directory paths and the hard link names that `unpack` records, in all | 64 MiB |
-| The names of the links that the archive itself stores, in all | 64 MiB |
+| The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
 | One archive entry | 2 GiB plus 2 MiB (2050 MiB) |

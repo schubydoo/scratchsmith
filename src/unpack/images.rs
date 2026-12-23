@@ -309,7 +309,8 @@ pub(super) fn docker_manifest_agrees(
             let stored = value
                 .as_str()
                 .context("a manifest.json item names a file without a string")?;
-            clean_archive_name(stored)
+            clean_archive_name(stored.as_bytes())
+                .and_then(|p| String::from_utf8(p).ok())
                 .as_deref()
                 .and_then(|p| p.strip_prefix("blobs/sha256/"))
                 .filter(|d| !d.is_empty() && !d.contains('/'))

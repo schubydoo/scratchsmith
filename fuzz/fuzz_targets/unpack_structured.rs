@@ -49,10 +49,10 @@ struct Spec {
     // `read_archive` must refuse before reading, because tar fills its hole with zeros of any
     // claimed size. A sparse blob name is refused the same way.
     sparse_index: u8,
-    // Rare on purpose (like `tamper`): a second index.json, stored as `index.json` or
-    // `./index.json`, under a name that only Go reads as `index.json`, with sparse records that
-    // give no other name to Go, or beneath a link to the root, which `read_archive` must refuse rather than keep the last one or
-    // skip it.
+    // Rare on purpose (like `tamper`): a second index.json, which `read_archive` must refuse rather
+    // than keep the last one or skip it. It is stored as `index.json` or `./index.json`, under a
+    // name that only Go reads as `index.json`, with sparse records that give no other name to Go, or
+    // beneath a link to the root.
     second_index: u8,
     // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
     // image, which still unpacks, or another image the index does not list, which unpack must
@@ -293,9 +293,10 @@ fn put_file(ar: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8]) {
 
 // As `put_file`, but the name goes into the header as written: the tar builder drops a
 // leading `./`, which some layout writers store.
-fn put_raw_name(ar: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8]) {
+fn put_raw_name(ar: &mut tar::Builder<Vec<u8>>, name: impl AsRef<[u8]>, data: &[u8]) {
+    let name = name.as_ref();
     let mut h = header(data.len() as u64, tar::EntryType::Regular);
-    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+    h.as_old_mut().name[..name.len()].copy_from_slice(name);
     h.set_cksum();
     let _ = ar.append(&h, data);
 }
@@ -352,6 +353,16 @@ fn put_second_index(ar: &mut tar::Builder<Vec<u8>>, which: u8, data: &[u8]) {
             let mut h = header(0, tar::EntryType::Symlink);
             let _ = ar.append_link(&mut h, "d", ".");
             put_raw_name(ar, "d/index.json", data);
+        }
+        // As above. The file between has another name than the link, unless both are read as text.
+        16 => {
+            let mut h = header(0, tar::EntryType::Symlink);
+            h.as_old_mut().name[..2].copy_from_slice(b"d\xff");
+            h.as_old_mut().linkname[0] = b'.';
+            h.set_cksum();
+            let _ = ar.append(&h, &b""[..]);
+            put_raw_name(ar, b"d\xfe", b"");
+            put_raw_name(ar, b"d\xff/index.json", data);
         }
         _ => {}
     }
@@ -602,7 +613,7 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
 fn sound_layout(spec: &Spec) -> bool {
     !spec.tamper.is_multiple_of(32)
         && spec.sparse_index % 32 != 5
-        && !matches!(spec.second_index % 32, 9..=15)
+        && !matches!(spec.second_index % 32, 9..=16)
         && !matches!(spec.docker_manifest % 32, 11 | 12)
 }
 
@@ -721,7 +732,7 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let index_bytes = serde_json::to_vec(&index).unwrap_or_default();
     put_file(&mut ar, "index.json", &index_bytes);
     put_second_index(&mut ar, spec.second_index % 32, &index_bytes);
-    expect.layout_refused |= matches!(spec.second_index % 32, 9..=15);
+    expect.layout_refused |= matches!(spec.second_index % 32, 9..=16);
     if matches!(spec.docker_manifest % 32, 11 | 12) {
         let another = spec.docker_manifest % 32 == 12;
         put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);
