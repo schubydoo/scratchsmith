@@ -700,7 +700,8 @@ pub struct Resolution {
     /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
     /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
     /// and stages the library as it did before. `graph` lists them in its report. Also a library that
-    /// only the search path of an `--include` library finds (`walk_in_order`).
+    /// only the search path of an `--include` library finds, and a file that only the loader's order
+    /// meets and that is refused (`walk_in_order`).
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -2196,9 +2197,10 @@ enum Order {
     Merged,
 }
 
-// Walk in the loader's order. If that fails and the old order finds every library, stage what both
-// found, with a warning: a file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached`
-// says whether the image's ld.so.cache leads the loader to a library of a walk by a name.
+// Walk in the loader's order. If a library is then missing, or a file is refused, and the old order
+// finds every library, stage what both found, or after a refusal what the old order found. Both warn:
+// a file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached` says whether the image's
+// ld.so.cache leads the loader to a library of a walk by a name.
 fn walk_in_order(
     root_path: &Path,
     includes: bool,
@@ -2306,7 +2308,7 @@ fn caches(
         .iter()
         .map(|lib| (lib.path.clone(), lib.path.as_path()));
     let links = resolution.opened_paths().map(|(_, at, real)| (at, real));
-    // Only the directory of each real file is in the image's ld.so.conf.
+    // The stager puts the link of a bare name beside its real file, so a link elsewhere is no key.
     let mut listed = files.chain(links.filter(|(at, real)| at.parent() == real.parent()));
     listed.any(|(at, real)| {
         let Some(file) = at.file_name().and_then(|file| file.to_str()) else {

@@ -639,13 +639,17 @@ scratchsmith pack --include libplugin.so.1 ./app
 
 A program loads all that it needs before it opens an `--include` library, so the loader does not
 search the `RPATH` of that library for the program. If `pack` finds a library only there, it still
-stages it, and `pack` and `graph` warn:
+stages it, and `pack` and `graph` warn. If the program needs the library at its start:
 
 - On musl, the program exits `127` at its start.
 - On glibc, the loader can find the copy through the image's `/etc/ld.so.cache`, so the program can
   start in the image and still fail on the host. If `ldconfig` does not cache the library under the
   needed name, such as `x.so`, the program exits `127` in the image too.
-- If only another `--include` library needs it, the program must first open one that finds it.
+
+In other cases:
+
+- If only another `--include` library needs it, and the loader does not find it through that cache,
+  the program must first open one that finds it.
 - If the loader first finds a file that Scratchsmith refuses, such as a text file, the warning names
   that file.
 
@@ -1776,7 +1780,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary, and for each library that [only an `--include` library's search path finds](#library-only-an-include-finds). For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+| `warnings` | A line for each library of another ELF class or machine than the binary, for each library that [only an `--include` library's search path finds](#library-only-an-include-finds), and for a file refused in the loader's order. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 

@@ -2588,7 +2588,8 @@ const NO_OPEN: &str = "the program cannot open an --include";
 const CAN_FAIL: &str = "The program can fail to start";
 
 // The name of the library, `own` of `build_plugin_that_finds`, whether the program needs it at its
-// start, then the warning and the exit code on glibc and on musl. ldconfig caches no `x.so`.
+// start, then the warning and the exit code on glibc and on musl. ldconfig caches no file
+// named `x.so`.
 type PluginFindsCase = (&'static str, &'static str, bool, [(&'static str, i32); 2]);
 const PLUGIN_FINDS: [PluginFindsCase; 10] = [
     ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),

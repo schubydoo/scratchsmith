@@ -5811,7 +5811,7 @@ fn a_library_that_only_a_plugins_chain_finds_still_stages() {
 // TASK-785. Exit 0 stays until 3.0, so the warning is all that tells the user of such a library.
 #[test]
 fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
-    // `x.so` is a name that ldconfig does not cache.
+    // ldconfig caches no file named `x.so`.
     let tree = |x: &'static str, start: &'static [&'static str]| -> Vec<TreeFile<'static>> {
         let (needs, own, plug): (&[&str], _, _) = if x == "x.so" {
             (&["x.so"], "/own/x.so", "/one/x.so")
