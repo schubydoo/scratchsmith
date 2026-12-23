@@ -1033,9 +1033,9 @@ Scratchsmith reads a loader failure from standard error, at any exit code. So a 
 fails the pack too if it prints a message such as `cannot open shared object file` there, for
 example about an optional plugin that the image lacks.
 
-These runs pass:
+If the run prints no such message, these runs pass:
 
-- an app that starts, prints no such message, and exits with an error code other than 126 or 127
+- an app that starts and exits with an error code other than 126 or 127
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.
 - with `--runtime nerdctl`, a run that exits with code 1, when nerdctl gives no clear answer whether
@@ -1473,9 +1473,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
-- **Extras.** With any `--sysroot`, `--ca-certs`, `--tz` and `--init` take their files from
-  the root first. If the root lacks one, the host's file is staged with a warning. For another
-  architecture, `--init` needs the root's tini, as
+- **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
+  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
+  root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.
 - **Another architecture.** [Pack for another architecture](#pack-for-another-architecture) shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.
@@ -1760,7 +1761,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null |
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
-| `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, `libc.so` is only in the node's `missing` |
+| `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
 | `warnings` | A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
