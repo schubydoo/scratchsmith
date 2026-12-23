@@ -4488,6 +4488,13 @@ fn with_small_tmpdir(
     can.then(|| mounted(script).unwrap())
 }
 
+// The room that a tree takes, in blocks of 4 KiB. `id` has 11.8 MB on Ubuntu 26.04.
+fn room_of(tree: &std::path::Path) -> u64 {
+    let files = walkdir::WalkDir::new(tree).into_iter();
+    let files = files.map(|entry| entry.unwrap().metadata().unwrap());
+    files.map(|m| m.len().next_multiple_of(4096)).sum()
+}
+
 // The program is staged at its real path, which is not `/usr/bin/id` where that is a link.
 fn staged_at(bin: &str) -> std::path::PathBuf {
     let real = std::fs::canonicalize(bin).unwrap();
@@ -4632,9 +4639,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
     };
     assert_eq!(code, Some(0), "{said}");
     // The tree fits, in blocks of 4 KiB, but not a second copy of its libc.
-    let files = walkdir::WalkDir::new(dir.join("out")).into_iter();
-    let files = files.map(|entry| entry.unwrap().metadata().unwrap());
-    let tree: u64 = files.map(|m| m.len().next_multiple_of(4096)).sum();
+    let tree = room_of(&dir.join("out"));
     let tight = format!("{}", tree + (256 << 10));
     let roomy = format!("{}", 6 * tree + (16 << 20));
     if Command::new("strip").arg("--version").output().is_ok() {
@@ -5066,11 +5071,17 @@ fn a_tmpdir_with_little_room_for_syft_and_grype_warns_once() {
         assert_eq!(out.status.code(), Some(0), "{name}: {said}");
         Some(said)
     };
-    let image = r#""$0" pack --oci-archive a.tar --packages none "$1""#;
-    let Some(said) = packed("no-tool", "12m", image) else {
+    let staged = r#""$0" pack -n -o out --packages none "$1""#;
+    if packed("size", "64m", staged).is_none() {
         skip_required("no unprivileged user namespace for `unshare -rm mount`");
         return;
-    };
+    }
+    let tree = room_of(&tmp.path().join("size/out"));
+    // Room for the image, but not for the tools beside it.
+    let (tight, roomy) = (2 * tree + (8 << 20), 8 * tree + (32 << 20));
+    let (tight, roomy) = (&*tight.to_string(), &*roomy.to_string());
+    let image = r#""$0" pack --oci-archive a.tar --packages none "$1""#;
+    let said = packed("no-tool", tight, image).unwrap();
     assert_eq!(said, "");
     let low = "small has too little room for syft and grype";
     for (name, flags) in [
@@ -5079,19 +5090,19 @@ fn a_tmpdir_with_little_room_for_syft_and_grype_warns_once() {
         ("both", "--sbom --sbom-file s.json --scan-fail-on high"),
     ] {
         let pack = format!("{image} {flags}");
-        let said = packed(name, "12m", &pack).unwrap();
+        let said = packed(name, tight, &pack).unwrap();
         assert_eq!(said.matches(low).count(), 1, "{name}: {said}");
         assert_eq!(said.lines().count(), 1, "{name}: {said}");
         assert_eq!(
-            packed(&format!("{name}-roomy"), "64m", &pack).unwrap(),
+            packed(&format!("{name}-roomy"), roomy, &pack).unwrap(),
             "",
             "{name}"
         );
     }
 
-    let staged = r#""$0" pack -n -o out --packages none --scan "$1""#;
+    let staged = &format!("{staged} --scan");
     // The message about the stage tells it already.
-    let said = packed("stage", "12m", staged).unwrap();
+    let said = packed("stage", tight, staged).unwrap();
     assert!(said.contains("itself. Set TMPDIR to a"), "{said}");
     assert!(
         said.contains("copy files of the image in TMPDIR too"),
@@ -5100,14 +5111,14 @@ fn a_tmpdir_with_little_room_for_syft_and_grype_warns_once() {
     assert_eq!(said.lines().count(), 1, "{said}");
     // Here it has another cause.
     let same = staged.replace("-o out", "-o small");
-    let said = packed("same", "12m", &same).unwrap();
+    let said = packed("same", tight, &same).unwrap();
     assert!(said.contains("(it is the output directory)"), "{said}");
     assert!(
         !said.contains("copy files of the image in TMPDIR too"),
         "{said}"
     );
     assert_eq!(said.matches(low).count(), 1, "{said}");
-    let said = packed("same-roomy", "64m", &same).unwrap();
+    let said = packed("same-roomy", roomy, &same).unwrap();
     assert!(!said.contains(low), "{said}");
 }
 
@@ -5144,16 +5155,24 @@ fn syft_tells_of_an_archive_that_had_no_room() {
     jar.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
     jar.extend_from_slice(&[&size[..], &start, &[0, 0]].concat());
     std::fs::write(tmp.path().join("app.jar"), jar).unwrap();
-    // The tree takes a bit more than 6 MiB. The first size has no room for the jar, the second none
-    // for what is in it. A quiet log in the user's settings hides neither.
+    // Beside the tree, the first size has no room for the jar, and the second none for what is in it.
+    // A quiet log in the user's settings hides neither.
     let pack = r#"export SYFT_LOG_QUIET=true; "$0" pack --oci-archive a.tar --packages none \
         --sbom --sbom-file s.json --add-file app.jar:/app/app.jar "$1""#;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    for (size, lost) in [("11m", true), ("17m", true), ("64m", false)] {
-        let Some(out) = with_small_tmpdir(tmp.path(), size, &path, pack, bin) else {
-            skip_required("no unprivileged user namespace for `unshare -rm mount`");
-            return;
-        };
+    let size = r#""$0" pack -n -o size --packages none --add-file app.jar:/app/app.jar "$1""#;
+    let Some(out) = with_small_tmpdir(tmp.path(), "64m", &path, size, bin) else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    assert!(out.status.success(), "{out:?}");
+    let tree = room_of(&tmp.path().join("size"));
+    for (size, lost) in [
+        (tree + (4 << 20), true),
+        (tree + (10 << 20), true),
+        (8 * tree + (32 << 20), false),
+    ] {
+        let out = with_small_tmpdir(tmp.path(), &size.to_string(), &path, pack, bin).unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{size}: {said}");
         assert_eq!(said.contains("too little room"), lost, "{size}: {said}");
