@@ -3,8 +3,8 @@
 
 Two comparisons fail: the ``src/*.rs`` files with the architecture map of AGENTS.md, and the limits
 table of docs/usage.md with ``src/unpack/limits.rs``. The rest only prints notes: a limit that the
-script cannot compare, the helpers that the ``src/proc.rs`` entry of AGENTS.md gives for smoke,
-doctor and rpm, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not name.
+script cannot compare, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not
+name.
 Exit codes: ``0`` no difference found in the first two; ``1`` a difference, and each one is printed.
 """
 
@@ -16,7 +16,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROC_USERS = ("smoke", "doctor", "rpm")
 LIMITS = {
     "One layer, once decompressed": "MAX_LAYER_BYTES",
     "All layers together, once decompressed": "MAX_TOTAL_BYTES",
@@ -108,25 +107,6 @@ def limits() -> list[str]:
     return found
 
 
-def proc_helpers() -> None:
-    lines = read("AGENTS.md").splitlines()
-    entry = next((line for line in lines if "`src/proc.rs` runs" in line), "")
-    if not entry:
-        note("AGENTS.md has no src/proc.rs entry: update scripts/check_doc_lists.py")
-        return
-    known = set(re.findall(r"`(\w+)`", entry))
-    for module in PROC_USERS:
-        # The sentence on the module, from its "use" on.
-        sentence = re.search(rf"`src/{module}\.rs`(?:(?!\. ).)*?\buses? (.*?)\.(?: |$)", entry)
-        named = set(re.findall(r"`(\w+)`", sentence[1])) if sentence else set()
-        files = [*ROOT.glob(f"src/{module}.rs"), *ROOT.glob(f"src/{module}/**/*.rs")]
-        code = "\n".join(re.sub(r"//.*", "", path.read_text("utf-8")) for path in files)
-        uses = " ".join(re.findall(r"\bproc::(\w+|\{[^}]*\})", code))
-        for name in sorted(named ^ (known & set(re.findall(r"\w+", uses)))):
-            verb = "names" if name in named else "lacks"
-            note(f"the src/proc.rs entry of AGENTS.md {verb} `{name}` for src/{module}.rs")
-
-
 def skips() -> None:
     setup = section("CONTRIBUTING.md", "Development setup")
     if not setup:
@@ -146,7 +126,6 @@ def skips() -> None:
 
 
 def main() -> int:
-    proc_helpers()
     skips()
     faults = module_map() + limits()
     for fault in faults:
