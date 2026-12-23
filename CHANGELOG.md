@@ -5,6 +5,236 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.0 (2026-12-23)
+
+### Features
+
+#### The inputs and outputs of the GitHub Action are part of the stable contract ([#1072](https://github.com/schubydoo/scratchsmith/pull/1072))
+
+A breaking change to one, such as a removal or a changed default, now needs a major version. See [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) for the rule and its exceptions.
+
+#### `--ca-certs` works with the `curl` of Rocky, Fedora and openSUSE ([#1079](https://github.com/schubydoo/scratchsmith/pull/1079))
+
+Up to 2.6.5, a `--ca-certs` image had the CA bundle only at `/etc/ssl/certs/ca-certificates.crt` and `/etc/ssl/cert.pem`. The `curl` of Rocky, Fedora and openSUSE looks at other paths, so its TLS connections failed. Now [these paths](https://schubydoo.github.io/scratchsmith/latest/usage/#add-ca-certificates-or-the-time-zone) link to the bundle too, so **each `--ca-certs` image gets a new digest**. If `--add-file` or `--add-binary` put a file at such a path or above it, `pack` keeps the file and warns.
+
+#### `--ca-certs` finds the CA bundle of RHEL, Rocky, openSUSE and similar hosts ([#1040](https://github.com/schubydoo/scratchsmith/pull/1040))
+
+Up to 2.6.5, `pack --ca-certs` read only `/etc/ssl/certs/ca-certificates.crt`, so it failed on Rocky Linux 9 and openSUSE. It now also looks at `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/certs/ca-bundle.crt`, then `/etc/ssl/ca-bundle.pem`. A `--sysroot` root of these families now gives its own bundle, not the host's. The path in the image stays the same.
+
+#### The container images are also on Docker Hub ([#1086](https://github.com/schubydoo/scratchsmith/pull/1086))
+
+Each release now also publishes the scratch image and the `:toolbox` image to `docker.io/scratchsmith/scratchsmith`. The tags and digests are the same as on GHCR, and the images are signed there with the same cosign identity. Up to 2.6.5, the images were only on GHCR, which does not change.
+
+#### `pack go` warns about a relative `--include` path ([#1092](https://github.com/schubydoo/scratchsmith/pull/1092))
+
+`pack go` reads a relative `--include` path from the temporary directory of the build, so `../../lib/libplugin.so` is `/tmp/lib/libplugin.so` by default. It now prints a deprecation warning that says what to write. The libraries in the image and the exit code do not change.
+
+#### `graph` warns when the loader opens another file than it shows ([#1083](https://github.com/schubydoo/scratchsmith/pull/1083))
+
+This happens for a library name with a `$` token that is found as written. `--format json` has a new `warnings` list.
+
+#### `pack` warns when the packed libstdc++ or libgcc_s is too old for a binary ([#1036](https://github.com/schubydoo/scratchsmith/pull/1036))
+
+A binary can need a `GLIBCXX_` or `CXXABI_` version that the host's libstdc++ does not define. It can also need a `GCC_` version that the host's libgcc_s does not define. Up to 2.6.5, such a glibc binary packed with no warning, and the container then failed to start. `pack` now warns as it does for glibc, and names the object, the library and the missing version. The exit code does not change.
+
+#### `pack` says that 3.0 changes the default entrypoint for a link to another name ([#1036](https://github.com/schubydoo/scratchsmith/pull/1036))
+
+On Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that runs `/bin/busybox`. `pack` has warned about that since 2.6.2. The warning now also says that in 3.0 the default entrypoint becomes the path you name. A deprecation line on standard error says the same. The image and the exit code do not change.
+
+#### `--oci-archive` warns about an unchecked path to a stream in GitHub Actions ([#1045](https://github.com/schubydoo/scratchsmith/pull/1045))
+
+In GitHub Actions, scratchsmith checks an archive on `/dev/stdout` or `/dev/stderr` for text that the runner would read as a workflow command. A path such as `/dev/fd/3` after `3>&1` leads to the same stream but skips that check. The pack now prints a deprecation warning on standard error after such an archive, and the archive and the exit code are unchanged. A stream that goes to a file or to `/dev/null` gets no warning.
+
+#### `pack --output` warns when it cannot stage in a private folder ([#1084](https://github.com/schubydoo/scratchsmith/pull/1084))
+
+`pack --no-build` now stages in `$TMPDIR` first, and syft and grype read the rootfs there. If the pack cannot use `$TMPDIR`, or a tool cannot work there, it stages in the `--output` directory, as in 2.6.5, and warns. So a syft or grype that sees only your project folder still works. If another user can change the `--output` directory, the warning says that 3.0 will refuse it.
+
+#### `pack github` downloads and packs a program from a GitHub release ([#1092](https://github.com/schubydoo/scratchsmith/pull/1092))
+
+`scratchsmith pack github <owner>/<repo>@<tag> --asset <NAME> --sha256 <HEX>` downloads one file of a GitHub release and packs the program in it. The file is the program itself or a `.tar.gz` archive, where `--asset-member <PATH>` names the program if there is more than one file. The hash is required, and it is checked before the file is opened. The `[fetch]` table takes the same names as keys, and the JSON report's `source` gains `asset` and `asset_member`.
+
+#### `pack go --cgo-confine` limits what a cgo build can read ([#1081](https://github.com/schubydoo/scratchsmith/pull/1081))
+
+The C code of a Go module can copy any file you can read into the image. With `--cgo --cgo-confine`, or `cgo-confine = true` in `[fetch]`, the build reads little more than the system's folders such as `/usr`, the Go root and the module cache. It writes only its own temporary directory and `/dev/null`, and cannot connect out over plain TCP. It gets few of your environment variables, so no `GITHUB_TOKEN` or cloud key. It needs Linux 6.7 or later with Landlock on, and exits `1` without it. See [Build with cgo](https://schubydoo.github.io/scratchsmith/latest/usage/#build-with-cgo) for what it does not stop.
+
+#### `pack` and `graph` warn about a relative loader path ([#1083](https://github.com/schubydoo/scratchsmith/pull/1083))
+
+scratchsmith reads such a path from the current directory. `pack` also warns when `--workdir` keeps the program from starting.
+
+#### `--sbom` and `--scan` warn when `$TMPDIR` has too little room for syft and grype ([#1089](https://github.com/schubydoo/scratchsmith/pull/1089))
+
+`pack` now warns before it runs syft or grype if `$TMPDIR` has [too little room](https://schubydoo.github.io/scratchsmith/latest/usage/#files-that-syft-and-grype-copy-to-tmpdir) for the files of the image that they unpack or copy there. It also warns in the report when the log of one of them shows that it could not unpack or copy such a file, or write a file of its own, such as the update of grype's vulnerability database. The exit code does not change, except when [`--scan-fail-on` fails](https://schubydoo.github.io/scratchsmith/latest/deprecations/#scan-fail-on-file-not-checked).
+
+#### `--smoke` no longer warns when the program itself exits with code 125 ([#1056](https://github.com/schubydoo/scratchsmith/pull/1056))
+
+docker and podman exit with code 125 for most failures of their own. So since 2.6.0, every `--smoke` run that exits 125 printed a deprecation warning. Now `pack` asks the engine whether the container started. If it did, the 125 is the program's own, and the run passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer, the warning stays, and 3.0 will fail the pack.
+
+#### `pack` warns when an added file keeps the `--sysroot` prefix in the image ([#1072](https://github.com/schubydoo/scratchsmith/pull/1072))
+
+With `--sysroot DIR`, `--add-file DIR/etc/app.conf` lands at `DIR/etc/app.conf` in the image, and `--add-binary` does the same. `pack` now prints a deprecation warning that says what to write. A `DST` with the prefix gets a plain warning, unless `pack` sees that a program's `$ORIGIN` needs that path or that a program loads the library from there. It cannot see every use, such as `dlopen` or `LD_LIBRARY_PATH`, so the other warnings give their advice only for a file that nothing in the image opens at that path. The image and the exit code do not change.
+
+#### `unpack` reports the mode and owner of each setuid or setgid file ([#1069](https://github.com/schubydoo/scratchsmith/pull/1069))
+
+`unpack` clears the setuid and setgid bits, so `diff` on two unpacked images cannot show a file that became setuid. The new `privileged_paths` field of `unpack --format json` gives the path, mode, user ID and group ID of each such file in the image, and the warning on standard error shows them too. Compare the field of two unpacks to catch a file that changes from setgid to setuid, or a setuid file that now belongs to root. The [usage guide](https://schubydoo.github.io/scratchsmith/latest/usage/#diff-two-builds) has the command.
+
+### Fixes
+
+#### `--add-binary` names both C libraries when a musl library does not fit a glibc image ([#1057](https://github.com/schubydoo/scratchsmith/pull/1057))
+
+A musl shared library in a glibc image failed the pack with an error about a `libc.so` that is not an ELF, or about an unresolved `libc.musl-x86_64.so.1`. The error now says that the library needs musl's C library, that the packed binary uses glibc, and that one image holds one libc. The exit code stays `1`.
+
+#### `pack` names a bad binary by the path you typed ([#1051](https://github.com/schubydoo/scratchsmith/pull/1051))
+
+In 2.6.5, an error about the binary or an `--add-binary` file that cannot be read or parsed showed its real path, such as `parsing /home/me/app/notes.txt as ELF`. It shows the path you typed again, such as `parsing ./notes.txt as ELF`. With a `--sysroot` other than `/`, it still shows the real path.
+
+#### `diff` no longer shows a huge tree as a small one ([#1036](https://github.com/schubydoo/scratchsmith/pull/1036))
+
+`diff` adds up the file sizes of each tree, and three sparse files can already claim more than 16 EiB. Up to 2.6.5, such a total wrapped around to a small number, in the text report and in the JSON report. The total now stops at 18446744073709551615 bytes, the largest value that `size_before` and `size_after` hold.
+
+#### A default pack warns when the dpkg package records fail ([#1042](https://github.com/schubydoo/scratchsmith/pull/1042))
+
+Through 2.6.5, when `dpkg-query -s` failed, the default `sbom` output turned off with no word. The SBOM then had no package records, and `--scan` did not see the packages. Now the pack prints a warning that names the cause. The exit code does not change.
+
+#### Command-line and config parse errors escape control and bidi characters in the values they show ([#1050](https://github.com/schubydoo/scratchsmith/pull/1050))
+
+An error about an unknown flag, a bad flag value or a bad `scratchsmith.toml` printed the value as given. A newline or a terminal escape in it could forge a line of output. Such a character is now escaped, also in the errors of `pack go` about the Go host. Any other value prints as before, and the exit codes stay the same.
+
+#### `pack go` reads `GONOSUMDB` and `GOPRIVATE` patterns with spaces as Go does ([#1081](https://github.com/schubydoo/scratchsmith/pull/1081))
+
+With `GONOSUMDB='a.com, b.com'`, Go checks `b.com` against the checksum database, because the space is part of the second pattern. Up to 2.6.5, `pack go` dropped the space, warned that nothing had checked `b.com`, and left `go-sumdb` out of `source.verified`. It now reads such a pattern, and one that ends in two slashes, as Go does. Remove the space if you want the module left unchecked.
+
+#### `graph` warns about a library of another architecture ([#1087](https://github.com/schubydoo/scratchsmith/pull/1087))
+
+`graph` listed a library of another ELF class or machine than the binary with no warning. It now prints the warning that `pack` prints, and `--format json` has it in the `warnings` list. The exit code does not change.
+
+#### In GitHub Actions, the line that names a hook comes before the hook's output ([#1045](https://github.com/schubydoo/scratchsmith/pull/1045))
+
+Scratchsmith prints `running the pre-pack hook [...]` before it runs a hook. In GitHub Actions, that line goes through one output filter and the hook's output through another, so the hook's first output could come first. Scratchsmith now waits until the line is out before it starts the hook.
+
+#### JSON warnings escape control and bidi characters in the values they show ([#1081](https://github.com/schubydoo/scratchsmith/pull/1081))
+
+The `warnings` list of `--format json` held some values as given: a locale name, an ignored `GOOS`, `GOARCH`, `GOFLAGS` or `GOTOOLCHAIN`, and the modules that the Go checksum database did not check. A newline or a terminal escape in such a value could forge a line when a script printed the warning. It is now escaped, as the text report already did. Any other value reads as before.
+
+#### The warning about a musl library of another architecture says what musl does ([#1087](https://github.com/schubydoo/scratchsmith/pull/1087))
+
+`pack` said that musl does not load such a library. That is true for a 32-bit library. musl does not check the machine, so a 64-bit library of another machine can stop the start, or load and crash the program. The warning now says so, and it no longer names the search path for a library that is named by path. It says that the program cannot start, not the image, and for a library that only a plugin needs, that the program cannot open it. The exit code does not change.
+
+#### `--oci-archive /dev/fd/3 > image.tar 3>&1` keeps the archive whole in GitHub Actions ([#1045](https://github.com/schubydoo/scratchsmith/pull/1045))
+
+Up to 2.6.5, in GitHub Actions, the text report overwrote the first bytes of an archive at another path to the file that `>` opened as standard output, such as `/dev/fd/3` or a symbolic link to the file. The archive still starts the file, and the report now comes after it. The same holds for later text on standard error when that stream goes to the file.
+
+#### A library needed as `$ORIGIN/libx.so` is found ([#1051](https://github.com/schubydoo/scratchsmith/pull/1051))
+
+In the name of a needed library, glibc's loader expands `$ORIGIN` to the directory of the file that names it. scratchsmith did not, so such a pack failed with `unresolved dependencies`. `pack` and `graph` now find the library, also for `--include '$ORIGIN/libx.so'`. If a name with `$ORIGIN`, `$LIB` or `$PLATFORM` is found as written, `pack` still takes that file. It warns that the program will not start, unless the image also has the file that the loader opens. musl's loader does not expand the name, so there the library is still missing, and a note says why.
+
+#### As PID 1 in a container, scratchsmith stops as soon as its tools have ended ([#1057](https://github.com/schubydoo/scratchsmith/pull/1057))
+
+When scratchsmith was PID 1 and got a SIGINT, SIGTERM, SIGHUP or SIGQUIT while a hook or a tool ran, it always waited the full 2 seconds if that tool left ended child processes behind. It now ends as soon as every process in the tool's process group has ended. A process that still runs keeps its 2 seconds, and the exit code stays 128 plus the signal number.
+
+#### `--smoke` with nerdctl fails when the container never started ([#1066](https://github.com/schubydoo/scratchsmith/pull/1066))
+
+With `--runtime nerdctl`, `pack --smoke` could print `smoke-run ok` although the program never ran, as with a `--user` name that the image does not have. nerdctl exits with code 1 for its own failure, and scratchsmith read that as the program's own exit code. Now `pack` asks nerdctl, and a run whose container never started exits 1, where it exited 0. If nerdctl gives no clear answer, the pack still passes, with a warning.
+
+#### A signal during `--smoke` removes the container ([#1056](https://github.com/schubydoo/scratchsmith/pull/1056))
+
+When a signal ended `pack --smoke`, the program could run on in its container. After a Ctrl-C, only a program that ignores it did. Now `pack` removes the container before it ends, which can take a few seconds. With podman, a program that still runs at the 15-second limit now gets SIGKILL at once, as with docker. Before, it got SIGTERM and up to 10 seconds to end. This also holds when the `docker` command is podman.
+
+#### A signal stops scratchsmith while it waits for a tool that it killed ([#1057](https://github.com/schubydoo/scratchsmith/pull/1057))
+
+After a time limit, scratchsmith kills the tool and waits for it to end. A killed process can take long to end, for example in a read from a hung network mount, and until then scratchsmith did not react to Ctrl-C or SIGTERM. It now ends by the signal after at most 2 seconds.
+
+#### `--strip` says when the environment is too large to start `strip` ([#1040](https://github.com/schubydoo/scratchsmith/pull/1040))
+
+With an environment just under the kernel's limit for one command, `pack --strip` failed with a hint to install binutils, although `strip` was there. The error now says that the environment is too large. `--upx` does the same. A missing tool still gets the install hint, and the exit code stays `1`.
+
+#### Under `--sysroot`, `--add-binary` takes the image place of a program that uses `$ORIGIN` ([#1053](https://github.com/schubydoo/scratchsmith/pull/1053))
+
+A program can find its libraries through `$ORIGIN`, the directory it sits in. Under `--sysroot DIR`, `pack` refused `--add-binary DIR/opt/tool:/opt/tool` for such a program. The error named the path with the `DIR` prefix, where the program can fail to start with exit code 127. `pack` now accepts the place without the prefix for most programs, and the error names the place that the `$ORIGIN` check accepts. The path with the prefix is still accepted.
+
+#### `--sysroot` reads a search path such as `/x/$ORIGIN/lib` as the loader does ([#1083](https://github.com/schubydoo/scratchsmith/pull/1083))
+
+For a glibc program, `pack` and `graph` kept the `--sysroot` prefix inside it, so they missed the library. It now ships in place of one of the same name that 2.6.5 took.
+
+#### The message after a time limit names what scratchsmith stopped ([#1058](https://github.com/schubydoo/scratchsmith/pull/1058))
+
+When a hook or the build of `pack go` ran past its time limit, the error said that scratchsmith stopped every process it started. A process that left the process group, as with `setsid`, ran on. The error now says that scratchsmith stopped every process in its process group.
+
+#### `unpack` says when a variant in `--platform` picks an image that the archive holds ([#1057](https://github.com/schubydoo/scratchsmith/pull/1057))
+
+With `--platform linux/arm`, an archive that lists an `arm/v6` image but holds only the `arm/v7` one fails, because the flag matches both. The error named only the missing image. It now also names the listed variants that the archive holds, and says to give the variant too. The exit code stays `1`.
+
+#### `unpack` gives an empty directory the time of its entry ([#1065](https://github.com/schubydoo/scratchsmith/pull/1065))
+
+In 2.6.5, every directory that `unpack` wrote had the time of the unpack. A directory now gets the modification time of its layer entry, as files do. A directory that a later entry is written into still shows the time of that write.
+
+#### `unpack` reads a tar header whose checksum is a sum of signed bytes ([#1065](https://github.com/schubydoo/scratchsmith/pull/1065))
+
+Some old tar programs summed the bytes of a header as signed numbers, which gives another checksum when a name is not ASCII. 2.6.5 refused such an archive or layer with `archive header checksum mismatch`. `unpack` now reads it, as Docker and GNU tar do.
+
+#### A crafted library no longer makes the version check of `pack` run for a long time ([#1079](https://github.com/schubydoo/scratchsmith/pull/1079))
+
+`pack` stops reading the symbol versions of a file after 65536 names. Up to 2.6.5, a version need with an unreadable version name did not count. So a crafted file of 1.4 MB kept `pack` busy for many seconds, and a larger file for longer. Now such a need counts.
+
+#### A program that lacks only a weak version gets no warning and passes `--smoke` ([#1079](https://github.com/schubydoo/scratchsmith/pull/1079))
+
+glibc's loader starts a program that lacks a library version it needs only weakly. The lld linker marks such versions, and Rust uses lld by default on x86_64 Linux. An example is a Rust program built on glibc 2.39 and packed on Rocky Linux 9. Up to 2.6.5, `pack` warned that such a program will not start, and from 2.6.0 `--smoke` failed the pack. Now it gives no warning and the smoke run passes.
+
+### Security
+
+#### `install.sh` and the GitHub Action accept only checksums signed from the `main` branch ([#1037](https://github.com/schubydoo/scratchsmith/pull/1037))
+
+Through 2.6.5, the check of the signature on `checksums.txt` accepted the release workflow on any branch. So someone who can push a branch to the repository could probably sign a file that passes. Now the check accepts only the workflow on `main`, which signed every release so far. If you copied the `cosign verify-blob` command from [Verifying releases](https://schubydoo.github.io/scratchsmith/latest/verifying/), copy it again. The two `gh attestation verify` commands on that page also accept only `main` now, and they need `gh` 2.68.0 or newer.
+
+#### `pack go --cgo` takes no library through its temporary directory ([#1092](https://github.com/schubydoo/scratchsmith/pull/1092))
+
+Up to 2.6.5, `pack go --cgo` read `$ORIGIN` in the program's library search path from the temporary directory of the build. By default, `$ORIGIN/../../lib` was `/tmp/lib`, so another local user could put a library into the image with no warning. Now `$ORIGIN` is `/usr/local/bin`, the program's directory in the image, and as a security exception a pack that finds the library only in the old place exits 1, not 0. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#library-through-the-directory-of-a-go-build).
+
+#### The NSS check and the loader cache use the libc and loader that ship ([#1040](https://github.com/schubydoo/scratchsmith/pull/1040))
+
+Up to 2.6.5, `pack` read libc and the loader again by their paths for these two steps. With libc and the NSS modules all swapped for files of another architecture while `pack` ran, it staged modules that the shipped libc cannot load, and exited 0. As a security exception, `pack` now refuses such modules and exits 1. A swapped loader no longer gives the image a cache for the wrong architecture. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-library-loader-or-included-file-swapped-while-pack-runs).
+
+#### `pack --output` stages in a private folder ([#1084](https://github.com/schubydoo/scratchsmith/pull/1084))
+
+Up to 2.6.5, another user who could write to the `--output` directory could make `pack --no-build` write outside it, or hide files from `--scan-fail-on`. Now the pack stages under `$TMPDIR` and then copies the result. As a security exception, it [exits 1](https://schubydoo.github.io/scratchsmith/latest/deprecations/#output-directory-that-changes-while-pack-runs), not 0, when it finds an entry of another user there, or sees that something takes, replaces or removes a name of the rootfs in a directory that another user can change. An entry of your own, such as a cache of syft, stays there with a warning.
+
+#### `--scan-fail-on` fails when grype could not unpack or copy a file of the image ([#1089](https://github.com/schubydoo/scratchsmith/pull/1089))
+
+grype unpacks archives, such as a jar, in `$TMPDIR`, and copies other files of the image there, such as the package database of an RPM system. When one does not fit, or, with `--no-build`, `$TMPDIR` is missing or read-only, it leaves the file out and exits 0, so up to 2.6.5 the gate could pass an image with a vulnerable library in it. Now, when grype's log shows this, `pack` [exits 1](https://schubydoo.github.io/scratchsmith/latest/deprecations/#scan-fail-on-file-not-checked) as a security exception, not 0. Set `TMPDIR` to a writable directory with more room.
+
+#### `unpack` refuses a PAX global header between an extension header and its entry ([#1065](https://github.com/schubydoo/scratchsmith/pull/1065))
+
+Tar readers disagree on such an archive or layer. Docker drops the extension header, but GNU tar and Python's `tarfile` apply it to the entry, so they can show another file name. Up to 2.6.5, `unpack` read it as Docker does and exited `0`. As a security exception, it now refuses it and exits `1`. We found no tool that writes one. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-pax-global-header-between-an-extension-header-and-its-entry).
+
+### Deprecated
+
+#### A relative `--include` path with `pack go` ([#1092](https://github.com/schubydoo/scratchsmith/pull/1092))
+
+3.0 reads it from `/usr/local/bin`, the program's directory in the image, and not from the temporary directory of the build. Write the absolute path that the warning names. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#go-relative-include).
+
+#### The real path as the default entrypoint for a link to another name ([#1036](https://github.com/schubydoo/scratchsmith/pull/1036))
+
+When the path you name is a link to a file of another name, 3.0 makes that path the default entrypoint. A versioned name, such as `python3` for `python3.13`, and a link to the same name in another directory keep the 2.x default. To keep the 2.x result, set `--entrypoint` to the real path. The [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#linked-name-entrypoint) page has the detail.
+
+#### An unchecked `--oci-archive` path to a stream in GitHub Actions ([#1045](https://github.com/schubydoo/scratchsmith/pull/1045))
+
+3.0 checks an archive at a path such as `/dev/fd/3` after `3>&1` as it checks one at `/dev/stdout`, so a workflow command in it fails the pack. Name a file path for `--oci-archive`. The [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/) page has the detail.
+
+#### An `--output` directory that another user can change, with no usable `$TMPDIR` ([#1084](https://github.com/schubydoo/scratchsmith/pull/1084))
+
+3.0 refuses to stage in such a directory. Set `TMPDIR` to a writable directory that syft and grype can read, with [enough room](https://schubydoo.github.io/scratchsmith/latest/usage/#stage-a-rootfs-directory-and-build-no-image) there and in the output directory. The [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#output-staged-in-place) page has the detail.
+
+#### A program with a relative loader path ([#1083](https://github.com/schubydoo/scratchsmith/pull/1083))
+
+3.0 refuses it. Link the program with an absolute path. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#relative-loader-path).
+
+#### A `--smoke` run after a libstdc++ version, libgcc_s version or `$` token warning ([#1036](https://github.com/schubydoo/scratchsmith/pull/1036))
+
+A `--smoke` run that passes after `pack` warned of a missing libstdc++ or libgcc_s version is deprecated, and 3.0 will fail the pack. The same goes for a warning that the image lacks, on every CPU, a library needed by a name with a `$` token. A missing glibc version has had the same rule since 2.6.0. Do what the warning says. The [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#smoke-version-gap) page has the detail.
+
+#### The `--sysroot` prefix in the image path of an added file ([#1072](https://github.com/schubydoo/scratchsmith/pull/1072))
+
+With no `DST`, 3.0 puts `--add-file DIR/etc/app.conf` or `--add-binary DIR/opt/tool` at the path without `DIR`. To get that now, write `SRC:DST`.
+
 ## 2.6.5 (2026-12-22)
 
 ### Fixes
