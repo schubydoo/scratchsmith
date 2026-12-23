@@ -17,7 +17,7 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_rpm, fake_tools, glibc_fixture, skip_optional, skip_required,
-    small_fixture, small_program,
+    small_fixture, small_program, with_small_tmpdir,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -616,7 +616,6 @@ fn a_root_unpacked_from_an_image_packs_like_the_host() {
     assert_eq!(staged(&under), staged(&host));
 }
 
-// `--sysroot` takes a directory, and anything else is a usage error before any pack.
 // TASK-802. rpm creates a missing database file through a dangling link, and Berkeley DB makes its
 // files where a `DB_CONFIG` file says. The fake rpm does both in the root it is given, so with a
 // trap in the root's database, a file outside the root shows that rpm was run on it in place.
@@ -683,6 +682,174 @@ fn a_trap_in_a_root_s_rpm_database_makes_no_file_outside_the_root() {
     );
 }
 
+// A root with the libraries of `bin` and, for each of `files`, a file of an rpm database.
+fn rpm_root(bin: &Path, root: &Path, files: &[(&str, &[u8])]) {
+    mirror_libraries(bin, root);
+    let db = root.join("var/lib/rpm");
+    std::fs::create_dir_all(&db).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(db.join(name), bytes).unwrap();
+    }
+}
+
+// The `case` arms of a fake rpm that finds package `a` as the owner of each file under a root.
+const RPM_IN_ROOT: &str = r#"  "--root "*" --whatprovides rpm") echo rpm ;;
+  "--root "*" -qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;"#;
+
+// TASK-802. 2.7.0 read the database in place, so it needed no room for a copy. The copy goes to the
+// output directory if `$TMPDIR` is unusable, or else to a directory of the system, and is gone at
+// the end.
+#[test]
+fn a_root_s_package_database_needs_no_tmpdir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", &vec![b'x'; 12 << 20])]);
+    let out = base.join("out");
+    std::fs::create_dir(&out).unwrap();
+    // Whatever the umask: a group that can write there could swap the copy.
+    for dir in [&base, &out] {
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let packed = rpm
+        .command()
+        .env("FAKE_DB", "/var/lib/rpm")
+        .env("TMPDIR", base.join("missing"))
+        .args(["pack", "--no-build", "--format", "json"])
+        .args(["--packages", "report", "--sysroot"])
+        .args([&root, Path::new("-o"), &out, &bin])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&packed.stderr);
+    assert!(packed.status.success(), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    assert_eq!(report["packages"][0]["name"], "a", "{report}");
+    let calls = rpm.calls();
+    let asked = calls.iter().filter(|c| c[2] == "--root");
+    let roots: Vec<_> = asked.map(|c| Path::new(&c[3])).collect();
+    assert!(!roots.is_empty(), "{calls:#?}");
+    assert!(roots.iter().all(|r| r.parent() == Some(&*out)), "{roots:?}");
+    assert!(roots.iter().all(|r| !r.exists()), "a copy stayed behind");
+
+    // An image: `$TMPDIR` has room for the tree and not for the database too.
+    let script = format!(
+        "PATH={} FAKE_DB=/var/lib/rpm FAKE_LOG={} \"$0\" pack --oci-archive a.tar --format json \
+         --packages report --sysroot root \"$1\"",
+        rpm.tools.display(),
+        rpm.log.display()
+    );
+    let path = std::env::var_os("PATH").unwrap();
+    let Some(packed) = with_small_tmpdir(&base, "10m", &path, &script, bin.to_str().unwrap())
+    else {
+        skip_optional("cannot mount a small tmpfs");
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&packed.stderr);
+    assert!(packed.status.success(), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    assert_eq!(report["packages"][0]["name"], "a", "{report} {stderr}");
+}
+
+// TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
+// are still named. A database that rpm cannot read is no longer quiet, and an empty one still is.
+#[test]
+fn an_rpm_database_without_the_rpm_package_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let none = "echo 'no package provides rpm'; exit 1";
+    let file: &[(&str, &[u8])] = &[("rpmdb.sqlite", b"x")];
+    let unread = Some("this host's rpm cannot read the database in");
+    // The database, the answer for the provider of rpm, the one for `-qa`, then the package and
+    // the warning that a default pack gives.
+    let cases = [
+        (
+            "bash",
+            file,
+            none,
+            "echo gpg-pubkey; echo bash",
+            Some("a"),
+            None,
+        ),
+        ("empty", file, none, ":", None, None),
+        ("key", file, none, "echo gpg-pubkey", None, None),
+        (
+            "no-files",
+            &[],
+            none,
+            "echo 'cannot open' >&2; exit 1",
+            None,
+            None,
+        ),
+        (
+            "broken",
+            file,
+            none,
+            "echo 'no database' >&2; exit 1",
+            None,
+            unread,
+        ),
+        (
+            "format",
+            file,
+            none,
+            ": > \"$2$FAKE_DB/Packages\"",
+            None,
+            Some("it does not know the format"),
+        ),
+        (
+            "damaged",
+            file,
+            ":",
+            ":",
+            Some("a"),
+            Some("names no package from the database"),
+        ),
+    ];
+    for (name, files, provider, all, package, warning) in cases {
+        rpm.answer(&format!(
+            "  \"--root \"*\" --whatprovides rpm\") {provider} ;;\n  \"--root \"*\" -qa \"*) {all} \
+             ;;\n{RPM_IN_ROOT}"
+        ));
+        let root = base.join(name);
+        rpm_root(&bin, &root, files);
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", "/var/lib/rpm")
+            .args(["pack", "--no-build", "--format", "json", "--sysroot"])
+            .args([
+                &root,
+                Path::new("-o"),
+                &base.join(format!("out-{name}")),
+                &bin,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{name}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        assert_eq!(
+            report["packages"][0]["name"].as_str(),
+            package,
+            "{name}: {report}"
+        );
+        let said = report["warnings"].to_string();
+        assert_eq!(said.contains("rpm"), warning.is_some(), "{name}: {said}");
+        assert!(said.contains(warning.unwrap_or_default()), "{name}: {said}");
+    }
+}
+
+// `--sysroot` takes a directory, and anything else is a usage error before any pack.
 #[test]
 fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
     let bin = env!("CARGO_BIN_EXE_scratchsmith");

@@ -136,6 +136,7 @@ pub(super) fn lookup_owners(
         }
         return Ok((selection, None));
     };
+    warnings.extend(database.warning.clone());
     let owners = |records| packages::owners_in(&database, root, files, conventions, records);
     let found = owners(selection.needs_records());
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops

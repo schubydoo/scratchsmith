@@ -604,6 +604,21 @@ impl<'a> Output<'a> {
     }
 }
 
+/// Where a private directory can go when `$TMPDIR` cannot take it, the first choice first: the
+/// output directory, if only this user can change it, then the shared directories of the system. In
+/// one that others can write, only the sticky bit keeps them from an entry of this user.
+pub(super) fn spare_dirs(output: Option<&Output>) -> Vec<PathBuf> {
+    let own = output.filter(|output| !output.is_shared());
+    let safe = |dir: &PathBuf| {
+        std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
+    };
+    let shared = ["/var/tmp", "/tmp", "/dev/shm"].map(PathBuf::from);
+    own.map(|output| output.path.to_path_buf())
+        .into_iter()
+        .chain(shared.into_iter().filter(safe))
+        .collect()
+}
+
 // Whether another user can rename an entry of mine or of root in `dir`. root is trusted, and a
 // sticky bit keeps others from it.
 fn others_rename_in(dir: &Path, me: u32) -> bool {
@@ -1138,6 +1153,26 @@ mod tests {
         // Rounded up, so that who takes it literally has enough.
         let program = ", and 3 MB more for the program (its build or download can need more)";
         assert_eq!(ends, ["", program], "{said}");
+    }
+
+    // The private copy of a package database goes to the output directory only if no other user can
+    // put a directory of their own in its place.
+    #[test]
+    fn only_a_directory_of_this_user_alone_is_a_spare_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let out = std::fs::canonicalize(tmp.path()).unwrap().join("out");
+        let output = Output::open(&out).unwrap();
+        let chmod = |at: &Path, mode| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Whatever the umask.
+        chmod(tmp.path(), 0o700);
+        chmod(&out, 0o755);
+        assert_eq!(spare_dirs(Some(&output))[0], out);
+        chmod(&out, 0o777);
+        assert!(!spare_dirs(Some(&output)).contains(&out));
+        assert!(!spare_dirs(None).contains(&out));
     }
 
     // An SBOM path in the output directory by each spelling that the system reads as such.

@@ -3,8 +3,11 @@
 //!
 //! These tools trust the directory that they read. rpm creates a missing file through a dangling
 //! link, Berkeley DB takes paths from a `DB_CONFIG` file, and each of them waits for a writer on a
-//! FIFO. So the copy holds only the files that they need, by name, each a regular file. What rpm
-//! makes beside them (locks, region files, SQLite's `-shm`) it makes in the copy.
+//! FIFO. So the copy holds only the files that they need, by name. What rpm makes beside them
+//! (locks, region files, SQLite's `-shm`) it makes in the copy.
+//!
+//! A database that the tools read in place must read the same from the copy. So an entry that is no
+//! file keeps its shape there, and the tool fails on it only if it needs it.
 
 use super::Manager;
 use crate::display::printable;
@@ -12,19 +15,25 @@ use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-// Every file that `rpm -q`, `rpm -qf` and `rpmdb --exportdb` open, by backend: Berkeley DB (its
-// main file, and the indexes for a package, a file and a capability), ndb and SQLite. rpm builds a
-// missing index again. Not SQLite's `-journal`: it can name another file, which SQLite deletes.
-const RPM_FILES: [&str; 8] = [
-    "Packages",
-    "Name",
-    "Basenames",
-    "Providename",
-    "Packages.db",
-    "Index.db",
-    "rpmdb.sqlite",
-    "rpmdb.sqlite-wal",
+// The files that `rpm -q`, `rpm -qf` and `rpmdb --exportdb` open, by backend, with its main file
+// first: Berkeley DB (the indexes are for a package, a file and a capability), ndb and SQLite. rpm
+// builds a missing index again.
+const RPM_BACKENDS: [&[&str]; 3] = [
+    &["Packages", "Name", "Basenames", "Providename"],
+    &["Packages.db", "Index.db"],
+    &["rpmdb.sqlite"],
 ];
+// SQLite reads this one too, and does without it. Not its `-journal`: that can name another file,
+// which SQLite deletes.
+const SQLITE_WAL: &str = "rpmdb.sqlite-wal";
+
+/// The main database files in `db`, a directory of an rpm database, one per backend.
+pub(super) fn rpm_main_files(db: &Path) -> Vec<&'static str> {
+    let mains = RPM_BACKENDS.iter().map(|files| files[0]);
+    mains
+        .filter(|main| db.join(main).symlink_metadata().is_ok())
+        .collect()
+}
 
 // What `dpkg-query -S`, `-W` and `-s` open in the admin directory. The files of `DPKG_DIRS` are
 // picked by `dpkg_reads`.
@@ -40,71 +49,93 @@ fn dpkg_reads(dir: &str, name: &OsStr) -> bool {
     }
 }
 
-// A sparse file in the root can claim any size, and the copy would write it out. The databases of
-// distro images take tens of megabytes.
+// The databases of distro images take tens of megabytes.
 const MAX_BYTES: u64 = 4 << 30;
+
+/// What to do with a FIFO, a socket or a device. None can be copied, and the tool can wait on one
+/// forever.
+#[derive(Clone, Copy)]
+enum Odd {
+    /// The tool opens it.
+    Refuse,
+    /// The tool does without it.
+    LeaveOut,
+    /// Only the tool knows whether it opens it. A link to itself in its place fails that open.
+    Block,
+}
+
+/// The write side of the copy failed, in this directory. Another one can work.
+#[derive(Debug)]
+struct NoPlace(PathBuf);
+
+impl std::fmt::Display for NoPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cannot make a private copy of the package database in {}, so set TMPDIR to a writable \
+             directory with room for it, or pack with --packages none",
+            printable(&self.0)
+        )
+    }
+}
 
 /// The copy, removed when this is dropped.
 #[derive(Debug)]
 pub(super) struct DbCopy {
     root: PathBuf,
+    // The name of each `Odd::Block` file, and its refusal.
+    blocked: Vec<(String, String)>,
     _dir: tempfile::TempDir,
 }
 
 impl DbCopy {
-    /// Copy the database in `dir`, a directory under `root`. A file that is missing, or a link
-    /// with no target in the root, is left out.
-    pub(super) fn new(manager: Manager, root: &Path, dir: &Path) -> Result<Self> {
-        Self::within(manager, root, dir, MAX_BYTES)
+    /// Copy the database in `dir`, a directory under `root`, to `$TMPDIR`, or else to the first of
+    /// `spare` that takes it. A file that is missing, or a link with no target in the root, is left
+    /// out.
+    pub(super) fn new(
+        manager: Manager,
+        root: &Path,
+        dir: &Path,
+        spare: &[PathBuf],
+    ) -> Result<Self> {
+        let tried = Self::within(manager, root, dir, MAX_BYTES, &std::env::temp_dir());
+        let no_place = match tried {
+            Err(e) if e.is::<NoPlace>() => e,
+            done => return done,
+        };
+        for place in spare {
+            match Self::within(manager, root, dir, MAX_BYTES, place) {
+                Err(e) if e.is::<NoPlace>() => {}
+                done => return done,
+            }
+        }
+        Err(no_place)
     }
 
-    fn within(manager: Manager, root: &Path, dir: &Path, limit: u64) -> Result<Self> {
-        let tmp = crate::tempdir::private_tempdir("scratchsmith-db-")
-            .context("creating a directory for a copy of the package database")?;
+    fn within(manager: Manager, root: &Path, dir: &Path, limit: u64, place: &Path) -> Result<Self> {
+        let no_place = || NoPlace(place.to_path_buf());
+        let tmp =
+            crate::tempdir::private_tempdir_in(place, "scratchsmith-db-").with_context(no_place)?;
         // rpm ignores a `--root` that is not absolute and reads the host's database.
-        let private = std::fs::canonicalize(tmp.path())
-            .with_context(|| format!("resolving {}", printable(tmp.path())))?;
+        let private = std::fs::canonicalize(tmp.path()).with_context(no_place)?;
         let to = private.join(dir.strip_prefix(root).unwrap_or(dir));
         if !to.starts_with(&private) || private == Path::new("/") {
             bail!("no private place for a copy of {}", printable(dir));
         }
-        let make = |dir: &Path| {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", printable(dir)))
+        std::fs::create_dir_all(&to).with_context(no_place)?;
+        let mut copy = Copier {
+            root,
+            place,
+            left: limit,
+            blocked: Vec::new(),
         };
-        make(&to)?;
-        let mut copy = Copier { root, left: limit };
         match manager {
-            Manager::Rpm => {
-                for name in RPM_FILES {
-                    copy.file(&dir.join(name), &to.join(name))?;
-                }
-            }
-            Manager::Dpkg => {
-                for name in DPKG_FILES {
-                    copy.file(&dir.join(name), &to.join(name))?;
-                }
-                for sub in DPKG_DIRS {
-                    let (from, to) = (dir.join(sub), to.join(sub));
-                    let Some(real) =
-                        crate::resolver::canonical_in(root, &from).filter(|d| d.is_dir())
-                    else {
-                        continue;
-                    };
-                    make(&to)?;
-                    // Only names come from this listing. Each file is opened inside the root.
-                    for entry in std::fs::read_dir(&real)
-                        .with_context(|| format!("listing {}", printable(&from)))?
-                    {
-                        let name = entry?.file_name();
-                        if dpkg_reads(sub, &name) {
-                            copy.file(&from.join(&name), &to.join(&name))?;
-                        }
-                    }
-                }
-            }
+            Manager::Rpm => copy.rpm(dir, &to)?,
+            Manager::Dpkg => copy.dpkg(dir, &to)?,
         }
         Ok(DbCopy {
             root: private,
+            blocked: copy.blocked,
             _dir: tmp,
         })
     }
@@ -113,56 +144,162 @@ impl DbCopy {
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
+
+    /// `err`, from the tool, with the refusal of the blocked file that it is about. Not every dpkg
+    /// names the file.
+    pub(super) fn explain(&self, err: anyhow::Error) -> anyhow::Error {
+        let said = format!("{err:#}");
+        let named = self.blocked.iter().find(|(name, _)| said.contains(name));
+        match named.or(self.blocked.first()) {
+            Some((_, refusal)) => err.context(refusal.clone()),
+            None => err,
+        }
+    }
 }
 
 struct Copier<'a> {
     root: &'a Path,
+    place: &'a Path,
     // The bytes that the rest of the copy may take.
     left: u64,
+    blocked: Vec<(String, String)>,
 }
 
 impl Copier<'_> {
-    fn file(&mut self, from: &Path, to: &Path) -> Result<()> {
-        use std::io::Read;
+    fn rpm(&mut self, dir: &Path, to: &Path) -> Result<()> {
+        let is_file = |main: &str| {
+            crate::resolver::canonical_in(self.root, &dir.join(main)).is_some_and(|f| f.is_file())
+        };
+        let present = RPM_BACKENDS.map(|files| is_file(files[0]));
+        let others = |i: usize| (0..present.len()).any(|other| other != i && present[other]);
+        for (i, files) in RPM_BACKENDS.iter().enumerate() {
+            for name in *files {
+                // Which backend rpm picks is up to the host, so only the one that is there alone is
+                // sure to be read.
+                let odd = if !others(i) && (present[i] || *name == files[0]) {
+                    Odd::Refuse
+                } else {
+                    Odd::LeaveOut
+                };
+                self.file(&dir.join(name), &to.join(name), odd)?;
+            }
+        }
+        self.file(&dir.join(SQLITE_WAL), &to.join(SQLITE_WAL), Odd::LeaveOut)
+    }
+
+    fn dpkg(&mut self, dir: &Path, to: &Path) -> Result<()> {
+        for name in DPKG_FILES {
+            self.file(&dir.join(name), &to.join(name), Odd::Refuse)?;
+        }
+        for sub in DPKG_DIRS {
+            let (from, to) = (dir.join(sub), to.join(sub));
+            self.file(&from, &to, Odd::Refuse)?;
+            let Some(real) = crate::resolver::canonical_in(self.root, &from)
+                .filter(|d| d.is_dir() && to.is_dir())
+            else {
+                continue;
+            };
+            // Only names come from this listing. Each file is opened inside the root.
+            for entry in
+                std::fs::read_dir(&real).with_context(|| format!("listing {}", printable(&from)))?
+            {
+                let name = entry?.file_name();
+                if dpkg_reads(sub, &name) {
+                    // dpkg-query opens the list of each package that it knows, and no other.
+                    let list = sub == "info" && name != "format";
+                    let odd = if list { Odd::Block } else { Odd::Refuse };
+                    self.file(&from.join(&name), &to.join(&name), odd)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Copy `from`, or give `to` the same shape.
+    fn file(&mut self, from: &Path, to: &Path, odd: Odd) -> Result<()> {
+        use std::io::{Read, Seek, Write};
         use std::os::unix::fs::OpenOptionsExt;
-        let refuse = |why: &str| {
-            anyhow::anyhow!(
+        let refusal = |why: &str| {
+            format!(
                 "refusing the package database under {}: {} {why}, or pack with --packages none",
                 printable(self.root),
                 printable(from)
             )
         };
+        let too_big = || anyhow::anyhow!(refusal("takes the database past 4 GiB. Make it smaller"));
+        let reading = || format!("reading {}", printable(from));
+        let no_place = || NoPlace(self.place.to_path_buf());
+        // A link to itself, so the tool gets the same error as from a loop in the root.
+        let block = || {
+            std::os::unix::fs::symlink(to.file_name().unwrap_or_default(), to)
+                .with_context(no_place)
+        };
+        let create = |mode| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(to)
+                .with_context(no_place)
+        };
         let opened = match crate::resolver::open_in(self.root, from, true) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            // What the open of a socket gives.
-            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
-                return Err(refuse("is not a regular file. Replace it"))
-            }
-            opened => opened.with_context(|| format!("reading {}", printable(from)))?,
+            Ok(file) => Some(file),
+            Err(e) => match e.raw_os_error() {
+                _ if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Some(libc::ELOOP) => return block(),
+                // Not as root, who can read a file of any mode.
+                Some(libc::EACCES) if !rustix::process::geteuid().is_root() => {
+                    return create(0).map(drop)
+                }
+                // What the open of a socket gives.
+                Some(libc::ENXIO) => None,
+                _ => return Err(e).with_context(reading),
+            },
         };
-        let meta = opened
-            .metadata()
-            .with_context(|| format!("reading {}", printable(from)))?;
-        if !meta.is_file() {
-            return Err(refuse("is not a regular file. Replace it"));
+        let meta = opened.as_ref().map(std::fs::File::metadata).transpose();
+        let meta = meta.with_context(reading)?;
+        if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            return std::fs::create_dir(to).with_context(no_place);
         }
-        let copying = || format!("copying {} to {}", printable(from), printable(to));
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(to)
-            .with_context(copying)?;
-        // The length first, so a sparse file is refused before any byte of it is written.
-        let copied = if meta.len() > self.left {
-            meta.len()
-        } else {
-            std::io::copy(&mut opened.take(self.left + 1), &mut out).with_context(copying)?
+        let (Some(mut opened), Some(meta)) = (opened, meta.filter(std::fs::Metadata::is_file))
+        else {
+            let refusal = refusal("is not a regular file. Replace it");
+            match odd {
+                Odd::Refuse => bail!(refusal),
+                Odd::LeaveOut => {}
+                Odd::Block => {
+                    block()?;
+                    let name = to.file_name().unwrap_or_default();
+                    self.blocked
+                        .push((name.to_string_lossy().into_owned(), refusal));
+                }
+            }
+            return Ok(());
         };
-        self.left = self
-            .left
-            .checked_sub(copied)
-            .ok_or_else(|| refuse("takes the database past 4 GiB. Make it smaller"))?;
+        if meta.len() > self.left {
+            return Err(too_big());
+        }
+        let mut out = create(0o600)?;
+        let mut left = self.left;
+        let mut chunk = Vec::new();
+        loop {
+            chunk.clear();
+            let read = (&mut opened).take(64 << 10).read_to_end(&mut chunk);
+            let read = read.with_context(reading)? as u64;
+            if read == 0 {
+                break;
+            }
+            left = left.checked_sub(read).ok_or_else(too_big)?;
+            // A hole stays a hole, so a sparse file takes no more room than in the root.
+            if chunk.iter().all(|byte| *byte == 0) {
+                out.seek_relative(read.cast_signed())
+                    .with_context(no_place)?;
+            } else {
+                out.write_all(&chunk).with_context(no_place)?;
+            }
+        }
+        out.set_len(self.left - left).with_context(no_place)?;
+        self.left = left;
         Ok(())
     }
 }
@@ -233,7 +370,7 @@ mod tests {
         }
         symlink("/nowhere/planted", db.join("rpmdb.sqlite")).unwrap();
 
-        let copy = DbCopy::new(Manager::Rpm, &root, &db).unwrap();
+        let copy = DbCopy::new(Manager::Rpm, &root, &db, &[]).unwrap();
         let to = copy.root().join(RPM_DB);
         assert_eq!(
             listed(copy.root()),
@@ -268,7 +405,7 @@ mod tests {
         ] {
             std::fs::write(db.join(name), name).unwrap();
         }
-        let copy = DbCopy::new(Manager::Dpkg, &root, &db).unwrap();
+        let copy = DbCopy::new(Manager::Dpkg, &root, &db, &[]).unwrap();
         let to = copy.root().join("var/lib/dpkg");
         assert_eq!(
             listed(&to),
@@ -284,47 +421,144 @@ mod tests {
         assert!(!to.join("triggers").exists());
     }
 
-    // A FIFO with no writer, a directory and a socket at a database name: each is refused, and
-    // the open of the FIFO does not wait.
+    // A FIFO with no writer and a socket at a name that the tool opens: each is refused, and the open
+    // of the FIFO does not wait.
     #[test]
     fn a_database_file_that_is_not_regular_is_refused() {
-        for (manager, dir, name) in [
-            (Manager::Rpm, RPM_DB, "Packages"),
-            (Manager::Rpm, RPM_DB, "rpmdb.sqlite"),
-            (Manager::Rpm, RPM_DB, "Index.db"),
-            (Manager::Dpkg, "var/lib/dpkg", "status"),
-            (Manager::Dpkg, "var/lib/dpkg/info", "x.list"),
+        const DPKG: &str = "var/lib/dpkg";
+        for (manager, dir, name, beside) in [
+            (Manager::Rpm, RPM_DB, "Packages", "Name"),
+            (Manager::Rpm, RPM_DB, "Basenames", "Packages"),
+            (Manager::Rpm, RPM_DB, "rpmdb.sqlite", "Name"),
+            (Manager::Rpm, RPM_DB, "Index.db", "Packages.db"),
+            (Manager::Dpkg, DPKG, "status", "arch"),
+            (Manager::Dpkg, DPKG, "info/format", "status"),
+            (Manager::Dpkg, DPKG, "updates/0001", "status"),
+            (Manager::Dpkg, DPKG, "triggers/File", "status"),
+            (Manager::Dpkg, DPKG, "info", "status"),
         ] {
-            for kind in ["fifo", "dir", "socket"] {
+            for socket in [false, true] {
                 let (_tmp, root) = root_with(dir);
                 let at = root.join(dir).join(name);
-                let mut socket = None;
-                match kind {
-                    "fifo" => fifo(&at),
-                    "dir" => std::fs::create_dir(&at).unwrap(),
-                    _ => socket = Some(std::os::unix::net::UnixListener::bind(&at).unwrap()),
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(root.join(dir).join(beside), "x").unwrap();
+                let bind = || std::os::unix::net::UnixListener::bind(&at).unwrap();
+                let _socket = socket.then(bind);
+                if !socket {
+                    fifo(&at);
                 }
-                let db = root.join(dir.trim_end_matches("/info"));
-                let err = DbCopy::new(manager, &root, &db).unwrap_err().to_string();
-                drop(socket);
+                let err = DbCopy::new(manager, &root, &root.join(dir), &[]).unwrap_err();
+                let err = err.to_string();
                 assert!(
                     err.contains(&format!("{name} is not a regular file")),
-                    "{kind}: {err}"
+                    "{err}"
                 );
-                assert!(err.contains("--packages none"), "{kind}: {err}");
+                assert!(err.contains("--packages none"), "{err}");
             }
         }
+    }
+
+    // A pack that worked on the database in place still works: a FIFO that the tool does not open
+    // is no reason to refuse.
+    #[test]
+    fn a_fifo_that_the_tool_does_not_open_is_left_out() {
+        for (name, mains) in [
+            ("Index.db", &["rpmdb.sqlite"][..]),
+            ("Packages.db", &["rpmdb.sqlite"]),
+            ("Name", &["rpmdb.sqlite"]),
+            ("rpmdb.sqlite-wal", &["rpmdb.sqlite"]),
+            ("rpmdb.sqlite", &["Packages"]),
+            // Which of the two rpm reads is up to the host.
+            ("Name", &["Packages", "rpmdb.sqlite"]),
+        ] {
+            let (_tmp, root) = root_with(RPM_DB);
+            let db = root.join(RPM_DB);
+            for main in mains {
+                std::fs::write(db.join(main), "x").unwrap();
+            }
+            fifo(&db.join(name));
+            let copy = DbCopy::new(Manager::Rpm, &root, &db, &[]).unwrap();
+            assert_eq!(listed(&copy.root().join(RPM_DB)), mains, "{name}");
+        }
+    }
+
+    // A tool gets the error that it had from the root, and only from a file that it opens.
+    #[test]
+    fn an_entry_that_is_no_file_keeps_its_shape() {
+        let (_tmp, root) = root_with("var/lib/dpkg/info");
+        let db = root.join("var/lib/dpkg");
+        symlink("arch", db.join("arch")).unwrap();
+        symlink("triggers", db.join("triggers")).unwrap();
+        std::fs::create_dir(db.join("diversions")).unwrap();
+        std::fs::write(db.join("status"), "x").unwrap();
+        std::fs::set_permissions(db.join("status"), PermissionsExt::from_mode(0o000)).unwrap();
+        fifo(&db.join("info/x.list"));
+        let copy = DbCopy::new(Manager::Dpkg, &root, &db, &[]).unwrap();
+        let to = copy.root().join("var/lib/dpkg");
+        for link in ["arch", "triggers", "info/x.list"] {
+            let err = std::fs::File::open(to.join(link)).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ELOOP), "{link}");
+        }
+        assert!(to.join("diversions").is_dir());
+        // Root reads a file of any mode, so there it is copied.
+        if !rustix::process::geteuid().is_root() {
+            let mode = to.join("status").metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0);
+        }
+        // The refusal names the blocked list, whether or not the tool does.
+        for said in ["cannot open info/x.list", "files list of package 'x'"] {
+            let err = format!("{:#}", copy.explain(anyhow::anyhow!(said)));
+            assert!(err.contains("info/x.list is not a regular file"), "{err}");
+            assert!(err.ends_with(said), "{err}");
+        }
+    }
+
+    // A sparse file can claim any size, and takes no more room in the copy than in the root.
+    #[test]
+    fn a_hole_stays_a_hole() {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        const LEN: u64 = 64 << 20;
+        let (_tmp, root) = root_with(RPM_DB);
+        let db = root.join(RPM_DB);
+        let from = std::fs::File::create(db.join("Packages")).unwrap();
+        from.write_all_at(b"main", 1 << 20).unwrap();
+        from.set_len(LEN).unwrap();
+        let copy = DbCopy::new(Manager::Rpm, &root, &db, &[]).unwrap();
+        let to = copy.root().join(RPM_DB).join("Packages");
+        assert!(std::fs::read(&to).unwrap() == std::fs::read(db.join("Packages")).unwrap());
+        let taken = to.metadata().unwrap().blocks() * 512;
+        assert!(taken < 1 << 20, "{taken} bytes on the disk");
+    }
+
+    // Only a failed write goes on to the next place. A refusal is about the database.
+    #[test]
+    fn the_copy_goes_to_the_first_place_that_takes_it() {
+        let (tmp, root) = root_with(RPM_DB);
+        let db = root.join(RPM_DB);
+        std::fs::write(db.join("Packages"), "x").unwrap();
+        let missing = tmp.path().join("missing");
+        let within = |limit| DbCopy::within(Manager::Rpm, &root, &db, limit, &missing);
+        let err = within(MAX_BYTES).unwrap_err();
+        assert!(err.is::<NoPlace>());
+        let err = format!("{err:#}");
+        for part in ["set TMPDIR", "--packages none", "No such file"] {
+            assert!(err.contains(part), "{err}");
+        }
+        std::fs::remove_file(db.join("Packages")).unwrap();
+        fifo(&db.join("Packages"));
+        let err = DbCopy::within(Manager::Rpm, &root, &db, MAX_BYTES, tmp.path()).unwrap_err();
+        assert!(!err.is::<NoPlace>(), "{err:#}");
     }
 
     // The limit is on the sum of the files, and a sparse file is refused by its length.
     #[test]
     fn a_database_past_the_limit_is_refused() {
-        let (_tmp, root) = root_with(RPM_DB);
+        let (tmp, root) = root_with(RPM_DB);
         let db = root.join(RPM_DB);
         std::fs::write(db.join("Packages"), "12345").unwrap();
         std::fs::write(db.join("Name"), "123").unwrap();
-        DbCopy::within(Manager::Rpm, &root, &db, 8).unwrap();
-        let err = DbCopy::within(Manager::Rpm, &root, &db, 7).unwrap_err();
+        DbCopy::within(Manager::Rpm, &root, &db, 8, tmp.path()).unwrap();
+        let err = DbCopy::within(Manager::Rpm, &root, &db, 7, tmp.path()).unwrap_err();
         assert!(
             err.to_string().contains("Name takes the database past"),
             "{err}"
@@ -332,7 +566,7 @@ mod tests {
 
         let sparse = std::fs::File::create(db.join("rpmdb.sqlite")).unwrap();
         sparse.set_len(MAX_BYTES + 1).unwrap();
-        let err = DbCopy::new(Manager::Rpm, &root, &db).unwrap_err();
+        let err = DbCopy::new(Manager::Rpm, &root, &db, &[]).unwrap_err();
         assert!(
             err.to_string().contains("rpmdb.sqlite takes the database"),
             "{err}"

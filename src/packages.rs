@@ -202,19 +202,25 @@ pub struct Database {
     manager: Manager,
     // `None` is the host's own. An error is why the root's was refused, for the lookup to give.
     copy: Result<Option<db_copy::DbCopy>, String>,
+    /// What is wrong with a database that rpm still answers for.
+    pub warning: Option<String>,
 }
 
 impl Database {
-    fn open(manager: Manager, root: &Path, dir: &Path) -> Self {
+    fn open(manager: Manager, root: &Path, dir: &Path, spare: &[PathBuf]) -> Self {
         let copy = if crate::resolver::is_host(root) {
             Ok(None)
         } else {
             database_in_root(root, dir, manager.tool())
-                .and_then(|()| db_copy::DbCopy::new(manager, root, dir))
+                .and_then(|()| db_copy::DbCopy::new(manager, root, dir, spare))
                 .map(Some)
                 .map_err(|e| format!("{e:#}"))
         };
-        Database { manager, copy }
+        Database {
+            manager,
+            copy,
+            warning: None,
+        }
     }
 
     // The root that the tools are given.
@@ -231,21 +237,61 @@ impl Database {
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
 #[must_use]
 pub fn manager() -> Option<Manager> {
-    database_in(Path::new("/")).map(|db| db.manager)
+    database_in(Path::new("/"), &[]).map(|db| db.manager)
 }
 
 /// The database under `root`, the host's `/` or a `--sysroot` root, that this host's tools can
-/// read. dpkg's is looked for first, as in [`manager`]. One that is refused still counts, so the
-/// lookup gives the reason, and no tool ever runs on it.
+/// read. dpkg's is looked for first, as in [`manager`]. One that is refused, or that rpm cannot
+/// read, still counts, so the lookup gives the reason. `spare` lists directories for the private
+/// copy when `$TMPDIR` cannot take it, where no other user can swap an entry of this one.
 #[must_use]
-pub fn database_in(root: &Path) -> Option<Database> {
+pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
+    let dpkg = || Database::open(Manager::Dpkg, root, &admin_dir(root), spare);
     if dpkg_available_in(root) {
-        return Some(Database::open(Manager::Dpkg, root, &admin_dir(root)));
+        return Some(dpkg());
     }
+    // A status that is no file, such as a FIFO, is refused, unless rpm has a database.
+    let odd_status = || {
+        !crate::resolver::is_host(root)
+            && crate::resolver::canonical_in(root, &admin_dir(root).join("status"))
+                .is_some_and(|status| !status.is_file())
+            && tool_runs("dpkg-query")
+    };
+    rpm_database_in(root, spare).or_else(|| odd_status().then(dpkg))
+}
+
+fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
+    use crate::rpm::Contents;
     let dir = crate::rpm::database_dir(root)?;
-    let db = Database::open(Manager::Rpm, root, &dir);
-    let counts = db.tool_root().map_or(true, crate::rpm::answers);
-    counts.then_some(db)
+    let mut db = Database::open(Manager::Rpm, root, &dir, spare);
+    let Ok(tools) = db.tool_root().map(Path::to_path_buf) else {
+        return Some(db);
+    };
+    let files = || {
+        let at = crate::rpm::db_dir_in(&tools);
+        at.map_or_else(Vec::new, |at| db_copy::rpm_main_files(&at))
+    };
+    let before = files();
+    let why = match crate::rpm::contents(&tools) {
+        Ok(Contents::Packages) => return Some(db),
+        Ok(Contents::Unnamed) => {
+            db.warning = Some(format!(
+                "--packages: rpm names no package from the database in {}, which can be damaged",
+                crate::display::printable(&dir)
+            ));
+            return Some(db);
+        }
+        _ if before.is_empty() => return None,
+        // rpm makes a new, empty database beside one in a format that it does not know.
+        Ok(Contents::Nothing) if files() == before => return None,
+        Ok(Contents::Nothing) => "it does not know the format".to_string(),
+        Err(e) => format!("{e:#}"),
+    };
+    db.copy = Err(format!(
+        "this host's rpm cannot read the database in {}: {why}",
+        crate::display::printable(&dir)
+    ));
+    Some(db)
 }
 
 /// The database under `root` that this host has no tool to read, as (the database, the tool
@@ -329,18 +375,19 @@ pub fn owners(
     let host = Database {
         manager,
         copy: Ok(None),
+        warning: None,
     };
     owners_in(&host, Path::new("/"), files, conventions, want_records)
 }
 
-/// [`owners`] from `db`, the database that [`database_in`] found under `root` (`--sysroot`). That database knows a file by its
-/// path inside the root, so each host path is asked without the root prefix, and a file from
-/// outside the root (the user's binary, an `--add-file`) is not asked: it names no package.
+/// [`owners`] from `db`, the database that [`database_in`] found under `root` (`--sysroot`). That
+/// database knows a file by its path inside the root, so each host path is asked without the root
+/// prefix, and a file from outside the root (the user's binary, an `--add-file`) is not asked: it
+/// names no package.
 ///
 /// # Errors
 ///
-/// As [`owners`], and when the database was refused: a link in it would lead the host's tool out
-/// of `root`, or it could not be copied.
+/// As [`owners`], and when the database was refused, could not be copied, or could not be read.
 pub fn owners_in(
     db: &Database,
     root: &Path,
@@ -355,7 +402,12 @@ pub fn owners_in(
     let files = files.as_slice();
     let tools = db.tool_root()?;
     match db.manager {
-        Manager::Dpkg => dpkg_owners(root, tools, files, conventions, want_records),
+        Manager::Dpkg => {
+            dpkg_owners(root, tools, files, conventions, want_records).map_err(|e| match &db.copy {
+                Ok(Some(copy)) => copy.explain(e),
+                _ => e,
+            })
+        }
         Manager::Rpm => {
             // rpm takes a literal path, so no path is left unasked.
             let (packages, headers) = crate::rpm::owners(tools, files, conventions, want_records)?;
@@ -416,15 +468,14 @@ fn admin_dir(root: &Path) -> PathBuf {
     root.join("var/lib/dpkg")
 }
 
-// Refuse a database under a `--sysroot` root that `tool` would read from somewhere else than the
-// root names (TASK-357, TASK-358). The tool reads only a copy (`db_copy`), whose opens stay in the
-// root, so this keeps the refusal that the docs promise and is not what confines the tool. It does
-// not look at a link that leads nowhere, or at what a file holds. The host's tool walks each link the host's way, so a link in
-// the database that leads out of the root, or an absolute one, which the host reads from its own
-// `/`, would hand it a host file. The check covers the directory, each entry in it, and each
-// entry one level down (dpkg's `info/` and `updates/`), which is all that dpkg-query and rpm
-// read. A relative link that stays in the root reads the same both ways, as Fedora's
-// `var/lib/rpm -> ../../usr/lib/sysimage/rpm` does. With no database there is nothing to check.
+// Refuse a database under a `--sysroot` root with a link that this host reads another way than the
+// root does (TASK-357, TASK-358): one that leads out of the root, or an absolute one. The host's
+// tools once followed such a link to a host file. Now they read only the private copy (`db_copy`),
+// whose opens stay in the root, so this check confines nothing. It keeps the refusal that the docs
+// promise. A link that leads nowhere either way passes. The check covers the directory, each entry
+// in it, and each entry one level down (dpkg's `info/` and `updates/`). A relative link that stays
+// in the root reads the same both ways, as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`
+// does. With no database there is nothing to check.
 pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()> {
     if crate::resolver::is_host(root) {
         return Ok(());
@@ -446,9 +497,9 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     };
     let refuse = |path: &Path| {
         anyhow::anyhow!(
-            "refusing the package database under {}: {} is a link that this host's {tool} would \
-             follow out of the root, so it would read a host file in its place. Replace the link \
-             with the file it names in the root, or pack with --packages none",
+            "refusing the package database under {}: {} is a link that leads out of the \
+             root, or an absolute one, so {tool} does not read the database. Replace the link with \
+             the file it names in the root, or pack with --packages none",
             crate::display::printable(shown_root),
             crate::display::printable(path)
         )
@@ -457,16 +508,16 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     let Some(found) = same(dir).ok_or_else(|| refuse(dir))?.filter(|f| f.is_dir()) else {
         return Ok(());
     };
-    // A directory the guard cannot list hides its links, while the tool still opens the
-    // files in it by name and follows them (TASK-428), so it is refused.
+    // A directory that cannot be listed hides its links from this check, so it is refused
+    // (TASK-428).
     let entries = |at: &Path, shown: &Path| -> Result<Vec<std::fs::DirEntry>> {
         std::fs::read_dir(at)
             .and_then(Iterator::collect)
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "refusing the package database under {}: cannot list {} ({e}), so a link \
-                     in it that this host's {tool} would follow out of the root cannot be \
-                     checked. Make the directory readable, or pack with --packages none",
+                    "refusing the package database under {}: cannot list {} ({e}), so the links in \
+                     it cannot be checked, and {tool} does not read the database. Make the \
+                     directory readable, or pack with --packages none",
                     crate::display::printable(shown_root),
                     crate::display::printable(shown)
                 )
@@ -1160,7 +1211,8 @@ mod tests {
     use super::*;
     use crate::test_support::required;
 
-    // TASK-482. Without `--sysroot` dpkg-query gets no `--admindir`; under one it reads there.
+    // TASK-482. Without `--sysroot` dpkg-query gets no `--admindir`. Under one it gets that of the
+    // private copy.
     #[test]
     fn dpkg_query_names_an_admindir_only_under_a_sysroot() {
         let args = |root: &str| {
@@ -1276,7 +1328,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
-        let db = database_in(&root).unwrap();
+        let db = database_in(&root, &[]).unwrap();
         assert_eq!(db.manager, Manager::Dpkg);
         let image = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
         let files = vec![
@@ -1360,9 +1412,8 @@ mod tests {
 
     #[test]
     fn a_database_directory_that_cannot_be_listed_is_refused() {
-        // TASK-428 (F61): a database directory the guard cannot list hides its links from it,
-        // while the host's dpkg-query or rpm still opens the files in it by name and follows
-        // them out of the root. So such a directory, or one a level down, is refused.
+        // TASK-428 (F61): a database directory that cannot be listed hides its links from the
+        // check. So such a directory, or one a level down, is refused.
         use std::os::unix::fs::{symlink, PermissionsExt};
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
@@ -1408,7 +1459,7 @@ mod tests {
                 ));
                 return;
             }
-            // The host's tool still reaches the host file through it by name.
+            // The link is still there, and an open by name follows it.
             let through = std::fs::read_to_string(locked_dir.join(link));
             let got = database_in_root(root, &db, tool);
             mode(&locked_dir, 0o755);
@@ -1427,9 +1478,9 @@ mod tests {
 
     #[test]
     fn a_database_link_that_the_host_reads_elsewhere_refuses_the_lookup() {
-        // TASK-357 (F61), TASK-358 (F62). The host's dpkg-query and rpm walk links the host's
-        // way, so a link in the root's database that leaves the root, or an absolute one, hands
-        // them a host file. Each such shape is refused before either tool runs.
+        // TASK-357 (F61), TASK-358 (F62). A link in the root's database that leaves the root, or
+        // an absolute one, names a host file to this host. Each such shape is refused before
+        // dpkg-query or rpm runs.
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
@@ -1493,7 +1544,7 @@ mod tests {
         let root = fresh("owners");
         std::fs::remove_file(root.join(admin).join("status")).unwrap();
         symlink(host.join("status"), root.join(admin).join("status")).unwrap();
-        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root));
+        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root), &[]);
         let err = owners_in(&db, &root, &[], &[], true).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing the package database"),
@@ -1514,7 +1565,7 @@ mod tests {
             root.join("usr/lib/aarch64-linux-gnu/libfake.so.1"),
             PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1"),
         )];
-        let db = database_in(&root).unwrap();
+        let db = database_in(&root, &[]).unwrap();
         let records = |want| match owners_in(&db, &root, &files, &[], want).unwrap().records {
             Records::Dpkg(r) => r.len(),
             Records::Rpm(_) => unreachable!(),
@@ -1523,10 +1574,44 @@ mod tests {
         assert_eq!(records(false), 0);
     }
 
+    // TASK-802. dpkg-query waits on a FIFO forever. One at `status` is refused by name, and so is the
+    // list of a package that dpkg knows. A list of no package is never opened.
+    #[test]
+    fn a_fifo_in_a_dpkg_database_is_refused_only_if_dpkg_opens_it() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        for (name, refused) in [
+            ("status", true),
+            ("info/libfake1:arm64.list", true),
+            ("info/stray.list", false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            dpkg_root(&root);
+            let at = root.join("var/lib/dpkg").join(name);
+            assert_eq!(at.exists(), refused, "{name}");
+            let _ = std::fs::remove_file(&at);
+            let mode = rustix::fs::Mode::from_raw_mode(0o600);
+            let fifo = rustix::fs::FileType::Fifo;
+            rustix::fs::mknodat(rustix::fs::CWD, &at, fifo, mode, 0).unwrap();
+            let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
+            let files = [(root.join(lib), Path::new("/").join(lib))];
+            let db = database_in(&root, &[]).unwrap();
+            match owners_in(&db, &root, &files, &[], true) {
+                Ok(owners) => assert!(!refused && owners.packages.len() == 1, "{name}"),
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    assert!(refused, "{name}: {e}");
+                    assert!(e.contains(&format!("{name} is not a regular file")), "{e}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_root_without_a_database_has_no_manager_and_no_os_release() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(database_in(tmp.path()).is_none());
+        assert!(database_in(tmp.path(), &[]).is_none());
         let owners = Owners {
             records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
             ..Owners::default()
@@ -2151,7 +2236,7 @@ mod tests {
             root.join("usr/lib/libold.so.1"),
             PathBuf::from("/usr/lib/libold.so.1"),
         )];
-        let db = database_in(&root).unwrap();
+        let db = database_in(&root, &[]).unwrap();
         let owners = owners_in(&db, &root, &files, &[], false).unwrap();
         assert!(
             owners
