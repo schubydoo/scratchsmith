@@ -929,8 +929,8 @@ async fn login_with_password(
     pass: String,
 ) -> Result<RegistryAuth> {
     // Text from a registry or token host in `why` is escaped where it is made, so escaping all of it
-    // again would double each backslash. A transport error's own text is not. This keeps one line
-    // either way.
+    // again would double each backslash. A transport error of the login exchange is not. This keeps
+    // one line either way.
     let without_login = |why: &str| {
         let why = crate::display::escape_if_line_breaking(why);
         crate::stderr::line(format_args!(
