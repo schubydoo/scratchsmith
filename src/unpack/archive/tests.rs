@@ -697,6 +697,40 @@ fn an_entry_beneath_a_link_refuses_the_archive() {
     }
 }
 
+// TASK-852: with `repositories` and no manifest.json, `docker load` can load an image that index.json
+// does not name.
+#[test]
+fn a_repositories_file_without_a_manifest_json_refuses_the_archive() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("old.tar");
+    let index = ("index.json", Regular, 0o644, "{}");
+    let manifest = ("manifest.json", Regular, 0o644, "[]");
+    let old = |name, kind| (name, kind, 0o644, "x");
+    for (entries, refused) in [
+        (vec![index, old("repositories", Regular)], true),
+        (vec![old(".//repositories", Regular), index], true),
+        (vec![index, old("repositories", Symlink)], true),
+        (vec![index, old("repositories", Link)], true),
+        // What Docker 25 and later save.
+        (vec![index, old("repositories", Regular), manifest], false),
+        (vec![manifest, index, old("repositories", Regular)], false),
+        // `docker load` cannot read these as the file.
+        (vec![index, ("repositories", Directory, 0o755, "")], false),
+        (vec![index, old("a/repositories", Regular)], false),
+    ] {
+        std::fs::write(&path, tar_entries(&entries)).unwrap();
+        let read = read_archive(&path, spool_file(tmp.path()).unwrap());
+        match read.map(|_| ()) {
+            Ok(()) => assert!(!refused, "{entries:?}"),
+            Err(e) => assert!(
+                refused && e.to_string().contains("holds `repositories`"),
+                "{entries:?}: {e}"
+            ),
+        }
+    }
+}
+
 // TASK-852: `\xff` and `\xfe` both read as U+FFFD, but they are two names to Docker, so the file
 // does not replace the link.
 #[test]

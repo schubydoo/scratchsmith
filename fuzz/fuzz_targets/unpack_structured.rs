@@ -56,7 +56,8 @@ struct Spec {
     second_index: u8,
     // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
     // image, which still unpacks, or another image the index does not list, which unpack must
-    // refuse, because `docker load` reads manifest.json.
+    // refuse, because `docker load` reads manifest.json. Or no manifest.json but `repositories`,
+    // which unpack must refuse too.
     docker_manifest: u8,
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
@@ -614,7 +615,7 @@ fn sound_layout(spec: &Spec) -> bool {
     !spec.tamper.is_multiple_of(32)
         && spec.sparse_index % 32 != 5
         && !matches!(spec.second_index % 32, 9..=16)
-        && !matches!(spec.docker_manifest % 32, 11 | 12)
+        && !matches!(spec.docker_manifest % 32, 11..=13)
 }
 
 // A `docker save` manifest.json that lists the first image, or `another` one: the same with the
@@ -738,6 +739,10 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);
         expect.layout_refused |= another;
     }
+    if spec.docker_manifest % 32 == 13 {
+        put_raw_name(&mut ar, "repositories", b"{}");
+        expect.layout_refused = true;
+    }
     if spec.include_dir_entry {
         let mut h = header(0, tar::EntryType::Directory);
         h.set_cksum();
@@ -815,8 +820,8 @@ fuzz_target!(|spec: Spec| {
         Ok(report) => {
             assert!(
                 !expect.refused && !expect.layout_refused,
-                "unpack accepted a sparse or `..` entry, bytes after a layer's end or a second \
-                 index.json"
+                "unpack accepted a sparse or `..` entry, bytes after a layer's end a second \
+                 index.json, or `repositories` without a manifest.json"
             );
             assert_eq!(
                 report.files, expect.extracted,

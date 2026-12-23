@@ -39,6 +39,7 @@
 ".wh.\xff"
 # The Docker manifest.json that `docker load` reads, its item keys, and a key in another case.
 "manifest.json"
+"repositories"
 "Config"
 "Layers"
 "RepoTags"

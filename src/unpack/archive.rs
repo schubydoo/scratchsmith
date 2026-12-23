@@ -49,7 +49,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
     let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();
     let mut end = 0u64;
-    let (mut index_bytes, mut docker_manifest) = (None, None);
+    let (mut index_bytes, mut docker_manifest, mut repositories) = (None, None, false);
     let mut links = Links::default();
     for entry in ar.entries().context("reading OCI archive")? {
         let mut e = entry.map_err(escape_tar_err)?;
@@ -74,6 +74,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         let path = String::from_utf8_lossy(&raw);
         refuse_misread_kind(kind, &path, &stored)?;
         links.follow(kind, &raw, &stored)?;
+        repositories |= path == "repositories" && !kind.is_dir();
         if !read_as_file(&path) {
             continue; // unused, so never read
         }
@@ -134,11 +135,8 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
             docker_manifest = Some(buf);
         }
     }
-    let index = checked_json(
-        &index_bytes.context("archive has no index.json — not an OCI image layout")?,
-        Doc::Manifest,
-    )
-    .context("parsing index.json")?;
+    let index = parse_index(index_bytes)?;
+    refuse_old_load(repositories, docker_manifest.is_some())?;
     drop(ar);
     Ok(Layout {
         blobs: Blobs {
@@ -152,6 +150,25 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         index,
         docker_manifest,
     })
+}
+
+fn parse_index(bytes: Option<Vec<u8>>) -> Result<serde_json::Value> {
+    let bytes = bytes.context("archive has no index.json — not an OCI image layout")?;
+    checked_json(&bytes, Doc::Manifest).context("parsing index.json")
+}
+
+// Without a manifest.json, `docker load` with the classic image store of Docker 28 and older reads
+// the image format from before Docker 1.10: `<id>/json` and `<id>/layer.tar` for each image, and
+// the `repositories` file for their tags. It never reads index.json (TASK-852). That load fails
+// without the `repositories` file, so an OCI archive that has neither file passes.
+fn refuse_old_load(repositories: bool, docker_manifest: bool) -> Result<()> {
+    if repositories && !docker_manifest {
+        bail!(
+            "refusing the OCI archive: it holds `repositories` and no manifest.json, so `docker \
+             load` can load an image that index.json does not name"
+        );
+    }
+    Ok(())
 }
 
 // The digest that a cleaned entry name gives, if it is a blob's.

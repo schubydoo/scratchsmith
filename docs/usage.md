@@ -2109,6 +2109,8 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 - a PAX header, other than a global one, that `docker load` cannot split into records
 - an entry whose data ends at another place to `docker load` than to `unpack`
 - a `manifest.json` that names a path that is not one of the blobs of the archive
+- a `repositories` file without a `manifest.json`, because `docker load` of Docker 28 and older, with
+  the classic image store, then ignores `index.json`
 
 </details>
 

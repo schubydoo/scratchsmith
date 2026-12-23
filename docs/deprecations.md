@@ -1098,6 +1098,14 @@ and exits `1` before it writes any file. An entry that replaces the link first, 
 take more than 64 MiB of memory, counted as the length of each name and 80 bytes more. No image
 archive that we know of comes near that.
 
+Through 2.7.0, `unpack` also ignored a `repositories` file in an archive with no `manifest.json`. For
+such an archive, `docker load` of Docker 28 and older, with the classic image store, reads the image
+format from before Docker 1.10 and ignores `index.json`. So it could load another image than `unpack`
+showed. Now `unpack` refuses the archive and exits `1` before it writes any file. Without the
+`repositories` file that load fails, so an archive with neither file still unpacks. The OCI archives
+that we checked, from skopeo, buildah, podman and BuildKit, have neither. `docker save` of Docker 25,
+28 and 29 writes `manifest.json` too.
+
 </details>
 
 <details markdown="1">
