@@ -233,7 +233,9 @@ check. Such a file is refused, so the soname check keeps a fixed amount of memor
 library that `pack go --cgo` finds through the temporary directory of its build, such as in
 `/tmp/lib`: every local user can put one there, and the build never does. The same
 holds for a flag combination whose gate passes what it never checked, such as `--upx` with
-`--scan-fail-on` on a Go program: no working gate depends on it.
+`--scan-fail-on` on a Go program: no working gate depends on it. It also holds for a
+`--scan-fail-on` gate when grype's own log shows that it could not unpack an archive, or copy
+another file of the image, in `$TMPDIR`: the gate never checked that file.
 
 ## How this is enforced
 

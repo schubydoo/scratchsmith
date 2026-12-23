@@ -387,12 +387,7 @@ impl<'a> Output<'a> {
         tools: bool,
         program: Option<u64>,
     ) -> String {
-        let mut temp = std::env::temp_dir();
-        // An empty `$TMPDIR` is the current directory.
-        if temp.as_os_str().is_empty() {
-            temp = std::env::current_dir().unwrap_or_else(|_| ".".into());
-        }
-        let temp = printable(&temp);
+        let temp = shown_temp_dir();
         let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
         let failed = tool_failure(why);
@@ -404,7 +399,7 @@ impl<'a> Output<'a> {
         };
         // The second tree is the copy on the same file system, or what strip or upx writes.
         let need = if tools {
-            "six times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx"
+            TOOLS_ROOM
         } else {
             "twice the rootfs, with the rootfs at its size before --strip or --upx"
         };
@@ -540,13 +535,14 @@ impl<'a> Output<'a> {
         image.file_name().is_some().then_some(image)
     }
 
-    /// Write the SBOM of `rootfs` with the names that it has in the output directory.
+    /// Write the SBOM of `rootfs` with the names that it has in the output directory. Returns what
+    /// `generate_sbom` does.
     pub(super) fn sbom(
         &self,
         rootfs: &Path,
         req: &SbomRequest,
         source: Option<(&str, Option<&str>)>,
-    ) -> Result<()> {
+    ) -> Result<Option<supplychain::Loss>> {
         let name = self.path.to_string_lossy();
         let source = source.or(Some((&name, None)));
         let image_path = self.image_path(&req.path);
@@ -562,23 +558,25 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+        let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
         let writing = || SbomFile(printable(&req.path));
         let sbom = std::fs::read_to_string(&file).with_context(writing)?;
         let sbom = self.named_in_sbom(sbom, rootfs)?;
         let Some(image) = image_path else {
             if private {
                 self.pending.replace(Some((req.path.clone(), sbom)));
-                return Ok(());
+                return Ok(loss);
             }
-            return std::fs::write(&req.path, sbom).with_context(writing);
+            std::fs::write(&req.path, sbom).with_context(writing)?;
+            return Ok(loss);
         };
         stager::write_into(rootfs, &image, sbom.as_bytes())?;
         // syft made its file with the umask.
         let mode = std::fs::metadata(&file)?.permissions();
         let staged = stager::staged_path(rootfs, &image, false)?;
         std::fs::set_permissions(&staged, mode)
-            .with_context(|| format!("writing {}", printable(&staged)))
+            .with_context(|| format!("writing {}", printable(&staged)))?;
+        Ok(loss)
     }
 
     // `sbom` with the file paths in the output directory. The id of its subject, which syft makes
@@ -692,10 +690,46 @@ fn tool_failure(err: &anyhow::Error) -> Option<&ToolFailed> {
     err.chain().find_map(<dyn std::error::Error>::downcast_ref)
 }
 
+// Room in `$TMPDIR` that is enough for each check of a pack with tools that work there.
+const TOOLS_ROOM: &str =
+    "six times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx";
+
+/// `$TMPDIR` for a message.
+pub(super) fn shown_temp_dir() -> String {
+    let mut temp = std::env::temp_dir();
+    // An empty `$TMPDIR` is the current directory.
+    if temp.as_os_str().is_empty() {
+        temp = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    }
+    printable(&temp)
+}
+
+/// Whether `why`, from a stage that was given up, says that `$TMPDIR` is unusable or too small. The
+/// failure of a tool does not.
+pub(super) fn is_about_temp_dir(why: &anyhow::Error) -> bool {
+    use StageInPlace::{Copy, Same, Taken};
+    tool_failure(why).is_none() && !matches!(why.downcast_ref(), Some(Same | Taken | Copy))
+}
+
+/// The warning when `$TMPDIR` has too little room for syft and grype, which read `rootfs`.
+pub(super) fn room_warning(rootfs: &Path) -> Option<String> {
+    let temp = std::env::temp_dir().join(".");
+    let temp = open_dir(rustix::fs::CWD, &temp, OFlags::empty()).ok()?;
+    lacks_room(&temp, tools_need(tree_size(rootfs))).then(|| {
+        format!(
+            "{} has too little room for syft and grype, which unpack archives and copy files of \
+             the image there, and leave out what does not fit. Set TMPDIR to a writable directory \
+             with room for {TOOLS_ROOM}",
+            shown_temp_dir()
+        )
+    })
+}
+
 /// Fail when little room is left beside the private tree at `rootfs` for the tools that work in
-/// `$TMPDIR`: rpmdb, syft and grype. syft and grype unpack archives there, and one that does not
-/// fit is left out with no message, so a scan gate could pass what it never saw. The factor is a
-/// reserve and no guarantee: an archive that needs more is still left out (TASK-781).
+/// `$TMPDIR`: rpmdb, syft and grype. syft and grype unpack archives and copy files of the image
+/// there, and what does not fit is left out. The factor is a reserve and no guarantee: a file that
+/// needs more is still left out. `supplychain` finds that in their log, except for a Nix database
+/// (TASK-781, TASK-790).
 pub(super) fn room_for_tools(rootfs: &Path) -> Result<()> {
     if lacks_room(&File::open(rootfs)?, tools_need(tree_size(rootfs))) {
         bail!(StageInPlace::Tools);
