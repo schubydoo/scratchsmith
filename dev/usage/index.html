@@ -4439,9 +4439,12 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <p>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
   as a file in <code>DIR/usr/local/bin</code>. For a file under <code>DIR</code>, <code>$ORIGIN</code>
-  is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads
-  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a glibc program, an entry such as
-  <code>/x/$ORIGIN/lib</code> is read the same way first, and then with the <code>DIR</code> prefix.</p>
+  is that directory as a chroot of <code>DIR</code> names it. So for a glibc program, a file at the top of
+  <code>DIR</code> reads <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a musl program at the
+  top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
+  is a relative path, and <code>graph</code> does not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, <code>graph</code>
+  still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
+  same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read.</p>
 </li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>

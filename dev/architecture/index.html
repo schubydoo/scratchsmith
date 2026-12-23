@@ -1345,7 +1345,8 @@ other differences in the image.</p>
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
-   <code>$ORIGIN</code> included.</li>
+   <code>$ORIGIN</code> included. Under <code>--sysroot</code>, <code>graph</code> also searches
+   <a href="../usage/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its
    last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
