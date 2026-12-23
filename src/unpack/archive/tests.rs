@@ -1,8 +1,9 @@
 use super::*;
 use crate::unpack::blobs::{blob, spool_file};
 use crate::unpack::fixtures::{
-    append_sparse, assert_escaped, blob_path, digest_of, ended, hex_of, loads, padded, piped,
-    raw_entry, tar_entries, tar_of, tar_of_raw_names, test_image, TestImage, EVIL,
+    append_sparse, assert_escaped, blob_path, digest_of, ended, file, hex_of, loads, padded, pax,
+    piped, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw, test_image,
+    TestImage, EVIL,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use crate::unpack::limits::META_MAX;
@@ -763,4 +764,264 @@ fn the_read_bounded_pipe_message_names_the_limit() {
         err.to_string(),
         "OCI archive entry \"a\" takes the piped archive past 17179869184 bytes (16 GiB); refusing"
     );
+}
+
+// `read_archive` on an archive of an `index.json` and then `entries`, from a file and from a pipe,
+// which must agree. The error, or `None` when it reads the archive.
+fn read_after_index(entries: Vec<(tar::Header, Vec<u8>)>) -> Option<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("img.tar");
+    let mut all = vec![file("index.json", b"{}")];
+    all.extend(entries);
+    let bytes = tar_raw(all);
+    std::fs::write(&path, &bytes).unwrap();
+    let read = |path: &Path| {
+        read_archive(path, spool_file(tmp.path()).unwrap())
+            .err()
+            .map(|e| format!("{e:#}"))
+    };
+    let err = read(&path);
+    assert_eq!(err, read(&piped(tmp.path(), bytes)));
+    err
+}
+
+fn long_name(name: &[u8]) -> (tar::Header, Vec<u8>) {
+    let mut h = tar::Header::new_gnu();
+    h.set_path("././@LongLink").unwrap();
+    h.set_entry_type(tar::EntryType::GNULongName);
+    h.set_size(name.len() as u64);
+    (h, name.to_vec())
+}
+
+const SPARSE_01: [(&str, &str); 5] = [
+    ("GNU.sparse.major", "0"),
+    ("GNU.sparse.minor", "1"),
+    ("GNU.sparse.size", "2"),
+    // Go refuses an entry of formats 0.x without it.
+    ("GNU.sparse.numblocks", "1"),
+    ("GNU.sparse.map", "0,2"),
+];
+
+fn sparse_01(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut records = SPARSE_01.to_vec();
+    records.push(("GNU.sparse.name", name));
+    pax(&records)
+}
+
+// TASK-807 (UNPACK-1, UNPACK-2): to Go's tar reader each of these is a name that `unpack`
+// reads (`index.json`, `manifest.json` or a blob), and the tar crate or a wrong reading of the
+// sparse records gives it an unused one.
+#[test]
+fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
+    let hidden = || raw_name(b"unused", b"{}");
+    let blank_line = pax(&[("comment", "a\n\nb"), ("path", "index.json")]);
+    let in_a_value = pax(&[("comment", "a\n15 path=unused")]);
+    let index = || file("index.json", b"{}");
+    let unmapped = |before: &[(&str, &str)]| {
+        let mut records = before.to_vec();
+        records.extend([("GNU.sparse.offset", ""), ("GNU.sparse.name", "unused")]);
+        pax(&records)
+    };
+    for (entries, want) in [
+        (
+            vec![long_name(b"index.json\0x"), hidden()],
+            "a second index.json",
+        ),
+        (
+            vec![long_name(b"./index.json\0\0"), hidden()],
+            "a second index.json",
+        ),
+        (vec![blank_line, hidden()], "a second index.json"),
+        (vec![in_a_value, index()], "a second index.json"),
+        (
+            vec![sparse_01("index.json"), hidden()],
+            "the entry is not one",
+        ),
+        (
+            vec![sparse_01(&blob_path(b"{}")), hidden()],
+            "the entry is not one",
+        ),
+        // Format 0.0, with no version records.
+        (
+            vec![
+                pax(&[
+                    ("GNU.sparse.name", "manifest.json"),
+                    ("GNU.sparse.numblocks", "1"),
+                    ("GNU.sparse.offset", "0"),
+                    ("GNU.sparse.numbytes", "2"),
+                ]),
+                hidden(),
+            ],
+            "the entry is not one",
+        ),
+        // One empty `offset` leaves Go no map, also in place of a `map` record, so it reads a
+        // plain file and ignores `GNU.sparse.name`.
+        (vec![unmapped(&[]), index()], "a second index.json"),
+        (
+            vec![unmapped(&[("GNU.sparse.map", "0,2")]), index()],
+            "a second index.json",
+        ),
+    ] {
+        let err = read_after_index(entries).expect(want);
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}
+
+// TASK-807: two empty values join to a comma, which is no empty map, so Go takes the entry's sparse
+// name. It then fails on the map, and `unpack` refuses the name.
+#[test]
+fn a_sparse_map_joined_from_two_empty_values_is_not_empty() {
+    let records = pax(&[
+        ("GNU.sparse.name", "index.json"),
+        ("GNU.sparse.numblocks", "1"),
+        ("GNU.sparse.offset", ""),
+        ("GNU.sparse.numbytes", ""),
+    ]);
+    let err = read_after_index(vec![records, file("unused", b"{}")]).unwrap();
+    assert!(err.contains("the entry is not one"), "{err}");
+}
+
+// TASK-807: where Go and tar end an entry at different places, one of them finds entries in what
+// the other skips as data.
+#[test]
+fn an_entry_that_ends_elsewhere_to_go_refuses_the_archive() {
+    let inner = tar_raw(vec![file("index.json", b"{}")]);
+    // An empty line before the `size` hides it from tar, which reads the size in the header.
+    let size = inner.len().to_string();
+    let hidden_size = pax(&[("comment", "a\n\nb"), ("size", &size)]);
+    let err = read_after_index(vec![hidden_size, file("unused", b"")]).unwrap();
+    assert!(err.contains(&format!("as {size}, not 0")), "{err}");
+    // tar takes the first `size`, and does not see the last one, which Go takes.
+    let two_sizes = pax(&[("size", &size), ("comment", "a\n\nb"), ("size", "0")]);
+    let mut empty = file("unused", b"");
+    empty.1.clone_from(&inner);
+    let err = read_after_index(vec![two_sizes, empty]).unwrap();
+    assert!(err.contains(&format!("as 0, not {size}")), "{err}");
+    // Go makes a directory, with no data, of an old-style file whose name ends in `/`.
+    let (mut old, body) = file("unused", &inner);
+    old.set_entry_type(tar::EntryType::new(0));
+    let err = read_after_index(vec![long_name(b"unused/\0x"), (old, body)]).unwrap();
+    assert!(err.contains("ends in `/`"), "{err}");
+    // A `size` that Go cannot read, hidden from tar.
+    let bad = pax(&[("comment", "a\n\nb"), ("size", "x")]);
+    let err = read_after_index(vec![bad, file("unused", b"")]).unwrap();
+    assert!(err.contains("not a number"), "{err}");
+}
+
+// TASK-807: Go reads an extension block after any `isextended` byte but 0, tar only after a 1.
+#[test]
+fn a_sparse_entry_whose_extension_only_go_reads_refuses_the_archive() {
+    let read = |first: u8, second: Option<u8>| {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("img.tar");
+        let mut bytes = Vec::new();
+        append_sparse(&mut bytes, "unused", 0);
+        bytes[482] = first;
+        let mut h = tar::Header::from_byte_slice(&bytes).clone();
+        h.set_cksum();
+        bytes = h.as_bytes().to_vec();
+        if let Some(second) = second {
+            let mut block = [0; 512];
+            block[504] = second;
+            bytes.extend_from_slice(&block);
+        }
+        bytes.extend(tar_of(&[("index.json", b"{}")]));
+        std::fs::write(&path, bytes).unwrap();
+        read_archive(&path, spool_file(tmp.path()).unwrap()).map(|_| ())
+    };
+    for (first, second) in [(2, None), (0xff, None), (1, Some(2))] {
+        let err = format!("{:#}", read(first, second).unwrap_err());
+        assert!(
+            err.contains("`isextended` byte"),
+            "{first} {second:?}: {err}"
+        );
+    }
+    // Both read these the same way.
+    read(0, None).unwrap();
+    read(1, Some(0)).unwrap();
+}
+
+// TASK-807: what Go reads as another unused name, or as the same one, still unpacks.
+#[test]
+fn an_unused_entry_that_go_names_another_way_is_skipped() {
+    let long = format!("{}.txt", "n".repeat(150));
+    let mut dir = file("d", b"");
+    dir.0.set_entry_type(tar::EntryType::Directory);
+    for entries in [
+        // What GNU tar writes with `--format=pax --xattrs` for a value with newlines.
+        vec![
+            pax(&[("SCHILY.xattr.user.a", "two\nlines")]),
+            file("oci-layout", b"{}"),
+        ],
+        vec![
+            pax(&[("SCHILY.xattr.user.a", "a\n\nb"), ("path", &long)]),
+            file("cut", b"note"),
+        ],
+        vec![long_name(b"other.json\0\0"), file("cut", b"{}")],
+        vec![sparse_01("notes.bin"), file("unused", b"{}")],
+        // Go does not know this version, so it reads a plain file under the header's name.
+        vec![
+            pax(&[("GNU.sparse.major", "2"), ("GNU.sparse.name", "index.json")]),
+            file("unused", b"{}"),
+        ],
+        // Nor is an entry sparse to it whose map is empty.
+        vec![
+            pax(&[
+                ("GNU.sparse.name", "index.json"),
+                ("GNU.sparse.map", "0,2"),
+                ("GNU.sparse.offset", ""),
+            ]),
+            file("unused", b"{}"),
+        ],
+        // Go reads no data for a directory, whatever its size.
+        vec![pax(&[("comment", "a\n\nb"), ("size", "512")]), dir],
+    ] {
+        assert_eq!(read_after_index(entries), None);
+    }
+}
+
+// TASK-807: a blob is found under the name that Go reads, so a newline in an earlier value hides
+// neither its name nor its bytes.
+#[test]
+fn a_blob_whose_pax_path_follows_an_empty_line_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("img.tar");
+    let body = b"layerbytes";
+    let bytes = tar_raw(vec![
+        file("index.json", b"{}"),
+        pax(&[
+            ("SCHILY.xattr.user.a", "a\n\nb"),
+            ("path", &blob_path(body)),
+        ]),
+        file("cut", body),
+    ]);
+    std::fs::write(&path, bytes).unwrap();
+    let Layout { blobs, .. } = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap();
+    assert_eq!(blob(&blobs, &hex_of(body)).unwrap(), body);
+}
+
+#[test]
+fn a_pax_header_that_go_cannot_split_refuses_the_archive() {
+    for body in [
+        &b"99 comment=x\n"[..],
+        b"12 comment=x",
+        b"x comment=x\n",
+        b"comment",
+        b"1 a=b\n",
+        b"8 abcde\n",
+        b"7 =abc\n",
+        b"8 a\0=bc\n",
+        b"11 path=a\0\n",
+        b"8 abc=d\n\n",
+    ] {
+        let (mut h, _) = pax(&[]);
+        h.set_size(body.len() as u64);
+        let entries = vec![(h, body.to_vec()), file("unused", b"")];
+        let err = read_after_index(entries).expect("a malformed record passed");
+        assert!(err.contains("a malformed record"), "{body:?}: {err}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+    }
+    // A zero byte in a value that is not a name is one that Go takes.
+    let nul = pax(&[("SCHILY.xattr.user.a", "a\0b")]);
+    assert_eq!(read_after_index(vec![nul, file("unused", b"")]), None);
 }

@@ -14,7 +14,7 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 |---|---|---|
 | `binary` | *(positional arg)* | The ELF binary to pack. |
 | `fetch.ecosystem` | *(first of two positional args)* | Where to get the program instead of packing a file: [`go`](usage.md#fetch-and-pack-a-go-module) or [`github`](usage.md#fetch-and-pack-a-github-release-file). Needs `fetch.source`, and does not go with `binary`. See [The `[fetch]` table](#the-fetch-table). |
-| `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](usage.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](usage.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. |
+| `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](usage.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](usage.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
 | `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Usage](usage.md#build-with-cgo). |
 | `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the `fetch.cgo` build with Landlock. See [Usage](usage.md#build-with-cgo). |
 | `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Usage](usage.md#fetch-and-pack-a-github-release-file). |

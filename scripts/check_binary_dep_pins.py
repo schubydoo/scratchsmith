@@ -10,9 +10,14 @@ the ``github-releases`` datasource exposes the git-tag commit, not the asset's f
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
 script reads that digest and compares it with the pin.
 
-* verify (default): a stale hash fails and the script prints the correct value. The
+The comment after a hash (``# for 1.2.3``) names the version that the hash was taken for. It tells
+a version bump from a replaced asset: if the pinned version is still that one and the digest
+differs, someone replaced the asset of a published release. Then both modes fail, and ``--fix``
+writes nothing, so the old hash stays and the job that downloads the asset fails too.
+
+* verify (default): a stale hash or comment fails and the script prints the correct value. The
   ``binary-dep-pins`` workflow runs this mode.
-* ``--fix``: a stale hash is rewritten in place. The self-hosted Renovate CE runs this as a
+* ``--fix``: the hash and the comment of a bumped version are rewritten in place. The self-hosted Renovate CE runs this as a
   ``postUpgradeTask`` (see ``schubydoo/renovate-config``), so the new hash lands in the
   same commit as the version bump.
 
@@ -22,7 +27,7 @@ never passes. Stdlib only: the postUpgradeTask runs a bare ``python3`` with no v
 Ported from clauster's ``scripts/check_binary_dep_pins.py`` (the workflow-pin half only).
 
 Exit codes: ``0`` every pin matches (or, with ``--fix``, now matches); ``1`` a pin is stale
-(verify mode) or could not be fetched, located, parsed, or verified.
+(verify mode), its asset was replaced, or it could not be fetched, located, parsed, or verified.
 """
 
 from __future__ import annotations
@@ -47,7 +52,7 @@ class WorkflowPin:
     owner: str
     repo: str
     version_re: re.Pattern[str]  # one group: the pinned version
-    sha_re: re.Pattern[str]  # one group: the pinned 64-hex sha256 (the rewrite target)
+    sha_re: re.Pattern[str]  # two groups: the pinned 64-hex sha256, the version it is for
     tag: Callable[[str], str]  # version -> release tag
     asset: Callable[[str], str]  # version -> downloaded asset name
 
@@ -60,7 +65,7 @@ PINS: tuple[WorkflowPin, ...] = (
         owner="jdx",
         repo="arbitre",
         version_re=re.compile(r'ARBITRE_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'ARBITRE_SHA256:\s*"([0-9a-f]{64})"'),
+        sha_re=re.compile(r'ARBITRE_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: f"v{v}",
         asset=lambda v: f"arbitre_{v}_linux_amd64.tar.gz",
     ),
@@ -70,7 +75,7 @@ PINS: tuple[WorkflowPin, ...] = (
         owner="astral-sh",
         repo="ruff",
         version_re=re.compile(r'RUFF_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'RUFF_SHA256:\s*"([0-9a-f]{64})"'),
+        sha_re=re.compile(r'RUFF_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: v,
         asset=lambda v: "ruff-x86_64-unknown-linux-gnu.tar.gz",
     ),
@@ -79,7 +84,7 @@ PINS: tuple[WorkflowPin, ...] = (
         owner="astral-sh",
         repo="uv",
         version_re=re.compile(r'UV_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'UV_SHA256:\s*"([0-9a-f]{64})"'),
+        sha_re=re.compile(r'UV_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: v,
         asset=lambda v: "uv-x86_64-unknown-linux-gnu.tar.gz",
     ),
@@ -88,7 +93,7 @@ PINS: tuple[WorkflowPin, ...] = (
         owner="duckdb",
         repo="duckdb",
         version_re=re.compile(r'DUCKDB_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'DUCKDB_SHA256:\s*"([0-9a-f]{64})"'),
+        sha_re=re.compile(r'DUCKDB_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: f"v{v}",
         asset=lambda v: "duckdb-cli-linux-amd64.tar.gz",
     ),
@@ -99,11 +104,16 @@ PINS: tuple[WorkflowPin, ...] = (
         owner="jdx",
         repo="usage",
         version_re=re.compile(r'USAGE_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'USAGE_SHA256:\s*"([0-9a-f]{64})"'),
+        sha_re=re.compile(r'USAGE_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: f"v{v}",
         asset=lambda v: "usage-x86_64-unknown-linux-musl.tar.gz",
     ),
 )
+
+
+def ending(sha: str, version: str) -> str:
+    """Return the end of a ``*_SHA256`` line: the hash and the version it is for."""
+    return f'"{sha}" # for {version}'
 
 
 def fetch_release(owner: str, repo: str, tag: str) -> dict:
@@ -118,11 +128,12 @@ def fetch_release(owner: str, repo: str, tag: str) -> dict:
 
 
 def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
-    """Return ``(status, detail, current_sha)`` for one pin.
+    """Return ``(status, detail, current)`` for one pin.
 
-    ``status`` is ``ok`` (``detail`` is empty), ``mismatch`` (``detail`` is the published
-    sha256), or ``error`` (``detail`` says why the pin could not be verified; this includes an
-    asset with no published digest). ``current_sha`` is empty when the pin could not be read.
+    ``status`` is ``ok`` (``detail`` is empty), ``mismatch`` (``detail`` is the new end of the
+    hash line), or ``error`` (``detail`` says why the pin could not be verified; this includes a
+    replaced asset and one with no published digest). ``current`` is the end of the hash line now.
+    It is empty when the pin could not be read.
     """
     try:
         text = (root / pin.path).read_text(encoding="utf-8")
@@ -130,8 +141,9 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
         return "error", f"could not read {pin.path}: {exc}", ""
     vmatch, smatch = pin.version_re.search(text), pin.sha_re.search(text)
     if vmatch is None or smatch is None:
-        return "error", f"could not find the VERSION/SHA256 pin in {pin.path}", ""
-    version, current = vmatch.group(1), smatch.group(1)
+        return "error", f"could not find the VERSION/SHA256 pin and its '# for' in {pin.path}", ""
+    version, (pinned, pinned_for) = vmatch.group(1), smatch.groups()
+    current = ending(pinned, pinned_for)
     tag, asset_name = pin.tag(version), pin.asset(version)
     try:
         release = fetch_release(pin.owner, pin.repo, tag)
@@ -154,9 +166,18 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
     published = digest.removeprefix("sha256:")
     if re.fullmatch(r"[0-9a-f]{64}", published) is None:
         return "error", f"GitHub published a malformed sha256 for {asset_name}: {digest!r}", current
-    if published == current:
+    if published != pinned and version == pinned_for:
+        return (
+            "error",
+            f"{asset_name} of {tag} was replaced after the pin, so the hash is not rewritten\n"
+            f"       pinned:    {pinned}\n"
+            f"       published: {published}\n"
+            "       find out why upstream replaced it before you change the pin by hand",
+            current,
+        )
+    if (published, version) == (pinned, pinned_for):
         return "ok", "", current
-    return "mismatch", published, current
+    return "mismatch", ending(published, version), current
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"FAIL {where}: sha256 mismatch\n"
                 f"       pinned:    {current}\n"
-                f"       published: {detail}   <- set the *_SHA256 in this workflow to this"
+                f"       published: {detail}   <- end the *_SHA256 line in this workflow with this"
             )
             failures += 1
 
@@ -191,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"SKIP not rewriting {len(fixes)} pin(s): {failures} pin(s) failed")
     elif fixes:
         # Rewrite each hash through the regex that located it, so only the *_SHA256 value
-        # changes. Build every new file text before writing any file.
+        # and its comment change. Build every new file text before writing any file.
         updated: dict[Path, str] = {}
         for pin, new in fixes:
             path = root / pin.path
@@ -200,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             if match is None:
                 print(f"FAIL could not locate the SHA256 pin in {pin.path} to rewrite")
                 return 1
-            updated[path] = text[: match.start(1)] + new + text[match.end(1) :]
+            updated[path] = text[: match.start(1) - 1] + new + text[match.end(2) :]
         for path, text in updated.items():
             path.write_text(text, encoding="utf-8")
         print(f"wrote {len(fixes)} refreshed sha256 pin(s)")

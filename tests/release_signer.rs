@@ -5,11 +5,12 @@
 use std::path::Path;
 use std::process::Command;
 
-const PLACES: [(&str, usize); 5] = [
+const PLACES: [(&str, usize); 6] = [
     ("install.sh", 1),
     ("action.yml", 1),
     ("docs/verifying.md", 1),
     (".github/workflows/packaging-bump.yml", 1),
+    ("scripts/verify-release-tarballs.sh", 1),
     // The comment for users, the check right after signing, and the check before the publish.
     (".github/workflows/knope-release.yml", 3),
 ];

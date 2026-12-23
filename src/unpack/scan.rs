@@ -2,8 +2,10 @@
 //! place another way.
 
 use super::blobs::SPOOL_BUF;
-use super::headers::{is_sparse, read_two_ways};
-use super::limits::{escape_tar_err, shown, MAX_IMAGE_PATH, SHOWN_MAX};
+use super::headers::{is_sparse, read_two_ways, refuse_zero_byte};
+use super::limits::{
+    escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
+};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -88,18 +90,39 @@ pub(super) fn is_marker(path: &Path) -> bool {
 // sparse entry fails here, before any file is written: tar expands its holes, so a few header
 // bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
 // Docker and BuildKit use, cannot).
-pub(super) fn scan_layer<R: Read>(mut tar: R) -> Result<LayerScan> {
+pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
+    let mut tar = super::bound_tar_meta(tar, "a layer");
     let mut whiteouts = Vec::new();
+    let mut path_bytes = 0;
     let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
             continue;
         }
+        refuse_zero_byte(&e, "a layer")?;
         let path = e.path()?.into_owned();
         if path.as_os_str().len() > MAX_IMAGE_PATH {
             bail!(
                 "refusing entry {} in a layer: its path runs past {MAX_IMAGE_PATH} bytes",
+                shown(path.display(), SHOWN_MAX)
+            );
+        }
+        path_bytes += path.as_os_str().len() as u64;
+        if path_bytes > MAX_LAYER_PATHS {
+            bail!(
+                "refusing a layer whose paths take more than {} MiB in all",
+                MAX_LAYER_PATHS >> 20
+            );
+        }
+        // `read_paths_two_ways` looks up each directory above an entry.
+        let parts = path
+            .components()
+            .filter(|part| matches!(part, Component::Normal(_)));
+        if parts.count() > MAX_DIRS_PER_ENTRY + 1 {
+            bail!(
+                "refusing entry {} in a layer: its path names more than {MAX_DIRS_PER_ENTRY} \
+                 parent directories",
                 shown(path.display(), SHOWN_MAX)
             );
         }
@@ -154,6 +177,48 @@ pub(super) fn scan_layer<R: Read>(mut tar: R) -> Result<LayerScan> {
     })
 }
 
+// The parts above `rel`, shortest first: `a`, `a/b` for `a/b/c`.
+fn above(rel: &Path) -> Vec<&Path> {
+    let mut parts: Vec<&Path> = rel
+        .ancestors()
+        .skip(1)
+        .filter(|a| !a.as_os_str().is_empty())
+        .collect();
+    parts.reverse();
+    parts
+}
+
+// What the paths above one path in the image were before this layer, shortest first. The next
+// path usually shares most of them, so it reads only the rest. A record of every path above
+// every entry could take far more memory than the layer that names them (TASK-807).
+struct LowerAbove<'a> {
+    dest: &'a Path,
+    chain: Vec<(&'a Path, Lower)>,
+}
+
+impl<'a> LowerAbove<'a> {
+    // What `part` was, the one at `depth` among the parts above a path. Asked for each shorter
+    // part first, and only after those have passed, so the read never follows a lower link.
+    fn at(&mut self, depth: usize, part: &'a Path) -> Lower {
+        match self.chain.get(depth) {
+            Some((known, lower)) if known.as_os_str() == part.as_os_str() => return *lower,
+            _ => self.chain.truncate(depth),
+        }
+        // Nothing lies beneath a path that is no directory or cannot be read.
+        if matches!(self.chain.last(), Some((_, Lower::Other))) {
+            self.chain.push((part, Lower::Other));
+            return Lower::Other;
+        }
+        let lower = match std::fs::symlink_metadata(self.dest.join(part)) {
+            Ok(m) if m.file_type().is_symlink() => Lower::Link,
+            Ok(m) if m.is_dir() => Lower::Dir,
+            _ => Lower::Other,
+        };
+        self.chain.push((part, lower));
+        lower
+    }
+}
+
 // Refuse a layer whose whiteouts or entries a runtime places another way, before it changes
 // anything. Runtimes disagree here among themselves, so unpack shows no tree for it.
 // - An opaque marker at the image root (TASK-321): unpack cleared every lower layer, which an
@@ -171,34 +236,17 @@ pub(super) fn read_paths_two_ways(
     entries: &HashMap<PathBuf, LayerEntry>,
     markers: &[PathBuf],
 ) -> Result<()> {
-    // Every entry and each directory above it, to find a marker that names one.
-    let mut held: std::collections::HashSet<&Path> = std::collections::HashSet::new();
-    for path in entries.keys() {
-        held.extend(path.ancestors().filter(|a| !a.as_os_str().is_empty()));
-    }
-    // What a path in the image was before this layer: a symlink, a directory, or neither.
-    // Cached, since many entries share their parents. Read only after every shorter part has
-    // passed, so the read never follows a lower link.
-    let mut lower: HashMap<PathBuf, Lower> = HashMap::new();
-    let mut lower_at = |rel: &Path| -> Lower {
-        *lower.entry(rel.to_path_buf()).or_insert_with(|| {
-            match std::fs::symlink_metadata(dest.join(rel)) {
-                Ok(m) if m.file_type().is_symlink() => Lower::Link,
-                Ok(m) if m.is_dir() => Lower::Dir,
-                _ => Lower::Other,
-            }
-        })
+    // Sorted by component, so what lies beneath a path comes right after it.
+    let mut sorted: Vec<&Path> = entries.keys().map(PathBuf::as_path).collect();
+    sorted.sort_unstable();
+    // Whether the layer holds an entry at `target` or beneath it.
+    let held = |target: &Path| {
+        let at = sorted.partition_point(|path| *path < target);
+        sorted.get(at).is_some_and(|path| path.starts_with(target))
     };
-    // The parts above `rel`, shortest first: `a`, `a/b` for `a/b/c`.
-    let above = |rel: &Path| -> Vec<PathBuf> {
-        let mut parts: Vec<PathBuf> = rel
-            .ancestors()
-            .skip(1)
-            .filter(|a| !a.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .collect();
-        parts.reverse();
-        parts
+    let mut lower = LowerAbove {
+        dest,
+        chain: Vec::new(),
     };
     for marker in markers {
         let shown_marker = || shown(marker.display(), SHOWN_MAX);
@@ -215,7 +263,7 @@ pub(super) fn read_paths_two_ways(
         if !stripped.is_empty() && stripped != b"." && stripped != b".." && name != b".wh..wh..opq"
         {
             let target = parent.join(OsStr::from_bytes(stripped));
-            if held.contains(target.as_path()) {
+            if held(&target) {
                 bail!(
                     "refusing a layer that both deletes {} and holds an entry there: runtimes \
                      disagree on whether the lower files stay",
@@ -223,8 +271,8 @@ pub(super) fn read_paths_two_ways(
                 );
             }
         }
-        for part in above(marker) {
-            if entries.get(&part).is_some_and(|e| !e.dir) {
+        for (depth, part) in above(marker).into_iter().enumerate() {
+            if entries.get(part).is_some_and(|e| !e.dir) {
                 bail!(
                     "refusing whiteout {}: it lies beneath {}, which the same layer adds as a \
                      file or symlink",
@@ -232,7 +280,7 @@ pub(super) fn read_paths_two_ways(
                     shown(part.display(), SHOWN_MAX)
                 );
             }
-            if lower_at(&part) == Lower::Link {
+            if lower.at(depth, part) == Lower::Link {
                 bail!(
                     "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
                      which runtimes do not all follow",
@@ -242,19 +290,20 @@ pub(super) fn read_paths_two_ways(
             }
         }
     }
-    for (path, entry) in entries {
-        for part in above(path) {
+    for path in &sorted {
+        let entry = &entries[*path];
+        for (depth, part) in above(path).into_iter().enumerate() {
             // This layer replaces that path itself before the entry, so what lies beneath is
             // its own. Made after it, the lower link is still there when the entry is written.
             // A directory over a lower directory merges with it and keeps what lies beneath,
             // so the deeper parts are checked as if the layer had not made it.
-            let replaced = entries.get(&part).is_some_and(|e| {
-                e.first < entry.first && (!e.first_dir || lower_at(&part) != Lower::Dir)
+            let replaced = entries.get(part).is_some_and(|e| {
+                e.first < entry.first && (!e.first_dir || lower.at(depth, part) != Lower::Dir)
             });
             if replaced {
                 break;
             }
-            if lower_at(&part) == Lower::Link {
+            if lower.at(depth, part) == Lower::Link {
                 bail!(
                     "refusing entry {}: it lies beneath {}, a symlink from a lower layer, which \
                      runtimes do not all follow",
