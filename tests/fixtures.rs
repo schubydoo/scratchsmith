@@ -2611,6 +2611,12 @@ fn set_up_copies(libc: &str, dir: &Path, x: &str, own: &str) {
             std::os::unix::fs::symlink(format!("real/{x}.1"), dir.join(x)).unwrap();
             with_soname(&one_x, "libother.so");
         }
+        "a library that lacks one" => {
+            object("lib/libgone.so", "int gone(void){return 0;}", &[], "");
+            let body = "int gone(void);int x(void){return gone();}";
+            object(&format!("lib/{x}"), body, &["lib/libgone.so"], "");
+            std::fs::remove_file(dir.join("lib/libgone.so")).unwrap();
+        }
         "a link by path" | "a link by path beside a library" => {
             object("other/libo.so", "int o(void){return 0;}", &[], "");
             std::os::unix::fs::symlink(format!("../{one_x}"), dir.join("other").join(x)).unwrap();
@@ -2635,7 +2641,8 @@ const CAN_FAIL: &str = "The program can fail to start";
 // start, then the warning and the exit code on glibc and on musl. ldconfig caches no file
 // named `x.so`.
 type PluginFindsCase = (&'static str, &'static str, bool, [(&'static str, i32); 2]);
-const PLUGIN_FINDS: [PluginFindsCase; 14] = [
+const OTHER_COPY: &str = "The program can load another copy of a library";
+const PLUGIN_FINDS: [PluginFindsCase; 15] = [
     ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),
     ("x.so", "none", true, [(NO_START, 127), (NO_START, 127)]),
     ("libx.so", "text", true, [(CAN_FAIL, 0), (CAN_FAIL, 127)]),
@@ -2660,6 +2667,13 @@ const PLUGIN_FINDS: [PluginFindsCase; 14] = [
         "a third plugin's library with the soname",
         true,
         [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    // The image of 2.7.0 lacked the program's own copy, so glibc started it.
+    (
+        "libx.so",
+        "a library that lacks one",
+        true,
+        [(OTHER_COPY, 0), (OTHER_COPY, 127)],
     ),
     // The third `--include` is `./libx.so`, so the stager links that name beside the real file.
     (

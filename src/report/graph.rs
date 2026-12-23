@@ -41,9 +41,9 @@ pub struct DepGraphReport {
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
     pub missing: Vec<String>,
     /// A line for each library of another ELF class or machine than the binary, for each library
-    /// that only the search path of an `--include` library finds, and for a file refused in the
-    /// loader's order. For a glibc program, also one for each object and each name with a `$` token
-    /// that it needs, if the library was found at the name as written.
+    /// that only the search path of an `--include` library finds, and for a file refused or a library
+    /// not found in the loader's order. For a glibc program, also one for each object and each name
+    /// with a `$` token that it needs, if the library was found at the name as written.
     pub warnings: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]

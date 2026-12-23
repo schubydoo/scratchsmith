@@ -2198,8 +2198,9 @@ enum Order {
 }
 
 // Walk in the loader's order. If a library is then missing, or a file is refused, and the old order
-// finds every library, stage what both found, or after a refusal what the old order found. Both warn:
-// a file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached` says whether the image's
+// finds every library, stage what both found. After a refusal, or if a file of the loader's order can
+// break what the old image ran (`breaks_the_old_image`), stage what the old order found. All warn: a
+// file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached` says whether the image's
 // ld.so.cache leads the loader to a library of either walk by a name.
 fn walk_in_order(
     root_path: &Path,
@@ -2231,6 +2232,12 @@ fn walk_in_order(
             return Ok(merged);
         }
     };
+    if breaks_the_old_image(&resolution, &merged, root_path) {
+        let missed = resolution.edges.iter().filter(|e| e.to.is_none());
+        merged.arch_warnings.extend(missed.map(lost_in_order));
+        keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
+        return Ok(merged);
+    }
     let warnings = missing_in_order(
         &resolution,
         |name| cached([&resolution, &merged], name),
@@ -2257,6 +2264,47 @@ fn refused_in_order(error: &anyhow::Error) -> String {
          {}. The program can fail to start, or to open an --include library. Replace or remove that \
          file",
         error.trim_end_matches('.')
+    )
+}
+
+// Whether an object that lacks a library loads only through a file that the old order did not stage.
+// The program, or an --include library, that loads it then ran in the old image without that file. An
+// object that the old order never met counts too, because no search found its library.
+fn breaks_the_old_image(resolution: &Resolution, merged: &Resolution, root_path: &Path) -> bool {
+    let staged: HashSet<&Path> = merged.libs.iter().map(|lib| lib.path.as_path()).collect();
+    let edges = &resolution.edges;
+    let is_old = |e: &&DepEdge| e.to.as_deref().is_some_and(|to| staged.contains(to));
+    let old_edges: Vec<DepEdge> = edges.iter().filter(is_old).cloned().collect();
+    let opened = edges.iter().filter(|e| !e.declared);
+    let starts: HashSet<&Path> = opened
+        .filter_map(|e| e.to.as_deref())
+        .chain([root_path])
+        .collect();
+    let reaches = |edges: &[DepEdge], start: &Path, object: &Path| {
+        start == object || loaded_at_start(edges, start).contains(object)
+    };
+    edges.iter().filter(|e| e.to.is_none()).any(|miss| {
+        let same = |e: &&DepEdge| e.from == miss.from && e.soname == miss.soname;
+        if !merged.edges.iter().any(|e| same(&e)) {
+            return true;
+        }
+        let new_to = |start: &&Path| {
+            reaches(edges, start, &miss.from) && !reaches(&old_edges, start, &miss.from)
+        };
+        starts.iter().any(new_to)
+    })
+}
+
+// The warning for a name that the walk in the loader's order did not find, when the image holds only
+// what the old order found.
+fn lost_in_order(miss: &DepEdge) -> String {
+    let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
+    format!(
+        "{from} needs `{name}`, which is in no directory that the loader searches for it. So the \
+         image holds the libraries that one search for the program and each --include library \
+         together finds. The program can load another copy of a library than its own search path \
+         leads to, or fail to start or to open an --include library. Put a copy of `{name}` in a \
+         directory that the loader searches for what {from} needs"
     )
 }
 

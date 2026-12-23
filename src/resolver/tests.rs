@@ -5907,6 +5907,71 @@ fn a_library_found_the_old_way_does_not_cost_the_program_its_own_copy() {
     }
 }
 
+// TASK-785. An image of 2.7.0 can start because it lacks a file of the program's own path that needs
+// a library which the loader does not find. Then only what 2.7.0 staged ships.
+#[test]
+fn a_copy_that_lacks_a_library_does_not_join_an_image_that_ran_without_it() {
+    // No search finds the first `libgone.so`. The plugin's path finds `y.so` for `libc2.so`, which
+    // the image of 2.7.0 held for the plugin alone.
+    let gone: Tree = &[
+        ("/own/libx.so", Some(&["libgone.so"]), &[]),
+        ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
+    ];
+    let deep: Tree = &[
+        ("/own/libx.so", Some(&["libc2.so"]), &[]),
+        ("/own/libc2.so", Some(&["y.so"]), &[]),
+        ("/plug/y.so", Some(&[]), &[]),
+        (
+            "/plug/plugin.so",
+            Some(&["libdep.so", "libc2.so"]),
+            &["/plug:/own"],
+        ),
+    ];
+    let program: Tree = &[
+        ("/app/exe", Some(&["liba.so"]), &["/own"]),
+        ("/own/liba.so", Some(&["libb.so"]), &[]),
+        ("/own/libb.so", Some(&["libdep.so"]), &[]),
+        ("/own/libdep.so", Some(&["libx.so"]), &[]),
+        ("/plug/libx.so", Some(&[]), &[]),
+    ];
+    for interp in BOTH_LOADERS {
+        for (files, from, name, more) in [
+            (gone, "/own/libx.so", "libgone.so", &[][..]),
+            (
+                deep,
+                "/own/libc2.so",
+                "y.so",
+                &["/own/libc2.so", "/plug/y.so"],
+            ),
+        ] {
+            let tree = [program, files].concat();
+            let (staged, res) = staged_from(interp, &tree, &["/plug/plugin.so"]).unwrap();
+            let old = [
+                "/own/liba.so",
+                "/own/libb.so",
+                "/own/libdep.so",
+                "/plug/libx.so",
+                "/plug/plugin.so",
+            ];
+            let mut want = [&old[..], more].concat();
+            want.sort_unstable();
+            assert_eq!(staged, want, "{interp} {name}");
+            assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
+            let start = format!(
+                "{from} needs `{name}`, which is in no directory that the loader searches for it"
+            );
+            assert!(res.arch_warnings[0].contains(&start), "{res:?}");
+
+            // With a copy on the program's path, the image gets the program's own files.
+            let own = format!("/own/{name}");
+            let tree = [&tree[..], &[(own.as_str(), Some(&[]), &[])]].concat();
+            let (staged, res) = staged_from(interp, &tree, &["/plug/plugin.so"]).unwrap();
+            assert!(staged.contains(&"/own/libx.so".to_string()), "{staged:?}");
+            assert!(res.arch_warnings.is_empty(), "{res:?}");
+        }
+    }
+}
+
 // TASK-785. A plugin's libraries load in one go, so a name that one of them loaded answers the
 // next. The names of one plugin do not answer another, which the program can open alone.
 #[test]
