@@ -21,8 +21,6 @@ inputs:
 runs:
   using: composite
   steps:
-    # This cannot undo a skip of the caller's step: to upload after a failed step, the caller sets
-    # !cancelled() on its "uses:" step.
     - name: Upload SARIF
       if: ${{ !cancelled() }}
       shell: bash
