@@ -3,8 +3,8 @@ description: >-
   Post a SARIF file to the public code-scanning/sarifs endpoint with the job's GITHUB_TOKEN, try
   again after a server error, and wait until GitHub has processed it.
 
-# The job needs security-events: write. Keep the action out of a job that runs a pull request's
-# code or a downloaded tool on a pull request, because that code could then use the token.
+# The job needs security-events: write. Call the action from a job of its own, never from one that
+# runs a build, a fuzz target or a downloaded tool, because that code could then use the token.
 
 inputs:
   sarif-file:
