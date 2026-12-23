@@ -1228,6 +1228,12 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   its own, the image still gets the cache, so that pack still needs `ldconfig`. With neither, the
   pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
   That warning is expected. The image still gets `/etc/passwd` and `/etc/group`.
+- **Code you trust.** Every `pack go` build runs the Go tools as you on files that the authors of
+  the module and its dependencies wrote, and only [`--cgo --cgo-confine`](#build-with-cgo) limits
+  what they can read. So with cgo off too, an assembly file in a module can `#include` any text file
+  that you can read. The build log can then show parts of that file, such as the first word of a line.
+  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
+  the program, and so in the image, with no message.
 - **The checksum database.** Go checks each module against a public checksum database, which
   records the hash of each module version. `GOSUMDB` names that database, and the default is
   `sum.golang.org`. Go skips the check in these cases:
@@ -1356,7 +1362,7 @@ through Go's own resolver.
   lint or the SBOM shows it. So use `--cgo` only for a module whose code and dependencies you
   would run as you, or run the pack in an account or container that holds no secrets. There,
   write the image with `--oci-archive` and push it from where your registry login lives. A build
-  with cgo off compiles no C code.
+  with cgo off compiles no C code, but [it is not confined either](#fetch-and-pack-a-go-module).
 - **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
     - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
       the Go root, the module cache, Go's checksum database files and its own temporary
@@ -2080,6 +2086,7 @@ It also refuses an entry that a container runtime reads another way:
 - a repeated or empty PAX `path`, `linkpath` or `size`
 - a PAX `size` that is not a number or differs from the header's
 - an empty GNU long name or link
+- in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
 
 It refuses these whiteouts:
@@ -2096,13 +2103,15 @@ It refuses these too:
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
-`unpack` reads the name of each archive entry as an extracting tool cleans it, so `/index.json`
-counts as a second `index.json`. It also refuses these in the archive:
+`unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
+tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
 
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
-- a link or file at `blobs/` or `blobs/sha256/`
+- anything but a plain directory at `blobs/` or `blobs/sha256/`
+- a PAX header, other than a global one, that `docker load` cannot split into records
+- an entry whose data ends at another place to `docker load` than to `unpack`
 - a `manifest.json` that names a path that is not one of the blobs of the archive
 
 </details>
@@ -2121,9 +2130,10 @@ counts as a second `index.json`. It also refuses these in the archive:
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
-| Parent directories that one entry makes | 1,024 |
+| The paths of one layer's entries and whiteouts, in all | 256 MiB |
+| Parent directories that one entry makes, or that its path in a layer names | 1,024 |
 | The setuid, setgid and restricted directory paths and the hard link names that `unpack` records, in all | 64 MiB |
-| A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry | 1 MiB |
+| A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
 | One archive entry | 2 GiB plus 2 MiB (2050 MiB) |
 | `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |
@@ -2874,6 +2884,7 @@ anonymous access and the plain HTTP rule.
 
 - Connection: if a registry or token host does not accept the connection within 30 seconds, the
   command gives up. The error names the endpoint.
+  [Logins and token servers](#logins-and-token-servers) says when the command goes on instead.
 - Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
   fails.
 - Registry reads: there is no limit. A slow upload of a large layer is not cut off. A registry
@@ -2908,15 +2919,35 @@ does. Through 2.6.2 it found the realm by a text search. So for a challenge with
 repeated realm, the two can find different realms, or only one of them finds a realm. See
 [Deprecations](deprecations.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
 
-A registry that asks for Basic auth, or for none, gets the username and password directly. A
-registry that offers both Basic and Bearer gets the token exchange.
+Before scratchsmith uses a stored login, it asks the registry's `/v2/` address for the challenge,
+without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
+answer decides what happens to the login, and no later one sends it to another address:
+
+- A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
+  through an `http` address, other than a loopback one for a local registry, the command fails with
+  exit code 1. Make the registry, or the proxy before it, redirect to `https`.
+- Another challenge, such as Basic: the registry itself gets the username and password, as Basic
+  auth.
+- No challenge: scratchsmith goes on without the username and password. If the command then fails
+  with a `401`, configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
+
+An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.
+
+A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
+answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with
+a username and password, it prints a warning and goes on without them.
+
+If the token exchange fails, the command fails with exit code 1. The exception is a username and
+password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
+it prints a warning and goes on without them, unless the realm answered with a redirect.
 
 A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
 way.
 
-scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fails `--push`,
-`index` or `verify` with exit code 1.
+scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
+fails.
 
 </details>
 

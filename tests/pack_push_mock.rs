@@ -103,6 +103,282 @@ fn a_digest_in_push_warns_and_never_panics_when_the_registry_sends_no_location()
     );
 }
 
+// base64("u:s3cret")
+const LOGIN: &str = "Basic dTpzM2NyZXQ=";
+
+// Run scratchsmith with `args` and a stored login (`LOGIN`) for `server`. Returns the exit code,
+// stderr, and the path and `Authorization` header of each request that `server` ever got.
+fn run_with_login(
+    rt: &tokio::runtime::Runtime,
+    server: &wiremock::MockServer,
+    args: &[&str],
+) -> (Option<i32>, String, Seen) {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("config.json"),
+        format!(
+            r#"{{"auths":{{"{}":{{"auth":"dTpzM2NyZXQ="}}}}}}"#,
+            server.address()
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(args)
+        .env("HOME", tmp.path())
+        .env("DOCKER_CONFIG", tmp.path())
+        .output()
+        .unwrap();
+    let seen = rt
+        .block_on(server.received_requests())
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let auth = r.headers.get("authorization");
+            (
+                r.url.path().to_string(),
+                auth.map_or(String::new(), |a| a.to_str().unwrap().to_string()),
+            )
+        })
+        .collect();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), stderr, seen)
+}
+
+// Mount a GET of `at`, answered `times` times at most, with `status` and one header if given.
+fn mount_get(
+    rt: &tokio::runtime::Runtime,
+    server: &wiremock::MockServer,
+    at: &str,
+    times: u64,
+    status: u16,
+    header: Option<(&str, &str)>,
+) {
+    use wiremock::matchers::{method, path};
+    let mut answer = wiremock::ResponseTemplate::new(status)
+        .set_body_json(serde_json::json!({ "token": "tok" }));
+    if let Some((name, value)) = header {
+        answer = answer.insert_header(name, value);
+    }
+    rt.block_on(
+        wiremock::Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(answer)
+            .up_to_n_times(times)
+            .mount(server),
+    );
+}
+
+#[test]
+fn a_registry_that_changes_its_challenge_never_gets_the_login_sent_to_a_realm() {
+    // TASK-808. The first `/v2/` answer names no Bearer challenge, every later one does. The
+    // realm was not checked, so no request to it may carry the login.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    let basic = ("WWW-Authenticate", r#"Basic realm="x""#);
+    for (status, first) in [(200, None), (401, Some(basic))] {
+        // The mock serves no manifest, so `index` fails at its source.
+        for (command, want) in [("pack", 0), ("index", 1)] {
+            let (rt, server) = mock_registry();
+            let bearer = format!(r#"Bearer realm="{}/token",service="s""#, server.uri());
+            mount_get(&rt, &server, "/v2/", 1, status, first);
+            let later = Some(("WWW-Authenticate", bearer.as_str()));
+            mount_get(&rt, &server, "/v2/", u64::MAX, 401, later);
+            mount_get(&rt, &server, "/token", u64::MAX, 200, None);
+            let target = format!("{}/app:1", server.address());
+            let source = format!("{}/app:amd64", server.address());
+            let args = match command {
+                "pack" => vec!["pack", "--packages", "none", "--push", &target, bin],
+                _ => vec!["index", &target, &source],
+            };
+            let (code, stderr, seen) = run_with_login(&rt, &server, &args);
+            assert_eq!(code, Some(want), "{command} {first:?}: {stderr}");
+            assert!(
+                !seen
+                    .iter()
+                    .any(|(at, auth)| at == "/token" && auth == LOGIN),
+                "{command} {first:?}: {seen:?}"
+            );
+            // The registry itself gets the login only if it asked for it.
+            if command == "pack" {
+                let uploads: Vec<_> = seen.iter().filter(|(at, _)| at == "/upload").collect();
+                assert!(!uploads.is_empty(), "{seen:?}");
+                for (_, auth) in uploads {
+                    assert_eq!(auth == LOGIN, first.is_some(), "{first:?}: {seen:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_login_works_at_a_registry_that_redirects_its_challenge() {
+    // TASK-808. The probe follows the redirect, so the login is used as the last answer asks.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    for bearer in [true, false] {
+        let (rt, server) = mock_registry();
+        let challenge = if bearer {
+            format!(r#"Bearer realm="{}/token",service="s""#, server.uri())
+        } else {
+            r#"Basic realm="x""#.to_string()
+        };
+        let (moved, asks) = (
+            ("Location", "/v2"),
+            ("WWW-Authenticate", challenge.as_str()),
+        );
+        mount_get(&rt, &server, "/v2/", u64::MAX, 307, Some(moved));
+        mount_get(&rt, &server, "/v2", u64::MAX, 401, Some(asks));
+        mount_get(&rt, &server, "/token", u64::MAX, 200, None);
+        let target = format!("{}/app:1", server.address());
+        let args = ["pack", "--packages", "none", "--push", &target, bin];
+        let (code, stderr, seen) = run_with_login(&rt, &server, &args);
+        assert_eq!(code, Some(0), "{challenge}: {stderr}");
+        let want = if bearer { "Bearer tok" } else { LOGIN };
+        let uploads: Vec<_> = seen.iter().filter(|(at, _)| at == "/upload").collect();
+        assert!(!uploads.is_empty(), "{seen:?}");
+        assert!(uploads.iter().all(|(_, auth)| auth == want), "{seen:?}");
+
+        // `index` asks for its source with the same login. The mock serves none, so it fails.
+        let source = format!("{}/app:amd64", server.address());
+        let (code, stderr, seen) = run_with_login(&rt, &server, &["index", &target, &source]);
+        assert_eq!(code, Some(1), "{challenge}: {stderr}");
+        let pulls: Vec<_> = seen
+            .iter()
+            .filter(|(at, _)| at == "/v2/app/manifests/amd64")
+            .collect();
+        assert!(!pulls.is_empty(), "{seen:?}");
+        assert!(pulls.iter().all(|(_, auth)| auth == want), "{seen:?}");
+    }
+}
+
+// A status and one header.
+type Answer<'a> = (u16, Option<(&'a str, &'a str)>);
+// The path and `Authorization` header of each request.
+type Seen = Vec<(String, String)>;
+
+// A mock registry whose `/v2/` first gives `first` `times` times, then `challenge` ("{realm}" is
+// its `/token`), and whose `/token` answers `token`. Pushes with `LOGIN` stored. Returns the exit
+// code, stderr, and the requests, those to `/upload` apart.
+fn push_after(
+    bin: &str,
+    (first, times): (Answer, u64),
+    challenge: &str,
+    token: Answer,
+) -> (Option<i32>, String, Seen, Seen) {
+    let (rt, server) = mock_registry();
+    let challenge = challenge.replace("{realm}", &format!("{}/token", server.uri()));
+    let asks = Some(("WWW-Authenticate", challenge.as_str()));
+    if times > 0 {
+        mount_get(&rt, &server, "/v2/", times, first.0, first.1);
+    }
+    for at in ["/v2/", "/v2"] {
+        mount_get(&rt, &server, at, u64::MAX, 401, asks);
+    }
+    mount_get(&rt, &server, "/token", u64::MAX, token.0, token.1);
+    let target = format!("{}/app:1", server.address());
+    let args = ["pack", "--packages", "none", "--push", &target, bin];
+    let (code, stderr, seen) = run_with_login(&rt, &server, &args);
+    let (uploads, others) = seen.into_iter().partition(|(at, _)| at == "/upload");
+    (code, stderr, uploads, others)
+}
+
+const BASIC: &str = r#"Basic realm="x""#;
+const BEARER: &str = r#"Bearer realm="{realm}",service="s""#;
+const WITHOUT_LOGIN: &str = "scratchsmith goes on without the stored login";
+
+#[test]
+fn a_failed_first_probe_does_not_lose_the_login() {
+    // TASK-808. A short outage of an honest registry: the probe is repeated.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    let token = (200, None);
+    for status in [503, 429] {
+        for (challenge, want) in [(BASIC, LOGIN), (BEARER, "Bearer tok")] {
+            let (code, stderr, uploads, _) = push_after(bin, ((status, None), 1), challenge, token);
+            assert_eq!(code, Some(0), "{status} {challenge}: {stderr}");
+            assert!(!stderr.contains(WITHOUT_LOGIN), "{stderr}");
+            assert!(!uploads.is_empty(), "{status} {challenge}");
+            assert!(uploads.iter().all(|(_, auth)| auth == want), "{uploads:?}");
+        }
+    }
+}
+
+#[test]
+fn a_probe_that_keeps_failing_pushes_without_the_login_and_says_so() {
+    // TASK-808. The registry takes a push without a login, as it did with 2.7.0. Nothing
+    // listens on port 1.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    for (first, why) in [
+        ((503, None), "answered 503"),
+        (
+            (307, Some(("Location", "http://127.0.0.1:1/"))),
+            "gives no answer",
+        ),
+    ] {
+        let (code, stderr, uploads, others) =
+            push_after(bin, (first, u64::MAX), BASIC, (200, None));
+        assert_eq!(code, Some(0), "{why}: {stderr}");
+        let said = stderr
+            .lines()
+            .filter(|l| l.starts_with("warning: ") && l.contains(why) && l.contains(WITHOUT_LOGIN))
+            .count();
+        assert_eq!(said, 1, "{stderr}");
+        assert!(!uploads.is_empty(), "{why}");
+        let mut seen = uploads.iter().chain(&others);
+        assert!(
+            !seen.any(|(_, auth)| auth == LOGIN),
+            "{uploads:?} {others:?}"
+        );
+    }
+}
+
+#[test]
+fn a_realm_that_refuses_the_login_behind_a_redirect_does_not_fail_the_push() {
+    // TASK-808. With 2.7.0 a stale login failed the push only at a registry that names its realm
+    // in the first answer. Now a redirect from the realm fails it in both cases.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    let to_v2 = ((307, Some(("Location", "/v2"))), u64::MAX);
+    let bearer_first = ((200, None), 0);
+    let refuses = (401, None);
+    let redirects = (307, Some(("Location", "/elsewhere")));
+    for (first, token, want) in [
+        (to_v2, refuses, 0),
+        (bearer_first, refuses, 1),
+        (to_v2, redirects, 1),
+        (bearer_first, redirects, 1),
+    ] {
+        let (code, stderr, uploads, others) = push_after(bin, first, BEARER, token);
+        assert_eq!(code, Some(want), "{first:?} {token:?}: {stderr}");
+        assert_eq!(stderr.contains(WITHOUT_LOGIN), want == 0, "{stderr}");
+        assert_eq!(uploads.is_empty(), want == 1, "{uploads:?}");
+        assert!(
+            !uploads.iter().any(|(_, auth)| auth == LOGIN),
+            "{uploads:?}"
+        );
+        assert!(
+            !others.iter().any(|(at, _)| at == "/elsewhere"),
+            "{others:?}"
+        );
+    }
+}
+
 #[test]
 fn verbose_says_why_a_push_uploads_a_blob() {
     // TASK-581. A failed blob check uploads the blob in silence; --verbose names the reason.

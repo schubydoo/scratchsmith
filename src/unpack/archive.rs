@@ -2,7 +2,7 @@
 //! against its digest.
 
 use super::blobs::{Blobs, Hashing, SPOOL_BUF};
-use super::headers::read_two_ways;
+use super::headers::{read_as_go, read_two_ways, GoEntry};
 use super::json::{checked_json, Doc};
 use super::limits::{
     escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
@@ -41,7 +41,9 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
     let source = budget.source;
-    let mut ar = tar::Archive::new(TarGuard::new(&file, &budget));
+    let guard = TarGuard::new(&file, &budget, "the archive");
+    let described = guard.entry();
+    let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();
     let mut end = 0u64;
     let mut index_bytes = None;
@@ -51,7 +53,10 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         if read_two_ways(&mut e, "the OCI archive")? {
             continue;
         }
-        let stored = e.path()?.to_string_lossy().into_owned();
+        // The name that `docker load` reads, which can differ from tar's: a PAX value may hold a
+        // newline, and a GNU long name a zero byte.
+        let GoEntry { name, kind } = read_as_go(&e, &described.borrow(), "the OCI archive")?;
+        let stored = String::from_utf8_lossy(&name).into_owned();
         // Match the name as the tools that extract the archive read it: `tar -cf img.tar .`
         // inside a layout directory stores `./index.json`, and `/index.json`, `a/../index.json`
         // or `index.json/` name the same file to them. So no alias can hide a second index
@@ -62,7 +67,6 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
                 shown(&stored, SHOWN_MAX)
             );
         };
-        let kind = e.header().entry_type();
         let digest = blob_digest(&path);
         refuse_misread_kind(kind, &path, &stored)?;
         if !read_as_file(&path) {
@@ -155,8 +159,9 @@ fn read_as_file(path: &str) -> bool {
     blob_digest(path).is_some() || path == "index.json" || path == "manifest.json"
 }
 
-// A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or
-// file at the blob directories, lets them read other bytes than the entry `unpack` verified.
+// A link, directory or sparse entry (GNU or PAX) at a name the image tools open as a file, or
+// anything but a plain directory at the blob directories, lets them read other bytes than the entry
+// `unpack` verified, or fails there.
 // The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
 // holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
 // few header bytes can claim any size: this refuses one before reading it.

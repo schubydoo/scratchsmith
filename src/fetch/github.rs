@@ -851,7 +851,7 @@ pub fn extract_member(
 ) -> Result<Member> {
     let escape = crate::unpack::escape_tar_err;
     let key = wanted.map(|path| member_key(path.as_bytes()).unwrap_or_default());
-    let mut archive = tar::Archive::new(crate::unpack::bound_tar_meta(tar));
+    let mut archive = tar::Archive::new(crate::unpack::bound_tar_meta(tar, "the archive"));
     let mut found: Option<Result<Member>> = None;
     let mut files = Names::default();
     let mut programs = Names::default();
