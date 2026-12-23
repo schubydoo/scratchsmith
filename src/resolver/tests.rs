@@ -1554,8 +1554,8 @@ fn an_edge_says_who_named_the_library_and_whether_the_loader_looks_for_it() {
         edges,
         [
             ("libx.so.1", true, true),
-            ("libx.so.2", false, true),
             ("libx.so", true, false),
+            ("libx.so.2", false, true),
         ]
     );
 }
@@ -5555,6 +5555,168 @@ fn a_wrong_arch_include_warns_that_the_program_cannot_open_it() {
     );
 }
 
+type Needs = &'static [(&'static str, &'static [&'static str])];
+const DEP_PATH: &str = "/lib/libdep.so";
+const GLIBC_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+const PLUGIN: &str = "/lib/plugin.so";
+
+struct WrongArchCase {
+    who: &'static str,
+    // Whether `exe` is a program. An `--add-binary` library names no loader.
+    program: bool,
+    needs: Needs,
+    include: Option<&'static str>,
+    // The name that the walk takes the library by.
+    name: &'static str,
+    effect: &'static str,
+}
+
+const fn wrong_arch_case(
+    who: &'static str,
+    needs: Needs,
+    include: Option<&'static str>,
+    name: &'static str,
+    effect: &'static str,
+) -> WrongArchCase {
+    WrongArchCase {
+        who,
+        program: true,
+        needs,
+        include,
+        name,
+        effect,
+    }
+}
+
+const WRONG_ARCH_CASES: [WrongArchCase; 9] = [
+    wrong_arch_case(
+        "the program",
+        &[("exe", &["libdep.so"])],
+        None,
+        "libdep.so",
+        "cannot start",
+    ),
+    wrong_arch_case(
+        "the program, by path",
+        &[("exe", &[DEP_PATH])],
+        None,
+        DEP_PATH,
+        "cannot start",
+    ),
+    wrong_arch_case(
+        "a plugin",
+        &[("exe", &[]), ("plugin.so", &["libdep.so"])],
+        Some(PLUGIN),
+        "libdep.so",
+        "cannot open it",
+    ),
+    wrong_arch_case(
+        "a plugin, by path",
+        &[("exe", &[]), ("plugin.so", &[DEP_PATH])],
+        Some(PLUGIN),
+        DEP_PATH,
+        "cannot open it",
+    ),
+    wrong_arch_case(
+        "the include itself",
+        &[("exe", &[])],
+        Some(DEP_PATH),
+        DEP_PATH,
+        "cannot open it",
+    ),
+    wrong_arch_case(
+        "both, and the plugin is nearer to it",
+        &[
+            ("exe", &["liba.so"]),
+            ("liba.so", &["libb.so"]),
+            ("libb.so", &["libdep.so"]),
+            ("plugin.so", &["libdep.so"]),
+        ],
+        Some(PLUGIN),
+        "libdep.so",
+        "cannot start",
+    ),
+    wrong_arch_case(
+        "a library of both, and the plugin is nearer to it",
+        &[
+            ("exe", &["liba.so"]),
+            ("liba.so", &["libb.so"]),
+            ("libb.so", &["libmid.so"]),
+            ("plugin.so", &["libmid.so"]),
+            ("libmid.so", &["libdep.so"]),
+        ],
+        Some(PLUGIN),
+        "libdep.so",
+        "cannot start",
+    ),
+    WrongArchCase {
+        program: false,
+        ..wrong_arch_case(
+            "an added library",
+            &[("exe", &["libmid.so"]), ("libmid.so", &["libdep.so"])],
+            None,
+            "libdep.so",
+            "cannot open it",
+        )
+    },
+    WrongArchCase {
+        program: false,
+        ..wrong_arch_case(
+            "an added library, by path",
+            &[("exe", &[DEP_PATH])],
+            None,
+            DEP_PATH,
+            "cannot open it",
+        )
+    },
+];
+
+// TASK-784. What a library of another arch costs depends on what needs it, whichever object led the
+// walk to it first. For a name with a slash, only a copy at that path helps.
+#[test]
+fn a_wrong_arch_library_warns_by_who_needs_it_and_how_it_is_named() {
+    for case in WRONG_ARCH_CASES {
+        for (info, arch) in [(elf_32(), "32-bit 386"), (elf_aarch64(), "64-bit AARCH64")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let at = |path: &str| root.join(path.trim_start_matches('/'));
+            let (exe, dep, loader) = (at("app/exe"), at(DEP_PATH), at(GLIBC_LOADER));
+            for file in [&exe, &dep, &loader] {
+                touch(file);
+            }
+            let mut infos =
+                HashMap::from([(dep.clone(), info), (loader, elf(&[], &[], &[], None))]);
+            for (object, needed) in case.needs {
+                if *object == "exe" {
+                    let interp = case.program.then_some(GLIBC_LOADER);
+                    infos.insert(exe.clone(), elf(needed, &[], &[], interp));
+                } else {
+                    let file = root.join("lib").join(object);
+                    touch(&file);
+                    infos.insert(file, elf(needed, &[], &[], None));
+                }
+            }
+            let includes: Vec<_> = case.include.iter().map(ToString::to_string).collect();
+            let source = MapSource { infos };
+            let res = resolve_with(&exe, &Sysroot::new(root), &includes, &source).unwrap();
+            let (how, place) = if case.name == DEP_PATH {
+                ("named by path", "at that path")
+            } else {
+                ("the only copy found", "on the search path")
+            };
+            let want = format!(
+                "`{}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64, so \
+                 the loader will not load it and the program {}. Put a 64-bit X86_64 copy {place}.",
+                case.name,
+                dep.display(),
+                exe.display(),
+                case.effect
+            );
+            assert_eq!(res.arch_warnings, [want], "{}", case.who);
+        }
+    }
+}
+
 #[test]
 fn a_library_of_another_class_named_by_path_stages_with_a_warning() {
     let tmp = tempfile::tempdir().unwrap();
@@ -5574,6 +5736,271 @@ fn a_library_of_another_class_named_by_path_stages_with_a_warning() {
         "{:?}",
         res.arch_warnings
     );
+}
+
+// Each file of an image, with what it needs and its DT_RPATH, which children inherit on musl too.
+// A file with no list of needs is no ELF.
+type TreeFile<'a> = (&'a str, Option<&'a [&'a str]>, &'a [&'a str]);
+type Tree<'a> = &'a [TreeFile<'a>];
+
+// Resolve `/app/exe` of `tree` with `includes`, for the libc whose loader `interp` is. Gives the
+// staged files, as paths in the root.
+fn staged_from(interp: &str, tree: Tree, includes: &[&str]) -> Result<(Vec<String>, Resolution)> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let at = |path: &str| root.join(path.trim_start_matches('/'));
+    touch(&at(interp));
+    let mut infos = HashMap::from([(at(interp), elf(&[], &[], &[], None))]);
+    for (path, needed, rpaths) in tree {
+        touch(&at(path));
+        if let Some(needed) = needed {
+            let interp = (*path == "/app/exe").then_some(interp);
+            infos.insert(at(path), elf(needed, rpaths, &[], interp));
+        }
+    }
+    let includes: Vec<_> = includes.iter().map(ToString::to_string).collect();
+    let sysroot = Sysroot::new(root);
+    let res = resolve_with(&at("/app/exe"), &sysroot, &includes, &MapSource { infos })?;
+    let staged = res.libs.iter().map(|lib| res.image_path(&lib.path));
+    let mut staged: Vec<_> = staged.map(|path| path.display().to_string()).collect();
+    staged.sort();
+    Ok((staged, res))
+}
+
+const BOTH_LOADERS: [&str; 2] = [GLIBC_LOADER, "/lib/ld-musl-x86_64.so.1"];
+
+// TASK-785. 2.7.0 packed a program whose own chain has no `libx.so`, or a file that is no library,
+// when a plugin led the walk to its needer first. Such a pack must pass until 3.0.
+#[test]
+fn a_library_that_only_a_plugins_chain_finds_still_stages() {
+    let tree = |own_x: &'static [&'static str]| {
+        let mut tree: Vec<TreeFile> = vec![
+            ("/app/exe", Some(&["liba.so"]), &["/own"]),
+            ("/own/liba.so", Some(&["libb.so"]), &[]),
+            ("/own/libb.so", Some(&["libdep.so"]), &[]),
+            ("/own/libdep.so", Some(&["libx.so"]), &[]),
+            ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
+            ("/plug/libx.so", Some(&[]), &[]),
+        ];
+        tree.extend(own_x.iter().map(|path| (*path, None, &[][..])));
+        tree
+    };
+    let want = [
+        "/own/liba.so",
+        "/own/libb.so",
+        "/own/libdep.so",
+        "/plug/libx.so",
+        "/plug/plugin.so",
+    ];
+    for interp in BOTH_LOADERS {
+        for own_x in [&[][..], &["/own/libx.so"]] {
+            let (staged, res) = staged_from(interp, &tree(own_x), &["/plug/plugin.so"]).unwrap();
+            assert_eq!(staged, want, "{interp} {own_x:?}");
+            assert!(res.missing.is_empty() && res.hints.is_empty(), "{res:?}");
+            assert!(res.edges.iter().all(|e| e.to.is_some()), "{res:?}");
+            let unique: HashSet<_> = res.edges.iter().collect();
+            assert_eq!(unique.len(), res.edges.len(), "{res:?}");
+        }
+        // With no plugin that finds it, it is missing, as before.
+        let alone = staged_from(interp, &tree(&[]), &[]).unwrap().1;
+        assert_eq!(alone.missing, ["libx.so"], "{interp}");
+        assert!(staged_from(interp, &tree(&["/own/libx.so"]), &[]).is_err());
+    }
+}
+
+// TASK-785. Exit 0 stays until 3.0, so the warning is all that tells the user of such a library.
+#[test]
+fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
+    // ldconfig caches no file named `x.so`.
+    let tree = |x: &'static str, start: &'static [&'static str]| -> Vec<TreeFile<'static>> {
+        let (needs, own, plug): (&[&str], _, _) = if x == "x.so" {
+            (&["x.so"], "/own/x.so", "/one/x.so")
+        } else {
+            (&["libx.so"], "/own/libx.so", "/one/libx.so")
+        };
+        vec![
+            ("/app/exe", Some(start), &["/own"]),
+            ("/own/liba.so", Some(&["libb.so"]), &[]),
+            ("/own/libb.so", Some(&["libdep.so"]), &[]),
+            ("/own/libdep.so", Some(needs), &[]),
+            ("/one/plugin.so", Some(&["libdep.so"]), &["/one:/own"]),
+            ("/two/plugin.so", Some(&["libdep.so"]), &["/own"]),
+            (plug, Some(&[]), &[]),
+            (own, Some(&[]), &[]),
+        ]
+    };
+    let plugins = ["/one/plugin.so", "/two/plugin.so"];
+    let from_cache = "The loader finds a copy only through the image's /etc/ld.so.cache";
+    let no_start = "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the program cannot start";
+    for interp in BOTH_LOADERS {
+        let warnings = |tree: Tree| {
+            let (_, res) = staged_from(interp, tree, &plugins).unwrap();
+            // The root is a temporary directory, so the paths are shown without it.
+            let root = res.root().display().to_string();
+            let shown = res.arch_warnings.iter().map(|w| w.replace(&root, ""));
+            shown.collect::<Vec<_>>()
+        };
+        for x in ["libx.so", "x.so"] {
+            for start in [&["liba.so"][..], &[]] {
+                let tree = tree(x, start);
+                // With its own copy there is nothing to say.
+                assert!(warnings(&tree).is_empty(), "{interp} {x} {start:?}");
+                let effect = if interp == GLIBC_LOADER && x == "libx.so" {
+                    from_cache
+                } else if start.is_empty() {
+                    "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the program cannot open an \
+                     --include library that loads /own/libdep.so, \
+                     unless another one has loaded /own/libdep.so before"
+                } else {
+                    no_start
+                };
+                let want = format!(
+                    "/own/libdep.so needs `{x}`, which only an --include library leads to. {effect}. \
+                     Put a copy in a directory that the loader searches for what /own/libdep.so needs"
+                );
+                assert_eq!(
+                    warnings(&tree[..tree.len() - 1]),
+                    [want],
+                    "{interp} {start:?}"
+                );
+            }
+        }
+        // A file that is no ELF, where the loader finds it first.
+        let mut tree = tree("libx.so", &["liba.so"]);
+        tree.last_mut().unwrap().1 = None;
+        let refused = warnings(&tree);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        for part in [
+            "only a search for the program and all --include libraries together leads past a file that Scratchsmith refuses: ",
+            "/own/libx.so",
+            "a real library. The program can load another copy of a library",
+            "or fail to start or to open",
+        ] {
+            assert!(refused[0].contains(part), "{interp} {part}: {refused:?}");
+        }
+    }
+}
+
+// TASK-785. If one library is found only as 2.7.0 searched, the image is that of 2.7.0. The program's
+// own copy of another library stays out, and the warning says so.
+#[test]
+fn a_library_found_the_old_way_keeps_the_old_image() {
+    let tree: Tree = &[
+        ("/app/exe", Some(&["liba.so"]), &["/own"]),
+        ("/own/liba.so", Some(&["libb.so"]), &[]),
+        ("/own/libb.so", Some(&["libdep.so"]), &[]),
+        ("/own/libdep.so", Some(&["libx.so", "libonly.so"]), &[]),
+        ("/own/libx.so", Some(&[]), &[]),
+        ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
+        ("/plug/libx.so", Some(&[]), &[]),
+        ("/plug/libonly.so", Some(&[]), &[]),
+    ];
+    for interp in BOTH_LOADERS {
+        let (staged, res) = staged_from(interp, tree, &["/plug/plugin.so"]).unwrap();
+        assert!(res.missing.is_empty(), "{res:?}");
+        let old = [
+            "/own/liba.so",
+            "/own/libb.so",
+            "/own/libdep.so",
+            "/plug/libonly.so",
+            "/plug/libx.so",
+            "/plug/plugin.so",
+        ];
+        assert_eq!(staged, old, "{interp}");
+        assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
+        for part in ["`libonly.so`", "can load another copy of a library"] {
+            assert!(res.arch_warnings[0].contains(part), "{res:?}");
+        }
+    }
+}
+
+// TASK-785. An image of 2.7.0 can start because it lacks a file of the program's own path that needs
+// a library which the loader does not find. Then only what 2.7.0 staged ships.
+#[test]
+fn a_copy_that_lacks_a_library_does_not_join_an_image_that_ran_without_it() {
+    // No search finds the first `libgone.so`. The plugin's path finds `y.so` for `libc2.so`, which
+    // the image of 2.7.0 held for the plugin alone.
+    let gone: Tree = &[
+        ("/own/libx.so", Some(&["libgone.so"]), &[]),
+        ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
+    ];
+    let deep: Tree = &[
+        ("/own/libx.so", Some(&["libc2.so"]), &[]),
+        ("/own/libc2.so", Some(&["y.so"]), &[]),
+        ("/plug/y.so", Some(&[]), &[]),
+        (
+            "/plug/plugin.so",
+            Some(&["libdep.so", "libc2.so"]),
+            &["/plug:/own"],
+        ),
+    ];
+    let program: Tree = &[
+        ("/app/exe", Some(&["liba.so"]), &["/own"]),
+        ("/own/liba.so", Some(&["libb.so"]), &[]),
+        ("/own/libb.so", Some(&["libdep.so"]), &[]),
+        ("/own/libdep.so", Some(&["libx.so"]), &[]),
+        ("/plug/libx.so", Some(&[]), &[]),
+    ];
+    for interp in BOTH_LOADERS {
+        for (files, from, name, more) in [
+            (gone, "/own/libx.so", "libgone.so", &[][..]),
+            (
+                deep,
+                "/own/libc2.so",
+                "y.so",
+                &["/own/libc2.so", "/plug/y.so"],
+            ),
+        ] {
+            let tree = [program, files].concat();
+            let (staged, res) = staged_from(interp, &tree, &["/plug/plugin.so"]).unwrap();
+            let old = [
+                "/own/liba.so",
+                "/own/libb.so",
+                "/own/libdep.so",
+                "/plug/libx.so",
+                "/plug/plugin.so",
+            ];
+            let mut want = [&old[..], more].concat();
+            want.sort_unstable();
+            assert_eq!(staged, want, "{interp} {name}");
+            assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
+            let start =
+                format!("{from} needs `{name}`, which the loader's search can fail to find");
+            assert!(res.arch_warnings[0].contains(&start), "{res:?}");
+
+            // With a copy on the program's path, the image gets the program's own files.
+            let own = format!("/own/{name}");
+            let tree = [&tree[..], &[(own.as_str(), Some(&[]), &[])]].concat();
+            let (staged, res) = staged_from(interp, &tree, &["/plug/plugin.so"]).unwrap();
+            assert!(staged.contains(&"/own/libx.so".to_string()), "{staged:?}");
+            assert!(res.arch_warnings.is_empty(), "{res:?}");
+        }
+    }
+}
+
+// TASK-785. A plugin's libraries load in one go, so a name that one of them loaded answers the
+// next. The names of one plugin do not answer another, which the program can open alone.
+#[test]
+fn a_name_that_a_plugin_loads_answers_only_within_that_plugin() {
+    let tree: Tree = &[
+        ("/app/exe", Some(&[]), &[]),
+        ("/one/plugin.so", Some(&["liba.so", "libb.so"]), &["/one"]),
+        ("/one/liba.so", Some(&[]), &[]),
+        ("/one/libb.so", Some(&["liba.so"]), &["/other"]),
+        ("/other/liba.so", Some(&[]), &[]),
+        ("/two/plugin.so", Some(&["libb.so"]), &["/one"]),
+    ];
+    for interp in BOTH_LOADERS {
+        let one = ["/one/liba.so", "/one/libb.so", "/one/plugin.so"];
+        let (staged, _) = staged_from(interp, tree, &["/one/plugin.so"]).unwrap();
+        assert_eq!(staged, one, "{interp}");
+        let plugins = ["/one/plugin.so", "/two/plugin.so"];
+        let (staged, res) = staged_from(interp, tree, &plugins).unwrap();
+        let both = [&one[..], &["/other/liba.so", "/two/plugin.so"]].concat();
+        assert_eq!(staged, both, "{interp}");
+        let unique: HashSet<_> = res.edges.iter().collect();
+        assert_eq!(unique.len(), res.edges.len(), "{res:?}");
+    }
 }
 
 #[test]

@@ -39,9 +39,14 @@ jobs:
   bump:
     name: Sync the Homebrew formula to the release
     # workflow_dispatch is restricted to the default branch so a dispatch from an
-    # arbitrary ref can't run this write-capable job (release events already use main's
-    # workflow file).
+    # arbitrary ref can't run this write-capable job. (A release run takes the workflow file
+    # from the tagged commit, and a ruleset limits who can create a v* tag.)
     if: ${{ github.event_name == 'release' || github.ref == 'refs/heads/main' }}
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833). A release
+    # event has the ref of the release's tag, so this job needs the v* rule.
+    environment:
+      name: release-app
+      deployment: false # no deployment record for each run
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

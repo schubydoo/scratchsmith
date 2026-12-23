@@ -702,9 +702,9 @@ fn an_edge_says_who_named_the_library_and_whether_it_is_beside_its_file() {
         [
             ("libx.so.1", true, true),
             ("libx.so.2", true, false),
-            ("libx.so", false, true),
             // Loaded under this name already.
             ("libx.so.1", true, false),
+            ("libx.so", false, true),
         ]
     );
 }
@@ -1204,15 +1204,16 @@ fn a_wrong_arch_library_warns_by_how_it_loads() {
     }
 }
 
-// TASK-742. The program cannot start without a library that its own needs lead to, also when the walk took it for an `--include` first.
+// TASK-742. The program cannot start without a library that its own needs lead to, also when
+// a plugin or an `--include` of it is nearer.
 #[test]
 fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() {
     type Needs = &'static [(&'static str, &'static [&'static str])];
     const BY_PATH: &str = "/lib/libdep.so";
-    // What each object needs, the `--include`, and the name that the walk takes the library by.
-    let cases: [(&str, Needs, &str, &str); 5] = [
+    // What each object needs, and the `--include`.
+    let cases: [(&str, Needs, &str); 5] = [
         (
-            "the plugin leads to it first",
+            "the plugin is nearer to it",
             &[
                 ("exe", &["liba.so"]),
                 ("liba.so", &["libb.so"]),
@@ -1220,28 +1221,24 @@ fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() 
                 ("plugin.so", &["libdep.so"]),
             ],
             "/lib/plugin.so",
-            "libdep.so",
         ),
         (
-            "the program leads to it first",
+            "the program is nearer to it",
             &[("exe", &["libdep.so"]), ("plugin.so", &["libdep.so"])],
             "/lib/plugin.so",
-            "libdep.so",
         ),
         (
-            "the include is the library, and comes first",
+            "the include is the library, and is nearer to the program",
             &[("exe", &["liba.so"]), ("liba.so", &["libdep.so"])],
             BY_PATH,
-            BY_PATH,
         ),
         (
-            "the include is the library, and comes second",
+            "the include is the library, which the program needs itself",
             &[("exe", &["libdep.so"])],
             BY_PATH,
-            "libdep.so",
         ),
         (
-            "a library that the plugin led to first needs it",
+            "a library that the plugin is nearer to needs it",
             &[
                 ("exe", &["liba.so"]),
                 ("liba.so", &["libb.so"]),
@@ -1250,10 +1247,9 @@ fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() 
                 ("libmid.so", &["libdep.so"]),
             ],
             "/lib/plugin.so",
-            "libdep.so",
         ),
     ];
-    for (case, needs, include, name) in cases {
+    for (case, needs, include) in cases {
         for (info, arch, at_start, _) in misfits() {
             let tmp = tempfile::tempdir().unwrap();
             let root = &canonical(tmp.path());
@@ -1277,12 +1273,7 @@ fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() 
                 &with_leaves(root, infos),
             )
             .unwrap();
-            let how = if name == BY_PATH {
-                "named by path"
-            } else {
-                SEARCHED
-            };
-            let want = arch_warning(name, &dep, arch, &exe, how, at_start);
+            let want = arch_warning("libdep.so", &dep, arch, &exe, SEARCHED, at_start);
             assert_eq!(res.arch_warnings, [want], "{case}");
         }
     }
