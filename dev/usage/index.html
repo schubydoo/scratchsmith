@@ -4016,8 +4016,8 @@ no warning.
 Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.</p>
 </li>
 <li>
-<p><strong>Settings it keeps.</strong> The rest of your Go environment applies, except <code>GOCACHE</code>,
-  <code>GOCACHEPROG</code> and <code>GOTMPDIR</code> with <code>--cgo-confine</code>. So <code>GOPROXY</code>, <code>GOPRIVATE</code>,
+<p><strong>Settings it keeps.</strong> The rest of your environment applies, but a build with <code>--cgo-confine</code>
+  gets only <a href="#build-with-cgo">a part of it</a> after the download. So <code>GOPROXY</code>, <code>GOPRIVATE</code>,
   <code>GONOSUMDB</code>, <code>GOSUMDB</code>, <code>GOMODCACHE</code> and your Git credentials work as they do for
   <code>go install</code>. Go's own output goes to standard error, so <code>--format json</code> stays clean on
   standard output.</p>
@@ -4085,7 +4085,25 @@ through Go's own resolver.</p>
   build cache.</li>
 <li>It cannot connect out over plain TCP. A step before it, which is not confined and compiles
   nothing, downloads the modules with your logins.</li>
+<li>It gets only these environment variables of yours, so no token such as <code>GITHUB_TOKEN</code>:<ul>
+<li><code>PATH</code>, <code>HOME</code>, <code>LANG</code>, <code>LC_ALL</code>, <code>LC_CTYPE</code> and <code>LC_MESSAGES</code></li>
+<li>the Go settings that a build uses, such as <code>CC</code> and <code>CGO_CFLAGS</code>, also from <code>go env -w</code></li>
+<li><code>GOGC</code>, <code>GOMAXPROCS</code> and <code>GOMEMLIMIT</code></li>
+<li>for the compiler and the linker: <code>CPATH</code>, <code>C_INCLUDE_PATH</code>, <code>CPLUS_INCLUDE_PATH</code>,
+  <code>OBJC_INCLUDE_PATH</code>, <code>LIBRARY_PATH</code>, <code>COMPILER_PATH</code>, <code>GCC_EXEC_PREFIX</code>,
+  <code>LD_LIBRARY_PATH</code>, <code>LD_RUN_PATH</code> and <code>SOURCE_DATE_EPOCH</code></li>
+<li>for pkg-config: <code>PKG_CONFIG_PATH</code>, <code>PKG_CONFIG_LIBDIR</code>, <code>PKG_CONFIG_SYSROOT_DIR</code>,
+  <code>PKG_CONFIG_SYSTEM_INCLUDE_PATH</code>, <code>PKG_CONFIG_SYSTEM_LIBRARY_PATH</code>,
+  <code>PKG_CONFIG_ALLOW_SYSTEM_CFLAGS</code> and <code>PKG_CONFIG_ALLOW_SYSTEM_LIBS</code></li>
 </ul>
+</li>
+<li>It does not get your Go settings for the download (<code>GOPROXY</code>, <code>GONOPROXY</code>, <code>GOAUTH</code>,
+  <code>GOINSECURE</code>, <code>GOPRIVATE</code>, <code>GOVCS</code> and a URL in <code>GOSUMDB</code>), or your <code>GOENV</code>, <code>GOCACHE</code>,
+  <code>GOCACHEPROG</code>, <code>GOTMPDIR</code> and <code>TMPDIR</code>.</li>
+<li>If your compiler runs through ccache, ccache is off.</li>
+</ul>
+<p>With <code>--verbose</code>, the pack names each variable of yours that the build does not get, or gets
+with another value.</p>
 <p>It needs Linux 6.7 or later with Landlock on, or the pack exits <code>1</code> before the download. With
 cgo off, it exits <code>2</code>. A compiler, header or library elsewhere, as with Nix, Homebrew or
 conda, fails the build.</p>
@@ -4095,14 +4113,16 @@ conda, fails the build.</p>
   as a private module in your module cache. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:</p>
 <ul>
-<li>read the build's environment variables, and see that a file exists</li>
+<li>read the environment variables that the build gets, and see that a file exists</li>
 <li>change a file's metadata, such as its permissions and times</li>
 <li>send signals to your other processes</li>
 <li>accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix</li>
 <li>use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
   such as Docker's</li>
 </ul>
-<p>The packed program is not confined.</p>
+<p>A later minor release can stop more of these (see
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>). The
+packed program is not confined.</p>
 </li>
 <li>
 <p><strong>The host's libc.</strong> The program links against this host's libc, and the image gets the
@@ -4455,6 +4475,8 @@ or after the subcommand:</p>
   it writes)</li>
 <li>for <code>pack --push</code>: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded</li>
+<li>for <code>pack go --cgo-confine</code>: the environment variables that the build does not get, or gets
+  with another value</li>
 </ul>
 <p>Standard output and every other line stay as they are without the flag, so <code>--format json</code> still
 prints only JSON. The wording of the <code>verbose:</code> lines is for reading, not parsing, and can change

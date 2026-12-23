@@ -833,8 +833,8 @@ pass its path as <code>binary</code>:</p>
 </code></pre></div>
 <p>Add <code>--cgo</code> only for a module you trust. Its C code can copy any file that the job can read, such
 as a registry login that an earlier step wrote, into the image. From v2.7.0, <code>--cgo-confine</code>
-limits what it can read (see <a href="../usage/#build-with-cgo">Build with cgo</a>). The build still gets the
-job's environment, such as a <code>GITHUB_TOKEN</code> you set there.</p>
+limits what it can read, and keeps a <code>GITHUB_TOKEN</code> in the job's environment from the build (see
+<a href="../usage/#build-with-cgo">Build with cgo</a>).</p>
 <p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.
 The script comes from that release's tag too, not <code>main</code>, so a later change to it cannot
 change what the job runs.</p>
