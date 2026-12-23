@@ -818,8 +818,8 @@ the size:</p>
 </code></pre></div>
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or <code>entrypoint</code> has to name that path, not a short one like <code>/app</code>.</p>
-<p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code>. To pack a
-Go program from its module in a workflow, set up Go, install the CLI (see
+<p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code> or
+<code>pack github</code>. To pack a Go program from its module in a workflow, set up Go, install the CLI (see
 <a href="../installation/">Installation</a>) and run it in a <code>run</code> step, or build the program first and
 pass its path as <code>binary</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">actions/setup-go@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># pin it, as with every action</span>
@@ -854,7 +854,7 @@ action-specific:</p>
 <ul>
 <li><code>version</code> picks which release to download.</li>
 <li><code>output</code> maps to <code>--no-build --output</code>.</li>
-<li><code>args</code> is the escape hatch for any flag without a dedicated input. For example, use
+<li><a id="args"></a><code>args</code> is the escape hatch for any flag without a dedicated input. For example, use
   <code>--oci-archive out.tar</code>, or <code>--push &lt;ref&gt; --sign</code> for a daemonless, cosign-signed push (that job
   needs <code>permissions: id-token: write</code>). The action handles <code>args</code> this way:<ul>
 <li>It splits the value on whitespace and appends the parts to the command.</li>
@@ -863,10 +863,12 @@ action-specific:</p>
 </ul>
 </li>
 </ul>
-<p>With <code>--no-build</code>, <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or a <code>--config</code> file that sets <code>push</code>,
-the <code>image</code> output is empty. Only the default sink, the load into the container engine (docker,
-podman or nerdctl), sets it. The sink is where <code>pack</code> delivers the image. With an empty <code>image</code>,
-the <code>push</code> input fails.</p>
+<p><a id="empty-image"></a></p>
+<p>With the <code>output</code> input, with <code>--no-build</code>, <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or with a
+<code>--config</code> file that sets <code>push</code>, the <code>image</code> output is empty. Only the default sink, the load into
+the container engine (docker, podman or nerdctl), sets it. The sink is where <code>pack</code> delivers the
+image. With an empty <code>image</code>, the <code>push</code> input fails.</p>
+<p><a id="push"></a></p>
 <p>Note that <code>push</code> publishes with <code>docker tag</code>/<code>docker push</code>, <strong>not</strong> pack's daemonless,
 cosign-signable <code>--push</code>. So with <code>push</code> set, the action packs with <code>--runtime docker</code>, which
 overrides a <code>--config</code> file's <code>runtime</code>. <code>--runtime podman</code> or <code>--runtime nerdctl</code> in <code>args</code>
@@ -923,7 +925,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>entrypoint</code></td>
 <td><em>(the binary's real path, after symlinks)</em></td>
-<td>Image <code>ENTRYPOINT</code>. In 3.0, the default for a link that <code>pack</code> warns about becomes the path you name. See <a href="../deprecations/#linked-name-entrypoint">Deprecations</a>.</td>
+<td>Image <code>ENTRYPOINT</code>. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -933,7 +935,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>env</code></td>
 <td></td>
-<td>Image environment entries, one <code>KEY=VALUE</code> per line. A line with no <code>=</code> fails the pack. Write <code>KEY=</code> for an empty value.</td>
+<td>Image environment entries, one <code>KEY=VALUE</code> per line. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>workdir</code></td>
@@ -943,17 +945,17 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>user</code></td>
 <td><em>(empty: the non-root <code>65532:65532</code>)</em></td>
-<td>Image user <code>UID[:GID]</code>. Empty keeps the non-root default <code>65532:65532</code>. Root warns, in any spelling such as <code>00</code>. An empty uid such as <code>:1000</code>, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it.</td>
+<td>Image user <code>UID[:GID]</code>. A root user prints a warning. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
 <td></td>
-<td>OCI image labels, one <code>KEY=VALUE</code> per line. A line with no <code>=</code> fails the pack. Write <code>KEY=</code> for an empty value.</td>
+<td>OCI image labels, one <code>KEY=VALUE</code> per line. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>healthcheck</code></td>
 <td></td>
-<td><code>HEALTHCHECK</code> in exec form, one token per line. It must name an executable in the image.</td>
+<td><code>HEALTHCHECK</code> in exec form, one token per line. It must name an executable in the image. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>strip</code></td>
@@ -963,12 +965,12 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>false</code></td>
-<td>Compress the binary with UPX (needs <code>upx</code> on the runner). Cannot go with <code>scan-fail-on</code> for a Go program. With <code>sbom</code> or <code>scan</code> it is deprecated, except the refused Go gate pair, and 3.0 refuses it.</td>
+<td>Compress the binary with UPX (needs <code>upx</code> on the runner). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../usage/#compress-with-upx">refused or deprecated</a>.</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
 <td><code>false</code></td>
-<td>After the build, run the image once. If the binary cannot start, the job fails. It cannot be combined with <code>output</code>, because <code>output</code> builds no image.</td>
+<td>Run the built image once, and fail the job if the binary cannot start. Not with <code>output</code>, which builds no image. See <a href="../usage/#smoke-run-the-image">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -988,97 +990,97 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>scan</code></td>
 <td><code>false</code></td>
-<td>Vulnerability-scan the rootfs with grype (needs <code>grype</code> on the runner). It scans the files even when <code>sbom</code> is set.</td>
+<td>Vulnerability-scan the rootfs with grype (needs <code>grype</code> on the runner). See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>scan-fail-on</code></td>
 <td></td>
-<td>Fail on a grype finding at or above this severity (<code>negligible</code>…<code>critical</code>). Implies <code>scan</code>.</td>
+<td>Fail on a grype finding at or above this severity (<code>negligible</code>…<code>critical</code>). Implies <code>scan</code>. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>ca-certs</code></td>
 <td><code>false</code></td>
-<td>Add the TLS CA bundle to the image.</td>
+<td>Add the TLS CA bundle to the image. See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>tz</code></td>
 <td><code>false</code></td>
-<td>Add the resolved local timezone to the image.</td>
+<td>Add the resolved local timezone to the image. See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>init</code></td>
 <td><code>false</code></td>
-<td>Add a minimal init (tini) as pid 1 wrapping the entrypoint.</td>
+<td>Add a minimal init (tini) as pid 1 wrapping the entrypoint. See <a href="../usage/#add-an-init">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>tmp</code></td>
 <td><code>false</code></td>
-<td>Add an empty, writable <code>/tmp</code> (mode <code>1777</code>, owned by uid 0), so the non-root user can write there with no <code>--tmpfs</code> mount. See <a href="../usage/#add-a-writable-tmp">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
+<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../usage/#add-a-writable-tmp">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>add-file</code></td>
 <td></td>
-<td>Copy host files into the image, one <code>SRC:DST</code> per line. A bare absolute <code>SRC</code> keeps its own path. The file lands owned by uid 0 at mode <code>0644</code>, or <code>0755</code> for an executable source, so do not add a secret this way. <a href="../usage/#add-a-host-file">Usage</a> gives the rules, the cases that fail the pack, and how a <code>symlinks</code> mode changes them.</td>
+<td>Copy host files into the image, one <code>SRC:DST</code> per line, or a bare absolute <code>SRC</code> to keep its path. Do not add a secret this way. See <a href="../usage/#add-a-host-file">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
 <td></td>
-<td>Copy host ELF programs into the image with the shared libraries they need, one <code>SRC:DST</code> per line. A bare absolute <code>SRC</code> keeps its own path. A path can hold spaces, which <code>args</code> cannot pass. <a href="../usage/#add-a-program-with-its-libraries">Usage</a> gives the rules and the cases that fail the pack. Needs scratchsmith v2.1.0 or later.</td>
+<td>Copy host ELF programs into the image with the shared libraries they need, one per line in the form of <code>add-file</code>. A path can hold spaces. See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
 <td></td>
-<td>Compiled glibc locales to stage at <code>/usr/lib/locale</code>, one name per line, for example <code>en_US.UTF-8</code>. A name, never a path. Needs a prebuilt directory on the runner, or <code>localedef</code> plus the glibc sources at <code>/usr/share/i18n</code>. Staging a locale does not select it, so also set <code>LANG</code> through <code>env</code>. The host <code>locale-archive</code> is never copied. glibc only: set for a musl binary, it fails the pack.</td>
+<td>Compiled glibc locales to stage, one name per line, such as <code>en_US.UTF-8</code>. Also set <code>LANG</code> through <code>env</code>. glibc only. See <a href="../usage/#stage-a-locale">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
 <td><code>copy-all</code></td>
-<td>What a symlink you name becomes in the image: <code>copy-all</code>, <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. Covers the packed binary's own path and each <code>add-file</code> source, never the resolved libraries.</td>
+<td>What a symlink you name becomes in the image: <code>copy-all</code>, <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../usage/#keep-a-symlink-as-a-symlink">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>include</code></td>
 <td></td>
-<td>Extra libraries to force-stage, for example <code>dlopen</code>'d plugins, one soname/path per line. A relative path starts at the directory of the binary's real file. A relative path with a directory in it, such as <code>plugins/libplugin.so.1</code>, needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
+<td>Extra libraries to force-stage, one soname or path per line. See <a href="../usage/#add-a-library-loaded-with-dlopen">Usage</a>. A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
 <td></td>
-<td>Read the libraries, the loader and the NSS modules under this root directory instead of the runner's <code>/</code>, for example a pinned glibc root, or an arm64 root such as <code>/usr/aarch64-linux-gnu</code> to pack an arm64 binary on an amd64 runner (or the other way round). In 3.0, an <code>add-file</code> or <code>add-binary</code> source under it with no <code>DST</code> <a href="../deprecations/#sysroot-source-no-dst">loses the root's prefix</a> in the image. A path may hold spaces, which <code>args</code> cannot pass. See <a href="../usage/#pack-against-a-sysroot">Usage</a>. Needs scratchsmith v2.4.0 or later.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../usage/#pack-against-a-sysroot">Usage</a>. Needs scratchsmith v2.4.0 or later.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
 <td><code>files,dns</code></td>
-<td>NSS modules to stage for glibc lookups, comma-separated (<code>files,dns</code>, or <code>none</code>). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack. A module whose file beside glibc's <code>libc.so.6</code> is not a shared object of libc's ELF class and machine, such as a link to a host file, fails the pack with exit <code>1</code>. Leave that module out of this list.</td>
+<td>NSS modules to stage for glibc lookups, comma-separated: <code>files</code>, <code>dns</code>, or <code>none</code>. glibc only. See <a href="../usage/#trim-the-nss-modules">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
 <td><code>report,sbom</code></td>
-<td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. <code>sbom</code> shows them to <code>sbom</code> and <code>scan</code>. <code>image</code> keeps the package records in the image. A <code>sbom</code> you set does nothing, and warns, unless the <code>sbom</code> or the <code>scan</code> input is on. The default <code>sbom</code> stays quiet. With a 1.x <code>version</code>, the default is <code>report</code>. Set <code>report</code> to keep the 1.x result. See <a href="../usage/#name-the-packages-behind-the-bundled-files">Usage</a>.</td>
+<td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. See <a href="../usage/#name-the-packages-behind-the-bundled-files">Usage</a>. With a 1.x <code>version</code>, the default is <code>report</code>.</td>
 </tr>
 <tr>
 <td><code>max-size</code></td>
 <td></td>
-<td>If the fully-staged image exceeds this size, the job fails. Write the size as <code>25MB</code>, <code>512KiB</code>, or a byte count.</td>
+<td>If the packed image exceeds this size, such as <code>25MB</code> or <code>512KiB</code>, the job fails. See <a href="../usage/#limit-the-size-of-the-image">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
 <td></td>
-<td>If a listed library ships, fail the pack (any soname or file name it has in the image, <code>add-binary</code> libraries included), one per line. The wider match needs scratchsmith v2.6.0 or later.</td>
+<td>If a listed library ships, the pack fails. One per line. See <a href="../usage/#gate-on-libraries">Usage</a>. A match on every name, and on a library that you add with <code>add-binary</code> itself, needs scratchsmith v2.6.0 or later.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
 <td></td>
-<td>If a listed library does not ship, fail the pack (same scope as <code>deny</code>), one per line.</td>
+<td>If a listed library does not ship, the pack fails. One per line, with the same scope as <code>deny</code>.</td>
 </tr>
 <tr>
 <td><code>push</code></td>
 <td></td>
-<td>Tag the built image as this registry ref and <code>docker push</code> it. The action then packs with <code>--runtime docker</code>, which overrides a <code>--config</code> file's <code>runtime</code>. <code>--runtime podman</code> or <code>--runtime nerdctl</code> in <code>args</code> fails the step before the pack. For podman or nerdctl, leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code> in <code>args</code>. Needs a prior registry login. Not compatible with <code>output</code>.</td>
+<td>Tag the built image as this registry ref and <code>docker push</code> it. Needs a prior registry login. Not with <code>output</code>. See <a href="#push">the rules</a>.</td>
 </tr>
 <tr>
 <td><code>args</code></td>
 <td></td>
-<td>Extra raw <code>pack</code> flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A <code>--config</code> file passed here runs its <code>[hooks]</code> commands on the runner.</td>
+<td>Extra raw <code>pack</code> flags, split on whitespace (no quoting) and appended. See <a href="#args">the rules</a>. A <code>--config</code> file passed here runs its <code>[hooks]</code> commands on the runner.</td>
 </tr>
 </tbody>
 </table>
@@ -1093,7 +1095,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tbody>
 <tr>
 <td><code>image</code></td>
-<td>The loaded image tag. It is empty when <code>output</code> staged a rootfs, or when <code>--no-build</code>, <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or a <code>--config</code> file that sets <code>push</code>, replaced the load into the container engine.</td>
+<td>The loaded image tag. It is empty when the action <a href="#empty-image">loaded no image</a>.</td>
 </tr>
 <tr>
 <td><code>rootfs</code></td>

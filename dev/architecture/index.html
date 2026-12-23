@@ -1071,7 +1071,8 @@
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
 <p><code>pack</code> takes these steps. Each name links to the details.</p>
 <ol>
-<li><a href="#fetch"><strong>Fetch</strong></a>, only for <code>pack go</code> or a <code>[fetch]</code> table: build the program from its source.</li>
+<li><a href="#fetch"><strong>Fetch</strong></a>, only for <code>pack go</code>, <code>pack github</code> or a <code>[fetch]</code> table: build the program
+   from its source, or download it.</li>
 <li><a href="#resolve"><strong>Resolve</strong></a>: find the loader and every library that the program needs, by the rules
    of that loader.</li>
 <li><a href="#stage"><strong>Stage</strong></a>: copy them and the program into an empty tree. Add the files for name
@@ -1105,15 +1106,22 @@ private tree. Usage says
 <p>Your own <a href="../usage/#run-your-own-steps-before-and-after-a-pack">hooks</a> can run before Resolve, and
 after all of this.</p>
 <h3 id="fetch">Fetch<a class="headerlink" href="#fetch" title="Permanent link">&para;</a></h3>
-<p>With <code>pack go</code> or a <code>[fetch]</code> table, <code>go install</code> builds the program into a temporary directory. The
-build is then packed like any other binary. <a href="../usage/#fetch-and-pack-a-go-module">Usage</a> has the
-rules, and what the image, the SBOM and the report record.</p>
+<p>With <code>pack go</code>, <code>go install</code> builds the program into a temporary directory. <code>pack github</code> downloads
+it there from a GitHub release instead. A <code>[fetch]</code> table can ask for either. The program is then
+packed like any other binary, at <code>/usr/local/bin/&lt;name&gt;</code> in the image.</p>
+<p>Its <code>$ORIGIN</code> and a relative path start from that directory in the image, not from the temporary one.
+The exception is a relative <code>--include</code> with <code>pack go</code>, which is
+<a href="../deprecations/#go-relative-include">deprecated</a>.</p>
+<p>Usage has the rules for <a href="../usage/#fetch-and-pack-a-go-module">Go</a> and for
+<a href="../usage/#fetch-and-pack-a-github-release-file">GitHub</a>, and what the image, the SBOM and the report
+record.</p>
 <h3 id="resolve">Resolve<a class="headerlink" href="#resolve" title="Permanent link">&para;</a></h3>
 <p>For a glibc binary, Scratchsmith emulates the search order of the loader, <code>ld.so</code>, from the ELF
 itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scratchsmith never scrapes the <code>ldd</code>,
 <code>ld.so.cache</code>, or <code>LD_LIBRARY_PATH</code> of the host, so the result is deterministic.</p>
 <p>RPATH and RUNPATH are lists of directories stored in the ELF that tell the loader where to look.
-<code>$ORIGIN</code> in them stands for the directory of the object that names it.</p>
+<code>$ORIGIN</code> in them stands for the directory of the object that names it. For a
+<a href="#fetch">fetched program</a>, that is its directory in the image.</p>
 <ul>
 <li><strong>Search order.</strong> For a needed name with no <code>/</code>, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the

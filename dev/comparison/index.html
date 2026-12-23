@@ -814,7 +814,7 @@ build. It is purpose-built for the hard case and useful for the easy one.</p>
 <tbody>
 <tr>
 <td><strong>Scratchsmith</strong></td>
-<td>a prebuilt dynamic ELF binary, or a Go package and exact version (<code>pack go</code>, with or without cgo)</td>
+<td>a prebuilt dynamic ELF binary, a Go package and exact version (<code>pack go</code>, with or without cgo), or a GitHub release file (<code>pack github</code>)</td>
 <td>✅</td>
 <td>✅ <em>(the whole point; musl on x86_64)</em></td>
 <td>✅ SBOM (via syft) + built-in ELF hardening lint</td>
@@ -896,7 +896,7 @@ cannot hold such a program.</p>
   cosign signs a registry image. Release <em>artifacts</em> are separately cosign-signed with SLSA
   provenance (<a href="../verifying/">Verifying releases</a>).</li>
 <li><strong><code>pack go</code> builds Go only, for the host's architecture, with the host's Go.</strong> Other languages
-  are not fetched yet.<ul>
+  are not built yet.<ul>
 <li>Requirements: it needs <code>go</code> on your PATH. It builds with cgo off unless you pass <code>--cgo</code>,
   and it takes exact versions only (a semver tag or a pseudo-version).</li>
 <li>Refusals: <code>--cgo</code> links against the host's libc, so it cannot go with <code>--sysroot</code> (exit

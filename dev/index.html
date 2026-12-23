@@ -790,7 +790,8 @@ pieces nothing else remembers (NSS modules, a working <code>nsswitch.conf</code>
 <code>passwd</code>/<code>group</code>). Then it assembles a <strong>non-root</strong> image with reproducible layers.</p>
 <p>For a Go program published as a module, name its package and an exact version instead:
 <code>scratchsmith pack go example.com/tool@v1.2.3</code> builds it with your Go toolchain, cgo off, and
-packs the result the same way.</p>
+packs the result the same way. For a program in a GitHub release, <code>scratchsmith pack github</code>
+downloads the file, checks it against the SHA-256 you give, and packs the program in it.</p>
 <p><img src="demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532"></p>
 <h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
 <p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
@@ -906,7 +907,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Hooks</strong>: a <code>[hooks]</code> table runs your own commands before and after <code>pack</code> (argv lists, no shell; <code>--no-hooks</code> skips them; not with <code>pack go</code> or <code>--watch</code> yet)</td>
+<td><strong>Hooks</strong>: a <code>[hooks]</code> table runs your own commands before and after <code>pack</code> (argv lists, no shell; <code>--no-hooks</code> skips them; not with a program from a source or <code>--watch</code> yet)</td>
 <td>✅</td>
 </tr>
 <tr>
@@ -955,6 +956,10 @@ limitations</a>.</p>
 </tr>
 <tr>
 <td><strong>Fetch and pack a Go program</strong>: <code>pack go &lt;package&gt;@&lt;version&gt;</code> (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless <code>--cgo</code>, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program)</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><strong>Fetch and pack a GitHub release file</strong>: <code>pack github &lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt; --asset &lt;name&gt; --sha256 &lt;hex&gt;</code> (the program, or a <code>.tar.gz</code> that holds it)</td>
 <td>✅</td>
 </tr>
 <tr>

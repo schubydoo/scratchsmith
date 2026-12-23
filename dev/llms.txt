@@ -8,7 +8,7 @@
 - [Installation](https://schubydoo.github.io/scratchsmith/dev/installation/): One-line install; Homebrew; Cargo; Release binary; Container image; Build from source; Shell completions
 - [Usage](https://schubydoo.github.io/scratchsmith/dev/usage/): Quick start; Choose where the image goes; Configure the image; Check the image: SBOM, scan, smoke run and gates; Other programs and platforms; Inspect and compare; Automate the pack; Troubleshooting; Reference
 - [GitHub Action](https://schubydoo.github.io/scratchsmith/dev/github-action/): Inputs; Outputs
-- [Configuration](https://schubydoo.github.io/scratchsmith/dev/configuration/): More about user, add-file, locale, nss and deny; More about fetch.cgo and packages; Profiles; Hooks
+- [Configuration](https://schubydoo.github.io/scratchsmith/dev/configuration/): The [fetch] table; Profiles; Hooks
 - [Deprecations](https://schubydoo.github.io/scratchsmith/dev/deprecations/): Deprecated input shapes; Tolerances; Refused without a deprecation cycle; Removed in 2.0.0
 - [Verifying releases](https://schubydoo.github.io/scratchsmith/dev/verifying/): The toolbox image; Check that a file belongs to the release; Verifying from the bundle; Rebuilding a release binary; Verifying an image you signed with pack
 - [Comparison & limitations](https://schubydoo.github.io/scratchsmith/dev/comparison/): Why not just static-link + FROM scratch?; How Scratchsmith compares; Limitations

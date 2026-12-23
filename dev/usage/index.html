@@ -878,6 +878,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#limit-the-size-of-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limit the size of the image
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -942,6 +953,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fetch-and-pack-a-github-release-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetch and pack a GitHub release file
+      
+    </span>
+  </a>
   
 </li>
         
@@ -2257,6 +2279,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#limit-the-size-of-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limit the size of the image
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2321,6 +2354,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fetch-and-pack-a-github-release-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetch and pack a GitHub release file
+      
+    </span>
+  </a>
   
 </li>
         
@@ -3017,6 +3061,10 @@ see <a href="#troubleshooting">Troubleshooting</a>.</p>
 <td><a href="#fetch-and-pack-a-go-module">Fetch and pack a Go module</a></td>
 </tr>
 <tr>
+<td>Pack a program from a GitHub release</td>
+<td><a href="#fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file</a></td>
+</tr>
+<tr>
 <td>Extract an image that you did not build</td>
 <td><a href="#unpack-an-image">Unpack an image</a></td>
 </tr>
@@ -3123,6 +3171,9 @@ only you can write to.</p>
 <p>When the pack stages in the output directory itself, it does not look for changes by something else.
 So this is <a href="../deprecations/#output-staged-in-place">deprecated</a> when another user can change the
 output directory.</p>
+<p>A second run does not build or download the program of <code>pack go</code> or <code>pack github</code> again. That
+program has no such fallback. Without a writable <code>$TMPDIR</code> that <a href="#temporary-directories">has room for it</a>,
+the pack exits <code>1</code>.</p>
 <p>To run the program with <code>chroot</code>, mount <code>/proc</code> on a new <code>proc</code> directory in the rootfs, or the
 loader can miss a library found through <code>$ORIGIN</code>.</p>
 <h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
@@ -3215,6 +3266,9 @@ configuration file that cannot be read or parsed counts as no login, with no war
 credential helper fails, the command stops and names the registry.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.</p>
+<p>In <code>scratchsmith.toml</code>, the <code>push</code> key sets the reference. <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>
+on the command line replaces it. With one of the last two, a <code>sign</code> or <code>push-untagged</code> key has no
+push target, and the pack exits <code>2</code>.</p>
 <p><a href="#registry-connections">Registry connections</a> has the time limits, the token rules and the
 certificate rules of <code>--push</code>, <code>index</code> and <code>verify</code>.</p>
 <details>
@@ -3269,18 +3323,23 @@ the image later, for example after a review, with <code>crane tag</code> or <cod
 <a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--label<span class="w"> </span><span class="nv">role</span><span class="o">=</span>api<span class="w"> </span>--healthcheck<span class="w"> </span>/opt/app/bin/app<span class="w"> </span>--healthcheck<span class="w"> </span>--health
 </code></pre></div>
 <p>The packed binary keeps its host path in the image (its real path, after symlinks), and that path
-is the default entrypoint. A program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>
+is the default entrypoint. A program from <code>pack go</code> or <code>pack github</code> sits at <code>/usr/local/bin/&lt;name&gt;</code>
 instead. So an <code>--entrypoint</code> or <code>--healthcheck</code> that runs the binary must name its path in the
 image. Scratchsmith does not check either one.</p>
 <p><code>--healthcheck</code> (like <code>--cmd</code>) is repeatable, and each token is one argument of a single exec
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as
-<code>healthcheck = ["/opt/app/bin/app", "--health"]</code> in the <a href="../configuration/">configuration file</a>.</p>
+<code>healthcheck = ["/opt/app/bin/app", "--health"]</code> in the <a href="../configuration/">configuration file</a>.
+The interval, the timeout and the retries are Docker's defaults, and you cannot change them. A
+runtime that reads only the OCI image config ignores the healthcheck.</p>
 <p><code>--user</code> warns when the image runs as root: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an
 empty uid such as <code>:1000</code>. An empty uid, or one of only whitespace, is deprecated, and 3.0
-refuses it. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
+refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
+<code>65532</code>, or leave <code>user</code> out. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
 <p>Each <code>--env</code> and <code>--label</code> entry needs an <code>=</code>. An entry with no <code>=</code> is an error with exit code 2.
-To set an empty value, end the entry with <code>=</code>, as in <code>--label build=</code>.</p>
+To set an empty value, end the entry with <code>=</code>, as in <code>--label build=</code>. The image always sets
+<code>PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin</code>. An <code>--env</code> entry for <code>PATH</code>
+replaces it.</p>
 <details>
 <summary>
 <h4 id="the-warning-for-a-binary-path-that-is-a-link-to-another-name">The warning for a binary path that is a link to another name<a class="headerlink" href="#the-warning-for-a-binary-path-that-is-a-link-to-another-name" title="Permanent link">&para;</a></h4>
@@ -3405,13 +3464,13 @@ whatever <code>--symlinks</code> says, so a symlinked <code>SRC</code> brings it
 </ul>
 <p>A static ELF, or a shared library, names no interpreter, so the interpreter check passes.</p>
 <p><code>$ORIGIN</code> in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
-host, and the loader reads it from the program's directory in the image. So the pack fails when a
-program that uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names the <code>DST</code>
-that it accepts. Under <code>--sysroot DIR</code>, that is the program's place without the <code>DIR</code> prefix, as in
-<code>--add-binary DIR/opt/tool:/opt/tool</code>. It is the path with the prefix if the image can load a
+host, and the loader reads it from the file's directory in the image. So the pack fails when a
+program or library that uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names
+the <code>DST</code> that it accepts. Under <code>--sysroot DIR</code>, that is the file's place without the <code>DIR</code> prefix,
+as in <code>--add-binary DIR/opt/tool:/opt/tool</code>. It is the path with the prefix if the image can load a
 library only from there, which can happen with an entry such as <code>/x/$ORIGIN/lib</code>. It is also that
 path if a needed name with <code>$ORIGIN</code> does not start with <code>$ORIGIN/</code> or has another token.</p>
-<p>This check accepts the path with the prefix for every program, and a bare <code>SRC</code> gives that path
+<p>This check accepts the path with the prefix for every such file, and a bare <code>SRC</code> gives that path
 <a href="../deprecations/#sysroot-source-no-dst">until 3.0</a>. But there a program can fail to start,
 often with no warning that says so, or its pack can fail with <code>unresolved dependencies</code>, because its
 libraries belong at paths without the prefix.</p>
@@ -3452,9 +3511,12 @@ with <code>graph</code> first, then pack:</p>
   binary's own search rules. If <code>graph</code> marks it <code>(missing)</code>, give a path instead, such as
   <code>--include /opt/app/plugins/libplugin.so.1</code> or <code>--include plugins/libplugin.so.1</code>.</li>
 <li>A relative path is read from the directory of the binary's real file, not from the current
-  directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs <code>--workdir</code> set to that directory. For a glibc program, a path can also start
-  with <code>$ORIGIN/</code>, which here always names that directory. Put it in single quotes in a shell.</li>
+  directory. For <code>pack github</code>, it is read from <code>/usr/local/bin</code>. For <code>pack go</code>, it is read from the
+  temporary directory of the build, which is <a href="../deprecations/#go-relative-include">deprecated</a>, so
+  write an absolute path there. The image has the library at the same path. So a program that opens it
+  by a relative path also needs <code>--workdir</code> set to that directory. For a glibc program, a path can
+  also start with <code>$ORIGIN/</code>, which here always names the directory of the binary (<code>/usr/local/bin</code>
+  for <code>pack go</code> and <code>pack github</code>). Put it in single quotes in a shell.</li>
 <li>The libraries that the added library needs are staged too.</li>
 <li>A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.</li>
@@ -3524,8 +3586,8 @@ locale costs about 3 MB, and most of that is the collation table <code>LC_COLLAT
 locale and set none of them, the pack warns and the program runs in the C locale. If a selector
 names a locale the pack did not stage, the pack warns as well. glibc falls back to the C locale
 for that category. The flag repeats, and the <code>locale</code> key in <code>scratchsmith.toml</code> takes the same
-list. Locale data counts toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> is
-refused for a musl binary.</p>
+list. Locale data counts toward <code>--max-size</code>. musl does not read these locales, so <code>--locale</code> exits
+<code>2</code> for a musl binary.</p>
 <p>Give a locale name, not a path. These names exit <code>2</code> before any build or hook runs: an empty
 name, a name that holds <code>/</code>, the names <code>.</code> and <code>..</code>, and a name given more than once.</p>
 <h3 id="trim-the-nss-modules">Trim the NSS modules<a class="headerlink" href="#trim-the-nss-modules" title="Permanent link">&para;</a></h3>
@@ -3579,6 +3641,9 @@ each Go program links, and it drops a Go vulnerability whose affected functions 
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an <code>--sbom</code>
 file later with <code>grype sbom:</code>, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.</p>
+<p><code>--scan-fail-on</code> turns the scan on, and fails the pack on a finding at or above the severity you
+give: <code>negligible</code>, <code>low</code>, <code>medium</code>, <code>high</code> or <code>critical</code>. <code>negligible</code> blocks every finding, also
+one that grype cannot rank. The other levels ignore a finding that grype cannot rank.</p>
 <h4 id="files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code><a class="headerlink" href="#files-that-syft-and-grype-copy-to-tmpdir" title="Permanent link">&para;</a></h4>
 <p>syft and grype unpack archives, such as a jar, in <code>$TMPDIR</code>. They also copy some other files of the
 image there, such as the package database of an RPM system. They leave out a file that does not fit,
@@ -3612,8 +3677,8 @@ off, the warning also tells you to check the packed image with <code>--smoke</co
   can pass vulnerabilities that it never counted.</li>
 <li>scratchsmith tells a Go program by the build info that Go writes into it. <code>strip</code> keeps that
   build info, and <code>pack go</code> always builds one.</li>
-<li>If you give the binary by path, the pack refuses it when it reads the binary. That is after any
-  <code>pre-pack</code> hook.</li>
+<li>The pack refuses a binary that you give by path when it reads the binary. That is after any
+  <code>pre-pack</code> hook. It refuses a program from <code>pack github</code> after the download.</li>
 </ul>
 <p>Deprecated: <code>--upx</code> with <code>--sbom</code> or <code>--scan</code>, for every program, and <code>--upx</code> with
 <code>--scan-fail-on</code> for a program that is not Go.</p>
@@ -3692,7 +3757,7 @@ before. The scan did not see them.</p>
 </code></pre></div>
 <ul>
 <li><code>source</code> is the source package, which is the name that security advisories use. (It is not
-  the report's top-level <code>source</code>, which <code>pack go</code> sets.)</li>
+  the report's top-level <code>source</code>.)</li>
 <li><code>type</code> is <code>deb</code> on a dpkg host and <code>rpm</code> on an rpm host.</li>
 <li>On an rpm host, <code>version</code> is the version and the release with a hyphen between them, such as
   <code>2.34-83.el9.7</code>. If the package has an epoch, the epoch and a colon come first.</li>
@@ -3969,6 +4034,15 @@ has in the image:</p>
 <code>--deny libssl.so.3</code>. Read the library names from <code>scratchsmith graph</code>. The NSS modules and the
 libraries of an <code>--add-binary</code> program are not in <code>graph</code>, so read those from the pack report. The
 same keys work in <code>scratchsmith.toml</code> as <code>deny</code> and <code>require</code>.</p>
+<h3 id="limit-the-size-of-the-image">Limit the size of the image<a class="headerlink" href="#limit-the-size-of-the-image" title="Permanent link">&para;</a></h3>
+<p>If the packed image exceeds the <code>--max-size</code> limit, the pack fails:</p>
+<ul>
+<li>The limit counts every file in the image, before the layer is compressed: the program, its
+  libraries, the NSS modules, the files that other flags add, and the <code>--packages image</code> records.</li>
+<li>Write it as <code>12MB</code>, <code>512KiB</code> or a bare byte count. K, M and G are ×1000, and Ki, Mi and Gi are
+  ×1024. A decimal part, such as <code>1.5MB</code>, and the unit <code>B</code> work too. The unit ignores case.</li>
+<li>A bad size or an unknown unit exits <code>2</code>.</li>
+</ul>
 <h2 id="other-programs-and-platforms">Other programs and platforms<a class="headerlink" href="#other-programs-and-platforms" title="Permanent link">&para;</a></h2>
 <h3 id="pack-a-musl-binary">Pack a musl binary<a class="headerlink" href="#pack-a-musl-binary" title="Permanent link">&para;</a></h3>
 <p>A dynamic musl program, such as one built on Alpine or with <code>musl-gcc</code>, packs the same way as a
@@ -4009,8 +4083,9 @@ other binary. Name the package to build and an exact version:</p>
 <p>You need <code>go</code> on your PATH (<code>scratchsmith doctor</code> shows whether it is there). The first word
 after <code>pack</code> is the ecosystem and the second is the source. With one word, <code>pack</code> reads it as a
 file path as before, so <code>pack go</code> alone packs a file named <code>go</code>. When there is no such file, it
-exits <code>1</code> and says how to build a Go program instead. <code>go</code> is the only ecosystem. Another word
-before a source exits <code>2</code>. To pack a file, pass only its path.</p>
+exits <code>1</code> and says how to build a Go program instead. The other ecosystem is
+<a href="#fetch-and-pack-a-github-release-file"><code>github</code></a>. Another word before a source exits
+<code>2</code>. To pack a file, pass only its path.</p>
 <ul>
 <li>
 <p><strong>Exact versions only.</strong> The version is a full semver tag (<code>v1.4.2</code>, <code>v2.0.0-rc.1</code>) or a Go
@@ -4064,13 +4139,13 @@ named.</p>
   the <code>label</code> key. With <code>--sbom</code>, the SBOM names the module and version as its subject. The
   text report names the module, the version and the Go that built it. The JSON report gains a
   <code>source</code> object, and <code>timings.fetch_ms</code> counts the build.</li>
-<li><strong>Not with <code>--watch</code>.</strong> A program built from a source has no file to watch, so <code>--watch</code>
+<li><strong>Not with <code>--watch</code>.</strong> A program from a source has no file to watch, so <code>--watch</code>
   with <code>pack go</code> or <code>[fetch]</code> exits <code>2</code>.</li>
 <li><strong>Not with hooks yet.</strong> A <a href="#run-your-own-steps-before-and-after-a-pack">hook</a> could change
   the program after its source was checked, so a <code>[hooks]</code> table that lists a command exits
   <code>2</code> with <code>pack go</code> or <code>[fetch]</code> until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
 </ul>
-<p>The <code>[fetch]</code> table of <code>scratchsmith.toml</code> names the same build, with <code>ecosystem = "go"</code>,
+<p>The <code>[fetch]</code> table of <code>scratchsmith.toml</code> can name the same build, with <code>ecosystem = "go"</code>,
 <code>source</code>, <code>cgo</code> and <code>cgo-confine</code> (see <a href="../configuration/">Configuration</a>). A path or <code>pack go</code>
 on the command line replaces it. <code>pack go</code> builds for Linux on the host's architecture only. The
 <code>:toolbox</code> image has no Go, so run <code>pack go</code> on a host that has it.</p>
@@ -4214,19 +4289,72 @@ packed program is not confined.</p>
   same libc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code>, which
   stages another root's libraries: the pair exits <code>2</code>.</p>
 </li>
+<li><strong><code>$ORIGIN</code> is <code>/usr/local/bin</code>.</strong> A search path that the module sets is read from the program's
+  place in the image, not from the temporary directory of the build. So <code>$ORIGIN/../lib</code> is
+  <code>/usr/local/lib</code> on this host.</li>
 <li><strong>musl hosts.</strong> On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
   program, which packs by musl's rules. On a host of another architecture whose C compiler
   targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
   so <code>--cgo</code> is refused before the build, with exit code <code>1</code>.</li>
-<li><strong>Only with a source.</strong> <code>--cgo</code> with a path to a file exits <code>2</code>, since there is nothing to
-  build.</li>
+<li><strong>Only for a Go source.</strong> <code>--cgo</code> or <code>--cgo-confine</code> with a path to a file or with <code>pack github</code>
+  exits <code>2</code>, since there is nothing to build.</li>
 </ul>
+<h3 id="fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file<a class="headerlink" href="#fetch-and-pack-a-github-release-file" title="Permanent link">&para;</a></h3>
+<p><code>pack github</code> downloads one file of a GitHub release, by its exact tag, and packs it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.80.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.80.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.80.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a><span class="w">  </span>--sha256<span class="w"> </span>e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
+</code></pre></div>
+<ul>
+<li><code>--asset</code> is the exact file name: the program itself, or a <code>.tar.gz</code> or <code>.tgz</code> archive.</li>
+<li><code>--asset-member</code> is the program's path in the archive, needed when there is more than one file.
+  Only the program is taken from the archive. Its libraries come from this host or the <code>--sysroot</code>
+  root. Its <code>$ORIGIN</code> is <code>/usr/local/bin</code> there. So a library that the archive has in <code>../lib</code> is
+  looked for in <code>/usr/local/lib</code> and then in the default library directories, and a copy found there
+  ships in place of the archive's own. To ship the archive's own, or if the library is in none of
+  them, unpack the archive yourself and pack the program by its path.</li>
+<li><code>--sha256</code> is required, with or without <code>sha256:</code> in front. GitHub shows the hash beside each file
+  on the release page. For an older file with no hash, download it, check it, and run <code>sha256sum</code>.
+  A wrong hash exits <code>1</code> before scratchsmith opens the file. The hash proves that you got that
+  file, not who made it.</li>
+</ul>
+<p>The program sits at <code>/usr/local/bin/&lt;name&gt;</code> in the image, and that is the default entrypoint.
+<code>&lt;name&gt;</code> is the program's file name in the archive. For a file that is the program itself, it is the
+<code>--asset</code> name, such as <code>tool-linux-amd64</code>. <code>--entrypoint</code> sets another entrypoint, but it does not
+move the program.</p>
+<p>The labels and the image name work as with <code>pack go</code>, with the repository and tag as source and
+version. <code>latest</code> exits <code>2</code>, because it names no exact release. <code>--watch</code>, and a <code>[hooks]</code> table that
+lists a command, are refused in the same way.</p>
+<p>Set <code>GITHUB_TOKEN</code> for a private repository or a higher rate limit. It goes only to <code>api.github.com</code>.
+If <code>GITHUB_SERVER_URL</code> or <code>GITHUB_API_URL</code> names another server, as on a GitHub Enterprise runner,
+scratchsmith does not use the token and prints a warning.
+The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download.</p>
+<p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
+each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
+<code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="k">[profile.amd64.fetch]</span>
+<a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64.tar.gz"</span>
+<a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64/bin/gh"</span>
+<a id="__codelineno-28-6" name="__codelineno-28-6" href="#__codelineno-28-6"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"</span>
+<a id="__codelineno-28-7" name="__codelineno-28-7" href="#__codelineno-28-7"></a>
+<a id="__codelineno-28-8" name="__codelineno-28-8" href="#__codelineno-28-8"></a><span class="k">[profile.arm64.fetch]</span>
+<a id="__codelineno-28-9" name="__codelineno-28-9" href="#__codelineno-28-9"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-28-10" name="__codelineno-28-10" href="#__codelineno-28-10"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-28-11" name="__codelineno-28-11" href="#__codelineno-28-11"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64.tar.gz"</span>
+<a id="__codelineno-28-12" name="__codelineno-28-12" href="#__codelineno-28-12"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64/bin/gh"</span>
+<a id="__codelineno-28-13" name="__codelineno-28-13" href="#__codelineno-28-13"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
+</code></pre></div>
 <h3 id="pack-against-a-sysroot">Pack against a sysroot<a class="headerlink" href="#pack-against-a-sysroot" title="Permanent link">&para;</a></h3>
 <p>By default the libraries, the loader and the NSS modules come from the host's <code>/</code>. With
 <code>--sysroot DIR</code>, or the <code>sysroot</code> key, they come from under <code>DIR</code> instead, for example a glibc
-root you keep pinned for your builds:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
-<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
+root you keep pinned for your builds. If <code>DIR</code> is not a directory, the command exits <code>2</code>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
+<a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
 </code></pre></div>
 <ul>
 <li><strong>Paths.</strong> A chroot is a view in which <code>DIR</code> acts as <code>/</code>. Scratchsmith reads the paths under
@@ -4272,7 +4400,8 @@ root you keep pinned for your builds:</p>
 </li>
 <li>
 <p>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
-  a binary outside <code>DIR</code> finds its own libraries beside it. For a file under <code>DIR</code>, <code>$ORIGIN</code>
+  a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
+  as a file in <code>DIR/usr/local/bin</code>. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads
   <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a glibc program, an entry such as
   <code>/x/$ORIGIN/lib</code> is read the same way first, and then with the <code>DIR</code> prefix.</p>
@@ -4282,7 +4411,8 @@ root you keep pinned for your builds:</p>
 <li>An absolute <code>--include</code> path is read under <code>DIR</code>, with or without the <code>DIR</code> prefix. The
   prefix can also be a symlink to <code>DIR</code>. So a library outside <code>DIR</code> is not found that way. A
   relative one is read from the directory of the binary's real file, which can be outside
-  <code>DIR</code>.</li>
+  <code>DIR</code>. For <code>pack github</code>, that is <code>DIR/usr/local/bin</code>. For <code>pack go</code>, it is the temporary directory
+  of the build <a href="../deprecations/#go-relative-include">until 3.0</a>.</li>
 <li>The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. The binary loses the <code>DIR</code>
   prefix in the image, and outside <code>DIR</code> it keeps its own path. A link at one of these
   paths under <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at
@@ -4319,10 +4449,10 @@ root you keep pinned for your builds:</p>
 distro's loader, libraries, NSS modules and package database. Copy one architecture of it
 to an OCI archive with <a href="https://github.com/containers/skopeo">skopeo</a>, extract it with
 <a href="#unpack-an-image"><code>unpack</code></a>, and pack against the result:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>skopeo<span class="w"> </span>--override-arch<span class="w"> </span>arm64<span class="w"> </span>copy<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a><span class="w">  </span>docker://docker.io/library/debian@sha256:&lt;digest&gt;<span class="w"> </span>oci-archive:debian-arm64.oci.tar
-<a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>debian-arm64.oci.tar<span class="w"> </span>./debian-arm64
-<a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>./debian-arm64<span class="w"> </span>--oci-archive<span class="w"> </span>app-arm64.tar<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>skopeo<span class="w"> </span>--override-arch<span class="w"> </span>arm64<span class="w"> </span>copy<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="w">  </span>docker://docker.io/library/debian@sha256:&lt;digest&gt;<span class="w"> </span>oci-archive:debian-arm64.oci.tar
+<a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>debian-arm64.oci.tar<span class="w"> </span>./debian-arm64
+<a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>./debian-arm64<span class="w"> </span>--oci-archive<span class="w"> </span>app-arm64.tar<span class="w"> </span>./app
 </code></pre></div>
 <ul>
 <li><strong>The digest.</strong> <code>skopeo inspect --format '{{.Digest}}' docker://docker.io/library/debian:bookworm</code>
@@ -4344,8 +4474,8 @@ dynamic x86_64 or aarch64 glibc binary packs on a host of the other one, from a 
 own architecture. A musl binary cannot be packed this way: <code>pack</code> exits <code>2</code>.</p>
 <p>On Debian or Ubuntu, the <code>gcc-aarch64-linux-gnu</code> package installs an arm64 root at
 <code>/usr/aarch64-linux-gnu</code>, which is enough for a program built with that compiler:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>aarch64-linux-gnu-gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>app.c
-<a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/usr/aarch64-linux-gnu<span class="w"> </span>--oci-archive<span class="w"> </span>app-arm64.tar<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>aarch64-linux-gnu-gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>app.c
+<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/usr/aarch64-linux-gnu<span class="w"> </span>--oci-archive<span class="w"> </span>app-arm64.tar<span class="w"> </span>./app
 </code></pre></div>
 <p>Scratchsmith writes the loader cache itself, in the target's format, since the host's <code>ldconfig</code>
 cannot read the target's libraries. The other steps that run a program take it from the root or
@@ -4374,15 +4504,15 @@ name what to install:</p>
 <p>To publish a multi-arch image, run <code>pack --push</code> for each architecture, on one runner or a CI
 matrix. Then combine the per-arch images into one multi-arch OCI image index with <code>index</code>. That is
 the daemonless equivalent of <code>docker manifest create</code>, with no Docker or buildx:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="c1"># on the amd64 runner</span>
-<a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0-amd64<span class="w"> </span>./app
-<a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a><span class="c1"># on the arm64 runner</span>
-<a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0-arm64<span class="w"> </span>./app
-<a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a>
-<a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a><span class="c1"># then, once both are pushed, assemble the index that consumers pull by one tag</span>
-<a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a><span class="w">  </span>ghcr.io/you/app:1.0-amd64<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a><span class="w">  </span>ghcr.io/you/app:1.0-arm64
+<div class="highlight"><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="c1"># on the amd64 runner</span>
+<a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0-amd64<span class="w"> </span>./app
+<a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="c1"># on the arm64 runner</span>
+<a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0-arm64<span class="w"> </span>./app
+<a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a>
+<a id="__codelineno-33-6" name="__codelineno-33-6" href="#__codelineno-33-6"></a><span class="c1"># then, once both are pushed, assemble the index that consumers pull by one tag</span>
+<a id="__codelineno-33-7" name="__codelineno-33-7" href="#__codelineno-33-7"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-33-8" name="__codelineno-33-8" href="#__codelineno-33-8"></a><span class="w">  </span>ghcr.io/you/app:1.0-amd64<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-33-9" name="__codelineno-33-9" href="#__codelineno-33-9"></a><span class="w">  </span>ghcr.io/you/app:1.0-arm64
 </code></pre></div>
 <p>With an arm64 root, <code>--sysroot</code> packs a dynamic arm64 glibc binary on an amd64 host, and the other
 way round, so one runner can pack both halves of an index. See
@@ -4401,9 +4531,9 @@ with push access can swap in another image, and the signature then vouches for i
 reports the digest it pushed in <code>--format json</code> only with one of two flags. With <code>--sign</code>, the
 <code>signed</code> field holds it. With <code>--push-untagged</code>, the <code>pushed</code> field holds it. A plain
 <code>pack --push</code> reports only the tag.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;amd64<span class="w"> </span>digest&gt;<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;arm64<span class="w"> </span>digest&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;amd64<span class="w"> </span>digest&gt;<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;arm64<span class="w"> </span>digest&gt;
 </code></pre></div>
 <p>A tag source with <code>--sign</code> still works, and prints one warning line to standard error for each
 tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
@@ -4413,21 +4543,21 @@ tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it 
 one with <code>pack --push --sign</code>, and run this script with the digests from their <code>signed</code> fields. Give
 <code>verify</code> the identity and issuer of the signer you expect (see
 <a href="../verifying/#verifying-an-image-you-signed-with-pack">Verifying</a>):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="nb">set</span><span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;amd64 digest&gt;'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;arm64 digest&gt;'</span>
-<a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a>
-<a id="__codelineno-32-5" name="__codelineno-32-5" href="#__codelineno-32-5"></a><span class="k">for</span><span class="w"> </span>child<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<a id="__codelineno-32-6" name="__codelineno-32-6" href="#__codelineno-32-6"></a><span class="w">  </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
-<a id="__codelineno-32-7" name="__codelineno-32-7" href="#__codelineno-32-7"></a><span class="w">    </span>*@sha256:*<span class="o">)</span><span class="w"> </span><span class="p">;;</span>
-<a id="__codelineno-32-8" name="__codelineno-32-8" href="#__codelineno-32-8"></a><span class="w">    </span>*<span class="o">)</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"not a digest: </span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span><span class="p">;</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="p">;;</span>
-<a id="__codelineno-32-9" name="__codelineno-32-9" href="#__codelineno-32-9"></a><span class="w">  </span><span class="k">esac</span>
-<a id="__codelineno-32-10" name="__codelineno-32-10" href="#__codelineno-32-10"></a><span class="w">  </span>scratchsmith<span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-32-11" name="__codelineno-32-11" href="#__codelineno-32-11"></a><span class="w">    </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-32-12" name="__codelineno-32-12" href="#__codelineno-32-12"></a><span class="w">    </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
-<a id="__codelineno-32-13" name="__codelineno-32-13" href="#__codelineno-32-13"></a><span class="k">done</span>
-<a id="__codelineno-32-14" name="__codelineno-32-14" href="#__codelineno-32-14"></a>
-<a id="__codelineno-32-15" name="__codelineno-32-15" href="#__codelineno-32-15"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="nb">set</span><span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;amd64 digest&gt;'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="w">  </span><span class="s1">'ghcr.io/you/app@sha256:&lt;arm64 digest&gt;'</span>
+<a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>
+<a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a><span class="k">for</span><span class="w"> </span>child<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a><span class="w">  </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
+<a id="__codelineno-35-7" name="__codelineno-35-7" href="#__codelineno-35-7"></a><span class="w">    </span>*@sha256:*<span class="o">)</span><span class="w"> </span><span class="p">;;</span>
+<a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a><span class="w">    </span>*<span class="o">)</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"not a digest: </span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span><span class="p">;</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="p">;;</span>
+<a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a><span class="w">  </span><span class="k">esac</span>
+<a id="__codelineno-35-10" name="__codelineno-35-10" href="#__codelineno-35-10"></a><span class="w">  </span>scratchsmith<span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$child</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-35-11" name="__codelineno-35-11" href="#__codelineno-35-11"></a><span class="w">    </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-35-12" name="__codelineno-35-12" href="#__codelineno-35-12"></a><span class="w">    </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-35-13" name="__codelineno-35-13" href="#__codelineno-35-13"></a><span class="k">done</span>
+<a id="__codelineno-35-14" name="__codelineno-35-14" href="#__codelineno-35-14"></a>
+<a id="__codelineno-35-15" name="__codelineno-35-15" href="#__codelineno-35-15"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
 </code></pre></div>
 <p>If one child is a tag, has no signature or has another signer, the script exits <code>1</code> and pushes no
 index. Keep the <code>|| exit 1</code>: without it, a shell that does not run with <code>set -e</code> goes on and signs.
@@ -4456,9 +4586,9 @@ that you release from, such as <code>@refs/heads/main$</code>.</p>
 <h2 id="inspect-and-compare">Inspect and compare<a class="headerlink" href="#inspect-and-compare" title="Permanent link">&para;</a></h2>
 <h3 id="inspect-the-dependency-graph">Inspect the dependency graph<a class="headerlink" href="#inspect-the-dependency-graph" title="Permanent link">&para;</a></h3>
 <p>To see the libraries <code>pack</code> resolves for the binary, without building an image, run <code>graph</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>./app<span class="w">                            </span><span class="c1"># ASCII tree of the resolved deps</span>
-<a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w">              </span><span class="c1"># machine-readable adjacency list</span>
-<a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>./app<span class="w">                            </span><span class="c1"># ASCII tree of the resolved deps</span>
+<a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w">              </span><span class="c1"># machine-readable adjacency list</span>
+<a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
 </code></pre></div>
 <p>The tree's first line is <code>binary:</code>, the binary's file name and, in parentheses, its real path, for
 example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
@@ -4545,8 +4675,8 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <h3 id="see-each-decision-with-the-verbose-flag">See each decision with the verbose flag<a class="headerlink" href="#see-each-decision-with-the-verbose-flag" title="Permanent link">&para;</a></h3>
 <p>To see why a library was picked, or where a file was staged, add <code>--verbose</code>. It works before
 or after the subcommand:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>scratchsmith<span class="w"> </span>--verbose<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>-o<span class="w"> </span>rootfs<span class="w"> </span>./app
-<a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>scratchsmith<span class="w"> </span>--verbose<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>-o<span class="w"> </span>rootfs<span class="w"> </span>./app
+<a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
 <p><code>pack</code> and <code>graph</code> then print one line on standard error for each decision, each starting
 <code>verbose:</code>. Each line says one of these:</p>
@@ -4568,10 +4698,10 @@ prints only JSON. The wording of the <code>verbose:</code> lines is for reading,
 in any release.</p>
 <h3 id="diff-two-builds">Diff two builds<a class="headerlink" href="#diff-two-builds" title="Permanent link">&para;</a></h3>
 <p>To catch image drift, stage two builds and compare their rootfs directories:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>old<span class="w"> </span>./app-v1
-<a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>new<span class="w"> </span>./app-v2
-<a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>old<span class="w"> </span>new<span class="w">              </span><span class="c1"># files added, removed, changed, mode changes, size delta</span>
-<a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero on any difference (a CI gate)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>old<span class="w"> </span>./app-v1
+<a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--output<span class="w"> </span>new<span class="w"> </span>./app-v2
+<a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>old<span class="w"> </span>new<span class="w">              </span><span class="c1"># files added, removed, changed, mode changes, size delta</span>
+<a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero on any difference (a CI gate)</span>
 </code></pre></div>
 <p><code>diff</code> marks an added file with <code>+</code>, a removed file with <code>-</code>, and a changed file with <code>~</code>.
 It also compares permission bits: a regular file or directory in both trees whose mode differs
@@ -4591,22 +4721,22 @@ each one first.</p>
 to the user who ran <code>unpack</code>. So <code>diff</code> on two unpacked trees shows neither a file that became setuid
 nor a setuid file that got another owner. Compare the <code>privileged_paths</code> lists of the two unpacks for
 that:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>old.tar<span class="w"> </span>old<span class="w"> </span>&gt;<span class="w"> </span>old.json
-<a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>new.tar<span class="w"> </span>new<span class="w"> </span>&gt;<span class="w"> </span>new.json
-<a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>jq<span class="w"> </span>-nac<span class="w"> </span><span class="s1">'input.privileged_paths[]'</span><span class="w"> </span>old.json<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s1">'no list in old.json'</span><span class="o">)</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a><span class="w">  </span>&lt;<span class="o">(</span>jq<span class="w"> </span>-nac<span class="w"> </span><span class="s1">'input.privileged_paths[]'</span><span class="w"> </span>new.json<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s1">'no list in new.json'</span><span class="o">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>old.tar<span class="w"> </span>old<span class="w"> </span>&gt;<span class="w"> </span>old.json
+<a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>new.tar<span class="w"> </span>new<span class="w"> </span>&gt;<span class="w"> </span>new.json
+<a id="__codelineno-39-3" name="__codelineno-39-3" href="#__codelineno-39-3"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>jq<span class="w"> </span>-nac<span class="w"> </span><span class="s1">'input.privileged_paths[]'</span><span class="w"> </span>old.json<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s1">'no list in old.json'</span><span class="o">)</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-39-4" name="__codelineno-39-4" href="#__codelineno-39-4"></a><span class="w">  </span>&lt;<span class="o">(</span>jq<span class="w"> </span>-nac<span class="w"> </span><span class="s1">'input.privileged_paths[]'</span><span class="w"> </span>new.json<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s1">'no list in new.json'</span><span class="o">)</span>
 </code></pre></div>
 <p>The system's <code>diff</code> exits <code>1</code> when a line differs, and also when a report is empty or has no such
 list, as one from before 2.7. Here <code>ping</code> became setuid, <code>wall</code> went from setgid to setuid,
 and <code>tool</code> was setuid already but now belongs to root:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>0a1
-<a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>&gt; {"path":"/usr/bin/ping","mode":"4755","uid":0,"gid":0}
-<a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a>2,3c3,4
-<a id="__codelineno-37-4" name="__codelineno-37-4" href="#__codelineno-37-4"></a>&lt; {"path":"/usr/bin/tool","mode":"4755","uid":1000,"gid":1000}
-<a id="__codelineno-37-5" name="__codelineno-37-5" href="#__codelineno-37-5"></a>&lt; {"path":"/usr/bin/wall","mode":"2755","uid":0,"gid":5}
-<a id="__codelineno-37-6" name="__codelineno-37-6" href="#__codelineno-37-6"></a>---
-<a id="__codelineno-37-7" name="__codelineno-37-7" href="#__codelineno-37-7"></a>&gt; {"path":"/usr/bin/tool","mode":"4755","uid":0,"gid":0}
-<a id="__codelineno-37-8" name="__codelineno-37-8" href="#__codelineno-37-8"></a>&gt; {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
+<div class="highlight"><pre><span></span><code><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>0a1
+<a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a>&gt; {"path":"/usr/bin/ping","mode":"4755","uid":0,"gid":0}
+<a id="__codelineno-40-3" name="__codelineno-40-3" href="#__codelineno-40-3"></a>2,3c3,4
+<a id="__codelineno-40-4" name="__codelineno-40-4" href="#__codelineno-40-4"></a>&lt; {"path":"/usr/bin/tool","mode":"4755","uid":1000,"gid":1000}
+<a id="__codelineno-40-5" name="__codelineno-40-5" href="#__codelineno-40-5"></a>&lt; {"path":"/usr/bin/wall","mode":"2755","uid":0,"gid":5}
+<a id="__codelineno-40-6" name="__codelineno-40-6" href="#__codelineno-40-6"></a>---
+<a id="__codelineno-40-7" name="__codelineno-40-7" href="#__codelineno-40-7"></a>&gt; {"path":"/usr/bin/tool","mode":"4755","uid":0,"gid":0}
+<a id="__codelineno-40-8" name="__codelineno-40-8" href="#__codelineno-40-8"></a>&gt; {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
 </code></pre></div>
 <p>This does not compare file capabilities, which can also give a program root's rights. <code>unpack</code> does
 not report them.</p>
@@ -4663,7 +4793,7 @@ those trees, which carry the layer's modes without the setuid and setgid bits.</
 </details>
 <h3 id="unpack-an-image">Unpack an image<a class="headerlink" href="#unpack-an-image" title="Permanent link">&para;</a></h3>
 <p>To audit an image you did not build, extract its OCI archive to a directory:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs<span class="w">   </span><span class="c1"># apply the layers into ./rootfs</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs<span class="w">   </span><span class="c1"># apply the layers into ./rootfs</span>
 </code></pre></div>
 <p><code>unpack</code> reads an OCI-layout archive. That is what <code>pack --oci-archive</code> writes, a skopeo/buildah
 export, or a <code>docker save</code> archive from Docker 25 or later. <code>unpack</code> applies each layer in order.
@@ -4677,7 +4807,7 @@ the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into
 prints a warning on standard error that names its digest, and its platform when the index gives
 one. When that first entry is itself an image index, <code>unpack</code> exits <code>1</code> and points to
 <code>--platform</code>. To unpack one image of a multi-arch archive, name its platform:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--platform<span class="w"> </span>linux/arm64<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs
+<div class="highlight"><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--platform<span class="w"> </span>linux/arm64<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs
 </code></pre></div>
 <p>With Docker's containerd image store, a <code>docker save</code> archive of a multi-arch image needs
 <code>--platform</code>. Its index lists every platform of the image, but the archive holds only the images
@@ -4980,7 +5110,7 @@ some tar readers apply the extension header to that entry and Docker drops it.</
 <h3 id="pack-again-on-every-change">Pack again on every change<a class="headerlink" href="#pack-again-on-every-change" title="Permanent link">&para;</a></h3>
 <p>While you develop the program that you pack, <code>--watch</code> packs it again after each build. It
 packs one time, and then packs again each time the binary changes:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
 </code></pre></div>
 <p>Scratchsmith looks at the binary two times each second. After a change, it waits until the file
 is the same on two looks in a row. That keeps most half-written binaries out. If the linker
@@ -5007,8 +5137,8 @@ and it drops the reports after the first failed write.</p>
 <li><code>--no-build</code>. That sink writes into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.</li>
 <li><code>--format json</code>. Each pack prints a text report.</li>
-<li>A program built from a source, with <code>pack go</code> or the <code>[fetch]</code> table. It has no file on the
-  host to watch.</li>
+<li>A program from a source (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>). It has no file on the host to
+  watch.</li>
 <li><a href="#run-your-own-steps-before-and-after-a-pack">Hooks</a> from the configuration file, when
   <code>[hooks]</code> lists a command to run. A hook that writes the binary would start the next pack.
   Pass <code>--no-hooks</code>, or set <code>enabled = false</code> in <code>[hooks]</code>.</li>
@@ -5020,11 +5150,11 @@ the GitHub Action.</p>
 commands around <code>pack</code>: <code>pre-pack</code> before it, such as a build, and <code>post-pack</code> after it, such
 as a notice or an upload. Each command is a list that starts with the program, run with no
 shell, in the order the list gives:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
-<a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>
-<a id="__codelineno-41-3" name="__codelineno-41-3" href="#__codelineno-41-3"></a><span class="k">[hooks]</span>
-<a id="__codelineno-41-4" name="__codelineno-41-4" href="#__codelineno-41-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
-<a id="__codelineno-41-5" name="__codelineno-41-5" href="#__codelineno-41-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
+<a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a>
+<a id="__codelineno-44-3" name="__codelineno-44-3" href="#__codelineno-44-3"></a><span class="k">[hooks]</span>
+<a id="__codelineno-44-4" name="__codelineno-44-4" href="#__codelineno-44-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
+<a id="__codelineno-44-5" name="__codelineno-44-5" href="#__codelineno-44-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
 </code></pre></div>
 <p>A config file with hooks makes this host run its commands. Pass <code>--config</code> only for a file you
 trust. In CI, do not pass it a file from a pull request you have not read.</p>
@@ -5076,9 +5206,10 @@ the archive, the signature and the smoke run.</p>
 <li><strong>Turning them off.</strong> <code>--no-hooks</code> skips the hooks for one pack. <code>enabled = false</code> in
   <code>[hooks]</code> turns them off in the file, and in a profile it turns off the base's. The values
   are still checked: <code>timeout-secs = 0</code> or an empty command exits <code>2</code> even with the hooks off.</li>
-<li><strong>Not yet.</strong> Hooks run only for <code>pack</code>, and in this version not with a program built from a
-  source (<code>pack go</code> or <code>[fetch]</code>) or with <code>--watch</code>. Each of those fails with exit code <code>2</code>
-  when <code>[hooks]</code> lists a command to run, until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
+<li><strong>Not yet.</strong> Hooks run only for <code>pack</code>, and in this version not with a program from a
+  source (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>) or with <code>--watch</code>. Each of those fails with exit
+  code <code>2</code> when <code>[hooks]</code> lists a command to run, until you pass <code>--no-hooks</code> or set
+  <code>enabled = false</code>.</li>
 </ul>
 <h3 id="in-ci">In CI<a class="headerlink" href="#in-ci" title="Permanent link">&para;</a></h3>
 <p>To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
@@ -5173,20 +5304,20 @@ is <code>null</code>. An <code>image</code> output that you set fails. If <code>
 that you set fails too. The default stays quiet. The toolbox has no Go either, so <code>pack go</code>
 exits <code>1</code> there and names the missing <code>go</code>. Build the program on a host with Go and pack its
 path, or run <code>pack go</code> on that host.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
-<a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-42-3" name="__codelineno-42-3" href="#__codelineno-42-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
-<a id="__codelineno-42-4" name="__codelineno-42-4" href="#__codelineno-42-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-42-5" name="__codelineno-42-5" href="#__codelineno-42-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-42-6" name="__codelineno-42-6" href="#__codelineno-42-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
+<a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-45-3" name="__codelineno-45-3" href="#__codelineno-45-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+<a id="__codelineno-45-4" name="__codelineno-45-4" href="#__codelineno-45-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-45-5" name="__codelineno-45-5" href="#__codelineno-45-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-45-6" name="__codelineno-45-6" href="#__codelineno-45-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
 </code></pre></div>
 <p>Inside the container, <code>pack</code> reads the program's loader and libraries from the toolbox image, not
 from your host. So these examples work as written for a static program, or for one whose
 libraries the toolbox also has. A dynamic program built on your host usually needs libraries that
 the toolbox lacks, and the pack fails with <code>unresolved dependencies</code>. Mount the host's root
 read-only and pack against it with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>-v<span class="w"> </span>/:/host:ro<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>-v<span class="w"> </span>/:/host:ro<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a><span class="w">  </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/host<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
 </code></pre></div>
 <p>The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. <code>--packages</code> still names no
@@ -5197,8 +5328,8 @@ credentials themselves. A credential helper on the host is not available inside 
 <p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The default sink loads into
 a container engine on the host, so mount its socket. That socket is <strong>root-equivalent on the
 host</strong>, so use it only where you trust the workflow:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-47-2" name="__codelineno-47-2" href="#__codelineno-47-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>
 <p>Tags: <code>:toolbox</code> (the latest <code>vX.Y.Z</code> release), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its
 signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
@@ -5216,15 +5347,17 @@ library that the binary needs. <code>graph</code> prints the whole tree and mark
 reads that file by glibc's rules. With <code>--verbose</code>, <code>graph</code> also names the directories that each
 object searches. See <a href="#inspect-the-dependency-graph">Inspect the dependency graph</a> and
 <a href="#see-each-decision-with-the-verbose-flag">See each decision with the verbose flag</a>.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
 <p>If the missing library's name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of
 <code>pack</code> and <code>graph</code> also gives the path that scratchsmith read. That path starts at the directory of
 the file that needs the library, with links followed, and not at the current directory. For an
-<code>--include</code>, that file is the binary. If a glibc library needs a name that starts with <code>$ORIGIN/</code>,
-the path starts at the directory where the loader finds that library, which can hold only a link to
-it. For a library path in a <code>--sysroot</code> root, absolute names included, the error gives the path as
-that root sees it, and names the root.</p>
+<code>--include</code>, that file is the binary. If that file is the program of <code>pack go</code> or <code>pack github</code>, its
+directory is <code>/usr/local/bin</code>. A relative <code>--include</code> with <code>pack go</code> starts at the temporary
+directory of the build <a href="../deprecations/#go-relative-include">until 3.0</a>. If a glibc library needs a
+name that starts with <code>$ORIGIN/</code>, the path starts at the directory where the loader finds that
+library, which can hold only a link to it. For a library path in a <code>--sysroot</code> root, absolute names
+included, the error gives the path as that root sees it, and names the root.</p>
 <p><strong>The container fails with <code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code>
 (musl), but the pack succeeded.</strong> If the pack warned that the loader opens a path from the working
 directory, set the <code>--workdir</code> that the warning names. If it warned that a file will not start, do
@@ -5233,7 +5366,7 @@ what that warning says. Otherwise, the program probably opens that library with 
 <p><strong>You want to know at pack time whether the image starts.</strong> Add <code>--smoke</code>. It runs the image once,
 and the pack fails if the binary cannot start. See
 <a href="#smoke-run-the-image">which results fail it</a>.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <p><strong>A script needs the exit code.</strong> See <a href="#exit-codes">Exit codes</a>.</p>
 <h2 id="reference">Reference<a class="headerlink" href="#reference" title="Permanent link">&para;</a></h2>
@@ -5243,7 +5376,7 @@ and the pack fails if the binary cannot start. See
 that names its loader) chooses that path and not scratchsmith. <code>--format json</code> carries it as
 <code>interpreter</code>, so a job can assert it without unpacking the image. An ELF that carries no
 <code>PT_INTERP</code> reports null, which is the case for a static binary.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.interpreter == "/lib64/ld-linux-x86-64.so.2"'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.interpreter == "/lib64/ld-linux-x86-64.so.2"'</span>
 </code></pre></div>
 <p><code>libc</code> names the C library behind that loader: <code>"glibc"</code>, <code>"musl"</code>, or null with no loader.
 <code>sysroot</code> names the directory the libraries were read under, which is <code>/</code> unless
@@ -5254,7 +5387,7 @@ that names its loader) chooses that path and not scratchsmith. <code>--format js
   is set and the others are null: the loaded image tag, the <code>--oci-archive</code> path, the <code>--push</code>
   reference, or the <code>--no-build</code> directory.</li>
 <li><code>entrypoint</code>: the packed binary's real path in the image, after symlinks
-  (<code>/usr/local/bin/&lt;name&gt;</code> for a <code>pack go</code> build). It does not change with <code>--entrypoint</code> or
+  (<code>/usr/local/bin/&lt;name&gt;</code> for a program from a source). It does not change with <code>--entrypoint</code> or
   <code>--init</code>.</li>
 <li><code>size</code>: <code>entries</code> (each with <code>path</code>, <code>before</code> and <code>after</code> in bytes), <code>total_before</code>,
   <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
@@ -5272,11 +5405,12 @@ that names its loader) chooses that path and not scratchsmith. <code>--format js
   <code>unknown</code> and <code>total</code>. Otherwise null.</li>
 <li><code>signed</code>: the by-digest reference that <code>--sign</code> signed, otherwise null.</li>
 <li><code>packages</code>: see <a href="#the-packages-list-in-the-json-report">The <code>packages</code> list in the JSON report</a>.</li>
-<li><code>source</code>: with <code>pack go</code> or <code>[fetch]</code>, where the program came from, otherwise null. Its
-  fields are <code>ecosystem</code> (<code>go</code>), <code>spec</code> (the source as given), <code>name</code> (the module), <code>version</code>,
-  <code>digest</code> (the module's <code>h1:</code> hash, or null), <code>builder</code> (<code>host:</code> and the Go version that built
-  it) and <code>verified</code> (<code>["go-sumdb"]</code> when the Go checksum database checked the module you
-  named, else empty).</li>
+<li><code>source</code>: with <code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>, where the program came from, otherwise
+  null. Its fields are <code>ecosystem</code> (<code>go</code> or <code>github</code>), <code>spec</code> (the source as given), <code>name</code> (the
+  module or repository), <code>version</code>, <code>asset</code> and <code>asset_member</code> (for <code>github</code>), <code>digest</code> (the
+  module's <code>h1:</code> hash or null, or the release file's <code>sha256:</code> hash), <code>builder</code> (<code>host:</code> and the
+  Go version that built it, or <code>none</code>) and <code>verified</code> (<code>["user-sha256"]</code> for <code>github</code>,
+  <code>["go-sumdb"]</code> when the Go checksum database checked the module you named, else empty).</li>
 </ul>
 <p><code>--format json</code> also carries <code>timings</code>: the time that each phase of the pack took, in
 milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
@@ -5285,19 +5419,19 @@ of a build trace.</p>
 <summary>
 <h4 id="the-timings-object-the-time-of-each-phase">The <code>timings</code> object: the time of each phase<a class="headerlink" href="#the-timings-object-the-time-of-each-phase" title="Permanent link">&para;</a></h4>
 </summary>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--sbom<span class="w"> </span>--oci-archive<span class="w"> </span>app.tar<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.timings
+<div class="highlight"><pre><span></span><code><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--sbom<span class="w"> </span>--oci-archive<span class="w"> </span>app.tar<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.timings
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a><span class="p">{</span>
-<a id="__codelineno-49-2" name="__codelineno-49-2" href="#__codelineno-49-2"></a><span class="w">  </span><span class="nt">"fetch_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
-<a id="__codelineno-49-3" name="__codelineno-49-3" href="#__codelineno-49-3"></a><span class="w">  </span><span class="nt">"resolve_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">19</span><span class="p">,</span>
-<a id="__codelineno-49-4" name="__codelineno-49-4" href="#__codelineno-49-4"></a><span class="w">  </span><span class="nt">"stage_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">9</span><span class="p">,</span>
-<a id="__codelineno-49-5" name="__codelineno-49-5" href="#__codelineno-49-5"></a><span class="w">  </span><span class="nt">"sbom_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">1569</span><span class="p">,</span>
-<a id="__codelineno-49-6" name="__codelineno-49-6" href="#__codelineno-49-6"></a><span class="w">  </span><span class="nt">"scan_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
-<a id="__codelineno-49-7" name="__codelineno-49-7" href="#__codelineno-49-7"></a><span class="w">  </span><span class="nt">"deliver_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">734</span><span class="p">,</span>
-<a id="__codelineno-49-8" name="__codelineno-49-8" href="#__codelineno-49-8"></a><span class="w">  </span><span class="nt">"smoke_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
-<a id="__codelineno-49-9" name="__codelineno-49-9" href="#__codelineno-49-9"></a><span class="w">  </span><span class="nt">"sign_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
-<a id="__codelineno-49-10" name="__codelineno-49-10" href="#__codelineno-49-10"></a><span class="w">  </span><span class="nt">"total_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">2332</span>
-<a id="__codelineno-49-11" name="__codelineno-49-11" href="#__codelineno-49-11"></a><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a><span class="p">{</span>
+<a id="__codelineno-52-2" name="__codelineno-52-2" href="#__codelineno-52-2"></a><span class="w">  </span><span class="nt">"fetch_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-52-3" name="__codelineno-52-3" href="#__codelineno-52-3"></a><span class="w">  </span><span class="nt">"resolve_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">19</span><span class="p">,</span>
+<a id="__codelineno-52-4" name="__codelineno-52-4" href="#__codelineno-52-4"></a><span class="w">  </span><span class="nt">"stage_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">9</span><span class="p">,</span>
+<a id="__codelineno-52-5" name="__codelineno-52-5" href="#__codelineno-52-5"></a><span class="w">  </span><span class="nt">"sbom_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">1569</span><span class="p">,</span>
+<a id="__codelineno-52-6" name="__codelineno-52-6" href="#__codelineno-52-6"></a><span class="w">  </span><span class="nt">"scan_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-52-7" name="__codelineno-52-7" href="#__codelineno-52-7"></a><span class="w">  </span><span class="nt">"deliver_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">734</span><span class="p">,</span>
+<a id="__codelineno-52-8" name="__codelineno-52-8" href="#__codelineno-52-8"></a><span class="w">  </span><span class="nt">"smoke_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-52-9" name="__codelineno-52-9" href="#__codelineno-52-9"></a><span class="w">  </span><span class="nt">"sign_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-52-10" name="__codelineno-52-10" href="#__codelineno-52-10"></a><span class="w">  </span><span class="nt">"total_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">2332</span>
+<a id="__codelineno-52-11" name="__codelineno-52-11" href="#__codelineno-52-11"></a><span class="p">}</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5309,7 +5443,7 @@ of a build trace.</p>
 <tbody>
 <tr>
 <td><code>fetch_ms</code></td>
-<td>Build the program from its source (<code>pack go</code> or <code>[fetch]</code>)</td>
+<td>Build or download the program (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>)</td>
 </tr>
 <tr>
 <td><code>resolve_ms</code></td>
@@ -5341,7 +5475,7 @@ of a build trace.</p>
 </tr>
 <tr>
 <td><code>total_ms</code></td>
-<td>The whole pack, from the first read of the binary (with <code>pack go</code> or <code>[fetch]</code>, from the start of the build) to the finished report. Hook run time is not counted</td>
+<td>The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted</td>
 </tr>
 </tbody>
 </table>
@@ -5504,7 +5638,8 @@ anonymous access and the plain HTTP rule.</p>
 </ul>
 <p>If the host has no CA certificate store that works, such as a minimal container, <code>--push</code>,
 <code>index</code> and <code>verify</code> use the Mozilla root certificates built into scratchsmith. They print a
-warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</code>. The
+warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</code>. <code>pack github</code> follows the
+same rules. The
 <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> works the same way.</p>
 <details>
 <summary>
@@ -5531,13 +5666,20 @@ way.</p>
 <code>index</code> or <code>verify</code> with exit code 1.</p>
 </details>
 <h3 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h3>
-<p><code>pack</code> stages the image or the <code>--no-build</code> rootfs, the archive it hands the engine, the rpm database
-for <code>--packages</code>, a <code>pack go</code> build and what syft and grype unpack or copy in directories under
-<code>$TMPDIR</code> (or <code>/tmp</code>) that only your user can open (mode 0700, and 0600 for the archive), whatever
-your umask. If there is no room, a <code>--no-build</code> pack
-<a href="#stage-a-rootfs-directory-and-build-no-image">stages in the output directory</a>. A pack that is killed
-can leave its directory behind, and an <code>--output</code> directory that is empty, partly filled, or complete
-but not yet scanned. Remove the output directory before you pack again.</p>
+<p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
+rootfs, the archive it hands the engine, the rpm database for <code>--packages</code>, what syft and grype unpack
+or copy, and the program of <code>pack go</code> or <code>pack github</code>. Only your user can open them (mode 0700, and
+0600 for the archive), whatever your umask. If there is no room for the rootfs, a <code>--no-build</code> pack
+<a href="#stage-a-rootfs-directory-and-build-no-image">stages it in the output directory</a>. The program of
+<code>pack go</code> or <code>pack github</code> must fit under <code>$TMPDIR</code>, beside what the build or the download needs
+there, or the pack exits <code>1</code>.</p>
+<p><code>pack github</code> also keeps the release file there, up to 500 MB, until it has taken the program out,
+so both must fit at once.
+That file has no name, so it is gone when scratchsmith ends, however it ends.</p>
+<p>If a signal ends scratchsmith, its directories can stay behind, and so can an <code>--output</code> directory
+that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
+you pack again. The directory of the program is <code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>. The
+second holds up to 2 GB. You can remove the directories under <code>$TMPDIR</code> too.</p>
 
 
 

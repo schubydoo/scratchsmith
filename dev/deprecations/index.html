@@ -631,6 +631,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative --include path with pack go: it is read from a directory with a random name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -763,6 +774,17 @@
     <span class="md-ellipsis">
       
         A binary, library, loader or included file swapped or written in place while pack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-found-through-the-temporary-directory-of-a-go-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library found through the temporary directory of a Go build
       
     </span>
   </a>
@@ -1613,6 +1635,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative --include path with pack go: it is read from a directory with a random name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1745,6 +1778,17 @@
     <span class="md-ellipsis">
       
         A binary, library, loader or included file swapped or written in place while pack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-found-through-the-temporary-directory-of-a-go-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library found through the temporary directory of a Go build
       
     </span>
   </a>
@@ -2394,6 +2438,12 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 <td><code>-Wl,--dynamic-linker=</code> with an absolute path</td>
 </tr>
 <tr>
+<td><a href="#go-relative-include">A relative <code>--include</code> path with <code>pack go</code></a> (or in the <code>include</code> key), such as <code>--include ../../lib/libplugin.so</code>, which is read from the temporary directory of the build</td>
+<td>2.7.0</td>
+<td>Read from <code>/usr/local/bin</code></td>
+<td>The absolute path that the warning names, or with <code>--sysroot</code> and a file from outside the root, the absolute path of a copy in the root</td>
+</tr>
+<tr>
 <td><a href="#sysroot-source-no-dst">An <code>--add-file</code> or <code>--add-binary</code> source under <code>--sysroot</code> with no <code>DST</code></a> (or such a config entry), such as <code>--sysroot /srv/root --add-file /srv/root/etc/app.conf</code></td>
 <td>2.7.0</td>
 <td>Lands at <code>/etc/app.conf</code></td>
@@ -2522,6 +2572,20 @@ link on the way to it.</p>
 scratchsmith from the directory you run it in. <code>pack</code> also warns when <code>--workdir</code> keeps the program
 from starting.</p>
 </details>
+<details id="go-relative-include">
+<summary>
+<h3 id="a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name">A relative <code>--include</code> path with <code>pack go</code>: it is read from a directory with a random name<a class="headerlink" href="#a-relative-include-path-with-pack-go-it-is-read-from-a-directory-with-a-random-name" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>--include</code> reads a relative path from the directory of the binary. <code>pack go</code> builds the program in
+a new directory under <code>$TMPDIR</code>, or <code>/tmp</code>, so <code>../../lib/libplugin.so</code> is <code>/tmp/lib/libplugin.so</code> by
+default. Every local user can put a file there. 2.x still reads the path only there, with or without
+<code>--cgo</code>, and warns when it names a file. A path that names the program itself does nothing. 3.0
+reads the path from <code>/usr/local/bin</code>, the program's directory in the image, as <code>pack github</code> does.</p>
+<p>An absolute path has the same meaning in 2.x and 3.0. With <code>--sysroot</code>, it is read under the root,
+so first copy a file from outside the root into it. For a file that is already in the root, the
+absolute path puts the library only at its path in the root. Unless <code>$TMPDIR</code> is in the root too, the
+relative path also gives the image a link at the library's path on the host.</p>
+</details>
 <details id="sysroot-source-no-dst">
 <summary>
 <h3 id="a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host">A source under <code>--sysroot</code> with no <code>DST</code>: the image gets a path of the build host<a class="headerlink" href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" title="Permanent link">&para;</a></h3>
@@ -2565,7 +2629,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a></td>
 <td><code>pack</code>, <code>graph</code>, <code>lint</code></td>
-<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, an executable stack</td>
+<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, a library beside the temporary directory of a Go build, an executable stack</td>
 </tr>
 <tr>
 <td><a href="#a-sysroot">A sysroot</a></td>
@@ -2713,6 +2777,7 @@ release is under each of them, with the part that changed.</p>
 <li>Through 2.6.5:<ul>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the check of the NSS modules</li>
+<li><a href="#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
 <li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
 <li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
@@ -2873,6 +2938,23 @@ modules that the shipped libc cannot load, and exited <code>0</code>. Now it ref
 place needs write access to the file. That can be someone else, or a build that is still writing
 the file. No working pack depends on either. After a build that was still writing, pack again
 once the write is done. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
+</details>
+<details id="library-through-the-directory-of-a-go-build">
+<summary>
+<h4 id="a-library-found-through-the-temporary-directory-of-a-go-build">A library found through the temporary directory of a Go build<a class="headerlink" href="#a-library-found-through-the-temporary-directory-of-a-go-build" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>pack go</code> builds the program in a new directory under <code>$TMPDIR</code>, or <code>/tmp</code>. With <code>--cgo</code>, a module
+can set the program's library search path. Through 2.6.5, <code>pack</code> read <code>$ORIGIN</code> in that path, and a
+relative path, from the directory of the build. So by default <code>$ORIGIN/../../lib</code> was <code>/tmp/lib</code>,
+where every local user can put a library. <code>pack</code> staged that library with no warning and exited <code>0</code>,
+and on glibc the image loaded it.</p>
+<p>Now <code>pack</code> reads both from <code>/usr/local/bin</code>, the program's directory in the image, which is also what
+the image's loader takes for <code>$ORIGIN</code>. So <code>$ORIGIN/../lib</code> is <code>/usr/local/lib</code>. A library that is
+only in the old place is an unresolved dependency, and the pack exits <code>1</code>. A relative <code>--include</code>
+path has <a href="#go-relative-include">a deprecation</a> instead.</p>
+<p>Go puts nothing but the program in that directory, so a library beside it is never part of the
+build. If you put a library in <code>$TMPDIR/lib</code> yourself, install it in a directory that the search path
+names from <code>/usr/local/bin</code>, or in a default library directory such as <code>/usr/lib</code>.</p>
 </details>
 <details>
 <summary>
