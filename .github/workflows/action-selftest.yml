@@ -353,19 +353,6 @@ jobs:
           set -euo pipefail
           [ "$OUTCOME" = "failure" ] || { echo "::error::add-binary of a non-ELF file packed anyway — was the --add-binary wiring dropped from action.yml?"; exit 1; }
           echo "add-binary non-ELF guard verified"
-      # scratchsmith-ci App token, so this API call counts against the App's own rate limit and
-      # not the 1,000/hr GITHUB_TOKEN pool. Soft: without it (a fork PR), github.token is used.
-      - name: Mint scratchsmith-ci App token
-        id: app-token
-        if: >-
-          ${{ github.event_name != 'pull_request'
-          || github.event.pull_request.head.repo.full_name == github.repository }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          permission-contents: read
       # --deny sees a shared library added with --add-binary by its own names (TASK-402, the CLI
       # fix is #741, in 2.6.0). This job runs the latest RELEASED CLI, so before 2.6.0 ships the case cannot
       # pass: run it only when the latest release is 2.6.0 or newer, and say so when it is not.
@@ -373,7 +360,7 @@ jobs:
       - name: Check the released CLI has the add-binary deny fix
         id: denyaddbin-gate
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
           # The repository action.yml installs from, not this run's (a fork has its own).
           REPO: schubydoo/scratchsmith
         run: |
