@@ -424,8 +424,8 @@ release is under each of them, with the part that changed.
     - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
       a Bearer challenge that the first answer of `/v2/` does not name
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
-      a FIFO, a socket or a device in place of a database file that the tool reads, and a database of
-      more than 4 GiB
+      a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
+      than 4 GiB, and a copy for which no private place is usable
 
 </details>
 

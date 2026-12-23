@@ -55,7 +55,10 @@ Report security-relevant behavior such as the following:
 - A `--sysroot` pack reads or ships a host file that
   [the rules for paths under the root](docs/usage.md#how-scratchsmith-reads-paths-under-the-root) and
   [the sysroot section](docs/usage.md#pack-against-a-sysroot) do not name.
-- A registry login or token goes to anything but an `https` realm (or a loopback `http` one).
+- A `--sysroot` package database makes the host's `rpm` or `dpkg-query` write a file outside its
+  private copy.
+- A registry login or token goes to anything but the registry itself, when it asks for a scheme such
+  as Basic, or an `https` realm (or a loopback `http` one).
 - On GitHub Actions, the runner reads output from scratchsmith or a tool it runs as any workflow
   command.
 - On GitHub Actions, the runner reads hook output as a workflow command other than
