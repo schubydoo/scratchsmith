@@ -33,6 +33,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      security-events: write # upload the SARIF to code scanning
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sanitizer }}
       cancel-in-progress: true
@@ -67,5 +68,3 @@ jobs:
           sarif-file: cifuzz-sarif/results.sarif
           category: clusterfuzzlite
           checkout-path: cifuzz-sarif
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}

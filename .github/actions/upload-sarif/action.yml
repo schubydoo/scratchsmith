@@ -1,17 +1,10 @@
-name: Upload SARIF with the CI App token
+name: Upload SARIF
 description: >-
-  Post a SARIF file to the public code-scanning/sarifs endpoint with a scratchsmith-ci App
-  token, so the upload counts against the App's own rate limit, not GITHUB_TOKEN's.
+  Post a SARIF file to the public code-scanning/sarifs endpoint with the job's GITHUB_TOKEN, try
+  again after a server error, and wait until GitHub has processed it.
 
-# github/codeql-action/upload-sarif cannot do this: it uploads through an Actions-only route
-# that takes only GITHUB_TOKEN (github/codeql-action#2719), and that token shares 1,000
-# requests an hour across every run in the repository. When a busy hour used them up, the
-# upload failed with "API rate limit exceeded for installation" (run 49028069455).
-#
-# The App needs the "Code scanning alerts: Read and write" repository permission. Without
-# it, or without the App secrets (a fork PR), the mint fails and the upload is skipped with
-# a warning, so a missing grant never fails the job. With fallback-upload, upload-sarif
-# sends it with GITHUB_TOKEN instead, as before; the job then needs security-events: write.
+# The job needs security-events: write. Keep the action out of a job that runs a pull request's
+# code or a downloaded tool on a pull request, because that code could then use the token.
 
 inputs:
   sarif-file:
@@ -24,43 +17,17 @@ inputs:
     description: The folder the SARIF paths are relative to, as upload-sarif's checkout_path.
     required: false
     default: "."
-  client-id:
-    description: The scratchsmith-ci App client ID. Not used when token is set.
-    required: false
-    default: ""
-  private-key:
-    description: The scratchsmith-ci App private key. Not used when token is set.
-    required: false
-    default: ""
-  token:
-    description: An App token the job already minted with security-events write. Empty mints one here.
-    required: false
-    default: ""
-  fallback-upload:
-    description: When no App token is available, upload with upload-sarif and GITHUB_TOKEN.
-    required: false
-    default: "false"
 
 runs:
   using: composite
   steps:
-    # Each step says !cancelled(): the caller often runs this after a failed step (a lint
-    # with findings), and a step with no status function would then be skipped.
-    - name: Mint SARIF upload token
-      id: token
-      if: ${{ !cancelled() && inputs.token == '' }}
-      continue-on-error: true
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ inputs.client-id }}
-        private-key: ${{ inputs.private-key }}
-        permission-security-events: write
+    # !cancelled(): the caller often runs this after a failed step (a lint with findings), and a
+    # step with no status function would then be skipped.
     - name: Upload SARIF
       if: ${{ !cancelled() }}
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.token || steps.token.outputs.token }}
-        FALLBACK: ${{ inputs.fallback-upload }}
+        GH_TOKEN: ${{ github.token }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         CATEGORY: ${{ inputs.category }}
         CHECKOUT_PATH: ${{ inputs.checkout-path }}
@@ -70,15 +37,6 @@ runs:
         WORKSPACE: ${{ github.workspace }}
       run: |
         set -euo pipefail
-        if [ -z "$GH_TOKEN" ] && [ "$FALLBACK" = "true" ]; then
-          echo "No App token; uploading $CATEGORY with upload-sarif and GITHUB_TOKEN instead."
-          exit 0
-        fi
-        if [ -z "$GH_TOKEN" ]; then
-          echo "::warning title=SARIF not uploaded::could not mint the scratchsmith-ci App token" \
-            "(no App secrets, or the App lacks Code scanning alerts: write); $CATEGORY skipped."
-          exit 0
-        fi
         if [ ! -s "$SARIF_FILE" ]; then
           echo "::warning title=SARIF not uploaded::$SARIF_FILE is missing or empty; $CATEGORY skipped."
           exit 0
@@ -119,10 +77,3 @@ runs:
           sleep 5
         done
         echo "::warning title=SARIF still processing::$CATEGORY is '$status' after 150 s; not failing."
-    - name: Upload SARIF with GITHUB_TOKEN (fallback)
-      if: ${{ !cancelled() && inputs.fallback-upload == 'true' && inputs.token == '' && steps.token.outputs.token == '' }}
-      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-      with:
-        sarif_file: ${{ inputs.sarif-file }}
-        checkout_path: ${{ inputs.checkout-path }}
-        category: ${{ inputs.category }}
