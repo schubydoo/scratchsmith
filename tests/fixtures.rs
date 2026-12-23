@@ -2674,7 +2674,7 @@ const PLUGIN_FINDS: [PluginFindsCase; 14] = [
         true,
         [(NO_START, 127), (NO_START, 127)],
     ),
-    // ldconfig scans the directory of the link only if a library is staged there.
+    // ld.so.conf lists the directory of the link only if a library or the loader is staged there.
     (
         "libx.so",
         "a link by path",
