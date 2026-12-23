@@ -21,9 +21,12 @@ name: Docs
 # --require-hashes, so every transitive package is verified (Scorecard
 # Pinned-Dependencies). Bump via docs/requirements.in + recompile (Renovate).
 #
-# The `pages` job deploys the gh-pages tree to GitHub Pages. MANUAL ONE-TIME STEPS:
-#   - Settings → Environments → github-pages: allow the branch `main` and the tags `v*`. Do this
-#     first: without the tag rule, GitHub refuses the `pages` job of a release.
+# The `pages` job deploys the gh-pages tree to GitHub Pages, only from main. A Pages deployment
+# from a release tag reports success and the site stays as it was (seen at v2.7.0, TASK-795, and in
+# actions/deploy-pages issue 383). So a tag run pushes to gh-pages, and its `publish` job starts
+# this workflow on main, which deploys the whole tree, the new release included.
+# MANUAL ONE-TIME STEPS:
+#   - Settings → Environments → github-pages: allow the branch `main`.
 #   - Settings → Pages → Source: "GitHub Actions". While it is "Deploy from a branch"
 #     (gh-pages, /), GitHub publishes each push to gh-pages itself and `pages` is skipped.
 #   - The scratchsmith-ci App: the repository permission Pages, read and write. Without it, both
@@ -63,6 +66,8 @@ concurrency:
   # release deploy that a release fires back-to-back can't race on gh-pages.
   group: docs-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: false
+  # Without this, a push to main replaces a release run that waits, and its docs are lost.
+  queue: max
 
 jobs:
   build:
@@ -229,27 +234,44 @@ jobs:
             deploy=false
             echo "::notice::The Pages source is the gh-pages branch, so GitHub publishes this push itself."
           fi
+          sha="$(git -C "$RUNNER_TEMP/gh-pages" rev-parse HEAD)"
+          # Only in the artifact, not on gh-pages: the pages job reads it back from the live site.
+          echo "$sha" > "$RUNNER_TEMP/gh-pages/deployed.txt"
           {
             echo "deploy=$deploy"
-            echo "sha=$(git -C "$RUNNER_TEMP/gh-pages" rev-parse HEAD)"
+            echo "sha=$sha"
             # deploy-pages fails on two artifacts of one name, and a re-run uploads a second one.
             echo "artifact=github-pages-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        if: steps.pages.outputs.deploy == 'true'
+        if: steps.pages.outputs.deploy == 'true' && github.ref == 'refs/heads/main'
         with:
           name: ${{ steps.pages.outputs.artifact }}
           path: ${{ runner.temp }}/gh-pages
           retention-days: 7 # the default of 1 day is short for a re-run of `pages` alone
+
+  # The run that this starts waits in the concurrency group until this run ends.
+  publish:
+    name: publish the release docs from main
+    needs: deploy
+    if: needs.deploy.outputs.pages == 'true' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # start this workflow on main
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main
 
   # Its own job, because deploy-pages often misses an artifact that the same job has just
   # uploaded (actions/deploy-pages issue 451).
   pages:
     name: deploy (Pages)
     needs: deploy
-    if: needs.deploy.outputs.pages == 'true'
+    if: needs.deploy.outputs.pages == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25 # two attempts of at most 10 minutes each, and the pause
+    timeout-minutes: 40 # two attempts of at most 10 minutes, the pause, 12 for the live site
     permissions:
       pages: write # create the Pages deployment
       id-token: write # prove to Pages which ref deploys
@@ -303,3 +325,20 @@ jobs:
         run: |
           echo "App token mint: $MINT. First deploy (App token if minted): $FIRST. Retry (GITHUB_TOKEN): $RETRY." \
             >> "$GITHUB_STEP_SUMMARY"
+      # "Reported success" is not proof: see the note on release tags at the top.
+      - name: Read the deployed commit back from the live site
+        env:
+          PAGE_URL: ${{ steps.retry.outputs.page_url || steps.first.outputs.page_url }}
+          SHA: ${{ needs.deploy.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Longer than the 10 minutes for which the site lets a cache keep a page.
+          end=$((SECONDS + 720))
+          while :; do
+            live="$(curl -fsSL --max-time 20 "${PAGE_URL%/}/deployed.txt")" || live="nothing"
+            [ "$live" != "$SHA" ] || { echo "The live site is $SHA."; exit 0; }
+            [ "$SECONDS" -lt "$end" ] || break
+            sleep 15
+          done
+          echo "::error::The live site serves '$live', not the gh-pages commit '$SHA'. Start a new Docs run on main."
+          exit 1
