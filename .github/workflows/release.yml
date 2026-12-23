@@ -89,8 +89,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Release download, dist/ layout, buildx, cosign and the GHCR login. Shared with the
-      # toolbox job below, which repeated every line of it.
+      # Release download, the check of its signature and hashes, dist/ layout, buildx, cosign and the
+      # GHCR login. Shared with the toolbox job below, which repeated every line of it.
       - uses: $/.github/actions/release-image-setup
         with:
           ghcr-token: ${{ secrets.GITHUB_TOKEN }}
