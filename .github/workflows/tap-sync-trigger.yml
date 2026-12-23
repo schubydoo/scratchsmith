@@ -37,6 +37,9 @@ jobs:
       github.event.pull_request.merged == true
       && github.event.pull_request.head.repo.full_name == github.repository
       && startsWith(github.head_ref, 'packaging-bump/')
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833). The run of a
+    # merged pull request has the ref of its base branch, main.
+    environment: release-app
     runs-on: ubuntu-latest
     steps:
       - name: Mint a tap-scoped scratchsmith-ci App token

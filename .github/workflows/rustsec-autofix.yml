@@ -38,6 +38,8 @@ jobs:
     name: Fix RustSec advisories and yanked crates in the lockfiles
     # workflow_dispatch from another ref must not run this write-capable job.
     if: ${{ github.ref == 'refs/heads/main' }}
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833).
+    environment: release-app
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

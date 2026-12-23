@@ -42,6 +42,9 @@ jobs:
     # arbitrary ref can't run this write-capable job (release events already use main's
     # workflow file).
     if: ${{ github.event_name == 'release' || github.ref == 'refs/heads/main' }}
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833). A release
+    # event has the ref of the release's tag, so this job needs the v* rule.
+    environment: release-app
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

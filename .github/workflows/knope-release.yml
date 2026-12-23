@@ -127,6 +127,9 @@ jobs:
     name: Publish
     needs: [binaries, sign]
     if: ${{ needs.sign.result == 'success' }}
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833). The run of a
+    # merged pull request has the ref of its base branch, main.
+    environment: release-app
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

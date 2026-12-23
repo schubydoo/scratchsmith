@@ -15,7 +15,8 @@ name: Prepare Release
 # the override.)
 #
 # Gated on the `KNOPE_ENABLED` repo variable. Needs the scratchsmith-ci GitHub App
-# installed (SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY secrets),
+# installed (the repository secret SCRATCHSMITH_CI_CLIENT_ID, and
+# SCRATCHSMITH_CI_APP_PRIVATE_KEY in the release-app environment),
 # whose identity is what lets the merge tag trigger the signed build.
 
 on:
@@ -38,6 +39,9 @@ concurrency:
 jobs:
   prepare-release:
     if: ${{ vars.KNOPE_ENABLED == 'true' }}
+    # Holds the App key. Its branch policy allows only main and v* tags, so a dispatch from
+    # another branch fails before the job starts (TASK-833).
+    environment: release-app
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
