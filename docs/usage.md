@@ -646,12 +646,9 @@ stages it, and `pack` and `graph` warn. If the program needs the library at its 
   start in the image and still fail on the host. If `ldconfig` does not cache the library under the
   needed name, such as `x.so`, the program exits `127` in the image too.
 
-In other cases:
-
-- If only another `--include` library needs it, and the loader does not find it through that cache,
-  the program must first open one that finds it.
-- If the loader first finds a file that Scratchsmith refuses, such as a text file, the warning names
-  that file.
+If only another `--include` library needs it, and the loader does not find it through that cache, the
+program must first open one that finds it. In either case, if the loader first finds a file that
+Scratchsmith refuses, such as a text file, the warning names that file.
 
 ### Keep a symlink as a symlink
 

@@ -2200,11 +2200,11 @@ enum Order {
 // Walk in the loader's order. If a library is then missing, or a file is refused, and the old order
 // finds every library, stage what both found, or after a refusal what the old order found. Both warn:
 // a file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached` says whether the image's
-// ld.so.cache leads the loader to a library of a walk by a name.
+// ld.so.cache leads the loader to a library of either walk by a name.
 fn walk_in_order(
     root_path: &Path,
     includes: bool,
-    cached: impl Fn(&Resolution, &str) -> bool,
+    cached: impl Fn([&Resolution; 2], &str) -> bool,
     walk: impl Fn(Order) -> Result<Resolution>,
 ) -> Result<Resolution> {
     let resolution = walk(Order::AsLoaded);
@@ -2233,7 +2233,7 @@ fn walk_in_order(
     };
     let warnings = missing_in_order(
         &resolution,
-        |name| cached(&resolution, name) || cached(&merged, name),
+        |name| cached([&resolution, &merged], name),
         root_path,
     );
     // The merged walk found each of these.
@@ -2293,24 +2293,40 @@ fn missing_in_order(
     missed.map(warn).collect()
 }
 
-// Whether ldconfig caches a library of `resolution` under `name`, by the rules of `search_dir` in
+// Whether ldconfig caches a library of `walks` under `name`, by the rules of `search_dir` in
 // `ldcache`: the key is the DT_SONAME, or the file name if there is none. A `.so` link whose name
 // starts the DT_SONAME is a key too.
 fn caches(
-    resolution: &Resolution,
+    walks: [&Resolution; 2],
     name: &str,
     root_info: &ElfInfo,
     source: &dyn LinkInfoSource,
 ) -> bool {
-    let root = resolution.root();
-    let files = resolution
-        .libs
-        .iter()
-        .map(|lib| (lib.path.clone(), lib.path.as_path()));
-    let links = resolution.opened_paths().map(|(_, at, real)| (at, real));
-    // The stager puts the link of a bare name beside its real file, so a link elsewhere is no key.
-    let mut listed = files.chain(links.filter(|(at, real)| at.parent() == real.parent()));
-    listed.any(|(at, real)| {
+    let root = walks[0].root();
+    // The image's ld.so.conf lists the directory of each library and of the loader
+    // (`generate_ld_cache`).
+    let files = walks.iter().flat_map(|walk| {
+        let libs = walk.libs.iter().map(|lib| walk.image_path(&lib.path));
+        libs.chain(walk.interpreter.iter().map(|i| i.image_path.clone()))
+    });
+    let dirs: HashSet<PathBuf> = files.filter_map(|f| Some(f.parent()?.to_owned())).collect();
+    let mut names = walks.iter().flat_map(|walk| {
+        let files = walk
+            .libs
+            .iter()
+            .map(|lib| (lib.path.clone(), lib.path.as_path()));
+        let links = walk.opened_paths().map(|(_, at, real)| (at, real));
+        files.chain(links).map(|(at, real)| {
+            // The stager walks a `..` in the image, which has no link of the host on the way.
+            let at = crate::stager::lexical_image_path(Path::new("/"), &walk.image_path(&at));
+            (at, real, walk.image_path(real))
+        })
+    });
+    names.any(|(at, real, real_image)| {
+        // The stager links a name with a slash at its own path, which can be in no listed directory.
+        if !at.parent().is_some_and(|dir| dirs.contains(dir)) {
+            return false;
+        }
         let Some(file) = at.file_name().and_then(|file| file.to_str()) else {
             return false;
         };
@@ -2320,7 +2336,7 @@ fn caches(
         let Ok(Some(info)) = source.read_regular_in(root, real) else {
             return false;
         };
-        let link = at != real && file.as_bytes().ends_with(b".so");
+        let link = at != real_image && file.as_bytes().ends_with(b".so");
         match &info.soname {
             Some(own) if link && own.starts_with(file) => name == file,
             Some(own) => name == own,
@@ -2524,8 +2540,8 @@ fn walk_from(
     root_info.needed.extend(includes.names);
     let has_includes = root_info.needed.len() > declared_needed;
     // musl has no cache.
-    let cached = |resolution: &Resolution, name: &str| {
-        !root_info.is_musl() && is_bare(name) && caches(resolution, name, &root_info, source)
+    let cached = |walks: [&Resolution; 2], name: &str| {
+        !root_info.is_musl() && is_bare(name) && caches(walks, name, &root_info, source)
     };
     walk_in_order(root_path, has_includes, cached, |order| {
         let build_includes = includes.from_build.clone();

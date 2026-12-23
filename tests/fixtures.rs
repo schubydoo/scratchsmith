@@ -2578,6 +2578,23 @@ fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start:
             std::fs::remove_file(dir.join(&one_x)).unwrap();
             std::os::unix::fs::symlink(format!("{x}.1"), dir.join(&one_x)).unwrap();
         }
+        "a link by path" | "a link by path beside a library" => {
+            object("other/libo.so", "int o(void){return 0;}", &[], "");
+            std::os::unix::fs::symlink(format!("../{one_x}"), dir.join("other").join(x)).unwrap();
+            // With no DT_SONAME yet, the need is the path as given.
+            let by_path = format!("{}/lib/../other/{x}", dir.display());
+            let (out, src) = (dir.join("three/plugin.so"), dir.join("object.c"));
+            std::fs::create_dir_all(dir.join("three")).unwrap();
+            std::fs::write(&src, "int x(void);int run(void){return x();}").unwrap();
+            let (out, src) = (out.to_str().unwrap(), src.to_str().unwrap());
+            let beside = dir.join("other/libo.so").display().to_string();
+            let mut args = vec!["-shared", "-fPIC", "-o", out, src, &by_path];
+            if own == "a link by path beside a library" {
+                args.extend(["-Wl,--no-as-needed", &beside]);
+            }
+            build_for(libc, &args);
+            with_soname(&one_x, &format!("{x}.1"));
+        }
         _ => {}
     }
 }
@@ -2591,7 +2608,7 @@ const CAN_FAIL: &str = "The program can fail to start";
 // start, then the warning and the exit code on glibc and on musl. ldconfig caches no file
 // named `x.so`.
 type PluginFindsCase = (&'static str, &'static str, bool, [(&'static str, i32); 2]);
-const PLUGIN_FINDS: [PluginFindsCase; 10] = [
+const PLUGIN_FINDS: [PluginFindsCase; 12] = [
     ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),
     ("x.so", "none", true, [(NO_START, 127), (NO_START, 127)]),
     ("libx.so", "text", true, [(CAN_FAIL, 0), (CAN_FAIL, 127)]),
@@ -2614,6 +2631,19 @@ const PLUGIN_FINDS: [PluginFindsCase; 10] = [
     (
         "x.so",
         "a third plugin's library with the soname",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    // ldconfig scans the directory of the link only if a library is staged there.
+    (
+        "libx.so",
+        "a link by path",
+        true,
+        [(NO_START, 127), (NO_START, 127)],
+    ),
+    (
+        "libx.so",
+        "a link by path beside a library",
         true,
         [(FROM_CACHE, 0), (NO_START, 127)],
     ),
