@@ -2635,7 +2635,7 @@ fn set_up_copies(libc: &str, dir: &Path, x: &str, own: &str) {
 const FROM_CACHE: &str = "only through the image's /etc/ld.so.cache";
 const NO_START: &str = "the program cannot start";
 const NO_OPEN: &str = "the program cannot open an --include";
-const CAN_FAIL: &str = "leads past a file that Scratchsmith refuses";
+const REFUSED: &str = "leads past a file that Scratchsmith refuses";
 
 // The name of the library, `own` of `build_plugin_that_finds`, whether the program needs it at its
 // start, then the warning and the exit code on glibc and on musl. ldconfig caches no file
@@ -2645,7 +2645,7 @@ const OTHER_COPY: &str = "The program can load another copy of a library";
 const PLUGIN_FINDS: [PluginFindsCase; 15] = [
     ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),
     ("x.so", "none", true, [(NO_START, 127), (NO_START, 127)]),
-    ("libx.so", "text", true, [(CAN_FAIL, 0), (CAN_FAIL, 127)]),
+    ("libx.so", "text", true, [(REFUSED, 0), (REFUSED, 127)]),
     ("libx.so", "none", false, [(FROM_CACHE, 0), (NO_OPEN, 99)]),
     ("x.so", "none", false, [(NO_OPEN, 99), (NO_OPEN, 99)]),
     ("libx.so", "library", true, [("", 0), ("", 0)]),

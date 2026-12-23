@@ -5871,7 +5871,7 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
         let refused = warnings(&tree);
         assert_eq!(refused.len(), 1, "{refused:?}");
         for part in [
-            "leads past a file that Scratchsmith refuses: ",
+            "only a search for the program and all --include libraries together leads past a file that Scratchsmith refuses: ",
             "/own/libx.so",
             "a real library. The program can load another copy of a library",
             "or fail to start or to open",

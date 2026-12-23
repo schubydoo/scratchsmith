@@ -42,9 +42,9 @@ pub struct DepGraphReport {
     pub missing: Vec<String>,
     /// A line for each library of another ELF class or machine than the binary. Only if one search
     /// for the program and all `--include` libraries together is needed to find every library, also
-    /// one for each library that the loader can fail to find, or one for the file that is refused.
-    /// For a glibc program, also one for each object and each name with a `$` token that it needs, if
-    /// the library was found at the name as written.
+    /// one for each object and each library it needs that the loader can fail to find, or one for the
+    /// file that is refused. For a glibc program, also one for each object and each name with a `$`
+    /// token that it needs, if the library was found at the name as written.
     pub warnings: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]

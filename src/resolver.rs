@@ -2245,7 +2245,7 @@ fn walk_in_order(
 fn refused_in_order(error: &anyhow::Error) -> String {
     let error = format!("{error:#}");
     format!(
-        "only one search for the program and each --include library together leads past a file that \
+        "only a search for the program and all --include libraries together leads past a file that \
          Scratchsmith refuses: {}. The program can load another copy of a library than the loader's \
          search leads to, or fail to start or to open an --include library. Replace or remove that \
          file",
