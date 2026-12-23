@@ -42,10 +42,8 @@ jobs:
         with:
           persist-credentials: false
       # Runs with GITHUB_TOKEN, the default of repo_token. It can read the rulesets that protect
-      # main, but not classic branch protection rules, which need an admin token. If the
-      # Branch-Protection check is inconclusive for that reason, we accept it: a scratchsmith-ci App
-      # token could read them, but its key belongs in the release-app environment, which this job
-      # does not use (TASK-833).
+      # main, so the Branch-Protection check still gets its score from them. No App token here:
+      # the App key is in the release-app environment (TASK-833).
       - name: Run Scorecard
         uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
         with:

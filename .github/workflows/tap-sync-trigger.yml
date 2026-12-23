@@ -1,30 +1,31 @@
 name: Homebrew tap sync trigger
 
-# When a packaging-bump PR merges (Formula/scratchsmith.rb on main just changed),
+# When Formula/scratchsmith.rb changes on main (a packaging-bump PR merged, as a rule),
 # trigger the tap's formula sync IMMEDIATELY instead of waiting for its daily cron.
 # Best-effort: a dispatch failure just leaves the cron as the safety net, so this never
 # blocks or fails the release path.
 #
 # WHY this trigger point (not `release: published`): at publish time the bumped formula
 # is NOT yet on main — packaging-bump opens a PR; it doesn't push main. So we fire on the
-# packaging-bump PR MERGE, detected by the head-branch prefix.
+# push to main that changes the formula. Not on `pull_request: closed`: GitHub checks an
+# environment's branch rule for such a run against refs/pull/N/merge, also after the merge, so
+# release-app would refuse the job (TASK-833).
 #
 # SECURITY:
-#   * Same-repo, merged `packaging-bump/*` PR only. The same-repo gate means a fork can't
-#     reach this even by naming its head `packaging-bump/*`; `pull_request` (not _target).
+#   * Only a push to main starts it, so no pull request can, from a fork or from this repo.
 #   * Mints a TAP-SCOPED scratchsmith-ci App token — owner schubydoo, repositories
 #     homebrew-scratchsmith, `actions:write` ONLY (never contents:write) — the minimal
 #     cross-repo surface, exactly what `gh workflow run` (workflow_dispatch) needs. The
 #     empty-token guard fails loud (the App must be installed on the tap with
 #     Actions: write). Workflow-level permissions stay read-only.
 
-# No `concurrency:` on purpose. The job runs once, when a packaging-bump PR merges, so
-# there is no newer run to cancel it.
+# No `concurrency:` on purpose. A run only asks the tap to copy the formula from main, so two
+# runs at once do no harm.
 # arbitre ignore=concurrency-limits
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
+    paths: [Formula/scratchsmith.rb]
 
 permissions:
   contents: read
@@ -33,13 +34,12 @@ jobs:
   trigger-tap-sync:
     name: dispatch the tap formula sync
     timeout-minutes: 5
-    if: >-
-      github.event.pull_request.merged == true
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && startsWith(github.head_ref, 'packaging-bump/')
-    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833). The run of a
-    # merged pull request has the ref of its base branch, main.
-    environment: release-app
+    # Not in a fork that syncs its main: it has no App key.
+    if: github.repository == 'schubydoo/scratchsmith'
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833).
+    environment:
+      name: release-app
+      deployment: false # no deployment record for each run
     runs-on: ubuntu-latest
     steps:
       - name: Mint a tap-scoped scratchsmith-ci App token

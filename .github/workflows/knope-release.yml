@@ -16,8 +16,11 @@ name: Knope Release
 # release.yml — the signed multi-arch FROM scratch GHCR image, which sources these
 # just-published tarballs. This workflow deliberately does NOT build the image.
 #
-# GATED behind the `KNOPE_ENABLED` repo variable. Triggers on the MERGE of the
-# release PR (head branch `release`), tagging the squash commit that landed on main.
+# GATED behind the `KNOPE_ENABLED` repo variable. Every push to main starts a run, and
+# `find-pr` lets it go on only for the squash commit of the merged release PR (head branch
+# `release` of this repository). That commit is what gets built and tagged. The trigger is not
+# `pull_request: closed`: GitHub checks an environment's branch rule for such a run against
+# refs/pull/N/merge, also after the merge, so release-app would refuse the publish (TASK-833).
 #
 # FAIL CLOSED: the staging gate aborts BEFORE `knope release` if any tarball,
 # signature, or the provenance bundle is missing, or if a tarball, the SBOM or
@@ -39,8 +42,7 @@ name: Knope Release
 # byte for byte with the published ones. REPRODUCE.md has the steps for a third party.
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
   workflow_dispatch: # manual fallback; run from main once Cargo.toml holds the version
 
@@ -50,21 +52,61 @@ permissions:
 concurrency:
   group: knope-release-${{ github.ref }}
   cancel-in-progress: false
+  # By default a newer push to main would cancel a release run that still waits in this group.
+  queue: max
 
 jobs:
+  # Fail closed: only the answer "true" lets `binaries` run, and the other jobs need `binaries`.
+  find-pr:
+    name: Look for the release PR
+    if: ${{ vars.KNOPE_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # find the merged PR of the pushed commit
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - name: Check that the commit is the merge of the release PR
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The head repository counts too: a fork can also name its branch `release`. Main takes
+          # only squash merges of PRs, so no PR for the commit means a late or failed answer. Try
+          # again, then fail, because a skipped release would look green.
+          for delay in 0 5 10 20 40; do
+            sleep "$delay"
+            release="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '
+              map(select(.merged_at != null and .merge_commit_sha == env.GITHUB_SHA))
+              | if length == 1 then .[0]
+                  | .head.ref == "release" and .base.ref == "main"
+                    and .head.repo.full_name == env.GITHUB_REPOSITORY
+                else empty end')" || release=""
+            case "$release" in
+              true|false)
+                echo "merge of the release PR: $release"
+                echo "release=$release" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+            esac
+          done
+          echo "::error::found no single merged PR for $GITHUB_SHA, so nothing is released. If this commit is the merge of the release PR, re-run this job."
+          exit 1
+
   # Build the two static-musl tarballs, the SBOM and checksums.txt, and attest their SLSA
   # provenance, all inside the reusable release-binaries.yml. Running there (not in this
   # file) is what makes the provenance SLSA Build L3: it is signed with that workflow's
   # identity, and this caller can't add steps to its jobs. See release-binaries.yml.
   binaries:
     name: Build + attest
-    if: >-
-      ${{ vars.KNOPE_ENABLED == 'true'
-          && ((github.event_name == 'pull_request'
-               && github.event.pull_request.merged == true
-               && github.head_ref == 'release')
-              || (github.event_name == 'workflow_dispatch'
-                  && github.ref == 'refs/heads/main')) }}
+    needs: find-pr
+    if: ${{ needs.find-pr.outputs.release == 'true' }}
     permissions:
       contents: read
       id-token: write # passed down to release-binaries.yml's attest job only
@@ -74,7 +116,7 @@ jobs:
       # The squash commit that landed on main carries the bumped Cargo.toml, so its
       # `version` names the tarballs (not github.ref_name, which is `main`
       # here, never the tag).
-      ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+      ref: ${{ github.sha }}
 
   # Sign checksums.txt. This job can sign as the release, so it runs only cosign and the steps
   # that move its files: no checkout, no App token, no knope (TASK-729). Keep it a plain job of
@@ -108,7 +150,7 @@ jobs:
           cosign sign-blob --bundle checksums.txt.sigstore.json checksums.txt --yes
           # Verify what we just signed: a bundle cosign cannot read would otherwise
           # ship green and only surface as a user bug report. The identity is this
-          # workflow on main: the merged release PR and the manual run both have that ref.
+          # workflow on main: the push of the release merge and the manual run both have that ref.
           cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
             --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
@@ -127,9 +169,10 @@ jobs:
     name: Publish
     needs: [binaries, sign]
     if: ${{ needs.sign.result == 'success' }}
-    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833). The run of a
-    # merged pull request has the ref of its base branch, main.
-    environment: release-app
+    # Holds the App key. Its branch policy allows only main and v* tags (TASK-833).
+    environment:
+      name: release-app
+      deployment: false # no deployment record for each run
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -150,12 +193,12 @@ jobs:
         run: |
           echo "::error::scratchsmith-ci App token mint produced an empty token; check SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY and the App installation."
           exit 1
-      # Check out the squash commit that landed on main (merge_commit_sha), NOT the
+      # Check out the squash commit that landed on main (github.sha), NOT the
       # orphaned PR head — knope must tag a commit that is actually on main. Full
       # history + tags so knope can compare the bumped version against the last tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch the attested set
