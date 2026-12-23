@@ -5,6 +5,56 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.1 (2026-12-23)
+
+### Fixes
+
+#### The warning about a library of another architecture is true for plugins and paths ([#1104](https://github.com/schubydoo/scratchsmith/pull/1104))
+
+For a glibc program, `pack` and `graph` said "the image cannot start" also when only an `--include` library or an `--add-binary` file needed the library of another architecture. Now the warning says that the program cannot start only when the packed program, or an `--add-binary` program, needs that library at its own start. Otherwise it says that the program cannot open it. For a library that is named by a path, the warning now asks for a copy at that path, because the loader does not search for another one.
+
+#### `graph --sysroot` reads a search path such as `/x/$ORIGIN/lib` as musl's loader does ([#1115](https://github.com/schubydoo/scratchsmith/pull/1115))
+
+For a musl program, `graph` kept the `--sysroot` prefix inside such a path. So up to 2.7.0 it could report a library missing and exit `1`, although the program starts in that root. Now it reads `$ORIGIN` as the directory in the root, as `pack` and `graph` already do for a glibc program.
+
+#### `pack` searches for the program's libraries before those of an `--include` library ([#1104](https://github.com/schubydoo/scratchsmith/pull/1104))
+
+When an `--include` library and the program both needed a library, `pack` could search for what that library needs in the directories of the `--include` library. The image then held the wrong file: a musl program could exit `127`, and a glibc program with `DT_RPATH` could run with the wrong library. Now `pack` and `graph` resolve the program first and then each `--include` library alone, as the loader does. If only one search for the program and all `--include` libraries together finds every library, the pack still passes with the same libraries as before, and `pack` and `graph` now [warn](https://schubydoo.github.io/scratchsmith/latest/usage/#library-only-an-include-finds) about it.
+
+#### `--packages` reads an rpm database that does not hold the `rpm` package ([#1107](https://github.com/schubydoo/scratchsmith/pull/1107))
+
+Some images have the `rpm` package removed from their database. Up to 2.7.0, `--packages` took such a database for none, and by default the report, the SBOM and the scan saw no packages, with no warning. Now it names the packages that are there. An rpm database that this host's `rpm` fails on with an error, or whose format it does not know, now gives a warning by default too.
+
+#### `unpack` reads each image config once when `manifest.json` names it many times ([#1111](https://github.com/schubydoo/scratchsmith/pull/1111))
+
+Through 2.7.0, `unpack` read and parsed an image config again for each item of `manifest.json` that named it. A crafted archive of 8 MB could keep it busy for many minutes. Now it reads each config once for that check, with the same result.
+
+### Security
+
+#### A registry password goes only to a realm that scratchsmith checked ([#1108](https://github.com/schubydoo/scratchsmith/pull/1108))
+
+Up to 2.7.0, a registry that redirected `/v2/`, or changed its answer there, could get a stored username and password sent to a realm that scratchsmith had not checked, also over plain `http`. Now `--push`, `index` and `verify` follow the redirect and check the realm themselves, and an identity token works behind such a redirect too. As a security exception, they exit 1 if the redirect leads to a Bearer challenge through an `http` address, or to one whose realm is missing, not `https`, or answers with a redirect. `http` on a loopback address still works for a local registry. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect).
+
+#### `pack --sysroot` reads the package database from a private copy ([#1107](https://github.com/schubydoo/scratchsmith/pull/1107))
+
+Up to 2.7.0, `--packages` ran this host's `rpm` or `dpkg-query` on the database under `--sysroot` in place. A root from someone else could make `rpm` create new files outside the root and the output, or make the pack hang. Now the tools read a private copy of the database files, and the lookup no longer changes the root. As a security exception, a FIFO, a socket or a device in place of a database file that the tool reads, or a database of more than 4 GiB, is refused: `pack` exits 1 for an explicit `sbom` or `image` in `--packages`, and otherwise warns and names no packages. The same happens if no private directory can take the copy. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#sysroot-package-database).
+
+#### `unpack` refuses an archive that `docker load` reads as another image ([#1111](https://github.com/schubydoo/scratchsmith/pull/1111))
+
+Through 2.7.0, a crafted OCI archive could hide a second `index.json` in its tar headers, so `unpack` showed one image and `docker load` loaded another. A layer could hide a file from `unpack` in the same way, with a zero byte in its name. Now `unpack` reads the names in the archive as Docker does, and refuses such an archive or layer with exit `1`, as well as a PAX sparse entry at the name of `index.json`, `manifest.json` or a blob, which no layout writer that we know of stores. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-oci-archive-whose-tar-headers-docker-load-reads-another-way).
+
+#### `unpack` refuses an archive with an entry beneath a link ([#1116](https://github.com/schubydoo/scratchsmith/pull/1116))
+
+Through 2.7.0, a crafted OCI archive could hold a link and then a second `manifest.json` beneath it. `unpack` skipped that file, but `docker load` with the classic image store followed the link and loaded another image. Now `unpack` refuses such an archive, and one whose links take more than 64 MiB of memory, with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way).
+
+#### `unpack` refuses a layer that takes far more memory than its size ([#1111](https://github.com/schubydoo/scratchsmith/pull/1111))
+
+Through 2.7.0, a crafted archive of 10 KiB, with one very deep path in a layer, made `unpack` take more than 1 GiB of memory. Now `unpack` refuses, with exit `1`, a layer with a path that names more than 1,024 parent directories, with more than 256 MiB of paths in all, or with a long name, long link or PAX header over 1 MiB. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds).
+
+#### `unpack` refuses an archive with `repositories` and no `manifest.json` ([#1116](https://github.com/schubydoo/scratchsmith/pull/1116))
+
+Through 2.7.0, a crafted OCI archive could also hold an image in the format from before Docker 1.10. `unpack` showed the image of `index.json`, but `docker load` of Docker 28 and older, with the classic image store, loaded the other one. Now `unpack` refuses such an archive, with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way).
+
 ## 2.7.0 (2026-12-23)
 
 ### Features
