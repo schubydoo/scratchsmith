@@ -1003,8 +1003,14 @@ happens without one depends on what you asked for:
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
 | `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
 
-An rpm database that has files but that `rpm` cannot read is a failed lookup. The default and
-`report` then warn, and an explicit `sbom` or `image` fails as above.
+An rpm database can be damaged, or in a format that this host's `rpm` does not know:
+
+- If `rpm` finds the package that provides `rpm` but can name no package, the pack warns, also for an
+  explicit `sbom` or `image`, and goes on with what `rpm` answers for each file.
+- Otherwise, if `rpm` ends with an error and names no package, or makes a new database beside the old
+  one because it does not know the format, the lookup fails. The default and `report` then warn, and
+  an explicit `sbom` or `image` fails as above.
+- `rpm` reads some damaged databases as empty, with no error. An empty database counts as none.
 
 If scratchsmith needs the records for one of those outputs and cannot write them, the pack
 also fails.
@@ -1548,22 +1554,25 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   database directory, such as a `DB_CONFIG` file of Berkeley DB, have no effect. A link that leads
   nowhere is left out.
 - If `$TMPDIR` is not usable or has too little room for the copy, scratchsmith makes the private
-  directory in the first of these that works: the `--no-build` output directory, if only you can
-  change it, then `/var/tmp`, `/tmp` and `/dev/shm`. If none works, the lookup fails. The directory
-  is removed after the lookup, but [can stay behind](#temporary-directories) if a signal ends
-  scratchsmith.
-- Scratchsmith refuses some databases before the tool runs, and the error names the file. An
-  explicit `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and
-  names no packages. Fix what the error names, or pack with `--packages none`. It refuses:
+  directory in the first of these that works: the `--no-build` output directory, `/var/tmp`, `/tmp`
+  and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
+  of the last three names. `/dev/shm`, and on many systems `/tmp`, keep the copy in memory. If no
+  place works, the lookup fails. The directory is removed after the lookup, but
+  [can stay behind](#temporary-directories) if a signal ends scratchsmith.
+- Scratchsmith refuses some databases, and the error names the file or directory. An explicit
+  `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and names no
+  packages. Fix what the error names, or pack with `--packages none`. It refuses:
     - a link in the database that leads out of `DIR`, or an absolute one, if its target exists in
       `DIR` or on this host. Replace it with the file that it names in `DIR`. A relative link that
       stays in `DIR` is fine.
     - a database directory that scratchsmith cannot list, or a directory one level down in it,
       because it cannot check the links there
-    - a FIFO, a socket or a device in place of a file that the tool opens
+    - a FIFO, a socket or a device in place of a file that the lookup needs. For the
+      `info/<package>.list` file of a dpkg package, that is when `dpkg-query` fails on it. In each
+      other case, the tool does not run on the database.
     - files to copy of more than 4 GiB in all
-- If this host's `rpm` cannot read the database, for example in a format that it does not know, the
-  lookup fails in the same way.
+- A damaged rpm database, or one in a format that this host's `rpm` does not know, is treated as
+  [on a host](#hosts-with-no-package-database).
 
 </details>
 
@@ -2895,9 +2904,9 @@ rootfs, the archive it hands the engine, the rpm database for `--packages`, the 
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack
-[stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). If there is none
-for the copy of the package database, it goes to
-[another directory](#packages-from-the-database-of-the-root). The program of
+[stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). If `$TMPDIR`
+cannot take the copy of the package database, that copy goes to
+[another place](#packages-from-the-database-of-the-root). The program of
 `pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
 there, or the pack exits `1`.
 
@@ -2908,4 +2917,6 @@ That file has no name, so it is gone when scratchsmith ends, however it ends.
 If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
 that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
 you pack again. The directory of the program is `scratchsmith-go-*` or `scratchsmith-github-*`. The
-second holds up to 2 GB. The copy of a package database is `scratchsmith-db-*`. You can remove the directories under `$TMPDIR` too.
+second holds up to 2 GB. The copy of a package database is `scratchsmith-db-*`, and it can also be in
+[one of the other places](#packages-from-the-database-of-the-root). You can remove that copy and the
+directories under `$TMPDIR` too.

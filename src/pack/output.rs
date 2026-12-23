@@ -605,18 +605,22 @@ impl<'a> Output<'a> {
 }
 
 /// Where a private directory can go when `$TMPDIR` cannot take it, the first choice first: the
-/// output directory, if only this user can change it, then the shared directories of the system. In
-/// one that others can write, only the sticky bit keeps them from an entry of this user.
+/// output directory, then the shared directories of the system. Each only if no other user can put a
+/// directory of their own in its place there.
 pub(super) fn spare_dirs(output: Option<&Output>) -> Vec<PathBuf> {
     let own = output.filter(|output| !output.is_shared());
-    let safe = |dir: &PathBuf| {
-        std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
-    };
+    let me = rustix::process::geteuid().as_raw();
     let shared = ["/var/tmp", "/tmp", "/dev/shm"].map(PathBuf::from);
     own.map(|output| output.path.to_path_buf())
         .into_iter()
-        .chain(shared.into_iter().filter(safe))
+        .chain(shared.into_iter().filter(|dir| keeps_entries(dir, me)))
         .collect()
+}
+
+// Whether an entry of mine stays mine in `dir`, a directory that only root can replace. A link can
+// lead to one below a directory of another user, so it does not count.
+fn keeps_entries(dir: &Path, me: u32) -> bool {
+    !dir.is_symlink() && !others_rename_in(dir, me)
 }
 
 // Whether another user can rename an entry of mine or of root in `dir`. root is trusted, and a
@@ -1173,6 +1177,31 @@ mod tests {
         chmod(&out, 0o777);
         assert!(!spare_dirs(Some(&output)).contains(&out));
         assert!(!spare_dirs(None).contains(&out));
+    }
+
+    // The owner of a directory can rename each entry in it, also below a sticky bit.
+    #[test]
+    fn a_shared_directory_of_another_user_is_no_spare_place() {
+        use std::os::unix::fs::{chown, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("shared");
+        std::fs::create_dir(&dir).unwrap();
+        let mut owner = rustix::process::geteuid().as_raw();
+        if owner == 0 {
+            // Everyone trusts root.
+            owner = 1;
+            chown(&dir, Some(owner), None).unwrap();
+        }
+        for (mode, mine) in [(0o755, true), (0o1777, true), (0o777, false)] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(keeps_entries(&dir, owner), mine, "{mode:o}");
+            assert!(!keeps_entries(&dir, owner + 1), "{mode:o}");
+            assert!(!keeps_entries(&dir, 0), "{mode:o}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = tmp.path().join("link");
+        symlink(&dir, &link).unwrap();
+        assert!(!keeps_entries(&link, owner));
     }
 
     // An SBOM path in the output directory by each spelling that the system reads as such.

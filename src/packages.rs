@@ -241,8 +241,9 @@ pub fn manager() -> Option<Manager> {
 }
 
 /// The database under `root`, the host's `/` or a `--sysroot` root, that this host's tools can
-/// read. dpkg's is looked for first, as in [`manager`]. One that is refused, or that rpm cannot
-/// read, still counts, so the lookup gives the reason. `spare` lists directories for the private
+/// read. dpkg's is looked for first, as in [`manager`]. One that is refused still counts, so the
+/// lookup gives the reason. So does one that rpm fails on, or whose format it does not know. One
+/// that rpm reads as empty does not count, and some damaged ones read as empty. `spare` lists directories for the private
 /// copy when `$TMPDIR` cannot take it, where no other user can swap an entry of this one.
 #[must_use]
 pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
@@ -250,7 +251,8 @@ pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
     if dpkg_available_in(root) {
         return Some(dpkg());
     }
-    // A status that is no file, such as a FIFO, is refused, unless rpm has a database.
+    // A status that is no file, such as a FIFO, counts too, unless rpm has a database, so the lookup
+    // gives the reason.
     let odd_status = || {
         !crate::resolver::is_host(root)
             && crate::resolver::canonical_in(root, &admin_dir(root).join("status"))
@@ -790,6 +792,8 @@ fn dpkg_command(root: &Path) -> Command {
     let mut cmd = Command::new("dpkg-query");
     if !crate::resolver::is_host(root) {
         cmd.arg(format!("--admindir={}", admin_dir(root).display()));
+        // `DbCopy::explain` reads the messages.
+        cmd.env("LC_ALL", "C");
     }
     cmd
 }
@@ -1223,6 +1227,11 @@ mod tests {
         };
         assert!(args("/").is_empty(), "{:?}", args("/"));
         assert_eq!(args("/srv/root"), ["--admindir=/srv/root/var/lib/dpkg"]);
+        assert_eq!(dpkg_command(Path::new("/")).get_envs().count(), 0);
+        let under = dpkg_command(Path::new("/srv/root"));
+        assert!(under
+            .get_envs()
+            .eq([("LC_ALL".as_ref(), Some("C".as_ref()))]));
     }
 
     // Runs between the walk to the root's os-release and its read (TASK-562).
@@ -1606,6 +1615,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    // A stray list that is a FIFO is not the reason for another failure of dpkg-query.
+    #[test]
+    fn a_dpkg_failure_is_not_blamed_on_a_stray_fifo() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let info = root.join("var/lib/dpkg/info");
+        let mode = rustix::fs::Mode::from_raw_mode(0o600);
+        let fifo = rustix::fs::FileType::Fifo;
+        let stray = info.join("stray.list");
+        rustix::fs::mknodat(rustix::fs::CWD, &stray, fifo, mode, 0).unwrap();
+        std::fs::write(
+            info.join("format"),
+            "99
+",
+        )
+        .unwrap();
+        let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
+        let files = [(root.join(lib), Path::new("/").join(lib))];
+        let db = database_in(&root, &[]).unwrap();
+        let err = owners_in(&db, &root, &files, &[], false).err().unwrap();
+        let err = format!("{err:#}");
+        assert!(err.contains("format"), "{err}");
+        assert!(!err.contains("stray.list"), "{err}");
     }
 
     #[test]

@@ -737,9 +737,11 @@ fn a_root_s_package_database_needs_no_tmpdir() {
     assert!(roots.iter().all(|r| r.parent() == Some(&*out)), "{roots:?}");
     assert!(roots.iter().all(|r| !r.exists()), "a copy stayed behind");
 
-    // An image: `$TMPDIR` has room for the tree and not for the database too.
+    // An image: `$TMPDIR` has room for the tree and not for the database too. The mount gives the
+    // namespace a `/var/tmp` of its own root, because the host's root is another user there.
     let script = format!(
-        "PATH={} FAKE_DB=/var/lib/rpm FAKE_LOG={} \"$0\" pack --oci-archive a.tar --format json \
+        "mount -t tmpfs tmpfs /var/tmp && \
+         PATH={} FAKE_DB=/var/lib/rpm FAKE_LOG={} \"$0\" pack --oci-archive a.tar --format json \
          --packages report --sysroot root \"$1\"",
         rpm.tools.display(),
         rpm.log.display()
@@ -757,7 +759,7 @@ fn a_root_s_package_database_needs_no_tmpdir() {
 }
 
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
-// are still named. A database that rpm cannot read is no longer quiet, and an empty one still is.
+// are still named. A database that rpm fails on is no longer quiet, and one that reads as empty is.
 #[test]
 fn an_rpm_database_without_the_rpm_package_is_read() {
     let tmp = tempfile::tempdir().unwrap();

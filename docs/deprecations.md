@@ -410,7 +410,7 @@ release is under each of them, with the part that changed.
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 - Through 2.7.0:
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
-      a FIFO, a socket or a device that the tool opens, and a database of more than 4 GiB
+      a FIFO, a socket or a device that the lookup needs to read, and a database of more than 4 GiB
 
 </details>
 
@@ -751,11 +751,13 @@ readable, or pack with `--packages none`.
 Through 2.7.0, the tool opened the database under the root in place. So a root could make the
 host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
 pack forever. Now the tool reads [a private copy](usage.md#packages-from-the-database-of-the-root) of
-the files that it needs. A FIFO, a socket or a device in place of a file that the tool opens is
-refused as above, and so are files of more than 4 GiB in all. dpkg and rpm write only regular files
-there, and the database of a distro image takes tens of megabytes, so no working image depends on
-such a database. An odd file that the tool does not open, such as a FIFO at the name of another
-database format, is still no error. Replace the file, or pack with `--packages none`.
+the files that it needs. A FIFO, a socket or a device in place of a file that the lookup needs is
+refused, with the same exit codes, and so are files of more than 4 GiB in all. For the
+`info/<package>.list` file of a dpkg package, that is when `dpkg-query` fails on it. dpkg and rpm
+write only regular files there, and the database of a distro image takes tens of megabytes, so no
+working image depends on such a database. Replace the file, or pack with `--packages none`. One that
+the lookup can do without, such as a FIFO at the name of another database format beside a real
+database, is not refused.
 
 The lookup also fails if neither `$TMPDIR` nor
 [another private place](usage.md#packages-from-the-database-of-the-root) can take the copy. Set

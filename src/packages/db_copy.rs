@@ -98,8 +98,17 @@ impl DbCopy {
         dir: &Path,
         spare: &[PathBuf],
     ) -> Result<Self> {
-        let tried = Self::within(manager, root, dir, MAX_BYTES, &std::env::temp_dir());
-        let no_place = match tried {
+        Self::in_first(manager, root, dir, &std::env::temp_dir(), spare)
+    }
+
+    fn in_first(
+        manager: Manager,
+        root: &Path,
+        dir: &Path,
+        place: &Path,
+        spare: &[PathBuf],
+    ) -> Result<Self> {
+        let no_place = match Self::within(manager, root, dir, MAX_BYTES, place) {
             Err(e) if e.is::<NoPlace>() => e,
             done => return done,
         };
@@ -145,12 +154,16 @@ impl DbCopy {
         &self.root
     }
 
-    /// `err`, from the tool, with the refusal of the blocked file that it is about. Not every dpkg
-    /// names the file.
+    /// `err`, from dpkg-query, with the refusal of the blocked list that it is about, if any. Not
+    /// every dpkg names the file, but each names the package.
     pub(super) fn explain(&self, err: anyhow::Error) -> anyhow::Error {
         let said = format!("{err:#}");
-        let named = self.blocked.iter().find(|(name, _)| said.contains(name));
-        match named.or(self.blocked.first()) {
+        let about = |list: &str| {
+            let package = list.strip_suffix(".list").unwrap_or(list);
+            said.contains(&format!("/{list}"))
+                || said.contains("files list") && said.contains(&format!("'{package}'"))
+        };
+        match self.blocked.iter().find(|(name, _)| about(name)) {
             Some((_, refusal)) => err.context(refusal.clone()),
             None => err,
         }
@@ -247,10 +260,9 @@ impl Copier<'_> {
             Err(e) => match e.raw_os_error() {
                 _ if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                 Some(libc::ELOOP) => return block(),
-                // Not as root, who can read a file of any mode.
-                Some(libc::EACCES) if !rustix::process::geteuid().is_root() => {
-                    return create(0).map(drop)
-                }
+                // Root can get this too, as from NFS, and can then read a file of any mode here.
+                Some(libc::EACCES) if rustix::process::geteuid().is_root() => return block(),
+                Some(libc::EACCES) => return create(0).map(drop),
                 // What the open of a socket gives.
                 Some(libc::ENXIO) => None,
                 _ => return Err(e).with_context(reading),
@@ -421,8 +433,8 @@ mod tests {
         assert!(!to.join("triggers").exists());
     }
 
-    // A FIFO with no writer and a socket at a name that the tool opens: each is refused, and the open
-    // of the FIFO does not wait.
+    // A FIFO with no writer and a socket in place of a file that the lookup needs: each is refused, and
+    // the open of the FIFO does not wait.
     #[test]
     fn a_database_file_that_is_not_regular_is_refused() {
         const DPKG: &str = "var/lib/dpkg";
@@ -458,10 +470,9 @@ mod tests {
         }
     }
 
-    // A pack that worked on the database in place still works: a FIFO that the tool does not open
-    // is no reason to refuse.
+    // One such file beside a real database is no reason to refuse that database.
     #[test]
-    fn a_fifo_that_the_tool_does_not_open_is_left_out() {
+    fn a_fifo_that_the_lookup_can_do_without_is_left_out() {
         for (name, mains) in [
             ("Index.db", &["rpmdb.sqlite"][..]),
             ("Packages.db", &["rpmdb.sqlite"]),
@@ -511,6 +522,15 @@ mod tests {
             assert!(err.contains("info/x.list is not a regular file"), "{err}");
             assert!(err.ends_with(said), "{err}");
         }
+        // Not on a failure about something else, or about the list of another package.
+        for said in [
+            "bad format",
+            "cannot open info/libx.list",
+            "files list of package 'y'",
+        ] {
+            let err = format!("{:#}", copy.explain(anyhow::anyhow!(said)));
+            assert_eq!(err, said);
+        }
     }
 
     // A sparse file can claim any size, and takes no more room in the copy than in the root.
@@ -544,6 +564,16 @@ mod tests {
         for part in ["set TMPDIR", "--packages none", "No such file"] {
             assert!(err.contains(part), "{err}");
         }
+        let first = |spare: &[PathBuf]| DbCopy::in_first(Manager::Rpm, &root, &db, &missing, spare);
+        let places = ["also-missing", "second", "third"].map(|name| tmp.path().join(name));
+        std::fs::create_dir(&places[1]).unwrap();
+        std::fs::create_dir(&places[2]).unwrap();
+        let second = std::fs::canonicalize(&places[1]).unwrap();
+        let copy = first(&places).unwrap();
+        assert_eq!(copy.root().parent(), Some(&*second));
+        // The error is about the place that the user can set.
+        let err = first(&places[..1]).unwrap_err().to_string();
+        assert!(err.contains("/missing,"), "{err}");
         std::fs::remove_file(db.join("Packages")).unwrap();
         fifo(&db.join("Packages"));
         let err = DbCopy::within(Manager::Rpm, &root, &db, MAX_BYTES, tmp.path()).unwrap_err();
