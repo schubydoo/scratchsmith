@@ -159,7 +159,8 @@ It also does so if there is too little room for:
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
 - four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
-  `--packages image`, because syft and grype [unpack archives there](#archives-that-need-room-in-tmpdir)
+  `--packages image`. syft and grype [unpack archives there](#archives-that-need-room-in-tmpdir),
+  and rpmdb writes a copy of the rpm database there.
 - the copy in the output directory
 
 When the pack stages in the output directory itself, it does not look for changes by something else.
@@ -744,16 +745,20 @@ mostly in code the program never links, and grype warns that it may report false
 
 #### Archives that need room in `$TMPDIR`
 
-syft and grype unpack archives, such as a jar, in `$TMPDIR`. They leave out one that does not fit, and
-still exit 0. So `pack` warns before they run if there is less room than four more copies of the tree
-and 16 MiB.
+syft and grype unpack archives, such as a jar, in `$TMPDIR`. They leave out one that does not fit,
+and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
+tree and 16 MiB.
 
 It also looks in their log for an archive that they could not unpack there, because of the room or
 for another reason, such as a missing or read-only `$TMPDIR`. If grype left out an archive, a pack
-with `--scan-fail-on` fails with exit code 1. In any other case, the report has a warning. For syft
-it is always a warning, because only grype decides the gate.
+with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
+For syft it is always a warning, because only grype decides the gate.
 
-The pack cannot see this if your syft or grype is a script that changes `TMPDIR`.
+grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
+database it has, which can be older. The report then has a warning, and the gate does not fail.
+
+The pack cannot see any of this if your syft or grype is a script that changes `TMPDIR`, or runs in
+a container without it.
 
 ### Compress with UPX
 
@@ -2428,7 +2433,8 @@ The other fields of the pack report:
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run, those about the `--output` directory and some deprecations.
+  such as those of a `--smoke` run, those about the `--output` directory, the one about too little
+  room for syft and grype, and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -2569,11 +2575,13 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
-syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`. scratchsmith
-[reads that log](#archives-that-need-room-in-tmpdir). If the tool fails or reaches its time limit,
-scratchsmith quotes only warnings and errors from it. A log file that you set in the configuration of syft
-or grype gets the whole log. It holds file names and that configuration, which can include a secret,
-such as a database URL with a password.
+syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
+can make one. It [reads that log](#archives-that-need-room-in-tmpdir). If the tool fails or reaches
+its time limit, scratchsmith quotes only warnings and errors from it. A file name with a line break
+can make the rest of another entry look like an error, but such an entry holds file names, not the
+configuration. A log file that you set in the configuration of syft or grype gets the whole log. It
+holds file names and that configuration, which can include a secret, such as a database URL with a
+password.
 
 <details markdown="1">
 <summary markdown="block">
@@ -2645,7 +2653,8 @@ These tools quote their messages in the error when they fail:
 A failed `--smoke` run quotes the container's messages the same way. The quote follows these
 rules:
 
-- It holds the last 20 lines of the messages. For syft and grype, these are only warnings and errors.
+- It holds the last 20 lines of the messages. For syft and grype, these are the
+  [warnings and errors](#the-tools-that-scratchsmith-runs).
 - For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
   time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.

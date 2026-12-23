@@ -992,7 +992,7 @@ jobs:
           [ "$plain" = "$with_sbom" ] || { echo "::error::--sbom changed what --scan counts"; exit 1; }
           jq -e --argjson n "$from_file" '.total < $n' <<<"$plain" >/dev/null \
             || { echo "::error::the SBOM scan did not count more than --scan; recheck the docs' claim"; exit 1; }
-      # grype exits 0 when it cannot unpack an archive, and only its trace log tells it (TASK-781).
+      # grype exits 0 when it cannot unpack an archive, and only `-vvv` tells every case (TASK-781).
       # A changed line in that log fails here. The first tmpfs has no room for the jar, and the
       # second none for what is in it.
       - name: "scan: an archive that grype cannot unpack"
@@ -1000,6 +1000,7 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/lost"
           mkdir -p "$dir" && cd "$dir"
+          trap 'sudo umount "$dir/4m" "$dir/9m" || true' EXIT
           head -c 6000000 /dev/urandom > x.jar
           python3 -m zipfile -c app.jar x.jar
           gate() {

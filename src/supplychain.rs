@@ -52,8 +52,8 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft names the staging directory. Returns why syft left out an archive, if
-/// it could not unpack one in `$TMPDIR`.
+/// version)`; without it syft names the staging directory. Returns what syft could not write in
+/// `$TMPDIR`.
 ///
 /// # Errors
 ///
@@ -315,8 +315,8 @@ impl ScanSummary {
     }
 }
 
-/// Scan the staged `rootfs` with grype and return the severity breakdown, and why grype left out an
-/// archive, if it could not unpack one in `$TMPDIR`. A missing grype is a clear error, never a
+/// Scan the staged `rootfs` with grype and return the severity breakdown, and what grype could not
+/// write in `$TMPDIR`. A missing grype is a clear error, never a
 /// silent skip. Gating is the caller's job (see `at_or_above`);
 /// grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
 ///
@@ -428,9 +428,20 @@ fn limit_for(tool: Tool) -> Duration {
     Duration::from_secs(minutes * 60)
 }
 
-/// Why syft or grype left out an archive: the error of the system in `$TMPDIR`, and what helps.
+/// What syft or grype could not write in `$TMPDIR`, although it exited 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unwritten {
+    /// An archive of the scanned files, so the tool left it out.
+    Archive,
+    /// The update of grype's database, so grype used the one it had.
+    Database,
+    Other,
+}
+
+/// A failed write of syft or grype: the error of the system, and what helps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loss {
+    pub what: Unwritten,
     pub reason: &'static str,
     /// The rest of a sentence, or empty.
     pub hint: &'static str,
@@ -439,7 +450,7 @@ pub struct Loss {
 const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
 const WRITABLE: &str = ". Set TMPDIR to a writable directory";
 // The errors of a write, wherever it is below `$TMPDIR`.
-const UNWRITTEN: [(&str, &str); 6] = [
+const WRITE_ERRORS: [(&str, &str); 6] = [
     ("no space left on device", MORE_ROOM),
     ("disk quota exceeded", MORE_ROOM),
     ("read-only file system", WRITABLE),
@@ -447,22 +458,22 @@ const UNWRITTEN: [(&str, &str); 6] = [
     ("too many open files", ""),
     ("input/output error", ""),
 ];
-// The errors that count only for `$TMPDIR` itself and the tool's folder in it. Deeper, a damaged
-// archive can cause them too.
+// The errors that count only for `$TMPDIR` itself, the tool's folder in it and grype's database.
+// Deeper, a damaged archive can cause them too.
 const UNUSABLE: [(&str, &str); 3] = [
     ("no such file or directory", WRITABLE),
     ("permission denied", WRITABLE),
     ("not a directory", WRITABLE),
 ];
 
-// Run syft or grype. Returns its stdout, and why it left out an archive.
+// Run syft or grype. Returns its stdout, and what it could not write.
 fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>)> {
     run_traced(tool.name(), args, &tool.install_hint(), limit_for(tool))
 }
 
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, and only their trace log
-// (`-vvv`) tells it (TASK-781). That log also shows their configuration, so an error quotes only
-// its warnings and errors.
+// (`-vvv`) tells every case (TASK-781). That log also shows their configuration, so an error quotes
+// only its warnings and errors.
 fn run_traced(
     tool: &str,
     args: &[OsString],
@@ -478,8 +489,8 @@ fn run_traced(
         |dir| dir.path().to_path_buf(),
     );
     // The log can leave out a `.` or a doubled `/` of `TMPDIR`, so the tool gets the path without
-    // them. A path that does not resolve stands in the log as it is.
-    let temp = std::fs::canonicalize(&temp).unwrap_or(temp);
+    // them, also when it does not resolve.
+    let temp = std::fs::canonicalize(&temp).unwrap_or_else(|_| temp.components().collect());
     let mut command = Command::new(tool);
     command.args(args).arg("-vvv").env("TMPDIR", &temp);
     // `log.quiet` in the user's configuration would win over the flag.
@@ -528,12 +539,20 @@ impl<R> TraceLog<R> {
     // Not by line: the path ends in a name from the image, which can hold a line break.
     fn look(&mut self, new: &[u8]) {
         self.recent.extend_from_slice(new);
-        let mut paths = self.recent.windows(self.temp.len()).enumerate();
-        self.loss = paths.find_map(|(at, w)| {
+        let paths = self.recent.windows(self.temp.len()).enumerate();
+        let losses = paths.filter_map(|(at, w)| {
             let (before, rest) = self.recent.split_at(at);
             let rest = rest.strip_prefix(w).filter(|_| w == self.temp)?;
             loss_at(before, &rest[..rest.len().min(Self::REST)])
         });
+        for loss in losses {
+            // An archive can still be lost after another write failed.
+            if loss.what == Unwritten::Archive {
+                self.loss = Some(loss);
+                break;
+            }
+            self.loss.get_or_insert(loss);
+        }
         // With the ` mkdir` before the path.
         let keep = self.temp.len() + Self::REST + 8;
         self.recent.drain(..self.recent.len().saturating_sub(keep));
@@ -570,8 +589,7 @@ impl<R> TraceLog<R> {
 // The loss that the log tells of, with ` DIR` between `before` and `rest`.
 fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     let text = String::from_utf8_lossy(rest);
-    let loss = |(reason, hint): &(&'static str, &'static str)| Loss { reason, hint };
-    let told = |(reason, _): &&(&str, &str)| text.contains(&format!(": {reason}"));
+    let loss = |what, &(reason, hint)| Loss { what, reason, hint };
     // `stat DIR: no such file or directory`, `mkdir DIR/syft-cataloger-1: permission denied`
     let folder = text
         .strip_prefix("/syft-")
@@ -580,11 +598,36 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     let folder = folder.filter(|(name, _)| !name.contains('/'));
     let own = text.strip_prefix(':').or(folder.map(|(_, why)| why));
     let own = own.and_then(|why| {
-        let mut all = UNWRITTEN.iter().chain(&UNUSABLE);
+        let mut all = WRITE_ERRORS.iter().chain(&UNUSABLE);
         all.find(|(reason, _)| why.trim_start().starts_with(reason))
     });
-    let below = || text.starts_with('/').then(|| UNWRITTEN.iter().find(told))?;
-    own.or_else(below).map(loss)
+    if let Some(error) = own {
+        return Some(loss(Unwritten::Archive, error));
+    }
+    // `write DIR/syft-cataloger-1/archive-contents-2/archive-app.jar: no space left on device`
+    let path = text.strip_prefix('/')?;
+    // A Go module that syft downloads for its license is no archive of the image.
+    let module = |p: &str| p.starts_with("gomodule-");
+    let (what, unusable) =
+        if path.starts_with("syft-") && !path.split('/').nth(1).is_some_and(module) {
+            (Unwritten::Archive, &[][..])
+        } else if path.starts_with("getter") || path.starts_with("grype-") {
+            // `getter1/archive` or `grype-db-listing1`
+            (Unwritten::Database, &UNUSABLE[..])
+        } else {
+            (Unwritten::Other, &[][..])
+        };
+    let told = |(reason, _): &&(&str, &str)| {
+        let failed = path.split_once(&format!(": {reason}"));
+        // Only the last part of the path has a name from the image. A space before it means that
+        // the error belongs to a later entry of the log, about another file.
+        failed.is_some_and(|(path, _)| {
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            !folder.contains(char::is_whitespace)
+        })
+    };
+    let error = WRITE_ERRORS.iter().chain(unusable).find(told)?;
+    Some(loss(what, error))
 }
 
 // `TraceLog::quoted` for the line that starts with `head`, after `before`.
@@ -620,7 +663,7 @@ impl<R: Read> Read for TraceLog<R> {
                 self.settle();
                 continue;
             }
-            if self.loss.is_none() {
+            if self.loss.is_none_or(|loss| loss.what != Unwritten::Archive) {
                 self.look(&buf[..n]);
             }
             self.pass(&buf[..n]);
@@ -996,9 +1039,9 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out).trim(), "scratchsmith");
     }
 
-    // The reason of the loss that a `TraceLog` for `/t/.tmpAb` finds in `log`, and what it lets
-    // pass, read in steps of `step` bytes.
-    fn read_log(log: &[u8], step: usize) -> (Option<&'static str>, String) {
+    // The loss that a `TraceLog` for `/t/.tmpAb` finds in `log`, and what it lets pass, read in
+    // steps of `step` bytes.
+    fn read_log(log: &[u8], step: usize) -> (Option<(Unwritten, &'static str)>, String) {
         let mut trace = TraceLog::new(log, Path::new("/t/.tmpAb"));
         let (mut chunk, mut passed) = (vec![0; step], Vec::new());
         loop {
@@ -1010,12 +1053,15 @@ mod tests {
             passed.extend_from_slice(&chunk[..n]);
         }
         let passed = String::from_utf8(passed).unwrap();
-        (trace.loss.map(|loss| loss.reason), passed)
+        (trace.loss.map(|loss| (loss.what, loss.reason)), passed)
     }
 
     #[test]
     fn a_loss_is_found_in_the_log_wherever_it_is_cut() {
-        let quota = format!("mkdir /t/.tmpAb/{}: disk quota exceeded", "x".repeat(4096));
+        let quota = format!(
+            "mkdir /t/.tmpAb/syft-1/{}: disk quota exceeded",
+            "x".repeat(4096)
+        );
         for (error, reason) in [
             // syft 1.51, with a line break in the name of the archive.
             (
@@ -1024,8 +1070,8 @@ mod tests {
                 "no space left on device",
             ),
             (
-                "error=failed to read archive entry: write /t/.tmpAb/c/x.jar-31: no space left on \
-                 device",
+                "error=failed to read archive entry: write /t/.tmpAb/syft-1/c/x.jar-31: no space \
+                 left on device",
                 "no space left on device",
             ),
             (&*quota, "disk quota exceeded"),
@@ -1038,7 +1084,7 @@ mod tests {
                 "too many open files",
             ),
             (
-                "error=write /t/.tmpAb/c/x.jar: input/output error",
+                "error=write /t/.tmpAb/syft-1/c/x.jar: input/output error",
                 "input/output error",
             ),
             (
@@ -1061,7 +1107,7 @@ mod tests {
             let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));
             for step in [61, 8192, 100_000] {
                 let found = read_log(log.as_bytes(), step).0;
-                assert_eq!(found, Some(reason), "{step}: {error}");
+                assert_eq!(found, Some((Unwritten::Archive, reason)), "{step}: {error}");
             }
         }
         let mut root = TraceLog::new(
@@ -1085,10 +1131,62 @@ mod tests {
             "error=open /t/.tmpAb/syft-1/c/x: permission denied",
             "error=mkdir /t/.tmpAb/syft-1/c/x: permission denied",
             "error=open /t/.tmpAb/syft-1/c/x: no such file or directory",
-            // The download of the database.
-            "error=mkdir /t/.tmpAb/grype-scratch1: permission denied",
+            // The error is about another file, in a later entry.
+            "error=open /t/.tmpAb/syft-1/c/x: zip: checksum error\n[0001]  WARN error=write \
+             /cache/x: no space left on device",
         ] {
             assert_eq!(read_log(line.as_bytes(), 8192).0, None, "{line}");
+        }
+    }
+
+    // TASK-781: grype 0.122 writes the update of its database to `$TMPDIR` too, at the same time.
+    #[test]
+    fn a_failed_write_of_another_file_is_no_lost_archive() {
+        let full = "no space left on device";
+        let update = "[0000]  WARN error updating db error=";
+        let archive = "\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: file too large";
+        for (error, what, reason) in [
+            (
+                "unable to update vulnerability database: unable to download db: write \
+                 /t/.tmpAb/getter4000997494/archive: no space left on device",
+                Unwritten::Database,
+                full,
+            ),
+            (
+                "unable to create listing temp file: open /t/.tmpAb/grype-db-listing857420194: \
+                 read-only file system",
+                Unwritten::Database,
+                "read-only file system",
+            ),
+            (
+                "unable to create listing temp file: open /t/.tmpAb/grype-db-listing386751763: no \
+                 such file or directory",
+                Unwritten::Database,
+                "no such file or directory",
+            ),
+            (
+                "failed to download module zip: write /t/.tmpAb/syft-1/gomodule-3.zip: no space \
+                 left on device",
+                Unwritten::Other,
+                full,
+            ),
+            (
+                "write /t/.tmpAb/new: no space left on device",
+                Unwritten::Other,
+                full,
+            ),
+        ] {
+            let alone = format!("{update}{error}");
+            // The path of an archive without an error of its own, before or after.
+            let near = format!("error=open /t/.tmpAb/syft-1/c/x: zip: bad\n{alone}\n{error}");
+            for log in [&alone, &near] {
+                let found = read_log(log.as_bytes(), 61).0;
+                assert_eq!(found, Some((what, reason)), "{log}");
+            }
+            for log in [format!("{alone}{archive}"), format!("{archive}\n{alone}")] {
+                let found = read_log(log.as_bytes(), 61).0;
+                assert_eq!(found, Some((Unwritten::Archive, "file too large")), "{log}");
+            }
         }
     }
 

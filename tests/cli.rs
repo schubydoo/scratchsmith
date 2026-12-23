@@ -4766,12 +4766,15 @@ case "$*" in */small/*) cat /dev/zero > "$TMPDIR/../full" 2> /dev/null || :;; es
 
 // syft and grype in one: writes the output that `-o` asks for, and with `-vvv` a trace log. The tool
 // `$LOST` left out a jar, with `$WHY` in its log. Go tidies the path there, as `realpath -ms` does.
+// `$UPDATE` is the error of an update of the database.
 const FAKE_TRACER: &str = r#"case "$*" in *-vvv) ;; *) exit 9;; esac
 echo '[0000] DEBUG config:
   token: hunter2' >&2
 echo "[0000] TRACE parsing file contents path=/app/x: no space left on device.jar" >&2
+[ -z "$UPDATE" ] || echo "[0000]  WARN error updating db error=unable to update vulnerability \
+database: unable to download db: write $(realpath -ms "$TMPDIR")/getter4000997494/archive: $UPDATE" >&2
 case "$LOST" in *"${0##*/}"*)
-  echo "[0000] TRACE cataloger returned errors error=unable to copy archive: write $(realpath -ms "$TMPDIR")/s-1/a
+  echo "[0000] TRACE cataloger returned errors error=unable to copy archive: write $(realpath -ms "$TMPDIR")/syft-1/a
 b.jar: $WHY location=/app/a" >&2;; esac
 for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
 [ "${0##*/}" = grype ] && echo '{"matches":[]}'
@@ -4861,6 +4864,64 @@ fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
         }
     }
     assert_eq!(std::fs::read_dir(base.join("t")).unwrap().count(), 0);
+}
+
+// TASK-781: grype writes the update of its database to `$TMPDIR` too, and can do without it.
+#[test]
+fn a_database_update_that_grype_cannot_write_never_fails_the_scan_gate() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let tools = fake_tools(&base, &[("grype", FAKE_TRACER)]);
+    let full = "no space left on device";
+    let gate = "--scan-fail-on=high";
+    let missing = base.join("missing//");
+    let cases = [
+        (gate, full, &base, "", 0),
+        (gate, "read-only file system", &base, "", 0),
+        (gate, "no such file or directory", &missing, "", 0),
+        ("--scan", full, &base, "", 0),
+        (gate, full, &base, "grype", 1),
+    ];
+    for (run, (flag, update, tmpdir, lost, code)) in cases.into_iter().enumerate() {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--format", "json"])
+            .args([flag, bin, "-o"])
+            .arg(base.join(format!("out-{run}")))
+            .env("PATH", &tools)
+            .env("UPDATE", update)
+            .env("LOST", lost)
+            .env("WHY", "file too large")
+            .env("TMPDIR", tmpdir)
+            .output()
+            .unwrap();
+        let case = format!("{flag}, {update}, lost by {lost:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
+        if code == 1 {
+            let error = "this pack: grype could not unpack an archive in";
+            assert!(stderr.contains(error), "{case}: {stderr}");
+            continue;
+        }
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap();
+        let about = warnings.iter().filter_map(|w| w.as_str());
+        let about: Vec<_> = about.filter(|w| w.contains("grype")).collect();
+        let more = if update == full {
+            " with more room"
+        } else {
+            ""
+        };
+        let want = format!(
+            "grype could not write the update of its vulnerability database in {} ({update}), so \
+             it can have used an older one. Set TMPDIR to a writable directory{more}",
+            tmpdir.display()
+        );
+        assert_eq!(about, [want], "{case}");
+    }
 }
 
 // Runs the fake above, but fails the first time, as a tool that cannot read `$TMPDIR` does. `$SAID`

@@ -23,7 +23,7 @@ use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
-use crate::supplychain::{self, Loss, SbomRequest, ScanRequest, ScanSummary};
+use crate::supplychain::{self, Loss, SbomRequest, ScanRequest, ScanSummary, Unwritten};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -32,8 +32,8 @@ use std::time::Instant;
 /// How long to let a smoke-run's entrypoint run before treating it as "started".
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
-// Generate the SBOM of the staged rootfs if requested, returning its path and why syft left out an
-// archive. A rootfs that goes to `output` has an SBOM that names that directory, not the private
+// Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
+// write. A rootfs that goes to `output` has an SBOM that names that directory, not the private
 // folder.
 fn maybe_sbom(
     rootfs: &Path,
@@ -56,7 +56,8 @@ fn maybe_sbom(
 // `--sbom` wrote an SBOM, so the Go findings count only code the program links (see
 // `run_grype`). A `fail_on` gate turns a finding at or above that severity into a hard error,
 // before anything is delivered. A gate must not pass what grype did not see, so an
-// archive that it left out is an error too, and else a warning (TASK-781, decision-155).
+// archive that it left out is an error too, and else a warning (TASK-781, decision-155). An update
+// of its database that it could not write is always a warning.
 fn maybe_scan(
     rootfs: &Path,
     scan: Option<&ScanRequest>,
@@ -79,20 +80,28 @@ fn maybe_scan(
             );
         }
     }
-    let left_out = loss.map(|loss| lost_archive("grype", "scan", loss));
-    if let (Some(why), Some(_)) = (&left_out, req.fail_on) {
+    let gated = req.fail_on.is_some() && loss.is_some_and(|loss| loss.what == Unwritten::Archive);
+    let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
+    if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
     }
-    Ok((Some(summary), left_out))
+    Ok((Some(summary), warning))
 }
 
-fn lost_archive(tool: &str, what: &str, loss: Loss) -> String {
-    format!(
-        "{tool} could not unpack an archive in {} ({}), so the {what} does not cover all files{}",
-        output::shown_temp_dir(),
-        loss.reason,
-        loss.hint
-    )
+fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
+    let (failed, so) = match loss.what {
+        Unwritten::Archive => (
+            "unpack an archive",
+            format!(", so the {output} does not cover all files"),
+        ),
+        Unwritten::Database => (
+            "write the update of its vulnerability database",
+            ", so it can have used an older one".to_string(),
+        ),
+        Unwritten::Other => ("write a temporary file", String::new()),
+    };
+    let (dir, Loss { reason, hint, .. }) = (output::shown_temp_dir(), loss);
+    format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}")
 }
 
 // The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
@@ -1115,10 +1124,10 @@ fn finish_staging(
     let ((sbom, loss), ms) =
         timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
-    warnings.extend(loss.map(|loss| lost_archive("syft", "SBOM", loss)));
-    let ((scan, left_out), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
+    warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
+    let ((scan, warning), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
-    warnings.extend(left_out);
+    warnings.extend(warning);
     Ok(Finished {
         extras,
         owners: found,
@@ -1979,6 +1988,20 @@ mod tests {
     use crate::test_support::required;
 
     pub(super) const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
+
+    // TASK-781: such as a Go module that syft downloads for its license.
+    #[test]
+    fn a_temporary_file_that_a_tool_could_not_write_is_no_lost_archive() {
+        let loss = Loss {
+            what: Unwritten::Other,
+            reason: "file too large",
+            hint: ". Do it",
+        };
+        let text = loss_warning("syft", "SBOM", loss);
+        let start = "syft could not write a temporary file in ";
+        assert!(text.starts_with(start), "{text}");
+        assert!(text.ends_with(" (file too large). Do it"), "{text}");
+    }
 
     #[test]
     fn apply_fetched_hands_the_build_to_the_pack_and_keeps_the_users_labels() {

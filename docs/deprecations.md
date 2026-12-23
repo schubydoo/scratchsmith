@@ -764,9 +764,9 @@ from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a p
 
 grype leaves out an archive that it [cannot unpack in `$TMPDIR`](usage.md#archives-that-need-room-in-tmpdir),
 and exits 0. Through 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now
-the pack exits `1`. This applies when `$TMPDIR` has too little room, and when it is missing or
-read-only with `--no-build`. Set `TMPDIR` to a writable directory with more room. The gate never saw
-that library, so no working gate depends on that pass.
+the pack exits `1`. This applies when `$TMPDIR` has too little room, when it is missing or read-only
+with `--no-build`, or when another error stops the write, such as a file size limit. Set `TMPDIR` to
+a writable directory with more room.
 
 </details>
 
