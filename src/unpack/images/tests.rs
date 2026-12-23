@@ -1341,3 +1341,18 @@ fn an_absent_image_hides_no_other_refusal() {
         .to_string();
     assert!(err.contains("more than one level deep"), "{err}");
 }
+
+// TASK-807 (UNPACK-6): manifest.json can name one config in many items, and `unpack` read and
+// parsed it for each. The other read is of the config of the applied image.
+#[test]
+fn a_config_that_many_manifest_json_items_name_is_read_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (shown, other) = (test_image("amd64", "shown"), test_image("s390x", "other"));
+    let mut loaded = vec![loads(&shown)];
+    loaded.extend(vec![loads(&other); 50]);
+    let loaded = serde_json::json!(loaded);
+    let archive = docker_save(tmp.path(), &[&shown, &other], &loaded, &[]);
+    let before = CONFIG_READS.get();
+    run(&archive, &tmp.path().join("out")).unwrap();
+    assert_eq!(CONFIG_READS.get() - before, 2);
+}

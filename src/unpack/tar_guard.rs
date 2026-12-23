@@ -1,7 +1,24 @@
 //! Bound what the tar crate reads of an untrusted archive before its reader sees an entry.
 
 use super::limits::{gib, Budget, Source, MAX_PIPE_BYTES, META_MAX};
+use std::cell::RefCell;
 use std::io::Read;
+use std::rc::Rc;
+
+// What stands before an entry's data, as stored, for a caller that reads it as Go does
+// (`headers::read_as_go`). tar hands out neither a long name's own bytes nor a PAX header's.
+#[derive(Default)]
+pub(super) struct Described {
+    // The body of the GNU long name before the entry.
+    pub(super) long_name: Option<Vec<u8>>,
+    // The body of the PAX header before the entry.
+    pub(super) pax: Option<Vec<u8>>,
+    // How many bytes of data tar takes the entry to store.
+    pub(super) size: u64,
+    // An `isextended` byte of an old GNU sparse entry is neither 0 nor 1. tar reads an extension
+    // block after a 1 only, and Go after any value but 0.
+    pub(super) odd_sparse: bool,
+}
 
 // An archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
 // headers and skipped entries too, and following the tar structure as it passes, so a meta entry
@@ -15,14 +32,27 @@ pub(super) struct TarGuard<R> {
     read: u64,
     max: u64,
     source: Source,
+    // What it reads, for an error: "the archive" or "a layer".
+    place: &'static str,
     // Where the next header or sparse extension block starts, while it still follows tar.
     next: Option<u64>,
     at: Block,
     block: Vec<u8>,
-    // The body of a PAX header that tar is reading, and where its data ends.
-    pax: Option<(Vec<u8>, u64)>,
+    // The body of a PAX header or GNU long name that tar is reading.
+    body: Option<Body>,
     // The `size` that a read PAX header sets for the next entry, if any.
     pending: Option<u64>,
+    // The bodies read since the last entry.
+    before: Described,
+    // The entry that tar handed out last.
+    entry: Rc<RefCell<Described>>,
+}
+
+struct Body {
+    pax: bool,
+    bytes: Vec<u8>,
+    // Where its data ends.
+    end: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -40,18 +70,27 @@ struct SparseChain {
 }
 
 impl<R: Read> TarGuard<R> {
-    pub(super) fn new(inner: R, budget: &Budget) -> Self {
+    pub(super) fn new(inner: R, budget: &Budget, place: &'static str) -> Self {
         TarGuard {
             inner,
             read: 0,
             max: budget.left,
             source: budget.source,
+            place,
             next: Some(0),
             at: Block::Header,
             block: Vec::with_capacity(512),
-            pax: None,
+            body: None,
             pending: None,
+            before: Described::default(),
+            entry: Rc::default(),
         }
+    }
+
+    // What stands before the entry that tar handed out last. It changes when tar reads the next
+    // header.
+    pub(super) fn entry(&self) -> Rc<RefCell<Described>> {
+        Rc::clone(&self.entry)
     }
 
     // Follow `data`, the bytes tar just read, which end at `self.read`.
@@ -63,10 +102,10 @@ impl<R: Read> TarGuard<R> {
             };
             if pos < next {
                 let n = usize::try_from(next - pos).map_or(data.len(), |gap| gap.min(data.len()));
-                if let Some((body, end)) = &mut self.pax {
-                    if pos < *end {
-                        let keep = usize::try_from(*end - pos).map_or(n, |left| left.min(n));
-                        body.extend_from_slice(&data[..keep]);
+                if let Some(body) = &mut self.body {
+                    if pos < body.end {
+                        let keep = usize::try_from(body.end - pos).map_or(n, |left| left.min(n));
+                        body.bytes.extend_from_slice(&data[..keep]);
                     }
                 }
                 pos += n as u64;
@@ -116,8 +155,13 @@ impl<R: Read> TarGuard<R> {
             || kind.is_gnu_longlink()
             || kind.is_pax_local_extensions()
             || kind.is_pax_global_extensions();
-        if let Some((body, _)) = self.pax.take() {
-            self.pending = pax_size(&body);
+        if let Some(body) = self.body.take() {
+            if body.pax {
+                self.pending = pax_size(&body.bytes);
+                self.before.pax = Some(body.bytes);
+            } else {
+                self.before.long_name = Some(body.bytes);
+            }
         }
         if !extension {
             if let Some(pax) = self.pending {
@@ -135,17 +179,28 @@ impl<R: Read> TarGuard<R> {
                 "GNU long link"
             };
             return Err(std::io::Error::other(format!(
-                "refusing a {what} of {size} bytes in the archive, over the limit of \
-                 {META_MAX}; an honest archive's names are a few hundred bytes"
+                "refusing a {what} of {size} bytes in {}, over the limit of {META_MAX}; an \
+                 honest one is far smaller",
+                self.place
             )));
         }
         if !buffered {
-            // tar hands this entry to `read_archive`, with any PAX header before it. It refuses
-            // a global header that follows a PAX header, long name or long link.
+            // tar hands this entry to its caller, with any PAX header before it. It refuses a
+            // global header that follows a PAX header, long name or long link.
             self.pending = None;
+            self.entry.replace(Described {
+                size,
+                odd_sparse: kind.is_gnu_sparse()
+                    && header.as_gnu().is_some_and(|gnu| gnu.isextended[0] > 1),
+                ..std::mem::take(&mut self.before)
+            });
         }
-        if recognized && kind.is_pax_local_extensions() {
-            self.pax = Some((Vec::new(), end + size));
+        if recognized && (kind.is_pax_local_extensions() || kind.is_gnu_longname()) {
+            self.body = Some(Body {
+                pax: kind.is_pax_local_extensions(),
+                bytes: Vec::new(),
+                end: end + size,
+            });
         }
         if !buffered && kind.is_gnu_sparse() {
             match header.as_gnu() {
@@ -172,11 +227,13 @@ impl<R: Read> TarGuard<R> {
     fn sparse_ext(&mut self, block: &[u8], end: u64, chain: SparseChain) -> std::io::Result<()> {
         if chain.left == 0 {
             return Err(std::io::Error::other(format!(
-                "refusing a GNU sparse entry in the archive whose extension blocks run past \
-                 {META_MAX} bytes"
+                "refusing a GNU sparse entry in {} whose extension blocks run past {META_MAX} \
+                 bytes",
+                self.place
             )));
         }
         // `isextended`, at byte 504 of an extension block.
+        self.entry.borrow_mut().odd_sparse |= block[504] > 1;
         if block[504] == 1 {
             self.next = Some(end);
             self.at = Block::SparseExt(SparseChain {

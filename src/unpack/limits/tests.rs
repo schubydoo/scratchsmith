@@ -24,7 +24,8 @@ fn a_huge_archive_string_yields_a_short_error() {
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(&dest).unwrap();
-    let huge = "\x1f".repeat(1 << 20);
+    // With its ends, under META_MAX.
+    let huge = "\x1f".repeat((1 << 20) - 64);
 
     // A symlink whose GNU long link name tar quotes in its symlink() failure.
     let symlink = tar_entries(&[("k", tar::EntryType::Symlink, 0, &huge)]);

@@ -348,3 +348,42 @@ fn a_malformed_pax_record_fails_the_layer() {
     assert_escaped(&err);
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 }
+
+// TASK-807 (UNPACK-1): Go cuts a long name at its first zero byte. tar kept the whole of it, so
+// unpack skipped `evil\0/.wh.` as a marker that names no file, where a runtime writes `evil`.
+#[test]
+fn a_zero_byte_in_a_name_or_link_target_refuses_the_layer() {
+    let long = |kind, name: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_path("././@LongLink").unwrap();
+        h.set_entry_type(kind);
+        h.set_size(name.len() as u64);
+        (h, name.to_vec())
+    };
+    let name = tar::EntryType::GNULongName;
+    for bytes in [&b"usr/evil\0/.wh."[..], b"evil\0junk", b"evil\0\0"] {
+        let layer = raw_layer(vec![long(name, bytes), file("x", b"x")]);
+        let err = refused(&layer);
+        assert!(err.contains("its name holds a zero byte"), "{err}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+    }
+    let err = refused(&raw_layer(vec![pax(&[("path", "a\0b")]), file("x", b"x")]));
+    assert!(err.contains("its name holds a zero byte"), "{err}");
+    let target = tar::EntryType::GNULongLink;
+    for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+        let (mut link, _) = file("x", b"");
+        link.set_entry_type(kind);
+        let layer = raw_layer(vec![long(target, b"after\0x"), (link, Vec::new())]);
+        let err = refused(&layer);
+        assert!(err.contains("its link target holds a zero byte"), "{err}");
+    }
+    // The one zero byte that ends a long name is not part of it, and a file has no target.
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = raw_layer(vec![
+        long(name, b"named\0"),
+        long(target, b"a\0b"),
+        file("x", b"x"),
+    ]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert!(tmp.path().join("named").is_file());
+}

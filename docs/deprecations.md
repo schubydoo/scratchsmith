@@ -364,15 +364,17 @@ release is under each of them, with the part that changed.
     - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image)
     - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice)
     - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
-      the 1 MiB limit, and what counts toward the limit of a pipe
+      the 1 MiB limit in the archive itself, and what counts toward the limit of a pipe
     - [A layer whose bytes are compressed another way than its media type says](#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says)
     - [A malformed, repeated or empty PAX record in a layer](#a-malformed-repeated-or-empty-pax-record-in-a-layer):
       a repeated or empty record, or a wrong `size`
-    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way)
+    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
+      every entry in its list
     - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently)
     - [An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](#an-image-whose-layers-decompress-past-16-gib-in-all):
       what each listing of a layer counts, and the limit of 500 layers
-    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds)
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      the limits in its list
 - Through 2.6.0:
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a link swapped in after the walk
@@ -409,6 +411,13 @@ release is under each of them, with the part that changed.
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 - Through 2.7.0:
+    - [An OCI archive whose tar headers `docker load` reads another way](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
+    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
+      a zero byte in a name or in a link's target
+    - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
+      the 1 MiB limit inside a layer
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
     - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
       a Bearer challenge that the first answer of `/v2/` does not name
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
@@ -1082,6 +1091,45 @@ OCI layout writer stores any of these.
 <details markdown="1">
 <summary markdown="block">
 
+#### An OCI archive whose tar headers `docker load` reads another way
+
+</summary>
+
+`docker load` reads the archive with Go's tar library, which can give an entry another name than
+`unpack` did. Through 2.7.0, an archive could hide a second `index.json` in that way: `unpack`
+showed one image and exited `0`, and `docker load` loaded another.
+
+Now `unpack` gives each entry of the archive the name that Go reads. It reads the PAX records of the
+outer archive by their length, so an OCI archive from `tar --format=pax --xattrs` still unpacks when
+the value of an attribute holds a newline. The exception is a value with a line that is itself a
+whole `path`, `linkpath` or `size` record: `unpack` can still refuse that, as it did before. These
+archives now exit `1` before `unpack` writes any file:
+
+- One where Go reads a second `index.json` or `manifest.json`, or another entry that `unpack`
+  refuses by its name. Go cuts a GNU long name at its first zero byte. It takes a PAX `path` that
+  follows an empty line in another record's value, and takes no `path` from inside a value. It
+  names a PAX sparse entry by its `GNU.sparse.name`.
+- One with a PAX sparse entry at `index.json`, `manifest.json` or a blob's name, even if nothing
+  uses that blob. `unpack` read it as a plain file, but Go puts zeros in its holes, so the two can
+  read other bytes. A GNU sparse entry there was refused already.
+- One with PAX sparse records on the `blobs/` or `blobs/sha256/` directory entry, on which
+  `docker load` fails.
+- One with an entry whose data ends at another place to Go, so that the two read different entries
+  after it. The causes are a `size` record that only one of them reads, and an `isextended` byte of
+  a GNU sparse entry that is neither `0` nor `1`.
+- One with an entry that is not a directory, but whose name ends in `/` to Go only. Under the legacy
+  empty type, Go makes it a directory and reads any data as further entries.
+- One with a PAX header, other than a global one, that Go cannot split into records. `docker load`
+  fails on it too.
+
+No OCI layout writer that we know of stores any of these, so no working image depends on the old
+reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
 #### An OCI archive whose `manifest.json` names another image
 
 </summary>
@@ -1188,6 +1236,12 @@ headers and skipped entries did not count toward a pipe's 16 GiB. Now `unpack` r
 those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
 are a few hundred bytes, so no image archive holds one near the limit.
 
+Through 2.7.0, the 1 MiB limit did not apply inside a layer. So an archive of 1 MiB, with one long
+name of 1 GiB in a gzip layer, took 2 GiB of memory. Now `unpack` holds the layers to the same
+limit, and refuses such a layer with exit `1` before it writes or deletes any file for that layer.
+Linux opens no path over 4096 bytes, and Go's tar library, with which Docker extracts a layer, has
+refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image needs more.
+
 </details>
 
 <details markdown="1">
@@ -1293,7 +1347,7 @@ Zeros there are only padding, and still pass. A layer cut short inside an entry 
 
 A sparse tar entry stores only part of a file, and the reader fills the holes with zeros. A
 few header bytes can then claim a file of any size, and fill the disk. Through 2.0.0, `unpack`
-wrote such an entry from a layer. It already refused one in the outer archive.
+wrote such an entry from a layer. It already refused a GNU one at `index.json` in the outer archive.
 
 Now `unpack` refuses a sparse entry in a layer, in GNU or PAX form, and exits `1`. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
@@ -1365,6 +1419,13 @@ is one that a runtime reads as different files than `unpack` did, and Docker's a
 writers emit none of them, so no working image depends on the old reading. A prefix or mode that
 both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
 not a directory, still unpacks.
+
+Through 2.7.0, `unpack` also kept a zero byte inside a GNU long name, where Go ends the name. So it
+skipped an entry such as `usr/bin/evil`, a zero byte and `/.wh.` as a whiteout, and exited `0`,
+where a runtime extracts `usr/bin/evil`. Now `unpack` refuses a layer with a zero byte in the name
+of an entry or in the target of a link, and exits `1` before it writes or deletes any file for that
+layer. The zero byte that ends a long name does not count. Go's tar library refuses such a name in a
+PAX record, and its writer does not write one, so no working image has one.
 
 </details>
 
@@ -1494,6 +1555,18 @@ Now `unpack` refuses these, and exits `1`:
 - setuid, setgid and restricted directory paths and hard link names over 64 MiB in all
 
 A layer whose entries alone pass the first limit is refused before it changes anything.
+
+Through 2.7.0, the limit of 1,024 counted only the directories that `unpack` had to make, after a
+check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
+deep path took more than 1 GiB of memory. Now `unpack` also refuses a layer in which the path of an
+entry or a whiteout names more than 1,024 parent directories, even when they exist already. It
+exits `1` before it writes or deletes any file for that layer. No image that we know of nests
+directories near that deep.
+
+Through 2.7.0, nothing bounded the paths of one layer in all, and `unpack` holds them in memory. So
+an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now `unpack` refuses a layer
+whose paths, whiteouts included, take more than 256 MiB in all, in the same way. A layer of 2.6
+million files with paths of 100 bytes stays under that limit.
 
 </details>
 

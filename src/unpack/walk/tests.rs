@@ -561,13 +561,11 @@ fn an_entry_path_too_long_or_too_deep_is_refused() {
     );
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 
-    let deep = format!("{}f", "d/".repeat(MAX_DIRS_PER_ENTRY + 1));
-    let err = apply_layer(
-        Cursor::new(&tar_of(&[(&deep, b"x")])),
-        &dest,
-        &mut Applied::default(),
-    )
-    .unwrap_err();
+    // `scan_layer` refuses a path that names so many. A walk can still make them through a link.
+    let dirs = "d/".repeat(MAX_DIRS_PER_ENTRY);
+    std::os::unix::fs::symlink(&dirs[..dirs.len() / 2], dest.join("l")).unwrap();
+    let deep = format!("l/{}d", &dirs[..dirs.len() / 2]);
+    let err = walk_in_root(&dest, Path::new(&deep), Walk::Make, None).unwrap_err();
     assert!(
         format!("{err:#}").contains(&format!("makes more than {MAX_DIRS_PER_ENTRY} directories")),
         "{err:#}"
