@@ -168,8 +168,9 @@ When the pack stages in the output directory itself, it does not look for change
 So this is [deprecated](deprecations.md#output-staged-in-place) when another user can change the
 output directory.
 
-The program of `pack go` or `pack github` has no such fallback. Without a writable `$TMPDIR` that
-[has room for it](#temporary-directories), the pack exits `1`.
+A second run does not build or download the program of `pack go` or `pack github` again. That
+program has no such fallback. Without a writable `$TMPDIR` that [has room for it](#temporary-directories),
+the pack exits `1`.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
 loader can miss a library found through `$ORIGIN`.

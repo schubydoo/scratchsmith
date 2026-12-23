@@ -1127,6 +1127,9 @@ impl Resolution {
             let read = canonical_in(root, &reroot(root, Path::new(&absolute)));
             let fix = if read == canonical_in(root, at) {
                 "Write that absolute path instead"
+            } else if is_host(root) {
+                // `$TMPDIR` is not UTF-8, and `--include` takes no such path.
+                "Write an absolute path instead"
             } else {
                 "Copy the file into the --sysroot root and write its absolute path instead"
             };
@@ -2309,10 +2312,11 @@ impl Includes {
     }
 }
 
-// The path that the relative `name` gives from the directory of `program`, which `pack go` built at
-// `$TMPDIR/<random>/bin`. The first two `..` leave those two directories, so `../../lib`
-// gives the image no random name. The rest stays as it is written: the image gets a library at the
-// path that names it, and whether a path is under the root is a question of how it is spelled.
+// The path that the relative `name` gives from the directory of `program`: `$TMPDIR/<random>/bin`,
+// where `pack go` built it, or `/usr/local/bin` in the image for `pack github`. The first two `..`
+// leave the two directories of the build, so `../../lib` gives the image no random name. The rest
+// stays as it is written: the image gets a library at the path that names it, and whether a path is
+// under the root is a question of how it is spelled.
 fn from_program(program: &Path, name: &str) -> PathBuf {
     let mut dir = program.to_path_buf();
     dir.pop();

@@ -5,6 +5,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -914,18 +915,9 @@ fn a_cgo_program_takes_no_library_from_the_temporary_directory() {
     }
 }
 
-// Up to 2.6.5 a relative --include was read from the directory of the build, so `../../lib` is
-// `$TMPDIR/lib`. 2.x still reads it there, with a warning that says what to write.
-#[test]
-fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
-    if !tool_available_go() || !cc_available() {
-        skip_required("no go to build a module with or no C compiler");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
-    let proxy = file_proxy(&base.join("proxy"));
+// A `$TMPDIR` in `base` with a library that someone put there, and an empty root.
+fn plant_library(base: &Path) {
+    let at = |name: &str| base.join(name);
     for dir in ["temp/lib", "root"] {
         std::fs::create_dir_all(at(dir)).unwrap();
     }
@@ -938,8 +930,24 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
     assert!(built.status.success(), "{built:?}");
     std::os::unix::fs::symlink("libfoo.so.1", at("temp/lib/libfoo.so")).unwrap();
     std::os::unix::fs::symlink("lib", at("temp/liblink")).unwrap();
+}
+
+// Up to 2.6.5 a relative --include was read from the directory of the build, so `../../lib` is
+// `$TMPDIR/lib`. 2.x still reads it there, with a warning that says what to write.
+#[test]
+fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go to build a module with or no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let proxy = file_proxy(&base.join("proxy"));
+    plant_library(&base);
     std::fs::write(at("fetch.toml"), "include = [\"../../lib/libfoo.so\"]\n").unwrap();
     let modcache = at("modcache");
+    let temporary = std::cell::Cell::new(OsStr::new("temp"));
     let pack = |name: &str, args: &[&str]| {
         let archive = base.join(name);
         let out = scratchsmith()
@@ -952,7 +960,7 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
             .env("GOSUMDB", "off")
             .env("GOMODCACHE", &modcache)
             .env("GOCACHE", at("gocache"))
-            .env("TMPDIR", at("temp"))
+            .env("TMPDIR", base.join(temporary.get()))
             .output()
             .unwrap();
         let said = stderr(&out);
@@ -1010,6 +1018,16 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
     assert!(said.contains(&format!("as {written}. This")), "{said}");
     assert!(said.contains("Write that absolute path instead"), "{said}");
     pack("written", &["--include", &written, "--sysroot", &root]);
+    // `--include` cannot name the absolute path when it is not UTF-8.
+    temporary.set(OsStr::from_bytes(b"temp-\xff"));
+    std::fs::create_dir_all(base.join(temporary.get()).join("lib")).unwrap();
+    let there = base.join(temporary.get()).join("lib/libfoo.so");
+    std::fs::copy(at("temp/lib/libfoo.so"), there).unwrap();
+    let (_, said) = pack("not-utf-8", &relative);
+    assert!(
+        said.contains("in the image. Write an absolute path instead\n"),
+        "{said}"
+    );
     let _ = Command::new("go")
         .args(["clean", "-modcache"])
         .env("GOMODCACHE", &modcache)
