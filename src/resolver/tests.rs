@@ -5855,9 +5855,8 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
                     no_start
                 };
                 let want = format!(
-                    "/own/libdep.so needs `{x}`, which only the search path of an --include library \
-                     finds. {effect}. Put a copy in a directory that the loader searches \
-                     for what /own/libdep.so needs"
+                    "/own/libdep.so needs `{x}`, which only an --include library leads to. {effect}. \
+                     Put a copy in a directory that the loader searches for what /own/libdep.so needs"
                 );
                 assert_eq!(
                     warnings(&tree[..tree.len() - 1]),
@@ -5881,10 +5880,10 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
     }
 }
 
-// TASK-785. If one library is found only as 2.7.0 searched, the program still gets its own copy of
-// the others.
+// TASK-785. If one library is found only as 2.7.0 searched, the image is that of 2.7.0. The program's
+// own copy of another library stays out, and the warning says so.
 #[test]
-fn a_library_found_the_old_way_does_not_cost_the_program_its_own_copy() {
+fn a_library_found_the_old_way_keeps_the_old_image() {
     let tree: Tree = &[
         ("/app/exe", Some(&["liba.so"]), &["/own"]),
         ("/own/liba.so", Some(&["libb.so"]), &[]),
@@ -5898,11 +5897,18 @@ fn a_library_found_the_old_way_does_not_cost_the_program_its_own_copy() {
     for interp in BOTH_LOADERS {
         let (staged, res) = staged_from(interp, tree, &["/plug/plugin.so"]).unwrap();
         assert!(res.missing.is_empty(), "{res:?}");
-        for path in ["/own/libx.so", "/plug/libonly.so"] {
-            assert!(
-                staged.iter().any(|p| p == path),
-                "{interp} {path}: {staged:?}"
-            );
+        let old = [
+            "/own/liba.so",
+            "/own/libb.so",
+            "/own/libdep.so",
+            "/plug/libonly.so",
+            "/plug/libx.so",
+            "/plug/plugin.so",
+        ];
+        assert_eq!(staged, old, "{interp}");
+        assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
+        for part in ["`libonly.so`", "can load another copy of a library"] {
+            assert!(res.arch_warnings[0].contains(part), "{res:?}");
         }
     }
 }
@@ -5958,7 +5964,7 @@ fn a_copy_that_lacks_a_library_does_not_join_an_image_that_ran_without_it() {
             assert_eq!(staged, want, "{interp} {name}");
             assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
             let start = format!(
-                "{from} needs `{name}`, which is in no directory that the loader searches for it"
+                "{from} needs `{name}`, which the loader's search path does not always lead to"
             );
             assert!(res.arch_warnings[0].contains(&start), "{res:?}");
 

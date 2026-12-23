@@ -1164,9 +1164,8 @@ impl Resolution {
         }
     }
 
-    /// Fold an added ELF's resolution into this one, the packed binary's, or the walk of the same
-    /// binary in the old order (`walk_in_order`). The libraries stage at their own host paths, so one
-    /// real path is one file in the image: keep the first.
+    /// Fold an added ELF's resolution into this one, the packed binary's. The libraries stage
+    /// at their own host paths, so one real path is one file in the image: keep the first.
     /// Every field is named, so a new field does not compile until it gets a merge rule.
     pub(crate) fn merge(&mut self, theirs: Resolution) {
         let Resolution {
@@ -2198,14 +2197,15 @@ enum Order {
 }
 
 // Walk in the loader's order. If a library is then missing, or a file is refused, and the old order
-// finds every library, stage what both found. After a refusal, or if a file of the loader's order can
-// break what the old image ran (`breaks_the_old_image`), stage what the old order found. All warn: a
-// file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached` says whether the image's
-// ld.so.cache leads the loader to a library of either walk by a name.
+// finds every library, stage exactly what the old order found, and warn: a file that packed before
+// must pack until 3.0 (COMPATIBILITY.md). None of the loader's order joins that image. The missing
+// name can load a library that this walk never saw, so one more file can stop a program that ran
+// without it. `cached` says whether the image's ld.so.cache leads the loader to a library of the
+// walk by a name.
 fn walk_in_order(
     root_path: &Path,
     includes: bool,
-    cached: impl Fn([&Resolution; 2], &str) -> bool,
+    cached: impl Fn(&Resolution, &str) -> bool,
     walk: impl Fn(Order) -> Result<Resolution>,
 ) -> Result<Resolution> {
     let resolution = walk(Order::AsLoaded);
@@ -2225,34 +2225,19 @@ fn walk_in_order(
     let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
         return resolution;
     };
-    let mut resolution = match resolution {
-        Ok(resolution) => resolution,
-        Err(e) => {
-            merged.arch_warnings.push(refused_in_order(&e));
-            return Ok(merged);
+    let warnings = match &resolution {
+        Err(e) => vec![refused_in_order(e)],
+        Ok(r) if opens_only_files_of(r, &merged) => {
+            missing_in_order(r, |name| cached(&merged, name), root_path)
+        }
+        Ok(r) => {
+            let missed = r.edges.iter().filter(|e| e.to.is_none());
+            missed.map(lost_in_order).collect()
         }
     };
-    if breaks_the_old_image(&resolution, &merged, root_path) {
-        let missed = resolution.edges.iter().filter(|e| e.to.is_none());
-        merged.arch_warnings.extend(missed.map(lost_in_order));
-        keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
-        return Ok(merged);
-    }
-    let warnings = missing_in_order(
-        &resolution,
-        |name| cached([&resolution, &merged], name),
-        root_path,
-    );
-    // The merged walk found each of these.
-    resolution.missing.clear();
-    resolution.hints.clear();
-    resolution.edges.retain(|e| e.to.is_some());
-    resolution.merge(merged);
-    resolution.arch_warnings.extend(warnings);
-    keep_new(&mut resolution.edges, 0, &mut HashSet::new());
-    keep_new(&mut resolution.notes, 0, &mut HashSet::new());
-    keep_new(&mut resolution.arch_warnings, 0, &mut HashSet::new());
-    Ok(resolution)
+    merged.arch_warnings.extend(warnings);
+    keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
+    Ok(merged)
 }
 
 // The warning for a file that the walk in the loader's order refused, and the old order never met.
@@ -2267,44 +2252,28 @@ fn refused_in_order(error: &anyhow::Error) -> String {
     )
 }
 
-// Whether an object that lacks a library loads only through a file that the old order did not stage.
-// The program, or an --include library, that loads it then ran in the old image without that file. An
-// object that the old order never met counts too, because no search found its library.
-fn breaks_the_old_image(resolution: &Resolution, merged: &Resolution, root_path: &Path) -> bool {
-    let staged: HashSet<&Path> = merged.libs.iter().map(|lib| lib.path.as_path()).collect();
-    let edges = &resolution.edges;
-    let is_old = |e: &&DepEdge| e.to.as_deref().is_some_and(|to| staged.contains(to));
-    let old_edges: Vec<DepEdge> = edges.iter().filter(is_old).cloned().collect();
-    let opened = edges.iter().filter(|e| !e.declared);
-    let starts: HashSet<&Path> = opened
-        .filter_map(|e| e.to.as_deref())
-        .chain([root_path])
-        .collect();
-    let reaches = |edges: &[DepEdge], start: &Path, object: &Path| {
-        start == object || loaded_at_start(edges, start).contains(object)
+// Whether the image of `merged` has each file that `resolution` found, at each path where the loader
+// opens it. Only then is the effect of a missing name known.
+fn opens_only_files_of(resolution: &Resolution, merged: &Resolution) -> bool {
+    let paths = |walk: &Resolution| -> HashSet<(PathBuf, PathBuf)> {
+        let files = walk.libs.iter().map(|l| (l.path.clone(), l.path.clone()));
+        let opened = walk.opened_paths().map(|(_, at, to)| (at, to.to_owned()));
+        let links = walk.musl.iter().flat_map(|musl| musl.links.clone());
+        files.chain(opened).chain(links).collect()
     };
-    edges.iter().filter(|e| e.to.is_none()).any(|miss| {
-        let same = |e: &&DepEdge| e.from == miss.from && e.soname == miss.soname;
-        if !merged.edges.iter().any(|e| same(&e)) {
-            return true;
-        }
-        let new_to = |start: &&Path| {
-            reaches(edges, start, &miss.from) && !reaches(&old_edges, start, &miss.from)
-        };
-        starts.iter().any(new_to)
-    })
+    paths(resolution).is_subset(&paths(merged))
 }
 
-// The warning for a name that the walk in the loader's order did not find, when the image holds only
-// what the old order found.
+// The warning for a name that the walk in the loader's order did not find, when that walk found a
+// file that the image does not hold.
 fn lost_in_order(miss: &DepEdge) -> String {
     let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
     format!(
-        "{from} needs `{name}`, which is in no directory that the loader searches for it. So the \
-         image holds the libraries that one search for the program and each --include library \
-         together finds. The program can load another copy of a library than its own search path \
-         leads to, or fail to start or to open an --include library. Put a copy of `{name}` in a \
-         directory that the loader searches for what {from} needs"
+        "{from} needs `{name}`, which the loader's search path does not always lead to. So the image \
+         holds the libraries that one search for the program and each --include library together \
+         finds. The program can load another copy of a library than its own search path leads to, or \
+         fail to start or to open an --include library. Put a copy of `{name}` in a directory that \
+         the loader searches for what {from} needs"
     )
 }
 
@@ -2338,34 +2307,23 @@ fn missing_in_order(
             )
         };
         format!(
-            "{from} needs `{name}`, which only the search path of an --include library finds. \
-             {effect}. Put a copy in a directory that the loader searches for what {from} needs"
+            "{from} needs `{name}`, which only an --include library leads to. {effect}. \
+             Put a copy in a directory that the loader searches for what {from} needs"
         )
     };
     missed.map(warn).collect()
 }
 
-// Whether ldconfig caches a library of `walks` under `name`, by the rules of `search_dir` in
+// Whether ldconfig caches a library of `walk` under `name`, by the rules of `search_dir` in
 // `ldcache`: the key is the DT_SONAME, or the file name if there is none. A `.so` link whose name
 // starts the DT_SONAME is a key too.
-fn caches(
-    walks: [&Resolution; 2],
-    name: &str,
-    root_info: &ElfInfo,
-    source: &dyn LinkInfoSource,
-) -> bool {
-    let root = walks[0].root();
-    // As `merge` keeps them: the first walk's name for a file wins.
-    let mut libs: Vec<&ResolvedLib> = walks[0].libs.iter().collect();
-    for lib in &walks[1].libs {
-        if !libs.iter().any(|l| l.path == lib.path) {
-            libs.push(lib);
-        }
-    }
-    let image = |host: &Path| walks[0].image_path(host);
+fn caches(walk: &Resolution, name: &str, root_info: &ElfInfo, source: &dyn LinkInfoSource) -> bool {
+    let root = walk.root();
+    let libs = &walk.libs;
+    let image = |host: &Path| walk.image_path(host);
     // The image's ld.so.conf lists the directory of each library and of the loader
     // (`generate_ld_cache`).
-    let loader = walks[0].interpreter.iter().map(|i| i.image_path.clone());
+    let loader = walk.interpreter.iter().map(|i| i.image_path.clone());
     let files = libs.iter().map(|lib| image(&lib.path)).chain(loader);
     let dirs: HashSet<PathBuf> = files.filter_map(|f| Some(f.parent()?.to_owned())).collect();
     let files = libs
@@ -2376,8 +2334,7 @@ fn caches(
         let bare = lib.soname.strip_prefix("./").unwrap_or(&lib.soname);
         is_bare(bare).then(|| (lib.path.with_file_name(bare), lib.path.as_path()))
     });
-    let links = walks.iter().flat_map(|walk| walk.opened_paths());
-    let links = links.map(|(_, at, real)| (at, real));
+    let links = walk.opened_paths().map(|(_, at, real)| (at, real));
     let mut names = files.chain(beside).chain(links).map(|(at, real)| {
         // The stager walks a `..` in the image, which has no link of the host on the way.
         let at = crate::stager::lexical_image_path(Path::new("/"), &image(&at));
@@ -2606,8 +2563,8 @@ fn walk_from(
     root_info.needed.extend(includes.names);
     let has_includes = root_info.needed.len() > declared_needed;
     // musl has no cache.
-    let cached = |walks: [&Resolution; 2], name: &str| {
-        !root_info.is_musl() && is_bare(name) && caches(walks, name, &root_info, source)
+    let cached = |walk: &Resolution, name: &str| {
+        !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
     walk_in_order(root_path, has_includes, cached, |order| {
         let build_includes = includes.from_build.clone();

@@ -2791,6 +2791,235 @@ fn a_library_that_only_a_plugin_finds_warns_of_what_the_image_does() {
     }
 }
 
+// Each tree is `(file, body, needs, search path)` for `build_object`, then the plugins of the pack.
+// Then the names that the loader can miss, and what each start exits with on glibc and on musl. All
+// of it is what the image of 2.7.0 does.
+type OldImageCase = (
+    &'static str,
+    &'static [(
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static str,
+    )],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [(&'static [&'static str], [i32; 2])],
+);
+const OLD_IMAGES: [OldImageCase; 3] = [
+    // The program starts because `one/libx.so` loads `g.so`. Its own `lib/libx.so` does not.
+    (
+        "a",
+        &[
+            ("one/g.so", "int g(void){return 0;}", &[], ""),
+            (
+                "one/libx.so",
+                "int g(void);int x(void){return g();}",
+                &["one/g.so"],
+                "$ORIGIN",
+            ),
+            ("lib/libx.so", "int x(void){return 0;}", &[], ""),
+            (
+                "lib/libfrom.so",
+                "int g(void);int from(void){return g();}",
+                &["one/g.so"],
+                "",
+            ),
+            (
+                "lib/libdep.so",
+                "int x(void);int from(void);int dep(void){return x()+from();}",
+                &["lib/libx.so", "lib/libfrom.so"],
+                "",
+            ),
+            (
+                "lib/libb.so",
+                "int dep(void);int b(void){return dep();}",
+                &["lib/libdep.so"],
+                "",
+            ),
+            (
+                "lib/liba.so",
+                "int b(void);int a(void){return b();}",
+                &["lib/libb.so"],
+                "",
+            ),
+            (
+                "one/plugin.so",
+                "int dep(void);int run(void){return dep();}",
+                &["lib/libdep.so"],
+                "$ORIGIN:$ORIGIN/../lib",
+            ),
+            ("app", "", &["lib/liba.so"], "$ORIGIN/lib"),
+        ],
+        &["one/plugin.so"],
+        &["g.so"],
+        &[(&[], [0, 127]), (&["one/plugin.so"], [0, 127])],
+    ),
+    // `b/B.so` opens because the image has only the `libmid.so` of `a/A.so`, which finds `y.so`.
+    (
+        "",
+        &[
+            ("a/y.so", "int y(void){return 0;}", &[], ""),
+            (
+                "c/libshared.so",
+                "int y(void);int shared(void){return y();}",
+                &["a/y.so"],
+                "",
+            ),
+            (
+                "a/libmid.so",
+                "int shared(void);int mid(void){return shared();}",
+                &["c/libshared.so"],
+                "$ORIGIN",
+            ),
+            (
+                "b/libmid.so",
+                "int shared(void);int mid(void){return shared();}",
+                &["c/libshared.so"],
+                "",
+            ),
+            (
+                "c/libq.so",
+                "int mid(void);int q(void){return mid();}",
+                &["a/libmid.so"],
+                "",
+            ),
+            (
+                "a/A.so",
+                "int q(void);int run(void){return q();}",
+                &["c/libq.so"],
+                "$ORIGIN:$ORIGIN/../c",
+            ),
+            (
+                "b/B.so",
+                "int q(void);int run(void){return q();}",
+                &["c/libq.so"],
+                "$ORIGIN:$ORIGIN/../c",
+            ),
+            ("app", "", &[], ""),
+        ],
+        &["a/A.so", "b/B.so"],
+        &["y.so"],
+        &[(&["a/A.so"], [0, 0]), (&["b/B.so"], [0, 99])],
+    ),
+    // The search path of `a/A.so` finds `liby.so`. No search finds `libgone.so`.
+    (
+        "",
+        &[
+            ("a/liby.so", "int y(void){return 0;}", &[], ""),
+            (
+                "c/libshared.so",
+                "int y(void);int shared(void){return y();}",
+                &["a/liby.so"],
+                "",
+            ),
+            (
+                "a/A.so",
+                "int shared(void);int run(void){return shared();}",
+                &["c/libshared.so"],
+                "$ORIGIN:$ORIGIN/../c",
+            ),
+            (
+                "b/B.so",
+                "int shared(void);int run(void){return shared();}",
+                &["c/libshared.so"],
+                "$ORIGIN/../c",
+            ),
+            ("u/libgone.so", "int gone(void){return 0;}", &[], ""),
+            ("t/libz.so", "int z(void){return 0;}", &[], ""),
+            (
+                "u/libz.so",
+                "int gone(void);int z(void){return gone();}",
+                &["u/libgone.so"],
+                "",
+            ),
+            (
+                "c2/libq2.so",
+                "int z(void);int q2(void){return z();}",
+                &["t/libz.so"],
+                "",
+            ),
+            (
+                "t/T.so",
+                "int q2(void);int run(void){return q2();}",
+                &["c2/libq2.so"],
+                "$ORIGIN:$ORIGIN/../c2",
+            ),
+            (
+                "u/U.so",
+                "int q2(void);int run(void){return q2();}",
+                &["c2/libq2.so"],
+                "$ORIGIN:$ORIGIN/../c2",
+            ),
+            ("app", "", &[], ""),
+        ],
+        &["a/A.so", "b/B.so", "t/T.so", "u/U.so"],
+        &["liby.so", "libgone.so"],
+        &[
+            (&["a/A.so"], [0, 0]),
+            (&["b/B.so"], [0, 99]),
+            (&["t/T.so"], [0, 0]),
+            (&["u/U.so"], [0, 99]),
+        ],
+    ),
+];
+
+// TASK-785. If the loader can miss a library that 2.7.0 staged, the image starts what the image of
+// 2.7.0 started. A file that 2.7.0 left out does not join it, and no warning denies a copy that the
+// search path of a plugin finds.
+#[test]
+fn an_image_with_a_library_that_the_loader_can_miss_starts_what_it_started_before() {
+    for (i, libc) in ["glibc", "musl"].into_iter().enumerate() {
+        if !can_build_for(libc) {
+            return;
+        }
+        for (start, objects, plugins, missed, runs) in OLD_IMAGES {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = &tmp.path().canonicalize().unwrap();
+            for (file, body, needs, rpath) in objects {
+                let opener = opener(start);
+                let body = if *file == "app" { &opener } else { *body };
+                build_object(libc, dir, file, body, needs, rpath);
+            }
+            let gone = dir.join("u/libgone.so");
+            if gone.exists() {
+                std::fs::remove_file(gone).unwrap();
+            }
+            let (app, rootfs) = (dir.join("app"), dir.join("rootfs"));
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "-n", "-o"]).arg(&rootfs);
+            for plugin in plugins {
+                pack.arg("--include").arg(dir.join(plugin));
+            }
+            let out = pack.arg(&app).output().expect("run scratchsmith");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let case = format!("{libc} {missed:?}: {stderr}");
+            assert!(out.status.success(), "{case}");
+            let warnings: Vec<_> = stderr
+                .lines()
+                .filter(|l| l.starts_with("warning: "))
+                .collect();
+            assert_eq!(warnings.len(), missed.len(), "{case}");
+            for name in missed {
+                let text = format!(
+                    " needs `{name}`, which the loader's search path does not always lead to"
+                );
+                assert!(warnings.iter().any(|w| w.contains(&text)), "{case}");
+            }
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                continue;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            for (open, exits) in runs {
+                let open: Vec<_> = open.iter().map(|plugin| dir.join(plugin)).collect();
+                let image = in_rootfs(&rootfs, &app).args(&open).output().unwrap();
+                assert_eq!(image.status.code(), Some(exits[i]), "{open:?} {case}");
+            }
+        }
+    }
+}
+
 // TASK-784. A library of another arch that only an `--include` or an `--add-binary` file needs does
 // not stop the packed program, and the warning says what it stops.
 #[test]

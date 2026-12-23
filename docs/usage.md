@@ -649,8 +649,9 @@ else, such as `LD_LIBRARY_PATH`, supplies it:
 
 If only another `--include` library needs it, and neither that cache nor anything else supplies it, the
 program must first open one that finds it. In either case, if the loader first finds a file that
-Scratchsmith refuses, such as a text file, the warning names that file. If a library that the loader
-finds needs one that it does not find, the image can hold another copy instead, and the warning says so.
+Scratchsmith refuses, such as a text file, the warning names that file. If one library is
+found only through an `--include` library, the image can also hold another copy of a second library
+than the program's own search path leads to, and the warning says so.
 
 ### Keep a symlink as a symlink
 
