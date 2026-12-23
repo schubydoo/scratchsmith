@@ -196,7 +196,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
     tar.rewind().context("reading the layer again")?;
-    let mut ar = tar::Archive::new(super::bound_tar_meta(tar));
+    let mut ar = tar::Archive::new(super::bound_tar_meta(tar, "a layer"));
     ar.set_preserve_permissions(true);
     // Never apply setuid/setgid from the archive: extracted files belong to whoever runs
     // unpack, so a kept bit plants a setuid binary owned by that user (root, run as root).

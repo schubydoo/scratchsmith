@@ -806,13 +806,20 @@ fn sparse_01(name: &str) -> (tar::Header, Vec<u8>) {
     pax(&records)
 }
 
-// TASK-807 (UNPACK-1, UNPACK-2): each of these is `index.json` to Go's tar reader and another,
-// unused name to the tar crate, or the reverse.
+// TASK-807 (UNPACK-1, UNPACK-2): to Go's tar reader each of these is a name that `unpack`
+// reads (`index.json`, `manifest.json` or a blob), and the tar crate or a wrong reading of the
+// sparse records gives it an unused one.
 #[test]
 fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
     let hidden = || raw_name(b"unused", b"{}");
     let blank_line = pax(&[("comment", "a\n\nb"), ("path", "index.json")]);
     let in_a_value = pax(&[("comment", "a\n15 path=unused")]);
+    let index = || file("index.json", b"{}");
+    let unmapped = |before: &[(&str, &str)]| {
+        let mut records = before.to_vec();
+        records.extend([("GNU.sparse.offset", ""), ("GNU.sparse.name", "unused")]);
+        pax(&records)
+    };
     for (entries, want) in [
         (
             vec![long_name(b"index.json\0x"), hidden()],
@@ -823,10 +830,7 @@ fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
             "a second index.json",
         ),
         (vec![blank_line, hidden()], "a second index.json"),
-        (
-            vec![in_a_value, file("index.json", b"{}")],
-            "a second index.json",
-        ),
+        (vec![in_a_value, index()], "a second index.json"),
         (
             vec![sparse_01("index.json"), hidden()],
             "the entry is not one",
@@ -846,6 +850,13 @@ fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
                 hidden(),
             ],
             "the entry is not one",
+        ),
+        // One empty `offset` leaves Go no map, also in place of a `map` record, so it reads a
+        // plain file and ignores `GNU.sparse.name`.
+        (vec![unmapped(&[]), index()], "a second index.json"),
+        (
+            vec![unmapped(&[("GNU.sparse.map", "0,2")]), index()],
+            "a second index.json",
         ),
     ] {
         let err = read_after_index(entries).expect(want);
@@ -934,6 +945,15 @@ fn an_unused_entry_that_go_names_another_way_is_skipped() {
         // Go does not know this version, so it reads a plain file under the header's name.
         vec![
             pax(&[("GNU.sparse.major", "2"), ("GNU.sparse.name", "index.json")]),
+            file("unused", b"{}"),
+        ],
+        // Nor is an entry sparse to it whose map is empty.
+        vec![
+            pax(&[
+                ("GNU.sparse.name", "index.json"),
+                ("GNU.sparse.map", "0,2"),
+                ("GNU.sparse.offset", ""),
+            ]),
             file("unused", b"{}"),
         ],
         // Go reads no data for a directory, whatever its size.

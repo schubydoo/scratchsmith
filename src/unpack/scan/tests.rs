@@ -495,8 +495,8 @@ fn a_layer_with_data_after_its_end_marker_fails() {
     assert!(!dest.join("hidden").exists());
 }
 
-// TASK-807 (UNPACK-4): the scan keeps a record of each directory above an entry, so a path names
-// no more of them than an entry may make, for a file, a directory and a whiteout.
+// TASK-807 (UNPACK-4): the checks look up each directory above an entry, so a path may name no
+// more of them than an entry may make, for a file, a directory and a whiteout.
 #[test]
 fn a_path_that_names_more_parents_than_an_entry_may_make_refuses_the_layer() {
     use tar::EntryType::{Directory, Regular};
@@ -534,7 +534,7 @@ fn a_tar_meta_entry_over_the_limit_refuses_the_layer() {
         };
         let err = format!("{err:#}");
         assert!(
-            err.contains(&format!("refusing a {what} of 1048577 bytes")),
+            err.contains(&format!("refusing a {what} of 1048577 bytes in a layer")),
             "{err}"
         );
     }

@@ -330,11 +330,15 @@ fn go_entry<R: Read>(e: &tar::Entry<'_, R>, read: &Described) -> Result<GoEntry>
             shown(String::from_utf8_lossy(&name), SHOWN_MAX)
         );
     }
-    // Go joins the `offset` and `numbytes` records of format 0.0 into a `map`.
-    let mapped = !last("GNU.sparse.map").is_empty()
-        || records
-            .iter()
-            .any(|(k, _)| matches!(*k, b"GNU.sparse.offset" | b"GNU.sparse.numbytes"));
+    // Go joins the values of format 0.0's `offset` and `numbytes` records with commas, and that
+    // replaces the `map` record. So one empty value alone leaves the map empty.
+    let mut pairs = records
+        .iter()
+        .filter(|(k, _)| matches!(*k, b"GNU.sparse.offset" | b"GNU.sparse.numbytes"));
+    let mapped = match pairs.next() {
+        Some((_, value)) => !value.is_empty() || pairs.next().is_some(),
+        None => !last("GNU.sparse.map").is_empty(),
+    };
     let pax_sparse = !kind.is_gnu_sparse()
         && match (last("GNU.sparse.major"), last("GNU.sparse.minor")) {
             (b"0", b"0" | b"1") | (b"1", b"0") => true,

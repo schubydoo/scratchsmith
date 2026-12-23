@@ -1065,18 +1065,23 @@ showed one image and exited `0`, and `docker load` loaded another.
 
 Now `unpack` gives each entry of the archive the name that Go reads. It reads PAX records by their
 length, so an archive from `tar --format=pax --xattrs` still unpacks when the value of an attribute
-holds a newline. These archives now exit `1` before `unpack` writes any file:
+holds a newline. The exception is a value with a line that is itself a whole `path`, `linkpath` or
+`size` record: `unpack` can still refuse that, as it did before. These archives now exit `1` before `unpack` writes any file:
 
 - One where Go reads a second `index.json` or `manifest.json`, or another entry that `unpack`
   refuses by its name. Go cuts a GNU long name at its first zero byte. It takes a PAX `path` that
   follows an empty line in another record's value, and takes no `path` from inside a value. It
   names a PAX sparse entry by its `GNU.sparse.name`.
+- One with a PAX sparse entry at `index.json`, `manifest.json` or a blob's name, even if nothing
+  uses that blob. `unpack` read it as a plain file, but Go puts zeros in its holes, so the two can
+  read other bytes. A GNU sparse entry there was refused already.
 - One with an entry whose data ends at another place to Go, so that the two read different entries
   after it. The causes are a `size` record that only one of them reads, and an `isextended` byte of
   a GNU sparse entry that is neither `0` nor `1`.
 - One with an entry that is not a directory, but whose name ends in `/` to Go only. Under the legacy
   empty type, Go makes it a directory and reads any data as further entries.
-- One with a PAX header that Go cannot split into records. `docker load` fails on it too.
+- One with a PAX header, other than a global one, that Go cannot split into records. `docker load`
+  fails on it too.
 
 No OCI layout writer that we know of stores any of these, so no working image depends on the old
 reading.
@@ -1195,7 +1200,8 @@ are a few hundred bytes, so no image archive holds one near the limit.
 Through 2.7.0, the 1 MiB limit did not apply inside a layer. So an archive of 1 MiB, with one long
 name of 1 GiB in a gzip layer, took 2 GiB of memory. Now `unpack` holds the layers to the same
 limit, and refuses such a layer with exit `1` before it writes or deletes any file for that layer.
-Linux opens no path over 4096 bytes, so no working image needs a name near the limit.
+Linux opens no path over 4096 bytes, and we know of no image with a file whose extended attributes
+come near 1 MiB, so no working image that we know of needs more.
 
 </details>
 
@@ -1302,7 +1308,8 @@ Zeros there are only padding, and still pass. A layer cut short inside an entry 
 
 A sparse tar entry stores only part of a file, and the reader fills the holes with zeros. A
 few header bytes can then claim a file of any size, and fill the disk. Through 2.0.0, `unpack`
-wrote such an entry from a layer. It already refused one in the outer archive.
+wrote such an entry from a layer. It already refused a GNU one at a name that
+it reads in the outer archive.
 
 Now `unpack` refuses a sparse entry in a layer, in GNU or PAX form, and exits `1`. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar

@@ -32,6 +32,8 @@ pub(super) struct TarGuard<R> {
     read: u64,
     max: u64,
     source: Source,
+    // What it reads, for an error: "the archive" or "a layer".
+    place: &'static str,
     // Where the next header or sparse extension block starts, while it still follows tar.
     next: Option<u64>,
     at: Block,
@@ -68,12 +70,13 @@ struct SparseChain {
 }
 
 impl<R: Read> TarGuard<R> {
-    pub(super) fn new(inner: R, budget: &Budget) -> Self {
+    pub(super) fn new(inner: R, budget: &Budget, place: &'static str) -> Self {
         TarGuard {
             inner,
             read: 0,
             max: budget.left,
             source: budget.source,
+            place,
             next: Some(0),
             at: Block::Header,
             block: Vec::with_capacity(512),
@@ -176,13 +179,14 @@ impl<R: Read> TarGuard<R> {
                 "GNU long link"
             };
             return Err(std::io::Error::other(format!(
-                "refusing a {what} of {size} bytes in the archive, over the limit of \
-                 {META_MAX}; an honest archive's names are a few hundred bytes"
+                "refusing a {what} of {size} bytes in {}, over the limit of {META_MAX}; an \
+                 honest one is far smaller",
+                self.place
             )));
         }
         if !buffered {
-            // tar hands this entry to `read_archive`, with any PAX header before it. It refuses
-            // a global header that follows a PAX header, long name or long link.
+            // tar hands this entry to its caller, with any PAX header before it. It refuses a
+            // global header that follows a PAX header, long name or long link.
             self.pending = None;
             self.entry.replace(Described {
                 size,
@@ -223,8 +227,9 @@ impl<R: Read> TarGuard<R> {
     fn sparse_ext(&mut self, block: &[u8], end: u64, chain: SparseChain) -> std::io::Result<()> {
         if chain.left == 0 {
             return Err(std::io::Error::other(format!(
-                "refusing a GNU sparse entry in the archive whose extension blocks run past \
-                 {META_MAX} bytes"
+                "refusing a GNU sparse entry in {} whose extension blocks run past {META_MAX} \
+                 bytes",
+                self.place
             )));
         }
         // `isextended`, at byte 504 of an extension block.

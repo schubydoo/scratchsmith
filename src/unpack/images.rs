@@ -290,6 +290,8 @@ pub(super) fn docker_manifest_agrees(
         if !blobs.contains_key(&image.config) {
             return Ok(None);
         }
+        #[cfg(test)]
+        CONFIG_READS.set(CONFIG_READS.get() + 1);
         let config = checked_json(&blob(blobs, &image.config)?, Doc::Config)
             .context("parsing image config")?;
         let part = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
@@ -358,6 +360,10 @@ pub(super) fn docker_manifest_agrees(
     }
     Ok(())
 }
+
+// How many configs `docker_manifest_agrees` has read, for a test.
+#[cfg(test)]
+thread_local!(static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 // An image config's `os` and `architecture`. The variant does not matter here: one host runs
 // every variant of its arch up to its own.

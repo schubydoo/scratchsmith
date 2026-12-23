@@ -41,7 +41,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
     let source = budget.source;
-    let guard = TarGuard::new(&file, &budget);
+    let guard = TarGuard::new(&file, &budget, "the archive");
     let described = guard.entry();
     let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();

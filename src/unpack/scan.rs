@@ -91,7 +91,7 @@ pub(super) fn is_marker(path: &Path) -> bool {
 // bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
 // Docker and BuildKit use, cannot).
 pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
-    let mut tar = super::bound_tar_meta(tar);
+    let mut tar = super::bound_tar_meta(tar, "a layer");
     let mut whiteouts = Vec::new();
     let mut path_bytes = 0;
     let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();

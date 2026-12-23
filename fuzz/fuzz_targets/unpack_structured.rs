@@ -50,8 +50,8 @@ struct Spec {
     // claimed size. A sparse blob name is refused the same way.
     sparse_index: u8,
     // Rare on purpose (like `tamper`): a second index.json, stored as `index.json` or
-    // `./index.json`, or under a name that only Go reads as `index.json`, which `read_archive` must
-    // refuse rather than keep the last one or skip it.
+    // `./index.json`, under a name that only Go reads as `index.json`, or with sparse records that
+    // give no other name to Go, which `read_archive` must refuse rather than keep the last one or skip it.
     second_index: u8,
     // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
     // image, which still unpacks, or another image the index does not list, which unpack must
@@ -331,6 +331,15 @@ fn put_second_index(ar: &mut tar::Builder<Vec<u8>>, which: u8, data: &[u8]) {
             b"22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n30 GNU.sparse.name=index.json\n",
             data,
         ),
+        // Go joins the one empty offset into an empty map, so this is a plain file under the
+        // header's name.
+        14 => {
+            let records = b"26 GNU.sparse.name=unused\n22 GNU.sparse.offset=\n";
+            let mut h = header(records.len() as u64, tar::EntryType::XHeader);
+            h.set_cksum();
+            let _ = ar.append(&h, &records[..]);
+            put_raw_name(ar, "index.json", data);
+        }
         _ => {}
     }
 }
@@ -580,7 +589,7 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
 fn sound_layout(spec: &Spec) -> bool {
     !spec.tamper.is_multiple_of(32)
         && spec.sparse_index % 32 != 5
-        && !matches!(spec.second_index % 32, 9..=13)
+        && !matches!(spec.second_index % 32, 9..=14)
         && !matches!(spec.docker_manifest % 32, 11 | 12)
 }
 
@@ -699,7 +708,7 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let index_bytes = serde_json::to_vec(&index).unwrap_or_default();
     put_file(&mut ar, "index.json", &index_bytes);
     put_second_index(&mut ar, spec.second_index % 32, &index_bytes);
-    expect.layout_refused |= matches!(spec.second_index % 32, 9..=13);
+    expect.layout_refused |= matches!(spec.second_index % 32, 9..=14);
     if matches!(spec.docker_manifest % 32, 11 | 12) {
         let another = spec.docker_manifest % 32 == 12;
         put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);
