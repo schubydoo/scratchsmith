@@ -160,7 +160,7 @@ It also does so if there is too little room for:
   file that they rewrite
 - four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
   `--packages image`. syft and grype [unpack archives there](#archives-that-need-room-in-tmpdir),
-  and rpmdb writes a copy of the rpm database there.
+  and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
 When the pack stages in the output directory itself, it does not look for changes by something else.
@@ -755,10 +755,19 @@ with `--scan-fail-on` fails with exit code 1. Without that gate, the report has 
 For syft it is always a warning, because only grype decides the gate.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
-database it has, which can be older. The report then has a warning, and the gate does not fail.
+database it has, which can be older. The report then has a warning, and the gate does not fail for
+that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
+so does the pack.
 
-The pack cannot see any of this if your syft or grype is a script that changes `TMPDIR`, or runs in
-a container without it.
+The report also has a warning if syft or grype could not write another temporary file, such as a Go
+module that syft downloads for its license.
+
+The pack cannot see a loss in these cases:
+
+- Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
+- syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
+  does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
+  standard error, before the scan, tells you.
 
 ### Compress with UPX
 
@@ -2576,12 +2585,14 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
-can make one. It [reads that log](#archives-that-need-room-in-tmpdir). If the tool fails or reaches
-its time limit, scratchsmith quotes only warnings and errors from it. A file name with a line break
-can make the rest of another entry look like an error, but such an entry holds file names, not the
-configuration. A log file that you set in the configuration of syft or grype gets the whole log. It
-holds file names and that configuration, which can include a secret, such as a database URL with a
-password.
+can make one. It [reads that log](#archives-that-need-room-in-tmpdir).
+
+If the tool fails or reaches its time limit, scratchsmith quotes only warnings and errors from the
+log. A file name with a line break can make the rest of another entry look like an error, but such
+an entry holds file names, not the configuration.
+
+A log file that you set in the configuration of syft or grype gets the whole log. It holds file
+names and that configuration, which can include a secret, such as a database URL with a password.
 
 <details markdown="1">
 <summary markdown="block">

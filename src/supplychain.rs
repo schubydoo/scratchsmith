@@ -499,7 +499,8 @@ fn run_traced(
 }
 
 // The trace log of syft or grype on its way through. It finds a loss in `temp`, and lets only the
-// warnings and errors pass, which is what the tool prints without `-vvv`.
+// warnings and errors pass, which is what the tool prints without `-vvv`. A file name with a line
+// break and `[0000] ERROR` lets the rest of its own entry pass too.
 struct TraceLog<R> {
     log: R,
     /// ` DIR`, as in `write DIR/x: no space left on device`.
@@ -1078,6 +1079,26 @@ mod tests {
             (
                 "error=write /t/.tmpAb/syft-1/x: file too large",
                 "file too large",
+            ),
+            // Other files of the image that syft copies there.
+            (
+                "error=failed to copy rpmdb contents to temp file: write /t/.tmpAb/syft-1/rpmdb-2: \
+                 no space left on device",
+                "no space left on device",
+            ),
+            (
+                "error=write /t/.tmpAb/syft-1/nix-db-3.sqlite: no space left on device",
+                "no space left on device",
+            ),
+            (
+                "error=write /t/.tmpAb/syft-1/syft-gguf-4.gguf: no space left on device",
+                "no space left on device",
+            ),
+            (
+                "error=unable to decompress kernel module \"/lib/x.ko.xz\": unable to write \
+                 decompressed kernel module: write /t/.tmpAb/syft-1/syft-kmod-5.ko: no space left \
+                 on device",
+                "no space left on device",
             ),
             (
                 "error=open /t/.tmpAb/syft-1/x: too many open files",

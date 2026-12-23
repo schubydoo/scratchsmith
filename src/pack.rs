@@ -57,7 +57,7 @@ fn maybe_sbom(
 // `run_grype`). A `fail_on` gate turns a finding at or above that severity into a hard error,
 // before anything is delivered. A gate must not pass what grype did not see, so an
 // archive that it left out is an error too, and else a warning (TASK-781, decision-155). An update
-// of its database that it could not write is always a warning.
+// of its database that it could not write is only a warning, if grype can go on without it.
 fn maybe_scan(
     rootfs: &Path,
     scan: Option<&ScanRequest>,
