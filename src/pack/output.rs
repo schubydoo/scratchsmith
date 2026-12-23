@@ -6,6 +6,7 @@
 use super::SbomRequest;
 use crate::display::printable;
 use crate::error::ToolFailed;
+use crate::fetch::PackedSource;
 use crate::{stager, supplychain};
 use anyhow::{bail, Context, Result};
 use rustix::fs::{Access, AtFlags, FallocateFlags, FileType, Mode, OFlags, StatxFlags};
@@ -378,14 +379,12 @@ impl<'a> Output<'a> {
     }
 
     /// Why the pack stages in the output directory itself, as through 2.6.5 (decision-150).
-    /// `tools` says whether it asks for `room_for_tools`. `program` is the size of a program from a
-    /// source, which the next run puts in the temporary directory again. The room in the hint is
-    /// enough for each check of that run.
+    /// `tools` says whether it asks for `room_for_tools`.
     pub(super) fn in_place_warning(
         &self,
         why: &anyhow::Error,
         tools: bool,
-        program: Option<u64>,
+        source: Option<&PackedSource>,
     ) -> String {
         let temp = shown_temp_dir();
         let shown = printable(self.path);
@@ -397,17 +396,7 @@ impl<'a> Output<'a> {
             (_, Some(e)) => std::io::Error::kind(e).to_string(),
             _ => why.to_string(),
         };
-        // The second tree is the copy on the same file system, or what strip or upx writes.
-        let need = if tools {
-            TOOLS_ROOM
-        } else {
-            "twice the rootfs, with the rootfs at its size before --strip or --upx"
-        };
-        let program = program.map(|size| {
-            let size = crate::report::human_size(size);
-            format!(", and {size} more for the program")
-        });
-        let need = format!("{need}{}", program.unwrap_or_default());
+        let need = enough_room(tools, source);
         let cause = why.downcast_ref();
         let warning = if let Some(StageInPlace::Taken) = cause {
             format!(
@@ -690,9 +679,22 @@ fn tool_failure(err: &anyhow::Error) -> Option<&ToolFailed> {
     err.chain().find_map(<dyn std::error::Error>::downcast_ref)
 }
 
-// Room in `$TMPDIR` that is enough for each check of a pack with tools that work there.
-const TOOLS_ROOM: &str =
-    "six times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx";
+// Room in `$TMPDIR` that is enough for each check of the next run. `tools` says whether tools work
+// there. That run puts a program from a source there again.
+fn enough_room(tools: bool, source: Option<&PackedSource>) -> String {
+    // The second tree is the copy on the same file system, or what strip or upx writes.
+    let trees = if tools {
+        "six times the rootfs and 16 MiB"
+    } else {
+        "twice the rootfs"
+    };
+    let program = source.map(|source| {
+        let size = source.size.div_ceil(1_000_000);
+        format!(", and {size} MB more for the program (its build or download can need more)")
+    });
+    let program = program.unwrap_or_default();
+    format!("{trees}, with the rootfs at its size before --strip or --upx{program}")
+}
 
 /// `$TMPDIR` for a message.
 pub(super) fn shown_temp_dir() -> String {
@@ -712,15 +714,16 @@ pub(super) fn is_about_temp_dir(why: &anyhow::Error) -> bool {
 }
 
 /// The warning when `$TMPDIR` has too little room for syft and grype, which read `rootfs`.
-pub(super) fn room_warning(rootfs: &Path) -> Option<String> {
+pub(super) fn room_warning(rootfs: &Path, source: Option<&PackedSource>) -> Option<String> {
     let temp = std::env::temp_dir().join(".");
     let temp = open_dir(rustix::fs::CWD, &temp, OFlags::empty()).ok()?;
     lacks_room(&temp, tools_need(tree_size(rootfs))).then(|| {
         format!(
             "{} has too little room for syft and grype, which unpack archives and copy files of \
              the image there, and leave out what does not fit. Set TMPDIR to a writable directory \
-             with room for {TOOLS_ROOM}",
-            shown_temp_dir()
+             with room for {}",
+            shown_temp_dir(),
+            enough_room(true, source)
         )
     })
 }
@@ -1132,9 +1135,9 @@ mod tests {
             .filter_map(|line| line.split_once("before --strip or --upx"))
             .map(|(_, end)| end.split(". Another user").next().unwrap())
             .collect();
-        let size = crate::report::human_size(std::fs::metadata(id).unwrap().len());
-        let program = format!(", and {size} more for the program");
-        assert_eq!(ends, ["", &program], "{said}");
+        // Rounded up, so that who takes it literally has enough.
+        let program = ", and 3 MB more for the program (its build or download can need more)";
+        assert_eq!(ends, ["", program], "{said}");
     }
 
     // An SBOM path in the output directory by each spelling that the system reads as such.

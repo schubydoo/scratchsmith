@@ -296,6 +296,8 @@ pub struct SourceReport {
 pub struct PackedSource {
     /// Where the program sits in the image.
     pub image_path: PathBuf,
+    /// The room that it takes in `$TMPDIR`, in bytes.
+    pub size: u64,
     /// The report's `source` object.
     pub report: SourceReport,
     /// The fetch, and the build if there is one, in milliseconds.
@@ -466,10 +468,12 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
         ),
         format!("org.opencontainers.image.version={}", info.version),
     ];
+    let size = size_of(&binary)?;
     Ok(Fetched {
         binary,
         source: PackedSource {
             image_path: spec.image_path(),
+            size,
             report,
             fetch_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         },
@@ -548,6 +552,10 @@ fn go_install(
     if !status.success() {
         bail!("go install {target} failed ({status}); its messages are above{hint}");
     }
+    if cgo == Cgo::Confined {
+        // The pack needs the room.
+        let _ = std::fs::remove_dir_all(dir.join("cache"));
+    }
     let binary = bin.join(name);
     let built: Vec<_> = std::fs::read_dir(bin)
         .with_context(|| format!("reading {}", crate::display::printable(bin)))?
@@ -560,6 +568,12 @@ fn go_install(
         );
     }
     Ok(binary)
+}
+
+fn size_of(program: &Path) -> Result<u64> {
+    let meta = std::fs::metadata(program);
+    let meta = meta.with_context(|| format!("reading {}", crate::display::printable(program)))?;
+    Ok(meta.len())
 }
 
 fn make_dir(parent: &Path, name: &str) -> Result<PathBuf> {

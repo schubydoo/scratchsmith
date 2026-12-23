@@ -11,8 +11,8 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, sha256_hex, skip_required,
-    walk_contains, FAKE_SYFT, RPM_ROW,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_required,
+    walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -4459,40 +4459,6 @@ fn an_unusable_tmpdir_stages_in_the_output_directory_with_a_warning() {
             "{name}: {said}"
         );
     }
-}
-
-/// Run the shell line `script` in `dir`, where `small` is a tmpfs of `size` and `$TMPDIR`. The
-/// tmpfs is mounted in a namespace of its own, and goes with it. `$0` is scratchsmith and `$1` is
-/// `bin`. `None` when the host lets no user do that.
-fn with_small_tmpdir(
-    dir: &std::path::Path,
-    size: &str,
-    path: &std::ffi::OsStr,
-    script: &str,
-    bin: &str,
-) -> Option<Output> {
-    std::fs::create_dir_all(dir.join("small")).unwrap();
-    let mounted = |script: &str| {
-        Command::new("unshare")
-            .args(["-rm", "sh", "-c"])
-            .arg(format!(
-                "mount -t tmpfs -o size={size} tmpfs small && {script}"
-            ))
-            .current_dir(dir)
-            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
-            .env("TMPDIR", dir.join("small"))
-            .env("PATH", path)
-            .output()
-    };
-    let can = mounted("true").is_ok_and(|out| out.status.success());
-    can.then(|| mounted(script).unwrap())
-}
-
-// The room that a tree takes, in blocks of 4 KiB. `id` has 11.8 MB on Ubuntu 26.04.
-fn room_of(tree: &std::path::Path) -> u64 {
-    let files = walkdir::WalkDir::new(tree).into_iter();
-    let files = files.map(|entry| entry.unwrap().metadata().unwrap());
-    files.map(|m| m.len().next_multiple_of(4096)).sum()
 }
 
 // The program is staged at its real path, which is not `/usr/bin/id` where that is a link.

@@ -850,6 +850,7 @@ fn a_fetched_program_is_packed_at_its_fixed_path() {
     assert_eq!(report.entrypoint, "/usr/local/bin/my-id");
     let staged = out.path().join("rootfs/usr/local/bin/my-id");
     assert_eq!(std::fs::read(staged).unwrap(), body);
+    assert_eq!(fetched.source.size, body.len() as u64);
     assert_eq!(report.source, Some(fetched.source.report.clone()));
     assert!(report.timings.fetch_ms.is_some());
 }

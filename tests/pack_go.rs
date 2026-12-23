@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::{cc_available, fake_tools, skip_required, small_fixture};
+use common::{cc_available, fake_tools, room_of, skip_required, small_fixture, with_small_tmpdir};
 
 fn scratchsmith() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -1032,6 +1032,74 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
         .args(["clean", "-modcache"])
         .env("GOMODCACHE", &modcache)
         .status();
+}
+
+// The program lies in `$TMPDIR` beside the tree in the next run too, so the room that the warning names
+// must hold both.
+#[test]
+fn the_room_that_the_warning_names_is_enough_for_the_next_run() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let grype = r#"echo '{"matches":[]}'"#;
+    let path = fake_tools(tmp.path(), &[("grype", grype)]);
+    let packed = |size: u64, flags: &str| {
+        let pack = format!(
+            r#"GOPROXY={proxy} GOSUMDB=off GOFLAGS=-modcacherw GOMODCACHE="$PWD/modcache" \
+            GOCACHE="$PWD/gocache" "$0" pack go example.com/hello@v1.0.0 --packages none {flags}"#
+        );
+        let out = with_small_tmpdir(tmp.path(), &size.to_string(), &path, &pack, "")?;
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "{flags}: {said}");
+        Some(said)
+    };
+    if packed(256 << 20, "-n -o size").is_none() {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let tree = room_of(&tmp.path().join("size"));
+    let said = packed(4 * tree + (16 << 20), "--scan --oci-archive a.tar").unwrap();
+    let (_, hint) = said.split_once("small has too little room").expect(&said);
+    let (_, hint) = hint
+        .split_once("six times the rootfs and 16 MiB")
+        .expect(&said);
+    let (_, program) = hint.split_once(", and ").expect(&said);
+    let (program, _) = program.split_once(" MB more for the program").expect(&said);
+    let room = 6 * tree + (16 << 20) + program.parse::<u64>().unwrap() * 1_000_000;
+    // The second needs all of it: the program, the stage, its copy and the room for grype.
+    for next in ["--scan --oci-archive b.tar", "--scan -n -o small/out"] {
+        let said = packed(room, next).unwrap();
+        assert!(!said.contains("TMPDIR"), "{next}: {said}");
+    }
+}
+
+// What the build leaves in `$TMPDIR` takes room from the pack.
+#[test]
+fn a_confined_cgo_build_leaves_only_the_program() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    std::fs::create_dir(tmp.path().join("temp")).unwrap();
+    let grype = r#"(cd "$TEMP" && find scratchsmith-go-* -type f) > "$TEMP/../left"
+echo '{"matches":[]}'"#;
+    let change = |pack: &mut Command| {
+        pack.env("GOPROXY", &proxy)
+            .env("PATH", fake_tools(tmp.path(), &[("grype", grype)]))
+            .env("TMPDIR", tmp.path().join("temp"))
+            .env("TEMP", tmp.path().join("temp"));
+    };
+    let flags = ["--cgo-confine", "--scan"];
+    let package = "example.com/hello/hellocgo";
+    let (out, _) = pack_cgo_with(change, tmp.path(), package, &flags, "out");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let left = std::fs::read_to_string(tmp.path().join("left")).unwrap();
+    assert_eq!(left.lines().count(), 1, "{left}");
+    assert!(left.ends_with("/bin/hellocgo\n"), "{left}");
 }
 
 // TASK-391. The assembler's `.incbin` copies any file that the build can read into the program.

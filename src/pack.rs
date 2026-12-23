@@ -1114,7 +1114,7 @@ fn finish_staging(
     match goes {
         Goes::To(_) if reads_tree || selection.image => output::room_for_tools(dest)?,
         Goes::Stays { warned: false } if reads_tree => {
-            if let Some(warning) = output::room_warning(dest) {
+            if let Some(warning) = output::room_warning(dest, opts.source.as_ref()) {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
         }
@@ -1469,9 +1469,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         Ok(common) => common?,
         Err(why) => {
             let tools = reads_tree || opts.packages.image;
-            let program = opts.source.as_ref().and(std::fs::metadata(binary).ok());
-            let program = program.map(|meta| meta.len());
-            let mut warning = output.in_place_warning(&why, tools, program);
+            let mut warning = output.in_place_warning(&why, tools, opts.source.as_ref());
             let warned = reads_tree && output::is_about_temp_dir(&why);
             if warned {
                 warning += ". syft and grype unpack archives and copy files of the image in \
@@ -2053,6 +2051,7 @@ mod tests {
     fn apply_fetched_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
         let source = crate::fetch::PackedSource {
             image_path: "/usr/local/bin/hello".into(),
+            size: 0,
             report: crate::fetch::SourceReport {
                 ecosystem: crate::fetch::Ecosystem::Go,
                 spec: "example.com/hello@v1.0.0".into(),
@@ -3383,6 +3382,7 @@ mod tests {
     pub(super) fn fetched_by(ecosystem: crate::fetch::Ecosystem) -> crate::fetch::PackedSource {
         crate::fetch::PackedSource {
             image_path: "/usr/local/bin/tool".into(),
+            size: 2_200_001,
             report: crate::fetch::SourceReport {
                 ecosystem,
                 spec: String::new(),
