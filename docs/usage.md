@@ -2762,9 +2762,9 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 ### Temporary directories
 
 `pack` stages the image or the `--no-build` rootfs, the archive it hands the engine, the rpm database
-for `--packages`, a `pack go` build and what syft and grype unpack in directories under `$TMPDIR` (or
-`/tmp`) that only your user can open (mode 0700, and 0600 for the archive), whatever your umask. If
-there is no room, a `--no-build` pack
+for `--packages`, a `pack go` build and what syft and grype unpack or copy in directories under
+`$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive), whatever
+your umask. If there is no room, a `--no-build` pack
 [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A pack that is killed
 can leave its directory behind, and an `--output` directory that is empty, partly filled, or complete
 but not yet scanned. Remove the output directory before you pack again.

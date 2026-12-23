@@ -992,9 +992,9 @@ jobs:
           [ "$plain" = "$with_sbom" ] || { echo "::error::--sbom changed what --scan counts"; exit 1; }
           jq -e --argjson n "$from_file" '.total < $n' <<<"$plain" >/dev/null \
             || { echo "::error::the SBOM scan did not count more than --scan; recheck the docs' claim"; exit 1; }
-      # grype exits 0 when it cannot unpack an archive or copy a file of the image, and only `-vvv`
-      # tells every case (TASK-781). A changed line in that log fails here. The first tmpfs has no
-      # room for the jar, and the second none for what is in it.
+      # grype exits 0 when it cannot unpack an archive, and only `-vvv` tells every case (TASK-781).
+      # A changed line in that log fails here. The first tmpfs has no room for the jar, and the second
+      # none for what is in it.
       - name: "scan: an archive that grype cannot unpack"
         run: |
           set -euo pipefail

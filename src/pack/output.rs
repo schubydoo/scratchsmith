@@ -707,7 +707,8 @@ pub(super) fn room_warning(rootfs: &Path) -> Option<String> {
     lacks_room(&temp, tools_need(tree_size(rootfs))).then(|| {
         format!(
             "{} has too little room for syft and grype, which unpack archives and copy files of \
-             the image there, and leave out what does not fit. Set TMPDIR to a writable directory with room for {TOOLS_ROOM}",
+             the image there, and leave out what does not fit. Set TMPDIR to a writable directory \
+             with room for {TOOLS_ROOM}",
             shown_temp_dir()
         )
     })
@@ -716,7 +717,8 @@ pub(super) fn room_warning(rootfs: &Path) -> Option<String> {
 /// Fail when little room is left beside the private tree at `rootfs` for the tools that work in
 /// `$TMPDIR`: rpmdb, syft and grype. syft and grype unpack archives and copy files of the image
 /// there, and what does not fit is left out. The factor is a reserve and no guarantee: a file that
-/// needs more is still left out, which `supplychain` finds in their log (TASK-781).
+/// needs more is still left out. `supplychain` finds that in their log, except for a Nix database
+/// (TASK-781, TASK-790).
 pub(super) fn room_for_tools(rootfs: &Path) -> Result<()> {
     if lacks_room(&File::open(rootfs)?, tools_need(tree_size(rootfs))) {
         bail!(StageInPlace::Tools);

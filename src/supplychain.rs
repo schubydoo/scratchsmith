@@ -471,9 +471,10 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
     run_traced(tool.name(), args, &tool.install_hint(), limit_for(tool))
 }
 
-// syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of the
-// image there, and only their trace log (`-vvv`) tells every case (TASK-781). That log also shows
-// their configuration, so an error quotes only its warnings and errors.
+// syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
+// the image there. Only their trace log (`-vvv`) tells it, and not for a Nix database (TASK-781,
+// TASK-790). That log also shows their configuration, so an error quotes only its warnings and
+// errors.
 fn run_traced(
     tool: &str,
     args: &[OsString],
@@ -1089,6 +1090,7 @@ mod tests {
                  no space left on device",
                 "no space left on device",
             ),
+            // syft 1.51.0 drops this error, a later version can log it.
             (
                 "error=write /t/.tmpAb/syft-1/nix-db-3.sqlite: no space left on device",
                 "no space left on device",

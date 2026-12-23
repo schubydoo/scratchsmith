@@ -766,9 +766,10 @@ grype leaves out an archive that it cannot unpack
 [in `$TMPDIR`](usage.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now the pack exits
-`1`. This applies when `$TMPDIR` has too little room, when it is missing or read-only with
-`--no-build`, or when another error stops the write, such as a file size limit. Set `TMPDIR` to a
-writable directory with more room.
+`1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
+when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
+another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
+more room.
 
 </details>
 
