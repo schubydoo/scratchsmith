@@ -1534,7 +1534,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
   as a file in `DIR/usr/local/bin`. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a glibc program, an entry such as
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. An entry such as
   `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.

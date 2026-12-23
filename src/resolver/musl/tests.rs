@@ -612,6 +612,68 @@ fn origin_expands_and_any_other_token_drops_the_whole_search_path() {
 }
 
 // musl expands in one pass, so a `$ORIGIN` in the origin directory itself stays as is.
+// TASK-759. The chroot's reading of an `$ORIGIN` inside an entry comes first, for the program and
+// for a library, and then the host's, which was the only one up to 2.7.0. Neither leaves the root.
+#[test]
+fn an_origin_inside_an_entry_is_read_as_the_chroot_names_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let root = &base.join("sr");
+    let exe = setup(root);
+    let resolve_at = |exe: &Path, runpath: &str| {
+        let infos = HashMap::from([
+            (exe.to_path_buf(), bin(&["liba.so"], &[], &[runpath])),
+            (
+                root.join("x/app/lib/liba.so"),
+                elf(&["libb.so"], &[], &["/y/${ORIGIN}"], None),
+            ),
+        ]);
+        resolve(exe, root, infos)
+    };
+    let (first, own) = (root.join("x/app/lib/liba.so"), root.join("own/liba.so"));
+    let old = root.join(format!("x{}/lib/liba.so", root.join("app").display()));
+    for f in [&first, &own, &old, &root.join("y/x/app/lib/libb.so")] {
+        touch(f);
+    }
+    let runpath = "/x/$ORIGIN/lib:$ORIGIN/../own";
+    let res = resolve_at(&exe, runpath);
+    assert!(res.missing.is_empty(), "{:?}", res.missing);
+    assert_eq!(path_of(&res, "liba.so"), first);
+    assert_eq!(path_of(&res, "libb.so"), root.join("y/x/app/lib/libb.so"));
+    // The path's other entry comes before the host's reading of the first one.
+    fs::remove_file(&first).unwrap();
+    assert_eq!(path_of(&resolve_at(&exe, runpath), "liba.so"), own);
+    fs::remove_file(&own).unwrap();
+    assert_eq!(path_of(&resolve_at(&exe, runpath), "liba.so"), old);
+    fs::remove_file(&old).unwrap();
+
+    // The chroot's name of the directory can start with the root's own path.
+    let nested = root.join(base.strip_prefix("/").unwrap()).join("sr/app");
+    touch(&nested.join("exe"));
+    touch(&nested.join("lib/liba.so"));
+    touch(&root.join("app/lib/liba.so"));
+    let res = resolve_at(&nested.join("exe"), "$ORIGIN/lib");
+    assert_eq!(path_of(&res, "liba.so"), nested.join("lib/liba.so"));
+
+    // `..` stops at the root, so the copy beside it is not found.
+    touch(&base.join("beside/liba.so"));
+    let up = "/x/$ORIGIN/../../../../../beside";
+    assert_eq!(resolve_at(&exe, up).missing, ["liba.so"]);
+    touch(&root.join("beside/liba.so"));
+    let res = resolve_at(&exe, up);
+    assert_eq!(
+        canonical(&path_of(&res, "liba.so")),
+        root.join("beside/liba.so")
+    );
+
+    // A program outside the root keeps its host directory.
+    let outside = base.join("out/exe");
+    touch(&outside);
+    let at = root.join(format!("x{}/liba.so", base.join("out").display()));
+    touch(&at);
+    assert_eq!(path_of(&resolve_at(&outside, "/x/$ORIGIN"), "liba.so"), at);
+}
+
 #[test]
 fn origin_expands_in_one_pass() {
     let obj = bin(&[], &[], &["$ORIGIN/a:${ORIGIN}x:/b"]);

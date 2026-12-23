@@ -4,7 +4,7 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, keep_new, load_interpreter, loaded_at_start, locate,
+    find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
     names_token, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
     DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution,
     ResolvedLib, StartFile, Sysroot, WalkItem,
@@ -122,10 +122,10 @@ fn musl_reserved(name: &str) -> bool {
 
 // One object's search path, as musl builds it (`fixup_rpath`): RUNPATH when the object has one,
 // else RPATH, the last tag of that kind. `$ORIGIN` and `${ORIGIN}` are expanded with the
-// directory of the path the object was opened at. Any other `$` drops the whole string, and
-// that earns a note. The result splits on `:` and newlines, and each absolute entry is
-// rerooted. A relative one is under the working directory, which cannot be known, so it is
-// left out.
+// directory of the path the object was opened at, for an object under a `--sysroot` root as a
+// chroot of the root names it. Any other `$` drops the whole string, and that earns a note. The
+// result splits on `:` and newlines, and each absolute entry is rerooted. A relative one is under
+// the working directory, which cannot be known, so it is left out.
 fn musl_object_dirs(
     obj: &ElfInfo,
     obj_path: &Path,
@@ -136,19 +136,9 @@ fn musl_object_dirs(
     let Some(raw) = obj.runpaths.last().or(obj.rpaths.last()) else {
         return Vec::new();
     };
-    // One left-to-right pass, as musl's `fixup_rpath` does, so a `$ORIGIN` inside the origin
-    // directory itself is copied, not expanded again.
-    let origin = origin_dir.to_string_lossy();
-    let mut expanded = String::with_capacity(raw.len());
-    let mut rest = raw.as_str();
-    while let Some(at) = rest.find('$') {
-        expanded.push_str(&rest[..at]);
-        let token = &rest[at..];
-        let skip = if token.starts_with("${ORIGIN}") {
-            "${ORIGIN}".len()
-        } else if token.starts_with("$ORIGIN") {
-            "$ORIGIN".len()
-        } else {
+    let as_host: Vec<PathBuf> = match expand_origin(raw, origin_dir) {
+        Ok(entries) => entries.iter().map(|dir| reroot(root, dir)).collect(),
+        Err(token) => {
             push_unique(
                 notes,
                 format!(
@@ -156,20 +146,53 @@ fn musl_object_dirs(
                      $ORIGIN is expanded.",
                     escape_for_display(raw),
                     printable(obj_path),
-                    escape_for_display(dollar_token(token))
+                    escape_for_display(token)
                 ),
             );
             return Vec::new();
-        };
+        }
+    };
+    let in_root = origin_dir.strip_prefix(root).ok();
+    let Some(rel) = in_root.filter(|_| !is_host(root)) else {
+        return as_host;
+    };
+    let literal = parse_musl_path_file(raw.as_bytes());
+    let mut dirs: Vec<PathBuf> = expand_origin(raw, &Path::new("/").join(rel))
+        .unwrap_or_default()
+        .iter()
+        .map(|dir| match dir.strip_prefix("/") {
+            // Not `reroot`: the chroot's name of a directory can start with the root's own path.
+            Ok(inside) if !literal.contains(dir) => root.join(inside),
+            _ => reroot(root, dir),
+        })
+        .collect();
+    // Up to 2.7.0, only this reading, which keeps the root in `$ORIGIN`. It stays as the last one, so
+    // that `graph` still finds what it found.
+    let kept: Vec<PathBuf> = as_host.into_iter().filter(|d| !dirs.contains(d)).collect();
+    dirs.extend(kept);
+    dirs
+}
+
+// The absolute entries of a musl search path with `$ORIGIN` as `origin_dir`, or the first other
+// `$` token. One left-to-right pass, as musl's `fixup_rpath` does, so a `$ORIGIN` inside the
+// origin directory itself is copied, not expanded again.
+fn expand_origin<'a>(raw: &'a str, origin_dir: &Path) -> Result<Vec<PathBuf>, &'a str> {
+    let origin = origin_dir.to_string_lossy();
+    let mut expanded = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('$') {
+        expanded.push_str(&rest[..at]);
+        let token = &rest[at..];
+        rest = token
+            .strip_prefix("${ORIGIN}")
+            .or_else(|| token.strip_prefix("$ORIGIN"))
+            .ok_or_else(|| dollar_token(token))?;
         expanded.push_str(&origin);
-        rest = &token[skip..];
     }
     expanded.push_str(rest);
-    parse_musl_path_file(expanded.as_bytes())
-        .into_iter()
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| reroot(root, &dir))
-        .collect()
+    let mut dirs = parse_musl_path_file(expanded.as_bytes());
+    dirs.retain(|dir| dir.is_absolute());
+    Ok(dirs)
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the
