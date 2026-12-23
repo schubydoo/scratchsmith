@@ -473,8 +473,8 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
 
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
 // the image there. Only their trace log (`-vvv`) tells it, and not for a Nix database (TASK-781,
-// TASK-790). That log also shows their configuration, so an error quotes only its warnings and
-// errors.
+// TASK-790). That log also shows their configuration, so an error quotes only its warnings, its
+// errors and a crash.
 fn run_traced(
     tool: &str,
     args: &[OsString],
@@ -500,8 +500,8 @@ fn run_traced(
 }
 
 // The trace log of syft or grype on its way through. It finds a loss in `temp`, and lets only the
-// warnings and errors pass, which is what the tool prints without `-vvv`. A file name with a line
-// break and `[0000] ERROR` lets the rest of its own entry pass too.
+// warnings, the errors and a crash pass, which is what the tool prints without `-vvv`. A file name
+// with a line break and `[0000] ERROR` or `panic: ` lets the rest of its own entry pass too.
 struct TraceLog<R> {
     log: R,
     /// ` DIR`, as in `write DIR/x: no space left on device`.
@@ -511,8 +511,8 @@ struct TraceLog<R> {
     /// The start of a line, until it tells if the line passes.
     head: Vec<u8>,
     in_line: bool,
-    /// Whether the entry that the text belongs to is a warning or an error. `None` before the first
-    /// entry: a wrapper, or a tool that cannot start, prints plain text there.
+    /// Whether the entry that the text belongs to is a warning, an error or a crash. `None` before the
+    /// first entry: a wrapper, or a tool that cannot start, prints plain text there.
     quoted: Option<bool>,
     out: Vec<u8>,
 }
@@ -645,6 +645,13 @@ fn quoted(head: &str, before: Option<bool>) -> Option<bool> {
     if let Some((_, said)) = entry.filter(|(secs, _)| secs.parse::<u32>().is_ok()) {
         let said = said.trim_start();
         return Some(["WARN", "ERROR"].iter().any(|l| said.starts_with(l)));
+    }
+    // The Go runtime's own lines.
+    if ["panic: ", "fatal error: "]
+        .iter()
+        .any(|l| plain.starts_with(l))
+    {
+        return Some(true);
     }
     // A log in a form that is not known here passes nothing, as it can hold a secret.
     let is_log = plain.starts_with('{')
@@ -1245,6 +1252,18 @@ mod tests {
         ] {
             let log = format!("no luck\n{first}\n  key: hunter2\n");
             assert_eq!(read_log(log.as_bytes(), 8192).1, "no luck\n", "{first}");
+        }
+    }
+
+    #[test]
+    fn a_crash_passes_the_trace() {
+        let trace = "[0001] TRACE hunter2\n  panic: hunter2 is indented\n";
+        for crash in ["panic: no luck", "fatal error: out of memory"] {
+            let crash = format!("{crash}\n[signal SIGSEGV: x]\n\ngoroutine 1 [running]:\nmain()\n");
+            let log = format!("{trace}{crash}{trace}");
+            for step in [1, 8192] {
+                assert_eq!(read_log(log.as_bytes(), step).1, crash, "{step}");
+            }
         }
     }
 
