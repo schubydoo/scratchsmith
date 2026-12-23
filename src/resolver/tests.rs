@@ -5831,7 +5831,7 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
     };
     let plugins = ["/one/plugin.so", "/two/plugin.so"];
     let from_cache = "The loader finds a copy only through the image's /etc/ld.so.cache";
-    let no_start = "Without a copy from --add-file or --add-binary, the program cannot start";
+    let no_start = "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the program cannot start";
     for interp in BOTH_LOADERS {
         let warnings = |tree: Tree| {
             let (_, res) = staged_from(interp, tree, &plugins).unwrap();
@@ -5848,7 +5848,7 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
                 let effect = if interp == GLIBC_LOADER && x == "libx.so" {
                     from_cache
                 } else if start.is_empty() {
-                    "Without a copy from --add-file or --add-binary, the program cannot open an \
+                    "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the program cannot open an \
                      --include library that loads /own/libdep.so, \
                      unless another one has loaded /own/libdep.so before"
                 } else {

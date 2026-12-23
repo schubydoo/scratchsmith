@@ -2262,7 +2262,8 @@ fn refused_in_order(error: &anyhow::Error) -> String {
 
 // A warning for each name that the walk in the loader's order did not find, with what that costs in
 // the image. An --include library that finds it can be opened first, and then the object is loaded
-// with it, so only a name that the start needs stops the program. An added file is not known here.
+// with it, so only a name that the start needs stops the program. What else can answer the name is not
+// known here: an added file, an NSS module, LD_LIBRARY_PATH, or a DT_SONAME of the program.
 fn missing_in_order(
     resolution: &Resolution,
     cached: impl Fn(&str) -> bool,
@@ -2283,7 +2284,10 @@ fn missing_in_order(
                      {from} before"
                 )
             };
-            format!("Without a copy from --add-file or --add-binary, the program cannot {fails}")
+            format!(
+                "If nothing else supplies that library, such as --add-file or LD_LIBRARY_PATH, the \
+                 program cannot {fails}"
+            )
         };
         format!(
             "{from} needs `{name}`, which only the search path of an --include library finds. \
@@ -2303,26 +2307,40 @@ fn caches(
     source: &dyn LinkInfoSource,
 ) -> bool {
     let root = walks[0].root();
+    // As `merge` keeps them: the first walk's name for a file wins.
+    let mut libs: Vec<&ResolvedLib> = walks[0].libs.iter().collect();
+    for lib in &walks[1].libs {
+        if !libs.iter().any(|l| l.path == lib.path) {
+            libs.push(lib);
+        }
+    }
+    let image = |host: &Path| walks[0].image_path(host);
     // The image's ld.so.conf lists the directory of each library and of the loader
     // (`generate_ld_cache`).
-    let files = walks.iter().flat_map(|walk| {
-        let libs = walk.libs.iter().map(|lib| walk.image_path(&lib.path));
-        libs.chain(walk.interpreter.iter().map(|i| i.image_path.clone()))
-    });
+    let loader = walks[0].interpreter.iter().map(|i| i.image_path.clone());
+    let files = libs.iter().map(|lib| image(&lib.path)).chain(loader);
     let dirs: HashSet<PathBuf> = files.filter_map(|f| Some(f.parent()?.to_owned())).collect();
-    let mut names = walks.iter().flat_map(|walk| {
-        let files = walk
-            .libs
-            .iter()
-            .map(|lib| (lib.path.clone(), lib.path.as_path()));
-        let links = walk.opened_paths().map(|(_, at, real)| (at, real));
-        files.chain(links).map(|(at, real)| {
-            // The stager walks a `..` in the image, which has no link of the host on the way.
-            let at = crate::stager::lexical_image_path(Path::new("/"), &walk.image_path(&at));
-            (at, real, walk.image_path(real))
-        })
+    let files = libs
+        .iter()
+        .map(|lib| (lib.path.clone(), lib.path.as_path()));
+    // The stager also links a bare name, or one behind `./`, beside the real file (`stage_lib`).
+    let beside = libs.iter().filter_map(|lib| {
+        let bare = lib.soname.strip_prefix("./").unwrap_or(&lib.soname);
+        is_bare(bare).then(|| (lib.path.with_file_name(bare), lib.path.as_path()))
     });
+    let links = walks.iter().flat_map(|walk| walk.opened_paths());
+    let links = links.map(|(_, at, real)| (at, real));
+    let mut names = files.chain(beside).chain(links).map(|(at, real)| {
+        // The stager walks a `..` in the image, which has no link of the host on the way.
+        let at = crate::stager::lexical_image_path(Path::new("/"), &image(&at));
+        (at, real, image(real))
+    });
+    let mut taken = HashSet::new();
     names.any(|(at, real, real_image)| {
+        // No link replaces a file.
+        if !taken.insert(at.clone()) {
+            return false;
+        }
         // The stager links a name with a slash at its own path, which can be in no listed directory.
         if !at.parent().is_some_and(|dir| dirs.contains(dir)) {
             return false;

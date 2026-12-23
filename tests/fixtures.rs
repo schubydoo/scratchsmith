@@ -2548,6 +2548,15 @@ fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start:
     } else {
         object("app", &opener(""), &[], "");
     }
+    set_up_copies(libc, dir, x, own);
+}
+
+// The rest of `build_plugin_that_finds`, for an `own` that is about the copies.
+fn set_up_copies(libc: &str, dir: &Path, x: &str, own: &str) {
+    let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
+        build_object(libc, dir, file, body, needs, rpath);
+    };
+    let one_x = format!("one/{x}");
     // After the links, which would record the DT_SONAME.
     let with_soname = |file: &str, soname: &str| {
         let (out, src) = (dir.join(file), dir.join("object.c"));
@@ -2561,6 +2570,18 @@ fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start:
         object(&need, "int x(void){return 0;}", &[], "");
         let run = "int x(void);int run(void){return x();}";
         object("three/plugin.so", run, &[&need], "$ORIGIN");
+    };
+    // A need with no DT_SONAME yet is the path as given.
+    let needs_by_path = |needs: &[&str]| {
+        let (out, src) = (dir.join("three/plugin.so"), dir.join("object.c"));
+        std::fs::create_dir_all(dir.join("three")).unwrap();
+        std::fs::write(&src, "int x(void);int run(void){return x();}").unwrap();
+        let needs = needs.iter().map(|need| format!("{}/{need}", dir.display()));
+        let needs: Vec<String> = needs.collect();
+        let mut args = vec!["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"];
+        args.extend([out.to_str().unwrap(), src.to_str().unwrap()]);
+        args.extend(needs.iter().map(String::as_str));
+        build_for(libc, &args);
     };
     match own {
         "soname" => with_soname(&one_x, "libother.so"),
@@ -2578,21 +2599,27 @@ fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start:
             std::fs::remove_file(dir.join(&one_x)).unwrap();
             std::os::unix::fs::symlink(format!("{x}.1"), dir.join(&one_x)).unwrap();
         }
+        "a link beside the real file" | "that link's name on another library" => {
+            std::fs::create_dir(dir.join("real")).unwrap();
+            if own == "that link's name on another library" {
+                let other = format!("real/{x}");
+                object(&other, "int x(void){return 0;}", &[], "");
+                needs_by_path(&[&other]);
+                with_soname(&other, "libthird.so");
+            }
+            with_soname(&format!("real/{x}.1"), &format!("{x}.1"));
+            std::os::unix::fs::symlink(format!("real/{x}.1"), dir.join(x)).unwrap();
+            with_soname(&one_x, "libother.so");
+        }
         "a link by path" | "a link by path beside a library" => {
             object("other/libo.so", "int o(void){return 0;}", &[], "");
             std::os::unix::fs::symlink(format!("../{one_x}"), dir.join("other").join(x)).unwrap();
-            // With no DT_SONAME yet, the need is the path as given.
-            let by_path = format!("{}/lib/../other/{x}", dir.display());
-            let (out, src) = (dir.join("three/plugin.so"), dir.join("object.c"));
-            std::fs::create_dir_all(dir.join("three")).unwrap();
-            std::fs::write(&src, "int x(void);int run(void){return x();}").unwrap();
-            let (out, src) = (out.to_str().unwrap(), src.to_str().unwrap());
-            let beside = dir.join("other/libo.so").display().to_string();
-            let mut args = vec!["-shared", "-fPIC", "-o", out, src, &by_path];
-            if own == "a link by path beside a library" {
-                args.extend(["-Wl,--no-as-needed", &beside]);
+            let by_path = format!("lib/../other/{x}");
+            if own == "a link by path" {
+                needs_by_path(&[&by_path]);
+            } else {
+                needs_by_path(&[&by_path, "other/libo.so"]);
             }
-            build_for(libc, &args);
             with_soname(&one_x, &format!("{x}.1"));
         }
         _ => {}
@@ -2608,7 +2635,7 @@ const CAN_FAIL: &str = "The program can fail to start";
 // start, then the warning and the exit code on glibc and on musl. ldconfig caches no file
 // named `x.so`.
 type PluginFindsCase = (&'static str, &'static str, bool, [(&'static str, i32); 2]);
-const PLUGIN_FINDS: [PluginFindsCase; 12] = [
+const PLUGIN_FINDS: [PluginFindsCase; 14] = [
     ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),
     ("x.so", "none", true, [(NO_START, 127), (NO_START, 127)]),
     ("libx.so", "text", true, [(CAN_FAIL, 0), (CAN_FAIL, 127)]),
@@ -2633,6 +2660,19 @@ const PLUGIN_FINDS: [PluginFindsCase; 12] = [
         "a third plugin's library with the soname",
         true,
         [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    // The third `--include` is `./libx.so`, so the stager links that name beside the real file.
+    (
+        "libx.so",
+        "a link beside the real file",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    (
+        "libx.so",
+        "that link's name on another library",
+        true,
+        [(NO_START, 127), (NO_START, 127)],
     ),
     // ldconfig scans the directory of the link only if a library is staged there.
     (
@@ -2673,6 +2713,10 @@ fn a_library_that_only_a_plugin_finds_warns_of_what_the_image_does() {
             );
             let scratchsmith = |args: &[&str]| {
                 let mut includes = vec!["--include", &one, "--include", &two];
+                let relative = format!("./{x}");
+                if dir.join(x).exists() {
+                    includes.extend(["--include", &relative]);
+                }
                 if Path::new(&three).exists() {
                     includes.extend(["--include", &three]);
                 }

@@ -639,7 +639,8 @@ scratchsmith pack --include libplugin.so.1 ./app
 
 A program loads all that it needs before it opens an `--include` library, so the loader does not
 search the `RPATH` of that library for the program. If `pack` finds a library only there, it still
-stages it, and `pack` and `graph` warn. If the program needs the library at its start:
+stages it, and `pack` and `graph` warn. If the program needs the library at its start, and nothing
+else, such as `LD_LIBRARY_PATH`, supplies it:
 
 - On musl, the program exits `127` at its start.
 - On glibc, the loader can find the copy through the image's `/etc/ld.so.cache`, so the program can
