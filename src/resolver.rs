@@ -623,7 +623,7 @@ pub struct ResolvedInterp {
 /// (`Resolution::opened_paths`), in `pack` by the working-directory warning and the
 /// `--deny`/`--require` check, and by the error for unresolved names
 /// (`Resolution::missing_for_display`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
     pub from: PathBuf,
@@ -2154,21 +2154,14 @@ struct WalkItem<I> {
     /// more: its --include entries. A name below this count came out of an ELF, so the
     /// "not a regular file" and "not a library" refusals apply to it.
     declared: usize,
-    /// Whether the object loads at the walk's start (program start, or for a musl library walk,
-    /// the program's dlopen of that library): false for an object reached only through an
-    /// --include, which is dlopen'd later. It gates which names count as loaded.
-    at_start: bool,
+    /// Whether the names it needs count as loaded, so that they answer later ones with no search.
+    /// False only in the walk of [`Order::Merged`], for an object reached only through an --include.
+    loaded: bool,
 }
 
 impl<I> WalkItem<I> {
     /// The queue item for `child`, read at `real` and found at `found`.
-    fn child_of(
-        real: PathBuf,
-        found: PathBuf,
-        child: ElfInfo,
-        inherited: I,
-        at_start: bool,
-    ) -> Self {
+    fn child_of(real: PathBuf, found: PathBuf, child: ElfInfo, inherited: I, loaded: bool) -> Self {
         // A relative search entry finds a relative path; its real path is the
         // only absolute directory there is.
         let found_at = if found.is_absolute() {
@@ -2183,9 +2176,62 @@ impl<I> WalkItem<I> {
             obj: child,
             inherited,
             declared,
-            at_start,
+            loaded,
         }
     }
+}
+
+/// When a walk takes the `--include` libraries, which the program opens after its start.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Order {
+    /// As the loader does: first all that the program loads at its start, then each `--include` as
+    /// if the program opened only that one. So each object is searched through the chain that
+    /// loads it.
+    #[default]
+    AsLoaded,
+    /// As releases to 2.7.0 did: all in one walk, where the first object to reach a file decides
+    /// its search path (TASK-785).
+    Merged,
+}
+
+// Walk in the loader's order. If that fails and the old order finds every library, stage what both
+// found: a file that packed before must pack until 3.0 (COMPATIBILITY.md), and an image can load a
+// library through its ld.so.cache where the search path of the object has none.
+fn walk_in_order(includes: bool, walk: impl Fn(Order) -> Result<Resolution>) -> Result<Resolution> {
+    let resolution = walk(Order::AsLoaded);
+    if !includes || resolution.as_ref().is_ok_and(|r| r.missing.is_empty()) {
+        return resolution;
+    }
+    crate::verbose::line(|| {
+        "a library is missing in the order of the loader, so walk the --include libraries together \
+         with the program too"
+            .to_owned()
+    });
+    let Some(merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
+        return resolution;
+    };
+    let Ok(mut resolution) = resolution else {
+        return Ok(merged);
+    };
+    // The merged walk found each of these.
+    resolution.missing.clear();
+    resolution.hints.clear();
+    resolution.edges.retain(|e| e.to.is_some());
+    resolution.merge(merged);
+    keep_new(&mut resolution.edges, 0, &mut HashSet::new());
+    keep_new(&mut resolution.notes, 0, &mut HashSet::new());
+    keep_new(&mut resolution.arch_warnings, 0, &mut HashSet::new());
+    Ok(resolution)
+}
+
+// Drop each item from `start` on that `seen` holds, and add the others to it.
+fn keep_new<T: Clone + Eq + std::hash::Hash>(
+    items: &mut Vec<T>,
+    start: usize,
+    seen: &mut HashSet<T>,
+) {
+    let new = items.split_off(start);
+    items.extend(new.into_iter().filter(|item| seen.insert(item.clone())));
 }
 
 /// The search dirs of a glibc object's RPATH or RUNPATH entries, in order. An object hands its
@@ -2371,24 +2417,43 @@ fn walk_from(
     // the binary's own DT_NEEDED, so the count of those tells the two apart below.
     let declared_needed = root_info.needed.len();
     root_info.needed.extend(includes.names);
-    // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
-    // musl walk and none of what follows.
-    if root_info.is_musl() {
-        return resolve_musl(
-            root_path,
-            &root_info,
-            declared_needed,
-            MuslStart::program(includes.from_build),
-            sysroot,
-            source,
-        )
-        .map(|(resolution, _)| resolution);
-    }
-    let libs = lib_values(sysroot, &root_info, source);
+    let has_includes = root_info.needed.len() > declared_needed;
+    walk_in_order(has_includes, |order| {
+        let build_includes = includes.from_build.clone();
+        // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
+        // musl walk and none of the glibc one.
+        if root_info.is_musl() {
+            let start = MuslStart::program(build_includes, order);
+            let walked = resolve_musl(
+                root_path,
+                &root_info,
+                declared_needed,
+                start,
+                sysroot,
+                source,
+            );
+            return walked.map(|(resolution, _)| resolution);
+        }
+        let how = (keeps_host_dir, quiet, order);
+        let root = (root_path, &root_info, declared_needed);
+        walk_glibc(root, how, sysroot, build_includes, source)
+    })
+}
+
+// `walk_from` for a glibc binary. `root_info.needed` already holds the --include entries after its
+// first `declared_needed` names.
+fn walk_glibc(
+    (root_path, root_info, declared_needed): (&Path, &ElfInfo, usize),
+    (keeps_host_dir, quiet, order): (bool, bool, Order),
+    sysroot: &Sysroot,
+    build_includes: Vec<(String, PathBuf)>,
+    source: &dyn LinkInfoSource,
+) -> Result<Resolution> {
+    let libs = lib_values(sysroot, root_info, source);
 
     let mut resolution = Resolution {
         sysroot: sysroot.root.clone(),
-        build_includes: includes.from_build,
+        build_includes,
         ..Resolution::default()
     };
 
@@ -2417,19 +2482,14 @@ fn walk_from(
         root_path,
         keeps_host_dir,
         quiet,
-        root_info: &root_info,
+        order,
+        root_info,
         libs: &libs,
         resolution,
         visited: HashSet::from([root_path.to_path_buf()]),
+        taken: HashSet::new(),
         loaded,
-        queue: VecDeque::from([WalkItem {
-            obj_path: root_path.to_path_buf(),
-            found_at: root_path.to_path_buf(),
-            obj: root_info.clone(),
-            inherited: SearchDirs::default(),
-            declared: declared_needed,
-            at_start: true,
-        }]),
+        queue: VecDeque::new(),
         gaps: Vec::new(),
         cpu_notes: Vec::new(),
         hwcaps_notes: Vec::new(),
@@ -2441,9 +2501,14 @@ fn walk_from(
             dirs_for_display(&sysroot.default_dirs)
         )
     });
-    while let Some(item) = walk.queue.pop_front() {
-        walk.object(item)?;
-    }
+    walk.program(WalkItem {
+        obj_path: root_path.to_path_buf(),
+        found_at: root_path.to_path_buf(),
+        obj: root_info.clone(),
+        inherited: SearchDirs::default(),
+        declared: declared_needed,
+        loaded: true,
+    })?;
     Ok(walk.finish())
 }
 
@@ -2455,12 +2520,18 @@ struct GlibcWalk<'a> {
     // For the object at `root_path`, as in `StartFile`.
     keeps_host_dir: bool,
     quiet: bool,
+    order: Order,
     root_info: &'a ElfInfo,
     // The `$LIB` values (see `lib_values`).
     libs: &'a [String],
     resolution: Resolution,
+    // The files that the walk need not take again: with `Order::AsLoaded`, what the program loads
+    // at its start and what the `--include` being walked has led to.
     visited: HashSet<PathBuf>,
-    // Each name a loaded object answers to, with its real file. The first object loaded wins.
+    // Every file in `resolution.libs`.
+    taken: HashSet<PathBuf>,
+    // Each name a loaded object answers to, with its real file. The first object loaded wins. It
+    // covers the same objects as `visited`.
     loaded: HashMap<String, PathBuf>,
     queue: VecDeque<WalkItem<SearchDirs>>,
     // Each entry that ld.so does not search, with the sonames found only through it, in the
@@ -2489,7 +2560,8 @@ struct GlibcObject {
     obj_path: PathBuf,
     obj: ElfInfo,
     declared: usize,
-    at_start: bool,
+    // As in `WalkItem`.
+    loaded: bool,
     // False when the object declares RUNPATH, so it searches no RPATH (see `search_list`).
     searches_rpath: bool,
     // The RPATH view it inherits from its ancestors.
@@ -2584,6 +2656,39 @@ impl<'a> GlibcWalk<'a> {
         }
     }
 
+    // The whole walk, from the program or the added library at its root.
+    fn program(&mut self, root: WalkItem<SearchDirs>) -> Result<()> {
+        let object = self.search_list(root)?;
+        let (declared, includes) = object.obj.needed.split_at(object.declared);
+        for (i, soname) in declared.iter().enumerate() {
+            self.needed(&object, i, soname)?;
+        }
+        if self.order == Order::Merged {
+            for (i, soname) in includes.iter().enumerate() {
+                self.needed(&object, declared.len() + i, soname)?;
+            }
+            return self.drain();
+        }
+        self.drain()?;
+        let at_start = (self.visited.clone(), self.loaded.clone());
+        let mut seen = HashSet::new();
+        for (i, soname) in includes.iter().enumerate() {
+            (self.visited, self.loaded) = at_start.clone();
+            let edges = self.resolution.edges.len();
+            self.needed(&object, declared.len() + i, soname)?;
+            self.drain()?;
+            keep_new(&mut self.resolution.edges, edges, &mut seen);
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        while let Some(item) = self.queue.pop_front() {
+            self.object(item)?;
+        }
+        Ok(())
+    }
+
     // One object off the queue: its search list, then each name it needs, in order.
     fn object(&mut self, item: WalkItem<SearchDirs>) -> Result<()> {
         let object = self.search_list(item)?;
@@ -2602,7 +2707,7 @@ impl<'a> GlibcWalk<'a> {
             obj,
             inherited,
             declared,
-            at_start,
+            loaded,
         } = item;
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         // One glibc rule, read twice below: an object that declares RUNPATH searches NO
@@ -2634,7 +2739,7 @@ impl<'a> GlibcWalk<'a> {
             obj_path,
             obj,
             declared,
-            at_start,
+            loaded,
             searches_rpath,
             inherited,
             origin_dir: origin_dir.to_path_buf(),
@@ -2731,12 +2836,14 @@ impl<'a> GlibcWalk<'a> {
             self.note_miss(object, declared, soname, not_cached);
             return Ok(());
         };
-        let loads_at_start = object.at_start && declared;
+        // The program can open an --include by its path, so its name here answers no other. Its
+        // DT_SONAME does.
+        let loaded = self.order == Order::AsLoaded || (object.loaded && declared);
         if !self.record_hit(object, soname, &hit, matched, declared) {
             return Ok(());
         }
         if let Some(child) = self.refuse_and_pin(object, soname, &hit.real, declared)? {
-            self.queue_child(object, hit, child, loads_at_start);
+            self.queue_child(object, hit, child, loaded);
         }
         Ok(())
     }
@@ -2993,7 +3100,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // A name that resolved: what ld.so would load on another CPU, the edge, and the library,
-    // once per real file. False when the walk already took the file.
+    // once per real file. False when the walk need not take the file (`visited`).
     fn record_hit(
         &mut self,
         object: &GlibcObject,
@@ -3004,7 +3111,7 @@ impl<'a> GlibcWalk<'a> {
     ) -> bool {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let Hit { real, found } = hit;
-        if object.at_start && declared {
+        if object.loaded && declared {
             self.loaded
                 .entry(soname.to_owned())
                 .or_insert_with(|| real.clone());
@@ -3068,10 +3175,12 @@ impl<'a> GlibcWalk<'a> {
         if !self.visited.insert(real.clone()) {
             return false;
         }
-        self.resolution.libs.push(ResolvedLib {
-            soname: soname.to_owned(),
-            path: real.clone(),
-        });
+        if self.taken.insert(real.clone()) {
+            self.resolution.libs.push(ResolvedLib {
+                soname: soname.to_owned(),
+                path: real.clone(),
+            });
+        }
         true
     }
 
@@ -3113,12 +3222,12 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // Queue a library the walk took, to walk its own names in turn.
-    fn queue_child(&mut self, object: &GlibcObject, hit: Hit, child: ElfInfo, at_start: bool) {
+    fn queue_child(&mut self, object: &GlibcObject, hit: Hit, child: ElfInfo, loaded: bool) {
         // An --include'd ELF too: a copy with no pin entry is checked like any other.
         self.resolution
             .elf_types
             .insert(hit.real.clone(), child.e_type);
-        if let (true, Some(name)) = (at_start, &child.soname) {
+        if let (true, Some(name)) = (loaded, &child.soname) {
             self.loaded
                 .entry(name.clone())
                 .or_insert_with(|| hit.real.clone());
@@ -3128,7 +3237,7 @@ impl<'a> GlibcWalk<'a> {
             hit.found,
             child,
             object.for_children.clone(),
-            at_start,
+            loaded,
         ));
     }
 

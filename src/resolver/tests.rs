@@ -1554,8 +1554,8 @@ fn an_edge_says_who_named_the_library_and_whether_the_loader_looks_for_it() {
         edges,
         [
             ("libx.so.1", true, true),
-            ("libx.so.2", false, true),
             ("libx.so", true, false),
+            ("libx.so.2", false, true),
         ]
     );
 }
@@ -5736,6 +5736,127 @@ fn a_library_of_another_class_named_by_path_stages_with_a_warning() {
         "{:?}",
         res.arch_warnings
     );
+}
+
+// Each file of an image, with what it needs and its DT_RPATH, which children inherit on musl too.
+// A file with no list of needs is no ELF.
+type TreeFile<'a> = (&'a str, Option<&'a [&'a str]>, &'a [&'a str]);
+type Tree<'a> = &'a [TreeFile<'a>];
+
+// Resolve `/app/exe` of `tree` with `includes`, for the libc whose loader `interp` is. Gives the
+// staged files, as paths in the root.
+fn staged_from(interp: &str, tree: Tree, includes: &[&str]) -> Result<(Vec<String>, Resolution)> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let at = |path: &str| root.join(path.trim_start_matches('/'));
+    touch(&at(interp));
+    let mut infos = HashMap::from([(at(interp), elf(&[], &[], &[], None))]);
+    for (path, needed, rpaths) in tree {
+        touch(&at(path));
+        if let Some(needed) = needed {
+            let interp = (*path == "/app/exe").then_some(interp);
+            infos.insert(at(path), elf(needed, rpaths, &[], interp));
+        }
+    }
+    let includes: Vec<_> = includes.iter().map(ToString::to_string).collect();
+    let sysroot = Sysroot::new(root);
+    let res = resolve_with(&at("/app/exe"), &sysroot, &includes, &MapSource { infos })?;
+    let staged = res.libs.iter().map(|lib| res.image_path(&lib.path));
+    let mut staged: Vec<_> = staged.map(|path| path.display().to_string()).collect();
+    staged.sort();
+    Ok((staged, res))
+}
+
+const BOTH_LOADERS: [&str; 2] = [GLIBC_LOADER, "/lib/ld-musl-x86_64.so.1"];
+
+// TASK-785. 2.7.0 packed a program whose own chain has no `libx.so`, or a file that is no library,
+// when a plugin led the walk to its needer first. Such a pack must pass until 3.0.
+#[test]
+fn a_library_that_only_a_plugins_chain_finds_still_stages() {
+    let tree = |own_x: &'static [&'static str]| {
+        let mut tree: Vec<TreeFile> = vec![
+            ("/app/exe", Some(&["liba.so"]), &["/own"]),
+            ("/own/liba.so", Some(&["libb.so"]), &[]),
+            ("/own/libb.so", Some(&["libdep.so"]), &[]),
+            ("/own/libdep.so", Some(&["libx.so"]), &[]),
+            ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
+            ("/plug/libx.so", Some(&[]), &[]),
+        ];
+        tree.extend(own_x.iter().map(|path| (*path, None, &[][..])));
+        tree
+    };
+    let want = [
+        "/own/liba.so",
+        "/own/libb.so",
+        "/own/libdep.so",
+        "/plug/libx.so",
+        "/plug/plugin.so",
+    ];
+    for interp in BOTH_LOADERS {
+        for own_x in [&[][..], &["/own/libx.so"]] {
+            let (staged, res) = staged_from(interp, &tree(own_x), &["/plug/plugin.so"]).unwrap();
+            assert_eq!(staged, want, "{interp} {own_x:?}");
+            assert!(res.missing.is_empty() && res.hints.is_empty(), "{res:?}");
+            assert!(res.edges.iter().all(|e| e.to.is_some()), "{res:?}");
+            let unique: HashSet<_> = res.edges.iter().collect();
+            assert_eq!(unique.len(), res.edges.len(), "{res:?}");
+        }
+        // With no plugin that finds it, it is missing, as before.
+        let alone = staged_from(interp, &tree(&[]), &[]).unwrap().1;
+        assert_eq!(alone.missing, ["libx.so"], "{interp}");
+        assert!(staged_from(interp, &tree(&["/own/libx.so"]), &[]).is_err());
+    }
+}
+
+// TASK-785. If one library is found only as 2.7.0 searched, the program still gets its own copy of
+// the others.
+#[test]
+fn a_library_found_the_old_way_does_not_cost_the_program_its_own_copy() {
+    let tree: Tree = &[
+        ("/app/exe", Some(&["liba.so"]), &["/own"]),
+        ("/own/liba.so", Some(&["libb.so"]), &[]),
+        ("/own/libb.so", Some(&["libdep.so"]), &[]),
+        ("/own/libdep.so", Some(&["libx.so", "libonly.so"]), &[]),
+        ("/own/libx.so", Some(&[]), &[]),
+        ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
+        ("/plug/libx.so", Some(&[]), &[]),
+        ("/plug/libonly.so", Some(&[]), &[]),
+    ];
+    for interp in BOTH_LOADERS {
+        let (staged, res) = staged_from(interp, tree, &["/plug/plugin.so"]).unwrap();
+        assert!(res.missing.is_empty(), "{res:?}");
+        for path in ["/own/libx.so", "/plug/libonly.so"] {
+            assert!(
+                staged.iter().any(|p| p == path),
+                "{interp} {path}: {staged:?}"
+            );
+        }
+    }
+}
+
+// TASK-785. A plugin's libraries load in one go, so a name that one of them loaded answers the
+// next. The names of one plugin do not answer another, which the program can open alone.
+#[test]
+fn a_name_that_a_plugin_loads_answers_only_within_that_plugin() {
+    let tree: Tree = &[
+        ("/app/exe", Some(&[]), &[]),
+        ("/one/plugin.so", Some(&["liba.so", "libb.so"]), &["/one"]),
+        ("/one/liba.so", Some(&[]), &[]),
+        ("/one/libb.so", Some(&["liba.so"]), &["/other"]),
+        ("/other/liba.so", Some(&[]), &[]),
+        ("/two/plugin.so", Some(&["libb.so"]), &["/one"]),
+    ];
+    for interp in BOTH_LOADERS {
+        let one = ["/one/liba.so", "/one/libb.so", "/one/plugin.so"];
+        let (staged, _) = staged_from(interp, tree, &["/one/plugin.so"]).unwrap();
+        assert_eq!(staged, one, "{interp}");
+        let plugins = ["/one/plugin.so", "/two/plugin.so"];
+        let (staged, res) = staged_from(interp, tree, &plugins).unwrap();
+        let both = [&one[..], &["/other/liba.so", "/two/plugin.so"]].concat();
+        assert_eq!(staged, both, "{interp}");
+        let unique: HashSet<_> = res.edges.iter().collect();
+        assert_eq!(unique.len(), res.edges.len(), "{res:?}");
+    }
 }
 
 #[test]

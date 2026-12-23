@@ -4,10 +4,10 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, load_interpreter, loaded_at_start, locate, names_token, open_in,
-    push_unique, refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo,
-    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib, StartFile,
-    Sysroot, WalkItem,
+    find_lib, from_build, is_bare, keep_new, load_interpreter, loaded_at_start, locate,
+    names_token, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
+    DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution,
+    ResolvedLib, StartFile, Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -332,7 +332,7 @@ fn walk_musl_library(
 
 // The objects musl has loaded, by the names they answer to (the last path part a search found
 // them at, never DT_SONAME) and by device and inode.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MuslLoaded {
     by_name: HashMap<String, PathBuf>,
     by_file: HashMap<(u64, u64), PathBuf>,
@@ -348,12 +348,14 @@ pub(super) struct MuslStart {
     // Whether the root is a library that the program opens after its start.
     dlopened: bool,
     build_includes: Vec<(String, PathBuf)>,
+    order: Order,
 }
 
 impl MuslStart {
-    pub(super) fn program(build_includes: Vec<(String, PathBuf)>) -> Self {
+    pub(super) fn program(build_includes: Vec<(String, PathBuf)>, order: Order) -> Self {
         Self {
             build_includes,
+            order,
             ..Self::default()
         }
     }
@@ -375,6 +377,7 @@ pub(super) fn resolve_musl(
         mut loaded,
         dlopened,
         build_includes,
+        order,
     } = start;
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
@@ -424,21 +427,21 @@ pub(super) fn resolve_musl(
         search,
         loaded,
         visited,
+        taken: HashSet::new(),
         libc_copies: HashSet::new(),
         misfits: Vec::new(),
         dlopened,
-        queue: VecDeque::from([WalkItem {
-            obj_path: root_path.to_path_buf(),
-            found_at: root_path.to_path_buf(),
-            obj: root_info.clone(),
-            inherited,
-            declared: declared_needed,
-            at_start: true,
-        }]),
+        order,
+        queue: VecDeque::new(),
     };
-    while let Some(item) = walk.queue.pop_front() {
-        walk.object(item)?;
-    }
+    walk.program(WalkItem {
+        obj_path: root_path.to_path_buf(),
+        found_at: root_path.to_path_buf(),
+        obj: root_info.clone(),
+        inherited,
+        declared: declared_needed,
+        loaded: true,
+    })?;
     Ok(walk.finish())
 }
 
@@ -465,14 +468,17 @@ struct MuslWalk<'a> {
     system: Vec<(PathBuf, PathBuf)>,
     resolution: Resolution,
     search: MuslSearch,
+    // `loaded`, `visited` and `taken` are as in `GlibcWalk`.
     loaded: MuslLoaded,
     visited: HashSet<PathBuf>,
+    taken: HashSet<PathBuf>,
     // Real paths of musl libc copies, which load as the loader (rule 8).
     libc_copies: HashSet<PathBuf>,
     // In the order the walk first took them.
     misfits: Vec<Misfit>,
     // As in `MuslStart`.
     dlopened: bool,
+    order: Order,
     queue: VecDeque<WalkItem<Vec<PathBuf>>>,
 }
 
@@ -480,7 +486,8 @@ struct MuslWalk<'a> {
 struct MuslObject {
     obj_path: PathBuf,
     declared: usize,
-    at_start: bool,
+    // As in `WalkItem`.
+    loaded: bool,
     obj: ElfInfo,
     // Its own search path, then each one inherited from the objects above it.
     own: Vec<PathBuf>,
@@ -508,7 +515,7 @@ impl MuslObject {
         });
     }
 
-    // `MuslWalk::object` sets `declared`.
+    // `MuslWalk::name` sets `declared`.
     fn edge(&self, name: &str, to: Option<PathBuf>) -> DepEdge {
         DepEdge {
             from: self.obj_path.clone(),
@@ -540,16 +547,54 @@ impl<'a> MuslWalk<'a> {
         self.sysroot.root.path()
     }
 
+    // As `GlibcWalk::program`.
+    fn program(&mut self, root: WalkItem<Vec<PathBuf>>) -> Result<()> {
+        let object = self.search_list(root);
+        let (declared, includes) = object.obj.needed.split_at(object.declared);
+        for (i, name) in declared.iter().enumerate() {
+            self.name(&object, i, name)?;
+        }
+        if self.order == Order::Merged {
+            for (i, name) in includes.iter().enumerate() {
+                self.name(&object, declared.len() + i, name)?;
+            }
+            return self.drain();
+        }
+        self.drain()?;
+        let at_start = (self.visited.clone(), self.loaded.clone());
+        let mut seen = HashSet::new();
+        for (i, name) in includes.iter().enumerate() {
+            (self.visited, self.loaded) = at_start.clone();
+            let edges = self.resolution.edges.len();
+            self.name(&object, declared.len() + i, name)?;
+            self.drain()?;
+            keep_new(&mut self.resolution.edges, edges, &mut seen);
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        while let Some(item) = self.queue.pop_front() {
+            self.object(item)?;
+        }
+        Ok(())
+    }
+
     // One object off the queue: its search path, then each name it needs, in order.
     fn object(&mut self, item: WalkItem<Vec<PathBuf>>) -> Result<()> {
         let object = self.search_list(item);
         for (i, name) in object.obj.needed.iter().enumerate() {
-            self.needed(&object, i, name)?;
-            // Each name leaves one edge.
-            if let Some(edge) = self.resolution.edges.last_mut() {
-                edge.declared = i < object.declared;
-                edge.opened = from_build(&self.resolution.build_includes, name, edge.declared);
-            }
+            self.name(&object, i, name)?;
+        }
+        Ok(())
+    }
+
+    // One name the object needs, and the edge it leaves.
+    fn name(&mut self, object: &MuslObject, i: usize, name: &str) -> Result<()> {
+        self.needed(object, i, name)?;
+        if let Some(edge) = self.resolution.edges.last_mut() {
+            edge.declared = i < object.declared;
+            edge.opened = from_build(&self.resolution.build_includes, name, edge.declared);
         }
         Ok(())
     }
@@ -563,7 +608,7 @@ impl<'a> MuslWalk<'a> {
             obj,
             inherited,
             declared,
-            at_start,
+            loaded,
         } = item;
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         let root = self.sysroot.root.path();
@@ -573,7 +618,7 @@ impl<'a> MuslWalk<'a> {
         let object = MuslObject {
             obj_path,
             declared,
-            at_start,
+            loaded,
             obj,
             own,
         };
@@ -603,8 +648,8 @@ impl<'a> MuslWalk<'a> {
             return Ok(());
         };
         self.link(name, &hit);
-        let loads_at_start = object.at_start && declared;
-        if self.already_loaded(object, name, &hit, loads_at_start) {
+        let names_it = object.loaded && declared;
+        if self.already_loaded(object, name, &hit, names_it) {
             return Ok(());
         }
         let child = match self.refuse_and_pin(object, name, &hit.real, declared)? {
@@ -616,9 +661,12 @@ impl<'a> MuslWalk<'a> {
         };
         self.record_type(&hit.real, child.as_ref());
         self.note_misfit(name, &hit, child.as_ref());
-        self.record(object, name, &hit, system_dir, loads_at_start);
+        // The program can open an --include by its path, so its name here answers no other. Its
+        // file does.
+        let loaded = self.order == Order::AsLoaded || names_it;
+        self.record(object, name, &hit, system_dir, (names_it, loaded));
         if let Some(child) = child {
-            self.queue_child(object, hit, child, loads_at_start);
+            self.queue_child(object, hit, child, loaded);
         }
         Ok(())
     }
@@ -714,13 +762,13 @@ impl<'a> MuslWalk<'a> {
         object: &MuslObject,
         name: &str,
         hit: &Hit,
-        loads_at_start: bool,
+        names_it: bool,
     ) -> bool {
         let Hit { real, found } = hit;
         // A file already loaded under another name is that object (rule 7).
         let by_file = file_id(real).and_then(|id| self.loaded.by_file.get(&id));
         if let Some(loaded) = by_file.cloned() {
-            if is_bare(name) && loads_at_start {
+            if is_bare(name) && names_it {
                 self.loaded
                     .by_name
                     .entry(name.to_owned())
@@ -793,7 +841,7 @@ impl<'a> MuslWalk<'a> {
 
     fn note_misfit(&mut self, name: &str, hit: &Hit, child: Option<&ElfInfo>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
-        if arch_fits(source, root, &hit.real, root_info) {
+        if self.taken.contains(&hit.real) || arch_fits(source, root, &hit.real, root_info) {
             return;
         }
         let (how, place) = if is_bare(name) {
@@ -862,14 +910,15 @@ impl<'a> MuslWalk<'a> {
     }
 
     // A name that resolved to a file the walk takes: the names it now answers to, the
-    // system dir it came from, its edge and the library.
+    // system dir it came from, its edge and the library. `names_it` says whether `name` answers
+    // later ones, and `loaded` whether the file does.
     fn record(
         &mut self,
         object: &MuslObject,
         name: &str,
         hit: &Hit,
         system_dir: Option<PathBuf>,
-        loads_at_start: bool,
+        (names_it, loaded): (bool, bool),
     ) {
         let real = &hit.real;
         crate::verbose::line(|| {
@@ -879,19 +928,17 @@ impl<'a> MuslWalk<'a> {
                 real.display()
             )
         });
-        if loads_at_start {
-            if is_bare(name) {
-                self.loaded
-                    .by_name
-                    .entry(name.to_owned())
-                    .or_insert_with(|| real.clone());
-            }
-            if let Some(id) = file_id(real) {
-                self.loaded
-                    .by_file
-                    .entry(id)
-                    .or_insert_with(|| real.clone());
-            }
+        if names_it && is_bare(name) {
+            self.loaded
+                .by_name
+                .entry(name.to_owned())
+                .or_insert_with(|| real.clone());
+        }
+        if let Some(id) = file_id(real).filter(|_| loaded) {
+            self.loaded
+                .by_file
+                .entry(id)
+                .or_insert_with(|| real.clone());
         }
         if let Some(image) = system_dir {
             if !self.search.system_dirs.contains(&image) {
@@ -901,20 +948,22 @@ impl<'a> MuslWalk<'a> {
         self.resolution
             .edges
             .push(object.found_edge(name, &hit.found, real.clone()));
-        self.resolution.libs.push(ResolvedLib {
-            soname: name.to_owned(),
-            path: real.clone(),
-        });
+        if self.taken.insert(real.clone()) {
+            self.resolution.libs.push(ResolvedLib {
+                soname: name.to_owned(),
+                path: real.clone(),
+            });
+        }
     }
 
     // Queue a library the walk took, to walk its own names in turn.
-    fn queue_child(&mut self, object: &MuslObject, hit: Hit, child: ElfInfo, at_start: bool) {
+    fn queue_child(&mut self, object: &MuslObject, hit: Hit, child: ElfInfo, loaded: bool) {
         self.queue.push_back(WalkItem::child_of(
             hit.real,
             hit.found,
             child,
             object.own.clone(),
-            at_start,
+            loaded,
         ));
     }
 }
