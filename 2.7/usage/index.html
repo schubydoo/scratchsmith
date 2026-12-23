@@ -3524,6 +3524,22 @@ with <code>graph</code> first, then pack:</p>
   is complete.</li>
 <li>In <code>scratchsmith.toml</code>, the key is <code>include</code>.</li>
 </ul>
+<p><a id="library-only-an-include-finds"></a></p>
+<p>A program loads all that it needs before it opens an <code>--include</code> library, so the loader does not
+search the <code>RPATH</code> of that library for the program. If <code>pack</code> finds a library only there, it still
+stages it, and <code>pack</code> and <code>graph</code> warn. If the program needs the library at its start, and nothing
+else, such as <code>LD_LIBRARY_PATH</code>, supplies it:</p>
+<ul>
+<li>On musl, the program exits <code>127</code> at its start.</li>
+<li>On glibc, the loader can find the copy through the image's <code>/etc/ld.so.cache</code>, so the program can
+  start in the image and still fail on the host. If <code>ldconfig</code> does not cache the library under the
+  needed name, such as <code>x.so</code>, the program exits <code>127</code> in the image too.</li>
+</ul>
+<p>If only another <code>--include</code> library needs it, and neither that cache nor anything else supplies it, the
+program must first open one that finds it. In either case, if the loader first finds a file that
+Scratchsmith refuses, such as a text file, the warning names that file. The image can also
+hold another copy of a library than the loader's search leads to, and the warning does not always say
+so.</p>
 <h3 id="keep-a-symlink-as-a-symlink">Keep a symlink as a symlink<a class="headerlink" href="#keep-a-symlink-as-a-symlink" title="Permanent link">&para;</a></h3>
 <p>Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
 not the link. That loses the path itself. If you pack <code>/usr/bin/python3</code>, which is a link to
@@ -3917,6 +3933,15 @@ happens without one depends on what you asked for:</p>
 </tr>
 </tbody>
 </table>
+<p>An rpm database can be damaged, or in a format that this host's <code>rpm</code> does not know:</p>
+<ul>
+<li>If <code>rpm</code> finds the package that provides <code>rpm</code> but can name no package, the pack warns, also for an
+  explicit <code>sbom</code> or <code>image</code>, and goes on with what <code>rpm</code> answers for each file.</li>
+<li>Otherwise, if <code>rpm</code> ends with an error and names no package, or makes a new database beside the old
+  one because it does not know the format, the lookup fails. The default and <code>report</code> then warn, and
+  an explicit <code>sbom</code> or <code>image</code> fails as above.</li>
+<li><code>rpm</code> reads some damaged databases as empty, with no error. An empty database counts as none.</li>
+</ul>
 <p>If scratchsmith needs the records for one of those outputs and cannot write them, the pack
 also fails.</p>
 <p><code>scratchsmith doctor</code> tells you before you pack. On an rpm host that cannot write the records,
@@ -4114,6 +4139,12 @@ exits <code>1</code> and says how to build a Go program instead. The other ecosy
   pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
   That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
 </li>
+<li><strong>Code you trust.</strong> Every <code>pack go</code> build runs the Go tools as you on files that the authors of
+  the module and its dependencies wrote, and only <a href="#build-with-cgo"><code>--cgo --cgo-confine</code></a> limits
+  what they can read. So with cgo off too, an assembly file in a module can <code>#include</code> any text file
+  that you can read. The build log can then show parts of that file, such as the first word of a line.
+  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
+  the program, and so in the image, with no message.</li>
 <li>
 <p><strong>The checksum database.</strong> Go checks each module against a public checksum database, which
   records the hash of each module version. <code>GOSUMDB</code> names that database, and the default is
@@ -4237,7 +4268,7 @@ through Go's own resolver.</p>
   lint or the SBOM shows it. So use <code>--cgo</code> only for a module whose code and dependencies you
   would run as you, or run the pack in an account or container that holds no secrets. There,
   write the image with <code>--oci-archive</code> and push it from where your registry login lives. A build
-  with cgo off compiles no C code.</li>
+  with cgo off compiles no C code, but <a href="#fetch-and-pack-a-go-module">it is not confined either</a>.</li>
 <li>
 <p><strong>Confine the build.</strong> With <code>--cgo-confine</code> too, the kernel's Landlock limits the build:</p>
 <ul>
@@ -4400,17 +4431,20 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <li>the stager's copies, NSS modules, locale files and <code>--add-file</code> sources</li>
 <li>the value of an <code>--add-file</code> link that <code>--symlinks</code> keeps</li>
 <li>the os-release that <code>--packages</code> copies</li>
+<li>the copy of the package database that <code>dpkg-query</code> and <code>rpm</code> read</li>
 </ul>
-<p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.
-<code>dpkg-query</code> and <code>rpm</code> open their database files under <code>DIR</code> by name, as before.</p>
+<p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.</p>
 </li>
 <li>
 <p>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read
   as a file in <code>DIR/usr/local/bin</code>. For a file under <code>DIR</code>, <code>$ORIGIN</code>
-  is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads
-  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a glibc program, an entry such as
-  <code>/x/$ORIGIN/lib</code> is read the same way first, and then with the <code>DIR</code> prefix.</p>
+  is that directory as a chroot of <code>DIR</code> names it. So for a glibc program, a file at the top of
+  <code>DIR</code> reads <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a musl program at the
+  top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
+  is a relative path, and <code>graph</code> does not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, <code>graph</code>
+  still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
+  same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read.</p>
 </li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>
@@ -4439,15 +4473,36 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   message names the one to install.</li>
 <li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
   <code>sbom</code> or <code>image</code> fails the pack.</li>
-<li>The host tool follows links the host's way. So a link in the database that leads out of
-  <code>DIR</code>, or an absolute one, reads a host file. Scratchsmith refuses such a database before the
-  tool runs, and the error names the link. An explicit <code>sbom</code> or <code>image</code> fails the pack with
-  exit <code>1</code>. Otherwise the report warns and names no packages. Replace the link in <code>DIR</code> with
-  the file it names, or pack with <code>--packages none</code>.</li>
-<li>A relative link that stays in <code>DIR</code> is fine.</li>
-<li>A database directory that scratchsmith cannot list, or a directory one level down in it, is
-  refused the same way. The check cannot see the links in it, but the tool still opens its
-  files by name. Make the directory readable, or pack with <code>--packages none</code>.</li>
+<li>The tool never opens the database under <code>DIR</code>. Scratchsmith copies the files that the tool needs
+  to a private directory in <code>$TMPDIR</code>, and the tool reads that copy. So nothing in <code>DIR</code> can make
+  the tool write a file outside the copy, and the lookup does not change <code>DIR</code>. Other files in the
+  database directory, such as a <code>DB_CONFIG</code> file of Berkeley DB, have no effect. A link that leads
+  nowhere is left out.</li>
+<li>If <code>$TMPDIR</code> is not usable or has too little room for the copy, scratchsmith makes the private
+  directory in the first of these that works: the <code>--no-build</code> output directory, <code>/var/tmp</code>, <code>/tmp</code>
+  and <code>/dev/shm</code>. It skips a place where another user could replace that directory, and a link at one
+  of the last three names. <code>/dev/shm</code>, and on many systems <code>/tmp</code>, keep the copy in memory. If no
+  place works, the lookup fails. The directory is removed after the lookup, but
+  <a href="#temporary-directories">can stay behind</a> if a signal ends scratchsmith.</li>
+<li>Scratchsmith refuses some databases, and the error names the file or directory. An explicit
+  <code>sbom</code> or <code>image</code> then fails the pack with exit <code>1</code>. Otherwise the report warns and names no
+  packages. Fix what the error names, or pack with <code>--packages none</code>. It refuses:<ul>
+<li>a link in the database that leads out of <code>DIR</code>, or an absolute one, if its target exists in
+  <code>DIR</code> or on this host. Replace it with the file that it names in <code>DIR</code>. A relative link that
+  stays in <code>DIR</code> is fine.</li>
+<li>a database directory that scratchsmith cannot list, or a directory one level down in it,
+  because it cannot check the links there</li>
+<li>a FIFO, a socket or a device in place of a database file that the tool reads, also one that
+  may be missing, such as an rpm index or dpkg's <code>triggers/File</code>. The <code>info/&lt;package&gt;.list</code> file
+  of a dpkg package is refused only when <code>dpkg-query</code> fails on it. In each other refused case,
+  the tool does not run on the database. A FIFO, a socket or a device at the name of another
+  database format beside a real database, or at <code>rpmdb.sqlite-wal</code>, is left out of the copy and
+  not refused.</li>
+<li>files to copy of more than 4 GiB in all</li>
+</ul>
+</li>
+<li>A damaged rpm database, or one in a format that this host's <code>rpm</code> does not know, is treated as
+  <a href="#hosts-with-no-package-database">on a host</a>.</li>
 </ul>
 </details>
 <h4 id="a-root-from-a-distro-image">A root from a distro image<a class="headerlink" href="#a-root-from-a-distro-image" title="Permanent link">&para;</a></h4>
@@ -4645,7 +4700,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>warnings</code></td>
-<td>A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written</td>
+<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written</td>
 </tr>
 </tbody>
 </table>
@@ -4690,6 +4745,8 @@ or after the subcommand:</p>
 <li>the directories that an object searches</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
+<li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
+  takes the <code>--include</code> libraries together with the program</li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
@@ -4901,6 +4958,7 @@ deletes any file:</p>
 <li>a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code></li>
 <li>a PAX <code>size</code> that is not a number or differs from the header's</li>
 <li>an empty GNU long name or link</li>
+<li>in a layer, a name with a zero byte, or a link whose target has one</li>
 <li>a name prefix or mode that Go reads another way</li>
 </ul>
 <p>It refuses these whiteouts:</p>
@@ -4917,14 +4975,20 @@ deletes any file:</p>
 <li>image JSON that gives a key that <code>unpack</code> reads in another case, or any key twice, because
   Go-based tools match keys in any case</li>
 </ul>
-<p><code>unpack</code> reads the name of each archive entry as an extracting tool cleans it, so <code>/index.json</code>
-counts as a second <code>index.json</code>. It also refuses these in the archive:</p>
+<p><code>unpack</code> gives each archive entry the name that <code>docker load</code> reads, and cleans it as an extracting
+tool does, so <code>/index.json</code> counts as a second <code>index.json</code>. It also refuses these in the archive:</p>
 <ul>
 <li>a second <code>manifest.json</code></li>
 <li>a name that climbs above the root of the archive</li>
 <li>a link, directory or sparse entry at <code>index.json</code>, <code>manifest.json</code> or the name of a blob</li>
-<li>a link or file at <code>blobs/</code> or <code>blobs/sha256/</code></li>
+<li>an entry beneath a name that an earlier entry stores as a link, because <code>docker load</code> with the
+  classic image store follows the link</li>
+<li>anything but a plain directory at <code>blobs/</code> or <code>blobs/sha256/</code></li>
+<li>a PAX header, other than a global one, that <code>docker load</code> cannot split into records</li>
+<li>an entry whose data ends at another place to <code>docker load</code> than to <code>unpack</code></li>
 <li>a <code>manifest.json</code> that names a path that is not one of the blobs of the archive</li>
+<li>a <code>repositories</code> file without a <code>manifest.json</code>, because <code>docker load</code> of Docker 28 and older, with
+  the classic image store, then ignores <code>index.json</code></li>
 </ul>
 </details>
 <details>
@@ -4960,7 +5024,11 @@ counts as a second <code>index.json</code>. It also refuses these in the archive
 <td>64 KiB</td>
 </tr>
 <tr>
-<td>Parent directories that one entry makes</td>
+<td>The paths of one layer's entries and whiteouts, in all</td>
+<td>256 MiB</td>
+</tr>
+<tr>
+<td>Parent directories that one entry makes, or that its path in a layer names</td>
 <td>1,024</td>
 </tr>
 <tr>
@@ -4968,7 +5036,11 @@ counts as a second <code>index.json</code>. It also refuses these in the archive
 <td>64 MiB</td>
 </tr>
 <tr>
-<td>A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry</td>
+<td>The names of the links that the archive itself stores, and 80 bytes for each link, in all</td>
+<td>64 MiB</td>
+</tr>
+<tr>
+<td>A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer</td>
 <td>1 MiB</td>
 </tr>
 <tr>
@@ -5637,7 +5709,8 @@ anonymous access and the plain HTTP rule.</p>
 <p><code>--push</code>, <code>index</code> and <code>verify</code> use these time limits:</p>
 <ul>
 <li>Connection: if a registry or token host does not accept the connection within 30 seconds, the
-  command gives up. The error names the endpoint.</li>
+  command gives up. The error names the endpoint.
+  <a href="#logins-and-token-servers">Logins and token servers</a> says when the command goes on instead.</li>
 <li>Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
   fails.</li>
 <li>Registry reads: there is no limit. A slow upload of a large layer is not cut off. A registry
@@ -5665,20 +5738,41 @@ local test registry at <code>localhost</code>.</p>
 does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
 repeated realm, the two can find different realms, or only one of them finds a realm. See
 <a href="../deprecations/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">Deprecations</a>.</p>
-<p>A registry that asks for Basic auth, or for none, gets the username and password directly. A
-registry that offers both Basic and Bearer gets the token exchange.</p>
+<p>Before scratchsmith uses a stored login, it asks the registry's <code>/v2/</code> address for the challenge,
+without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
+answer decides what happens to the login, and no later one sends it to another address:</p>
+<ul>
+<li>A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
+  through an <code>http</code> address, other than a loopback one for a local registry, the command fails with
+  exit code 1. Make the registry, or the proxy before it, redirect to <code>https</code>.</li>
+<li>Another challenge, such as Basic: the registry itself gets the username and password, as Basic
+  auth.</li>
+<li>No challenge: scratchsmith goes on without the username and password. If the command then fails
+  with a <code>401</code>, configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header.</li>
+</ul>
+<p>An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.</p>
+<p>A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
+answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with
+a username and password, it prints a warning and goes on without them.</p>
+<p>If the token exchange fails, the command fails with exit code 1. The exception is a username and
+password whose realm scratchsmith found only behind a redirect of <code>/v2/</code> or after a failed try. Then
+it prints a warning and goes on without them, unless the realm answered with a redirect.</p>
 <p>A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows it the same
 way.</p>
-<p>scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fails <code>--push</code>,
-<code>index</code> or <code>verify</code> with exit code 1.</p>
+<p>scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
+fails.</p>
 </details>
 <h3 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
-rootfs, the archive it hands the engine, the rpm database for <code>--packages</code>, what syft and grype unpack
-or copy, and the program of <code>pack go</code> or <code>pack github</code>. Only your user can open them (mode 0700, and
-0600 for the archive), whatever your umask. If there is no room for the rootfs, a <code>--no-build</code> pack
-<a href="#stage-a-rootfs-directory-and-build-no-image">stages it in the output directory</a>. The program of
+rootfs, the archive it hands the engine, the rpm database for <code>--packages</code>, the copy of the package
+database under <code>--sysroot</code>, what syft and grype unpack or copy, and the program of <code>pack go</code> or
+<code>pack github</code>. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
+umask. If there is no room for the rootfs, a <code>--no-build</code> pack
+<a href="#stage-a-rootfs-directory-and-build-no-image">stages it in the output directory</a>. If <code>$TMPDIR</code>
+cannot take the copy of the package database, that copy goes to
+<a href="#packages-from-the-database-of-the-root">another place</a>. The program of
 <code>pack go</code> or <code>pack github</code> must fit under <code>$TMPDIR</code>, beside what the build or the download needs
 there, or the pack exits <code>1</code>.</p>
 <p><code>pack github</code> also keeps the release file there, up to 500 MB, until it has taken the program out,
@@ -5687,7 +5781,9 @@ That file has no name, so it is gone when scratchsmith ends, however it ends.</p
 <p>If a signal ends scratchsmith, its directories can stay behind, and so can an <code>--output</code> directory
 that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
 you pack again. The directory of the program is <code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>. The
-second holds up to 2 GB. You can remove the directories under <code>$TMPDIR</code> too.</p>
+second holds up to 2 GB. The copy of a package database is <code>scratchsmith-db-*</code>, and it can also be in
+<a href="#packages-from-the-database-of-the-root">one of the other places</a>. You can remove that copy and the
+directories under <code>$TMPDIR</code> too.</p>
 
 
 

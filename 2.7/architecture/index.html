@@ -1131,6 +1131,12 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   never inherited.</li>
 <li><strong>Loaded names.</strong> An object loaded earlier can already carry a name, as the name it was needed by
   or as its <code>DT_SONAME</code>. That name then resolves to that object with no search, as <code>ld.so</code> does.</li>
+<li><strong><code>--include</code> libraries.</strong> A program loads all that it needs before it opens a library itself. So
+  Scratchsmith resolves the program first, then each <code>--include</code> alone, as if the program opened only
+  that one, by the rules of glibc or musl. If a library is then missing, or a file is refused, it also
+  resolves all of them in one walk, as up to 2.7.0. If that walk finds every library, the image gets
+  exactly what that walk found. The loader does not search that way, so <code>pack</code> and <code>graph</code>
+  <a href="../usage/#library-only-an-include-finds">warn</a> that the program can fail.</li>
 <li><strong>Symlinks.</strong> A library found through a symlink expands <code>$ORIGIN</code> to the directory that holds the
   symlink, as <code>ld.so</code> does, and stages from its real file.</li>
 <li><strong>Another architecture.</strong> Like <code>ld.so</code>, the search skips a file of another ELF class or machine
@@ -1339,7 +1345,8 @@ other differences in the image.</p>
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
-   <code>$ORIGIN</code> included.</li>
+   <code>$ORIGIN</code> included. Under <code>--sysroot</code>, <code>graph</code> also searches
+   <a href="../usage/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its
    last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path

@@ -1003,6 +1003,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive whose tar headers docker load reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2007,6 +2018,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive whose tar headers docker load reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2634,7 +2656,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#a-sysroot">A sysroot</a></td>
 <td><code>pack</code>, <code>graph</code></td>
-<td>A path under <code>--sysroot</code> that leads out of the root, and for <code>pack</code> a package database that does so or cannot be listed</td>
+<td>A path under <code>--sysroot</code> that leads out of the root, and for <code>pack</code> a package database that does so, cannot be listed or cannot be copied</td>
 </tr>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
@@ -2649,7 +2671,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
 <td><code>unpack</code></td>
-<td><code>index.json</code>, <code>manifest.json</code>, two images for one platform, JSON keys, tar headers, size limits, an archive that changes</td>
+<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes</td>
 </tr>
 <tr>
 <td><a href="#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
@@ -2727,15 +2749,17 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a></li>
 <li><a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a></li>
 <li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
-  the 1 MiB limit, and what counts toward the limit of a pipe</li>
+  the 1 MiB limit in the archive itself, and what counts toward the limit of a pipe</li>
 <li><a href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says">A layer whose bytes are compressed another way than its media type says</a></li>
 <li><a href="#a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer</a>:
   a repeated or empty record, or a wrong <code>size</code></li>
-<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a></li>
+<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
+  every entry in its list</li>
 <li><a href="#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a></li>
 <li><a href="#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a>:
   what each listing of a layer counts, and the limit of 500 layers</li>
-<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a></li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  the limits in its list</li>
 </ul>
 </li>
 <li>Through 2.6.0:<ul>
@@ -2783,6 +2807,24 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
 <li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
 <li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
+</ul>
+</li>
+<li>Through 2.7.0:<ul>
+<li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
+  an entry beneath a link, links that take more than 64 MiB of memory, and a <code>repositories</code> file
+  without a <code>manifest.json</code></li>
+<li><a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
+<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
+  a zero byte in a name or in a link's target</li>
+<li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
+  the 1 MiB limit inside a layer</li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer</li>
+<li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
+  a Bearer challenge that the first answer of <code>/v2/</code> does not name</li>
+<li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
+  a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
+  than 4 GiB, and a copy for which no private place is usable</li>
 </ul>
 </li>
 </ul>
@@ -3032,10 +3074,23 @@ such as Fedora's <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is r
 named the host's packages and not the root's, so no working image depends on it. Replace the link
 with the file it names in the root, or pack with <code>--packages none</code>.</p>
 <p>A database directory that scratchsmith cannot list, or a directory one level down in it, is
-refused the same way. The tool still opens the files in such a directory by name, so a link
-there that the check cannot see would read a host file. dpkg and rpm install their databases
-readable, so no working image depends on one that cannot be listed. Make the directory
+refused the same way, because the check cannot see a link there. dpkg and rpm install their
+databases readable, so no working image depends on one that cannot be listed. Make the directory
 readable, or pack with <code>--packages none</code>.</p>
+<p>Through 2.7.0, the tool opened the database under the root in place. So a root could make the
+host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
+pack forever. Now the tool reads <a href="../usage/#packages-from-the-database-of-the-root">a private copy</a> of
+the files that it needs. A FIFO, a socket or a device in place of a database file that the tool
+reads is refused, also one that may be missing, such as an rpm index or dpkg's <code>triggers/File</code>. The
+exit codes are the same. Files of more than 4 GiB in all are refused too. The <code>info/&lt;package&gt;.list</code>
+file of a dpkg package is refused only when <code>dpkg-query</code> fails on it. dpkg and rpm write only
+regular files there, and the database of a distro image takes tens of megabytes, so no working image
+depends on such a database. Replace the file, or pack with <code>--packages none</code>. A FIFO, a socket or a
+device at the name of another database format beside a real database, or at <code>rpmdb.sqlite-wal</code>, is
+left out of the copy and not refused.</p>
+<p>The lookup also fails if neither <code>$TMPDIR</code> nor
+<a href="../usage/#packages-from-the-database-of-the-root">another private place</a> can take the copy. Set
+<code>TMPDIR</code> to a writable directory with room for it.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
 <p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
@@ -3176,7 +3231,7 @@ could then read the password.</p>
 <a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">identity-token rules</a>: the realm
 must be <code>https</code>, or <code>http</code> on a loopback address for a local registry, and a redirect from it is
 refused, not followed. Either one fails the command with exit <code>1</code>. A registry that asks for Basic
-auth, or for none, still gets the login directly. Hosted registries name an <code>https</code> realm, and a
+auth and not for a token still gets the login directly. Hosted registries name an <code>https</code> realm, and a
 local test registry keeps working, so no working push depends on the refused realm. The error
 names the realm that the registry sent. If it is your own registry, configure its token service
 to advertise an <code>https</code> realm, or run a local test registry at <code>localhost</code>.</p>
@@ -3184,6 +3239,21 @@ to advertise an <code>https</code> realm, or run a local test registry at <code>
 one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
+<p>Through 2.7.0, if the first answer of the registry's <code>/v2/</code> address named no Bearer challenge,
+scratchsmith passed the password to the registry client. That client asked <code>/v2/</code> again, followed
+redirects, and sent the password to the realm of a Bearer challenge there with no check. Now
+scratchsmith follows the redirects itself, without the login, and
+<a href="../usage/#logins-and-token-servers">asks again after a failed try</a>. If that leads to a Bearer
+challenge, these fail the command with exit <code>1</code>:</p>
+<ul>
+<li>No realm, or a realm that is not a URL.</li>
+<li>A realm that is not <code>https</code>, other than an <code>http</code> one on a loopback address for a local registry.</li>
+<li>A redirect from the realm.</li>
+<li>A redirect of <code>/v2/</code> through an <code>http</code> address, other than a loopback one for a local registry, even
+  if the realm is <code>https</code>: anyone on the network path could change the realm. 2.7.0 accepted this. Make
+  the registry, or the proxy before it, redirect to <code>https</code>.</li>
+</ul>
+<p>A later change of the registry's answer sends the password to no other address.</p>
 </details>
 <details>
 <summary>
@@ -3261,6 +3331,56 @@ archive, and so do two <code>manifest.json</code> files. It also refuses these e
 </ul>
 <p>A tool that follows one of the last two reads other bytes than the entry <code>unpack</code> verified. No
 OCI layout writer stores any of these.</p>
+<p>Through 2.7.0, <code>unpack</code> skipped an entry beneath a link, such as <code>d/manifest.json</code> after a symlink
+<code>d</code> to <code>.</code>. With the classic image store, <code>docker load</code> extracts the whole archive before it reads
+<code>manifest.json</code>. It follows the link, so it could load another image than <code>unpack</code> showed. Now
+<code>unpack</code> refuses an entry beneath a name that an earlier entry stores as a symlink or a hard link,
+and exits <code>1</code> before it writes any file. An entry that replaces the link first, such as a directory
+<code>d/</code>, ends that. A link with nothing beneath it still passes. No Docker version that we checked
+(20.10, 25, 28 and 29) saves an entry beneath a link. <code>unpack</code> also refuses an archive whose links
+take more than 64 MiB of memory, counted as the length of each name and 80 bytes more. No image
+archive that we know of comes near that.</p>
+<p>Through 2.7.0, <code>unpack</code> also ignored a <code>repositories</code> file in an archive with no <code>manifest.json</code>. For
+such an archive, <code>docker load</code> of Docker 28 and older, with the classic image store, reads the image
+format from before Docker 1.10 and ignores <code>index.json</code>. So it could load another image than <code>unpack</code>
+showed. Now <code>unpack</code> refuses the archive and exits <code>1</code> before it writes any file. Without the
+<code>repositories</code> file that load ends with an error, though it can leave an image without a tag in the
+store. So an archive with neither file still unpacks. The OCI archives that we checked, from skopeo,
+buildah, podman and BuildKit, have neither. <code>docker save</code> of Docker 25, 28 and 29 writes
+<code>manifest.json</code> too.</p>
+</details>
+<details>
+<summary>
+<h4 id="an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way<a class="headerlink" href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>docker load</code> reads the archive with Go's tar library, which can give an entry another name than
+<code>unpack</code> did. Through 2.7.0, an archive could hide a second <code>index.json</code> in that way: <code>unpack</code>
+showed one image and exited <code>0</code>, and <code>docker load</code> loaded another.</p>
+<p>Now <code>unpack</code> gives each entry of the archive the name that Go reads. It reads the PAX records of the
+outer archive by their length, so an OCI archive from <code>tar --format=pax --xattrs</code> still unpacks when
+the value of an attribute holds a newline. The exception is a value with a line that is itself a
+whole <code>path</code>, <code>linkpath</code> or <code>size</code> record: <code>unpack</code> can still refuse that, as it did before. These
+archives now exit <code>1</code> before <code>unpack</code> writes any file:</p>
+<ul>
+<li>One where Go reads a second <code>index.json</code> or <code>manifest.json</code>, or another entry that <code>unpack</code>
+  refuses by its name. Go cuts a GNU long name at its first zero byte. It takes a PAX <code>path</code> that
+  follows an empty line in another record's value, and takes no <code>path</code> from inside a value. It
+  names a PAX sparse entry by its <code>GNU.sparse.name</code>.</li>
+<li>One with a PAX sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name, even if nothing
+  uses that blob. <code>unpack</code> read it as a plain file, but Go puts zeros in its holes, so the two can
+  read other bytes. A GNU sparse entry there was refused already.</li>
+<li>One with PAX sparse records on the <code>blobs/</code> or <code>blobs/sha256/</code> directory entry, on which
+  <code>docker load</code> fails.</li>
+<li>One with an entry whose data ends at another place to Go, so that the two read different entries
+  after it. The causes are a <code>size</code> record that only one of them reads, and an <code>isextended</code> byte of
+  a GNU sparse entry that is neither <code>0</code> nor <code>1</code>.</li>
+<li>One with an entry that is not a directory, but whose name ends in <code>/</code> to Go only. Under the legacy
+  empty type, Go makes it a directory and reads any data as further entries.</li>
+<li>One with a PAX header, other than a global one, that Go cannot split into records. <code>docker load</code>
+  fails on it too.</li>
+</ul>
+<p>No OCI layout writer that we know of stores any of these, so no working image depends on the old
+reading.</p>
 </details>
 <details>
 <summary>
@@ -3344,6 +3464,11 @@ extension blocks in the archive was read whole into memory before either limit c
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
 those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
 are a few hundred bytes, so no image archive holds one near the limit.</p>
+<p>Through 2.7.0, the 1 MiB limit did not apply inside a layer. So an archive of 1 MiB, with one long
+name of 1 GiB in a gzip layer, took 2 GiB of memory. Now <code>unpack</code> holds the layers to the same
+limit, and refuses such a layer with exit <code>1</code> before it writes or deletes any file for that layer.
+Linux opens no path over 4096 bytes, and Go's tar library, with which Docker extracts a layer, has
+refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image needs more.</p>
 </details>
 <details>
 <summary>
@@ -3414,7 +3539,7 @@ Zeros there are only padding, and still pass. A layer cut short inside an entry 
 </summary>
 <p>A sparse tar entry stores only part of a file, and the reader fills the holes with zeros. A
 few header bytes can then claim a file of any size, and fill the disk. Through 2.0.0, <code>unpack</code>
-wrote such an entry from a layer. It already refused one in the outer archive.</p>
+wrote such an entry from a layer. It already refused a GNU one at <code>index.json</code> in the outer archive.</p>
 <p>Now <code>unpack</code> refuses a sparse entry in a layer, in GNU or PAX form, and exits <code>1</code>. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
 library, which cannot write a sparse entry, so no working image has one.</p>
@@ -3473,6 +3598,12 @@ is one that a runtime reads as different files than <code>unpack</code> did, and
 writers emit none of them, so no working image depends on the old reading. A prefix or mode that
 both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
 not a directory, still unpacks.</p>
+<p>Through 2.7.0, <code>unpack</code> also kept a zero byte inside a GNU long name, where Go ends the name. So it
+skipped an entry such as <code>usr/bin/evil</code>, a zero byte and <code>/.wh.</code> as a whiteout, and exited <code>0</code>,
+where a runtime extracts <code>usr/bin/evil</code>. Now <code>unpack</code> refuses a layer with a zero byte in the name
+of an entry or in the target of a link, and exits <code>1</code> before it writes or deletes any file for that
+layer. The zero byte that ends a long name does not count. Go's tar library refuses such a name in a
+PAX record, and its writer does not write one, so no working image has one.</p>
 </details>
 <details>
 <summary>
@@ -3569,6 +3700,16 @@ layer could make those records many times its size.</p>
 <li>setuid, setgid and restricted directory paths and hard link names over 64 MiB in all</li>
 </ul>
 <p>A layer whose entries alone pass the first limit is refused before it changes anything.</p>
+<p>Through 2.7.0, the limit of 1,024 counted only the directories that <code>unpack</code> had to make, after a
+check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
+deep path took more than 1 GiB of memory. Now <code>unpack</code> also refuses a layer in which the path of an
+entry or a whiteout names more than 1,024 parent directories, even when they exist already. It
+exits <code>1</code> before it writes or deletes any file for that layer. No image that we know of nests
+directories near that deep.</p>
+<p>Through 2.7.0, nothing bounded the paths of one layer in all, and <code>unpack</code> holds them in memory. So
+an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now <code>unpack</code> refuses a layer
+whose paths, whiteouts included, take more than 256 MiB in all, in the same way. A layer of 2.6
+million files with paths of 100 bytes stays under that limit.</p>
 </details>
 <h3 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h3>
 <details id="checksums-signed-from-another-branch">
