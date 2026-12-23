@@ -27,8 +27,8 @@ jobs:
     name: batch fuzzing
     runs-on: ubuntu-latest
     environment: fuzz-corpus
-    # 100 min of fuzzing, plus about 7 min for the build, the image pulls, the corpus pull and push,
-    # and the SARIF upload (77 min in all for 70 min of fuzzing, 2026-12-21).
+    # 100 min of fuzzing, plus about 7 min for the build, the image pulls, and the corpus pull and
+    # push (77 min in all for 70 min of fuzzing, 2026-12-21).
     timeout-minutes: 115
     permissions:
       contents: read
@@ -40,6 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         sanitizer: [address]
+    outputs:
+      sarif: ${{ steps.sarif.outputs.artifact-id }}
     steps:
       - name: Build fuzzers (${{ matrix.sanitizer }})
         id: build
@@ -60,12 +62,35 @@ jobs:
           storage-repo-branch: main
       # Not always(): a crash fails the step above, and that run's SARIF matters most, but a
       # cancelled run (the timeout, or a newer run) could upload an empty set and close alerts.
-      - name: Upload SARIF
+      - name: Keep the SARIF for the upload job
+        id: sarif
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: batch-fuzzing-sarif
+          path: cifuzz-sarif/results.sarif
+          if-no-files-found: warn
+          retention-days: 1
+
+  batch-fuzzing-sarif:
+    name: batch fuzzing SARIF upload
+    # A separate job, so the security-events: write token never shares a job with the fuzz targets.
+    # No SARIF kept (a failed build) means no artifact ID, and nothing to upload.
+    needs: batch-fuzzing
+    if: ${{ !cancelled() && needs.batch-fuzzing.outputs.sarif != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # up to three uploads and 150 s of polling
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF to code scanning
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: batch-fuzzing-sarif
+          path: cifuzz-sarif
+      - name: Upload SARIF
         uses: $/.github/actions/upload-sarif
         with:
           sarif-file: cifuzz-sarif/results.sarif
           category: clusterfuzzlite
           checkout-path: cifuzz-sarif
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
