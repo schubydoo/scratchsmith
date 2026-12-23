@@ -15,7 +15,7 @@ use std::path::Path;
 
 mod common;
 use common::{
-    cc, cc_available, skip_required, small_fixture, strip_available, upx_available, walk_contains,
+    cc, cc_available, skip_required, small_program, strip_available, upx_available, walk_contains,
 };
 
 #[test]
@@ -272,21 +272,19 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
 
 #[test]
 fn upx_compresses_the_binary_only() {
-    // The small fixture is a real dynamic binary, fast to compress, so this stays quick where
-    // a 40 MB self-pack would not.
     if !upx_available() {
         skip_required("no upx");
         return;
     }
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
         return;
     };
-    let resolution = resolve(bin, &Sysroot::new("/")).expect("resolution");
+    let resolution = resolve(&bin, &Sysroot::new("/")).expect("resolution");
 
-    let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("rootfs");
-    let tree = stage(bin, &resolution, &dest, SymlinkMode::CopyAll).expect("stage");
+    let tree = stage(&bin, &resolution, &dest, SymlinkMode::CopyAll).expect("stage");
 
     let report = strip_and_measure_with(
         &dest,

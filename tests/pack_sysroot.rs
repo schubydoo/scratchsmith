@@ -17,6 +17,7 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_tools, glibc_fixture, skip_optional, skip_required, small_fixture,
+    small_program,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -1589,22 +1590,22 @@ fn a_dst_with_the_sysroot_prefix_warns_in_the_report() {
 // the pack that holds the most other files.
 #[test]
 fn many_added_binaries_in_a_deep_sysroot_pack_under_a_low_open_file_limit() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
     let root = tmp.path().join("root");
-    mirror_libraries(bin, &root);
+    mirror_libraries(&bin, &root);
     // The most that a pack holds beside the added files: the root, a walk at its full depth (32
     // directories) and the filters that GitHub Actions turns on.
     let deep = root.join("d/".repeat(40));
     std::fs::create_dir_all(&deep).unwrap();
     let main = deep.join("app");
-    std::fs::copy(bin, &main).unwrap();
+    std::fs::copy(&bin, &main).unwrap();
     let added: Vec<String> = (0..60)
         .map(|i| {
             let tool = root.join(format!("tool{i}"));
-            std::fs::copy(bin, &tool).unwrap();
+            std::fs::copy(&bin, &tool).unwrap();
             format!("{}:/opt/tool{i}", tool.display())
         })
         .collect();
