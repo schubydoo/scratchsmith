@@ -623,6 +623,93 @@ fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
     }
 }
 
+// TASK-852: `docker load` with the classic image store extracts the archive first, so an entry
+// beneath a link lands where the link points.
+#[test]
+fn an_entry_beneath_a_link_refuses_the_archive() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("link.tar");
+    let link = |name, target| (name, Symlink, 0o777, target);
+    let put = |name| (name, Regular, 0o644, "");
+    let dir = |name| (name, Directory, 0o755, "");
+    let index = ("index.json", Regular, 0o644, "{}");
+    for (entries, want) in [
+        (vec![link("d", "."), put("d/manifest.json")], Some("\"d\"")),
+        (vec![link("d", "/"), put("d/index.json")], Some("\"d\"")),
+        (
+            vec![link("a/d", ".."), put("x"), put("./a//d/b/f")],
+            Some("\"a/d\""),
+        ),
+        // The name `d-e` sorts between `d` and `d/f` as text.
+        (
+            vec![link("d", "."), link("d-e", "x"), put("d/f")],
+            Some("\"d\""),
+        ),
+        (
+            vec![link("d", "."), ("h", Link, 0o644, "d"), put("h/f")],
+            Some("\"h\""),
+        ),
+        (vec![link("d", "."), dir("d/blobs")], Some("\"d\"")),
+        (vec![link("d", "."), link("d/f", "x")], Some("\"d\"")),
+        (
+            vec![put("d/f"), link("d", "."), put("d/manifest.json")],
+            Some("\"d\""),
+        ),
+        // A directory over a directory keeps the link beneath it.
+        (
+            vec![link("a/d", ".."), dir("a"), put("a/d/f")],
+            Some("\"a/d\""),
+        ),
+        // What Docker 20.10 saves for a layer that is stored already.
+        (
+            vec![
+                dir("a"),
+                put("a/layer.tar"),
+                dir("b"),
+                link("b/layer.tar", "../a/layer.tar"),
+                put("b/json"),
+            ],
+            None,
+        ),
+        // Another entry replaces the link, or a file above it does.
+        (vec![link("d", "."), dir("d"), put("d/f")], None),
+        (vec![link("d", "."), put("d"), link("e", "d")], None),
+        (
+            vec![link("a/d", ".."), put("a"), dir("a"), put("a/d/f")],
+            None,
+        ),
+        (vec![put("d/f"), link("d", ".")], None),
+        (vec![link(".", "x"), put("d/f")], None),
+    ] {
+        let names: Vec<&str> = entries.iter().map(|e| e.0).collect();
+        let all: Vec<_> = std::iter::once(index).chain(entries.clone()).collect();
+        std::fs::write(&path, tar_entries(&all)).unwrap();
+        let read = read_archive(&path, spool_file(tmp.path()).unwrap());
+        match (read, want) {
+            (Ok(_), None) => {}
+            (Err(err), Some(link)) => assert!(
+                err.to_string().contains(&format!("lies beneath {link},")),
+                "{names:?}: {err}"
+            ),
+            (read, _) => panic!("{names:?}: {read:?}"),
+        }
+    }
+}
+
+// TASK-852: the names of the links are held in memory, so they have a limit.
+#[test]
+fn the_link_names_of_an_archive_are_bounded_in_all() {
+    let name = "n".repeat(1 << 20);
+    let mut links = Links::default();
+    let mut put = || links.follow(tar::EntryType::Symlink, &name, "stored");
+    for _ in 0..MAX_RECORD_BYTES >> 20 {
+        put().unwrap();
+    }
+    let err = put().unwrap_err().to_string();
+    assert!(err.contains("take more than 64 MiB in all"), "{err}");
+}
+
 // TASK-422 (criterion 2): a regular file that reads past its length, as a /proc file does,
 // is a file that grew, not a pipe.
 #[test]

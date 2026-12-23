@@ -25,6 +25,7 @@ LIMITS = {
     "The paths of one layer's entries": "MAX_LAYER_PATHS",
     "Parent directories that one entry makes": "MAX_DIRS_PER_ENTRY",
     "The setuid, setgid and restricted directory paths": "MAX_RECORD_BYTES",
+    "The names of the links that the archive itself": "MAX_RECORD_BYTES",
     "A GNU long name or long link": "META_MAX",
     "Every byte of the first read": "MAX_PIPE_BYTES",
     "One archive entry": "MAX_ENTRY_BYTES",

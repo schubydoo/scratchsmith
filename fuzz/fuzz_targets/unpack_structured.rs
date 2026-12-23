@@ -50,8 +50,8 @@ struct Spec {
     // claimed size. A sparse blob name is refused the same way.
     sparse_index: u8,
     // Rare on purpose (like `tamper`): a second index.json, stored as `index.json` or
-    // `./index.json`, under a name that only Go reads as `index.json`, or with sparse records that
-    // give no other name to Go, which `read_archive` must refuse rather than keep the last one or
+    // `./index.json`, under a name that only Go reads as `index.json`, with sparse records that
+    // give no other name to Go, or beneath a link to the root, which `read_archive` must refuse rather than keep the last one or
     // skip it.
     second_index: u8,
     // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
@@ -347,6 +347,12 @@ fn put_second_index(ar: &mut tar::Builder<Vec<u8>>, which: u8, data: &[u8]) {
             let _ = ar.append(&h, &records[..]);
             put_raw_name(ar, "index.json", data);
         }
+        // At the root for a tool that extracts the archive and follows the link.
+        15 => {
+            let mut h = header(0, tar::EntryType::Symlink);
+            let _ = ar.append_link(&mut h, "d", ".");
+            put_raw_name(ar, "d/index.json", data);
+        }
         _ => {}
     }
 }
@@ -596,7 +602,7 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
 fn sound_layout(spec: &Spec) -> bool {
     !spec.tamper.is_multiple_of(32)
         && spec.sparse_index % 32 != 5
-        && !matches!(spec.second_index % 32, 9..=14)
+        && !matches!(spec.second_index % 32, 9..=15)
         && !matches!(spec.docker_manifest % 32, 11 | 12)
 }
 
@@ -715,7 +721,7 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let index_bytes = serde_json::to_vec(&index).unwrap_or_default();
     put_file(&mut ar, "index.json", &index_bytes);
     put_second_index(&mut ar, spec.second_index % 32, &index_bytes);
-    expect.layout_refused |= matches!(spec.second_index % 32, 9..=14);
+    expect.layout_refused |= matches!(spec.second_index % 32, 9..=15);
     if matches!(spec.docker_manifest % 32, 11 | 12) {
         let another = spec.docker_manifest % 32 == 12;
         put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);

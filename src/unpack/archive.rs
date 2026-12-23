@@ -6,16 +6,17 @@ use super::headers::{read_as_go, read_two_ways, GoEntry};
 use super::json::{checked_json, Doc};
 use super::limits::{
     escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
-    SHOWN_MAX,
+    MAX_RECORD_BYTES, SHOWN_MAX,
 };
 use super::tar_guard::TarGuard;
 use crate::display::printable;
 use crate::image::hex;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write as _};
-use std::path::Path;
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
 
 // What `read_archive` takes out of the OCI-layout tarball.
 #[derive(Debug)]
@@ -46,8 +47,8 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
     let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();
     let mut end = 0u64;
-    let mut index_bytes = None;
-    let mut docker_manifest = None;
+    let (mut index_bytes, mut docker_manifest) = (None, None);
+    let mut links = Links::default();
     for entry in ar.entries().context("reading OCI archive")? {
         let mut e = entry.map_err(escape_tar_err)?;
         if read_two_ways(&mut e, "the OCI archive")? {
@@ -69,6 +70,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         };
         let digest = blob_digest(&path);
         refuse_misread_kind(kind, &path, &stored)?;
+        links.follow(kind, &path, &stored)?;
         if !read_as_file(&path) {
             continue; // unused, so never read
         }
@@ -177,6 +179,63 @@ fn refuse_misread_kind(kind: tar::EntryType, path: &str, stored: &str) -> Result
         );
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Links {
+    // The names that are links once a tool has extracted the entries so far, none beneath another.
+    names: BTreeSet<PathBuf>,
+    // The length of every link name so far, also of one that another entry replaced.
+    bytes: u64,
+}
+
+impl Links {
+    // Refuse an entry beneath a link. With the classic image store, `docker load` extracts the whole
+    // archive first and follows the link, so after a link `d` to `.`, the entry `d/manifest.json`
+    // replaces the `manifest.json` read here (TASK-852). A hard link can name a symlink, so it
+    // counts too. `path` is the cleaned name.
+    fn follow(&mut self, kind: tar::EntryType, path: &str, stored: &str) -> Result<()> {
+        if path.is_empty() {
+            return Ok(()); // the root, which those tools skip
+        }
+        let path = Path::new(path);
+        // Paths sort by component, so a link above `path` comes right before it.
+        let before = (Bound::Unbounded, Bound::Excluded(path));
+        let above = self.names.range::<Path, _>(before).next_back();
+        if let Some(link) = above.filter(|link| path.starts_with(link)) {
+            bail!(
+                "refusing {} in the OCI archive: it lies beneath {}, which the archive stores as a \
+                 link, so image tools can write it to another place",
+                shown(stored, SHOWN_MAX),
+                shown(link.display(), SHOWN_MAX)
+            );
+        }
+        // An entry replaces what is at its name. Only a directory over a directory keeps what lies
+        // beneath, and nothing lies beneath a link.
+        if kind.is_dir() {
+            self.names.remove(path);
+            return Ok(());
+        }
+        let from = (Bound::Included(path), Bound::Unbounded);
+        while let Some(gone) = self.names.range::<Path, _>(from).next() {
+            if !gone.starts_with(path) {
+                break;
+            }
+            let gone = gone.clone();
+            self.names.remove(&gone);
+        }
+        if kind.is_symlink() || kind.is_hard_link() {
+            self.bytes += path.as_os_str().len() as u64;
+            if self.bytes > MAX_RECORD_BYTES {
+                bail!(
+                    "refusing an OCI archive whose link names take more than {} MiB in all",
+                    MAX_RECORD_BYTES >> 20
+                );
+            }
+            self.names.insert(path.to_path_buf());
+        }
+        Ok(())
+    }
 }
 
 // A stored name as `path.Clean` reads it once its leading `/` is dropped, which is where an

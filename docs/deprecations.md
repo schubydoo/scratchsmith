@@ -411,6 +411,8 @@ release is under each of them, with the part that changed.
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 - Through 2.7.0:
+    - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
+      an entry beneath a link, and more than 64 MiB of link names
     - [An OCI archive whose tar headers `docker load` reads another way](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
     - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
       a zero byte in a name or in a link's target
@@ -1085,6 +1087,16 @@ archive, and so do two `manifest.json` files. It also refuses these entries:
 
 A tool that follows one of the last two reads other bytes than the entry `unpack` verified. No
 OCI layout writer stores any of these.
+
+Through 2.7.0, `unpack` skipped an entry beneath a link, such as `d/manifest.json` after a symlink
+`d` to `.`. With the classic image store, `docker load` extracts the whole archive before it reads
+`manifest.json`. It follows the link, so it could load another image than `unpack` showed. Now
+`unpack` refuses an entry beneath a name that an earlier entry stores as a symlink or a hard link,
+and exits `1` before it writes any file. An entry that replaces the link first, such as a directory
+`d/`, ends that. A link with nothing beneath it still passes. Docker 20.10 saves such links for
+`layer.tar` files. No version that we checked (20.10, 25, 28 and 29) saves an entry beneath a link.
+`unpack` also refuses an archive whose link names take more than 64 MiB in all, since it now holds
+them in memory. No image archive that we know of comes near that.
 
 </details>
 

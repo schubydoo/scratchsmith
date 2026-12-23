@@ -49,7 +49,8 @@ pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
 
 // The most bytes of image paths that the setuid/setgid, held directory-mode and hard link name
-// records may take in all (TASK-351).
+// records may take in all (TASK-351). The link names of the archive itself are held to it too, on
+// their own (TASK-852).
 pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
 // The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every
