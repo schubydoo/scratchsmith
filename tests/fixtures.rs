@@ -2318,7 +2318,7 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
         let effect = if musl {
             "musl does not check the machine of a library, so the program can fail to start"
         } else {
-            "the loader will not load it and the image cannot start"
+            "the loader will not load it and the program cannot start"
         };
         assert!(of_pack[0].contains(effect), "{}", of_pack[0]);
 
@@ -2338,6 +2338,110 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             let report: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");
         }
+    }
+}
+
+// TASK-784. A library of another arch that only an `--include` or an `--add-binary` file needs does
+// not stop the packed program, and the warning says what it stops.
+#[test]
+fn a_library_of_another_arch_that_the_program_does_not_need_warns_and_the_image_starts() {
+    let effects = [
+        (
+            "glibc",
+            "the loader will not load it and the program cannot start",
+            "the loader will not load it and the program cannot open it",
+        ),
+        (
+            "musl",
+            "so the program can fail to start, or crash",
+            "so the program can fail to open it, or crash",
+        ),
+    ];
+    for (libc, no_start, no_open) in effects {
+        let compiler = if libc == "musl" { "musl-gcc" } else { "cc" };
+        if !tool_available(compiler) {
+            skip_required(&format!("no {compiler}"));
+            return;
+        }
+        let build = |args: &[&str]| {
+            if libc == "musl" {
+                musl_gcc(args);
+            } else {
+                cc(args);
+            }
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(dir.join("dep.c"), "int dep(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("lib.c"),
+            "int dep(void); int lib(void){return dep();}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("app.c"), "int main(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("tool.c"),
+            "int dep(void); int main(void){return dep();}",
+        )
+        .unwrap();
+        build(&["-o", &p("app"), &p("app.c")]);
+        for (file, src, dep, shared) in [
+            ("plugin.so", "lib.c", "libofplugin.so", true),
+            ("libadded.so", "lib.c", "libofadded.so", true),
+            ("tool", "tool.c", "liboftool.so", false),
+        ] {
+            build(&["-shared", "-fPIC", "-o", &p(dep), &p("dep.c")]);
+            let kind: &[&str] = if shared { &["-shared", "-fPIC"] } else { &[] };
+            let (out, src, by_name) = (p(file), p(src), format!("-l:{dep}"));
+            let link = [
+                "-o",
+                &out,
+                &src,
+                "-L",
+                &p(""),
+                &by_name,
+                "-Wl,-rpath,$ORIGIN",
+            ];
+            build(&[kind, &link].concat());
+            let mut bytes = std::fs::read(p(dep)).unwrap();
+            // e_machine is the little-endian u16 at offset 18 of the ELF header.
+            bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+            std::fs::write(p(dep), bytes).unwrap();
+        }
+        let rootfs = dir.join("rootfs");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o", rootfs.to_str().unwrap()])
+            .args(["--include", &p("plugin.so"), "--add-binary", &p("tool")])
+            .args(["--add-binary", &p("libadded.so"), &p("app")])
+            .output()
+            .expect("run scratchsmith");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{libc}: {stderr}");
+        for (dep, effect) in [
+            ("libofplugin.so", no_open),
+            ("libofadded.so", no_open),
+            ("liboftool.so", no_start),
+        ] {
+            let start = format!("warning: `{dep}` resolved to ");
+            let of_dep: Vec<_> = stderr.lines().filter(|l| l.starts_with(&start)).collect();
+            assert_eq!(of_dep.len(), 1, "{libc} {dep}: {stderr}");
+            assert!(of_dep[0].contains(effect), "{libc}: {}", of_dep[0]);
+        }
+        if !chroot_available() {
+            skip_required("no unprivileged user namespace for `unshare -r chroot`");
+            return;
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let status = |program: &str| {
+            in_rootfs(&rootfs, &dir.join(program))
+                .output()
+                .unwrap()
+                .status
+        };
+        assert!(status("app").success(), "{libc}");
+        // musl loads the library, as it reads no machine. Its code is this host's here.
+        assert_eq!(status("tool").success(), libc == "musl");
     }
 }
 

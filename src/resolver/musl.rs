@@ -4,9 +4,10 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, load_interpreter, locate, names_token, open_in, push_unique,
-    refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
-    Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
+    find_lib, from_build, is_bare, load_interpreter, loaded_at_start, locate, names_token, open_in,
+    push_unique, refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo,
+    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib, StartFile,
+    Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -827,7 +828,13 @@ impl<'a> MuslWalk<'a> {
         if self.misfits.is_empty() {
             return Vec::new();
         }
-        let at_start = self.loaded_at_start();
+        // A library that the program opens after its start stops no start: what the program loads
+        // then is its own walk's to warn about.
+        let at_start = if self.dlopened {
+            HashSet::new()
+        } else {
+            loaded_at_start(&self.resolution.edges, self.root_path)
+        };
         let warning = |misfit: &Misfit| {
             let at_start = at_start.contains(misfit.real.as_path());
             let effect = match (misfit.same_class, at_start) {
@@ -845,30 +852,6 @@ impl<'a> MuslWalk<'a> {
             format!("{}{effect}. {}", misfit.found, misfit.advice)
         };
         self.misfits.iter().map(warning).collect()
-    }
-
-    // Each file that the declared needs of the root lead to, whichever object led the walk there
-    // first. None when the root is a library that the program opens after its start: what the
-    // program loads at start is then its own walk's to warn about.
-    fn loaded_at_start(&self) -> HashSet<&Path> {
-        if self.dlopened {
-            return HashSet::new();
-        }
-        let mut needs: HashMap<&Path, Vec<&Path>> = HashMap::new();
-        for edge in self.resolution.edges.iter().filter(|e| e.declared) {
-            if let Some(to) = &edge.to {
-                needs.entry(&edge.from).or_default().push(to);
-            }
-        }
-        let mut reached = HashSet::new();
-        let mut next = vec![self.root_path];
-        while let Some(object) = next.pop() {
-            for to in needs.remove(object).unwrap_or_default() {
-                reached.insert(to);
-                next.push(to);
-            }
-        }
-        reached
     }
 
     fn finish(mut self) -> (Resolution, MuslLoaded) {

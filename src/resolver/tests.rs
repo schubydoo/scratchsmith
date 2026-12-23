@@ -5555,6 +5555,168 @@ fn a_wrong_arch_include_warns_that_the_program_cannot_open_it() {
     );
 }
 
+type Needs = &'static [(&'static str, &'static [&'static str])];
+const DEP_PATH: &str = "/lib/libdep.so";
+const GLIBC_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+const PLUGIN: &str = "/lib/plugin.so";
+
+struct WrongArchCase {
+    who: &'static str,
+    // Whether `exe` is a program. An `--add-binary` library names no loader.
+    program: bool,
+    needs: Needs,
+    include: Option<&'static str>,
+    // The name that the walk takes the library by.
+    name: &'static str,
+    effect: &'static str,
+}
+
+const fn wrong_arch_case(
+    who: &'static str,
+    needs: Needs,
+    include: Option<&'static str>,
+    name: &'static str,
+    effect: &'static str,
+) -> WrongArchCase {
+    WrongArchCase {
+        who,
+        program: true,
+        needs,
+        include,
+        name,
+        effect,
+    }
+}
+
+const WRONG_ARCH_CASES: [WrongArchCase; 9] = [
+    wrong_arch_case(
+        "the program",
+        &[("exe", &["libdep.so"])],
+        None,
+        "libdep.so",
+        "cannot start",
+    ),
+    wrong_arch_case(
+        "the program, by path",
+        &[("exe", &[DEP_PATH])],
+        None,
+        DEP_PATH,
+        "cannot start",
+    ),
+    wrong_arch_case(
+        "a plugin",
+        &[("exe", &[]), ("plugin.so", &["libdep.so"])],
+        Some(PLUGIN),
+        "libdep.so",
+        "cannot open it",
+    ),
+    wrong_arch_case(
+        "a plugin, by path",
+        &[("exe", &[]), ("plugin.so", &[DEP_PATH])],
+        Some(PLUGIN),
+        DEP_PATH,
+        "cannot open it",
+    ),
+    wrong_arch_case(
+        "the include itself",
+        &[("exe", &[])],
+        Some(DEP_PATH),
+        DEP_PATH,
+        "cannot open it",
+    ),
+    wrong_arch_case(
+        "both, and the plugin is nearer to it",
+        &[
+            ("exe", &["liba.so"]),
+            ("liba.so", &["libb.so"]),
+            ("libb.so", &["libdep.so"]),
+            ("plugin.so", &["libdep.so"]),
+        ],
+        Some(PLUGIN),
+        "libdep.so",
+        "cannot start",
+    ),
+    wrong_arch_case(
+        "a library of both, and the plugin is nearer to it",
+        &[
+            ("exe", &["liba.so"]),
+            ("liba.so", &["libb.so"]),
+            ("libb.so", &["libmid.so"]),
+            ("plugin.so", &["libmid.so"]),
+            ("libmid.so", &["libdep.so"]),
+        ],
+        Some(PLUGIN),
+        "libdep.so",
+        "cannot start",
+    ),
+    WrongArchCase {
+        program: false,
+        ..wrong_arch_case(
+            "an added library",
+            &[("exe", &["libmid.so"]), ("libmid.so", &["libdep.so"])],
+            None,
+            "libdep.so",
+            "cannot open it",
+        )
+    },
+    WrongArchCase {
+        program: false,
+        ..wrong_arch_case(
+            "an added library, by path",
+            &[("exe", &[DEP_PATH])],
+            None,
+            DEP_PATH,
+            "cannot open it",
+        )
+    },
+];
+
+// TASK-784. What a library of another arch costs depends on what needs it, whichever object led the
+// walk to it first. For a name with a slash, only a copy at that path helps.
+#[test]
+fn a_wrong_arch_library_warns_by_who_needs_it_and_how_it_is_named() {
+    for case in WRONG_ARCH_CASES {
+        for (info, arch) in [(elf_32(), "32-bit 386"), (elf_aarch64(), "64-bit AARCH64")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let at = |path: &str| root.join(path.trim_start_matches('/'));
+            let (exe, dep, loader) = (at("app/exe"), at(DEP_PATH), at(GLIBC_LOADER));
+            for file in [&exe, &dep, &loader] {
+                touch(file);
+            }
+            let mut infos =
+                HashMap::from([(dep.clone(), info), (loader, elf(&[], &[], &[], None))]);
+            for (object, needed) in case.needs {
+                if *object == "exe" {
+                    let interp = case.program.then_some(GLIBC_LOADER);
+                    infos.insert(exe.clone(), elf(needed, &[], &[], interp));
+                } else {
+                    let file = root.join("lib").join(object);
+                    touch(&file);
+                    infos.insert(file, elf(needed, &[], &[], None));
+                }
+            }
+            let includes: Vec<_> = case.include.iter().map(ToString::to_string).collect();
+            let source = MapSource { infos };
+            let res = resolve_with(&exe, &Sysroot::new(root), &includes, &source).unwrap();
+            let (how, place) = if case.name == DEP_PATH {
+                ("named by path", "at that path")
+            } else {
+                ("the only copy found", "on the search path")
+            };
+            let want = format!(
+                "`{}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64, so \
+                 the loader will not load it and the program {}. Put a 64-bit X86_64 copy {place}.",
+                case.name,
+                dep.display(),
+                exe.display(),
+                case.effect
+            );
+            assert_eq!(res.arch_warnings, [want], "{}", case.who);
+        }
+    }
+}
+
 #[test]
 fn a_library_of_another_class_named_by_path_stages_with_a_warning() {
     let tmp = tempfile::tempdir().unwrap();

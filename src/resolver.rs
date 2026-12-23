@@ -2433,6 +2433,7 @@ fn walk_from(
         gaps: Vec::new(),
         cpu_notes: Vec::new(),
         hwcaps_notes: Vec::new(),
+        misfits: Vec::new(),
     };
     walk.log(|| {
         format!(
@@ -2471,6 +2472,16 @@ struct GlibcWalk<'a> {
     // A library that ships as its baseline build while ld.so loads a glibc-hwcaps copy on a
     // newer CPU (decision-036).
     hwcaps_notes: Vec<String>,
+    // In the order the walk found them.
+    misfits: Vec<GlibcMisfit>,
+}
+
+// A library of another arch, with its warning less the effect, which waits for the whole walk: a
+// plugin can lead to a library before the program's own needs do.
+struct GlibcMisfit {
+    real: PathBuf,
+    found: String,
+    advice: String,
 }
 
 // One glibc object off the walk's queue, with the dirs it searches for its names.
@@ -2715,7 +2726,7 @@ impl<'a> GlibcWalk<'a> {
             not_cached,
         } = pick;
         let hit = self.walk_pick(found, &skipped);
-        self.warn_arch(soname, declared, matched, hit.as_ref());
+        self.note_misfit(soname, matched, hit.as_ref());
         let Some(hit) = hit else {
             self.note_miss(object, declared, soname, not_cached);
             return Ok(());
@@ -2855,31 +2866,61 @@ impl<'a> GlibcWalk<'a> {
         walked
     }
 
-    // A warning when the pick is of another arch, which the loader will not load.
-    fn warn_arch(&mut self, soname: &str, declared: bool, matched: bool, hit: Option<&Hit>) {
+    // A warning when the pick is of another arch, which the loader will not load. What that costs
+    // waits for the end of the walk (`arch_warnings`).
+    fn note_misfit(&mut self, soname: &str, matched: bool, hit: Option<&Hit>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let Some(Hit { real, found: path }) =
             hit.filter(|hit| !matched && !arch_fits(source, root, &hit.real, root_info))
         else {
             return;
         };
-        let how = if is_bare(soname) {
-            "the only copy found"
+        // ld.so searches for no copy of a name with a slash.
+        let (how, place) = if is_bare(soname) {
+            ("the only copy found", "on the search path")
         } else {
-            "named by path"
+            ("named by path", "at that path")
         };
-        let effect = arch_effect(declared);
-        let warning = format!(
-            "`{}` resolved to {}, {how}, which is a {} library. {} is {}, so the \
-             loader will not load it and {effect}. Put a {4} copy on the search \
-             path.",
-            escape_for_display(soname),
-            printable(path),
-            arch_of(source, root, real),
-            printable(self.root_path),
-            arch_label(root_info.is_64, root_info.machine),
-        );
-        push_unique(&mut self.resolution.arch_warnings, warning);
+        let ours = arch_label(root_info.is_64, root_info.machine);
+        self.misfits.push(GlibcMisfit {
+            real: real.clone(),
+            found: format!(
+                "`{}` resolved to {}, {how}, which is a {} library. {} is {ours}",
+                escape_for_display(soname),
+                printable(path),
+                arch_of(source, root, real),
+                printable(self.root_path),
+            ),
+            advice: format!("Put a {ours} copy {place}."),
+        });
+    }
+
+    // The warning for each library of another arch. A root with no loader is a library that a
+    // program opens after its start, such as an `--add-binary` one, so nothing it needs stops
+    // the start.
+    fn arch_warnings(&self) -> Vec<String> {
+        if self.misfits.is_empty() {
+            return Vec::new();
+        }
+        let at_start = if self.root_info.interpreter.is_some() {
+            loaded_at_start(&self.resolution.edges, self.root_path)
+        } else {
+            HashSet::new()
+        };
+        let mut warnings = Vec::new();
+        for misfit in &self.misfits {
+            let effect = if at_start.contains(misfit.real.as_path()) {
+                "cannot start"
+            } else {
+                "cannot open it"
+            };
+            let warning = format!(
+                "{}, so the loader will not load it and the program {effect}. {}",
+                misfit.found, misfit.advice
+            );
+            push_unique(&mut warnings, warning);
+        }
+        warnings
     }
 
     // A name no search found: the hints for why, then it is missing, with an edge to nothing.
@@ -3094,7 +3135,9 @@ impl<'a> GlibcWalk<'a> {
     // The resolution, with the notes in their order: the gap notes, then the CPU copy notes,
     // then the glibc-hwcaps notes.
     fn finish(self) -> Resolution {
+        let arch_warnings = self.arch_warnings();
         let mut resolution = self.resolution;
+        resolution.arch_warnings = arch_warnings;
         resolution.needs_host_dir = self.gaps.iter().any(|(gap, libs)| {
             gap.kind == GapKind::HostOrigin
                 && gap.owner == self.root_path
@@ -4303,14 +4346,24 @@ fn refuse_unless_library(
     }
 }
 
-// What a wrong-arch library costs, for the arch warning of the glibc walk. An --include loads
-// later through dlopen, so the image still starts.
-fn arch_effect(declared: bool) -> &'static str {
-    if declared {
-        "the image cannot start"
-    } else {
-        "the program cannot open it"
+// Each file that the declared needs of the program at `root_path` lead to, whichever object led
+// the walk there first.
+fn loaded_at_start<'a>(edges: &'a [DepEdge], root_path: &'a Path) -> HashSet<&'a Path> {
+    let mut needs: HashMap<&Path, Vec<&Path>> = HashMap::new();
+    for edge in edges.iter().filter(|e| e.declared) {
+        if let Some(to) = &edge.to {
+            needs.entry(&edge.from).or_default().push(to);
+        }
     }
+    let mut reached = HashSet::new();
+    let mut next = vec![root_path];
+    while let Some(object) = next.pop() {
+        for to in needs.remove(object).unwrap_or_default() {
+            reached.insert(to);
+            next.push(to);
+        }
+    }
+    reached
 }
 
 // Best-effort real path; falls back to the input if canonicalization fails so a
