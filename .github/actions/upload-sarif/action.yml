@@ -21,8 +21,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # !cancelled(): the caller often runs this after a failed step (a lint with findings), and a
-    # step with no status function would then be skipped.
+    # !cancelled(): upload also when an earlier step of the calling job failed.
     - name: Upload SARIF
       if: ${{ !cancelled() }}
       shell: bash
