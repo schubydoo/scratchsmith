@@ -680,8 +680,8 @@ fn an_origin_inside_an_entry_is_read_as_the_chroot_names_it() {
     assert_eq!(path_of(&resolve_at(&outside, "/x/$ORIGIN"), "liba.so"), at);
 }
 
-// TASK-759. Measured with musl 1.2.5: the origin of an object at the top of the root is empty if a
-// path names the object, as the kernel does for the program, and `/` if a search entry led to it.
+// TASK-759. Measured with musl 1.2.5: the origin of an object at the top of the root is empty if it
+// was opened as `/name`, like the program, and `/` if as `//name`, like a hit of the search entry `/`.
 #[test]
 fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
     let tmp = tempfile::tempdir().unwrap();
@@ -707,7 +707,11 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
     for (i, entry) in entries.into_iter().enumerate() {
         let infos = HashMap::from([(top.clone(), bin(&["libb.so"], &[], &[entry]))]);
         check(&resolve(&top, root, infos), by_path[i], entry);
-        for (name, dir) in [("/liba.so", by_path[i]), ("liba.so", by_search[i])] {
+        for (name, dir) in [
+            ("/liba.so", by_path[i]),
+            ("//liba.so", by_search[i]),
+            ("liba.so", by_search[i]),
+        ] {
             let infos = HashMap::from([
                 (exe.clone(), bin(&[name], &[], &["/"])),
                 (liba.clone(), elf(&["libb.so"], &[], &[entry], None)),
