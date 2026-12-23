@@ -3,8 +3,9 @@
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
 use crate::display::printable;
+use crate::error::tool_failed;
 use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -775,7 +776,7 @@ fn link_target_in_image(dest: &Path, image_link: &Path, value: &Path) -> bool {
 // image" probe gets answered by the HOST filesystem. A staging decision must never read
 // host state that way. The inverse matters too: `/etc/../usr/x` must answer for `/usr/x`,
 // not miss because `dest/etc` does not exist yet.
-fn lexical_image_path(base_dir: &Path, value: &Path) -> PathBuf {
+pub(crate) fn lexical_image_path(base_dir: &Path, value: &Path) -> PathBuf {
     use std::path::Component;
     let mut parts: Vec<&OsStr> = Vec::new();
     let walk: Vec<Component> = if value.is_absolute() {
@@ -872,7 +873,7 @@ fn stage_locales_with_host(
         let image = Path::new(LOCALE_ROOT).join(name);
         if is_staged(dest, &image) {
             // A name given twice is refused in `cli::validate_pack_request`, so this is something
-            // else in the tree: an --add-file, or a reused --no-build output dir. Not usage.
+            // else in the tree, such as an --add-file. Not usage.
             bail!(
                 "--locale: {shown} is already in the image; --locale will not replace what is \
                  staged there"
@@ -1253,7 +1254,7 @@ pub struct Placement<'a> {
     /// How links among the resolved files are kept (`--symlinks`).
     pub symlinks: SymlinkMode,
     /// Places the binary at this image path instead of its own, for a program in a
-    /// temporary directory (`pack go`, `pack github`). Its libraries are found as before.
+    /// temporary directory (`pack go`, `pack github`). Its libraries are already resolved from there.
     pub at: Option<&'a Path>,
     /// The path the user named, as `pack` gives `binary` by its real path, found in the root under
     /// `--sysroot` (TASK-339). The link back to the binary goes here; with `None`, at `binary`.
@@ -1606,11 +1607,12 @@ pub fn strip_and_measure_with(
         }
     }
     if let Some(program) = strip {
-        strip_all(program, &elves, crate::proc::exec_args_budget())?;
+        strip_all(program, &elves, crate::proc::exec_args_budget())
+            .map_err(|e| tool_failed(Some(program), e))?;
     }
     // Strip first (a smaller input compresses better), then UPX the executable.
     if upx {
-        run_upx(&binary)?;
+        run_upx(&binary).map_err(|e| tool_failed(Some("upx"), e))?;
     }
     for ((path, label), before) in targets.into_iter().zip(sizes_before) {
         let after = std::fs::metadata(&path)?.len();
@@ -2373,7 +2375,7 @@ pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
 
 // Write a generated file at an image path, replacing whatever is there by a rename, as
 // `copy_into` does, so a link at that name is swapped out rather than written through.
-fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
+pub(crate) fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let target = staged_path(dest, image, true)?;
@@ -2549,7 +2551,8 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
 
 // The resolver read `src` as an ELF of type `e_type`. A copy with no pin opened it again, inside
 // the root under `--sysroot`, and a link or file swapped in between would ship whatever it names,
-// so read the copy, which sits in the private staging tree where nothing else writes, and refuse it
+// so read the copy, which sits in the staging tree (private, unless `--no-build` fell back to staging
+// in the output directory), and refuse it
 // unless it is still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is
 // checked (TASK-451), which is a file that was not regular at the resolver's read: a copy from a
 // held file is the inode the resolver read, which no swap at the path reaches, and a write in
@@ -2706,10 +2709,13 @@ fn run_ldconfig(root: &Path) -> Result<()> {
     for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
         match Command::new(prog).arg("-r").arg(root).output() {
             Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => bail!(
-                "ldconfig failed:{}",
-                crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
-            ),
+            Ok(out) => {
+                let said = crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES);
+                return Err(tool_failed(
+                    Some("ldconfig"),
+                    anyhow!("ldconfig failed:{said}"),
+                ));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).context("running ldconfig"),
         }

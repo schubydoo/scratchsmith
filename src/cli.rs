@@ -289,8 +289,9 @@ pub struct Cli {
     /// Emit a shell completion script to stdout and exit (bash, zsh, fish).
     #[arg(long, value_enum, value_name = "SHELL")]
     pub completions: Option<Shell>,
-    /// Print each library-resolution and staging decision (pack and graph), and each blob
-    /// check of a push, on stderr.
+    /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
+    /// check of a push, and the environment variables that a --cgo-confine build does not get, or
+    /// gets with another value.
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
@@ -324,7 +325,7 @@ pub struct PackArgs {
     /// Stage the rootfs only; build no image. Requires --output.
     #[arg(short = 'n', long, requires = "output")]
     pub no_build: bool,
-    /// Directory to stage into (with --no-build).
+    /// Directory to write the rootfs into (with --no-build).
     #[arg(short = 'o', long, value_name = "DIR", requires = "no_build")]
     pub output: Option<PathBuf>,
     /// Write a daemonless OCI-archive tarball instead of loading into the container engine.
@@ -435,7 +436,9 @@ pub struct PackArgs {
     #[arg(long = "symlinks", value_name = "MODE")]
     pub symlinks: Option<crate::stager::SymlinkMode>,
     /// Force-stage an extra library (soname or path), e.g. a dlopen'd plugin; repeatable.
-    /// A relative path starts at the directory of the binary's real file.
+    /// A relative path starts at the directory of the binary's real file. For `github`, that is
+    /// `/usr/local/bin`. For `go`, it is the temporary directory of the build, which is
+    /// deprecated, so write an absolute path there.
     #[arg(long = "include", value_name = "LIB")]
     pub include: Vec<String>,
     /// Read the libraries, the loader and the NSS modules under this root directory instead
@@ -484,8 +487,8 @@ pub struct PackArgs {
     pub cgo: bool,
     /// Confine the --cgo build with Landlock: it reads little more than the system's folders such
     /// as /usr, the Go root and the module cache, writes only its temporary directory and
-    /// /dev/null, and cannot connect out over plain TCP. Needs Linux 6.7 or later, and fails
-    /// without it.
+    /// /dev/null, cannot connect out over plain TCP, and gets few of your environment variables.
+    /// Needs Linux 6.7 or later, and fails without it.
     #[arg(long)]
     pub cgo_confine: bool,
     /// The release file to download, by its exact name: the program itself, or a .tar.gz or

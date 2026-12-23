@@ -1319,7 +1319,7 @@ fn origin_in_a_name_is_the_directory_of_the_object() {
     // The loader does not open it at `x`, so the stager must not link it there.
     let opened: Vec<_> = res.opened_paths().map(|(_, at, _)| at).collect();
     assert_eq!(opened, [literal.as_path()]);
-    let (_, elsewhere) = res.opened_elsewhere().next().unwrap();
+    let (_, elsewhere, _) = res.opened_elsewhere().next().unwrap();
     assert_eq!(elsewhere, [Path::new("/A/bin/libx.so"); 2]);
     // An --include alone says nothing of how the program opens it.
     let res = resolve(root, &[], &["$ORIGIN/libx.so"]);
@@ -1327,20 +1327,95 @@ fn origin_in_a_name_is_the_directory_of_the_object() {
     assert!(res.opened_elsewhere().next().is_none());
 }
 
-// TASK-724. The walk expands only these as a chroot of the root does.
+// TASK-744. The image's reading of an `$ORIGIN` inside an entry comes first, and the host's after
+// it, for each `$LIB` value. A library under the root reads its own entries the same way.
 #[test]
-fn an_origin_that_does_not_start_its_entry_or_name_is_told_apart() {
-    for (path, leads) in [
-        ("/lib", true),
-        ("$ORIGIN", true),
-        ("/a:${ORIGIN}/../lib:$ORIGIN/b", true),
-        ("/x/$ORIGIN/lib", false),
-        ("$ORIGIN/lib:/x/${ORIGIN}/lib", false),
-        ("$ORIGIN/x/$ORIGIN", true),
-    ] {
-        assert_eq!(origin_leads(&elf(&[], &[path], &[], None)), leads, "{path}");
-        assert_eq!(origin_leads(&elf(&[], &[], &[path], None)), leads, "{path}");
+fn an_origin_inside_an_entry_is_read_as_the_image_names_it_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let root = base.join("sr");
+    let (exe, outside) = (root.join("opt/m/exe"), base.join("app/exe"));
+    let mid = root.join("opt/l/libmid.so");
+    let host = |lib: &str| root.join(format!("x{}/{lib}/libf.so", root.join("opt/m").display()));
+    let copies = [
+        root.join("x/opt/m/lib64/libf.so"),
+        host("lib64"),
+        root.join(format!("x{}/lib64/libf.so", base.join("app").display())),
+        root.join("x/opt/l/libg.so"),
+    ];
+    for f in [&exe, &outside, &mid].into_iter().chain(&copies) {
+        touch(f);
     }
+    let resolve = |exe: &Path| {
+        let mut infos = HashMap::from([
+            (mid.clone(), elf(&["libg.so"], &[], &["/x/${ORIGIN}"], None)),
+            (
+                exe.to_path_buf(),
+                elf(
+                    &["libf.so", "libmid.so"],
+                    &[],
+                    &["/x/$ORIGIN/$LIB:/opt/l"],
+                    None,
+                ),
+            ),
+        ]);
+        infos.extend(copies.iter().map(|f| (f.clone(), elf(&[], &[], &[], None))));
+        resolve_with(exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap()
+    };
+    let paths = |res: &Resolution| res.libs.iter().map(|l| l.path.clone()).collect::<Vec<_>>();
+    let res = resolve(&exe);
+    assert_eq!(
+        paths(&res),
+        [&copies[0], &mid, &copies[3]].map(PathBuf::clone)
+    );
+    assert!(res.notes.is_empty(), "{:?}", res.notes);
+    // Outside the root, the host's name of the directory is the image's too.
+    let res = resolve(&outside);
+    assert_eq!(res.libs[0].path, copies[2]);
+    assert!(res.notes.is_empty(), "{:?}", res.notes);
+    // Only the host's reading has it, so a note says that ld.so does not look there.
+    std::fs::remove_file(&copies[0]).unwrap();
+    let res = resolve(&exe);
+    assert_eq!(res.libs[0].path, copies[1]);
+    assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+    let why = "it expands `$ORIGIN` to `/opt/m`, the directory in the image, so `libf.so` loads \
+               only through the image's ld.so.cache";
+    assert!(res.notes[0].contains(why), "{}", res.notes[0]);
+}
+
+// TASK-744. Only the binary's own entry, also as an RPATH that a library inherits, ties it to its
+// host directory. A library stages at one place, wherever `--add-binary` puts the program.
+#[test]
+fn only_the_binarys_own_entry_needs_its_host_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, mid) = (root.join("opt/m/exe"), root.join("opt/l/libmid.so"));
+    let host = |dir: &Path| root.join(format!("x{}/g.so", dir.display()));
+    let copies = [host(&root.join("opt/m")), host(&root.join("opt/l"))];
+    for f in [&exe, &mid].into_iter().chain(&copies) {
+        touch(f);
+    }
+    let old = "/x/$ORIGIN";
+    let own = elf(&["libmid.so"], &[], &["/opt/l"], None);
+    let inherited = elf(&["libmid.so"], &["/x/$ORIGIN:/opt/l"], &[], None);
+    let needs_g = |runpaths: &[&str]| elf(&["g.so"], &[], runpaths, None);
+    for (exe_info, mid_info, needs) in [
+        (own, needs_g(&[old]), false),
+        (inherited, needs_g(&[]), true),
+        (needs_g(&[old]), needs_g(&[]), true),
+    ] {
+        let mut infos = HashMap::from([(exe.clone(), exe_info), (mid.clone(), mid_info)]);
+        infos.extend(copies.iter().map(|f| (f.clone(), elf(&[], &[], &[], None))));
+        let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.missing, [] as [&str; 0]);
+        assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+        assert_eq!(res.needs_host_dir, needs, "{:?}", res.notes);
+    }
+}
+
+// TASK-724. The walk expands only these as the loader does.
+#[test]
+fn an_origin_that_does_not_start_its_name_is_told_apart() {
     for (name, leads) in [
         ("libx.so", true),
         ("$ORIGIN/libx.so", true),
@@ -1404,6 +1479,43 @@ fn only_a_leading_origin_expands_in_a_name() {
         assert_eq!(res.missing, [name.as_str()]);
         assert_eq!(res.hints, [format!("{hint}{fix}")]);
     }
+}
+
+// TASK-737. As ld.so expands a name, in one pass: a value that holds a token is not read again.
+#[test]
+fn a_token_name_expands_as_the_loader_expands_it() {
+    use goblin::elf::header::{EM_AARCH64, EM_RISCV, EM_X86_64};
+    let info = |machine| ElfInfo {
+        machine,
+        ..elf(&[], &[], &[], None)
+    };
+    let expand =
+        |machine, name: &str| expanded_names(name, Path::new("/a/$LIB"), &info(machine), "lib/x");
+    for (name, want) in [
+        ("$LIB/${ORIGIN}/f.so", "lib/x//a/$LIB/f.so"),
+        ("$ORIGIN-x$LIB", "/a/$LIB-xlib/x"),
+        ("$LIBx/$/$$LIB", "$LIBx/$/$lib/x"),
+    ] {
+        assert_eq!(expand(EM_X86_64, name), [want], "{name}");
+    }
+    let name = "f-$PLATFORM.so";
+    let x86 = ["f-x86_64.so", "f-haswell.so", "f-xeon_phi.so"];
+    assert_eq!(expand(EM_X86_64, name), x86);
+    assert_eq!(expand(EM_AARCH64, name), ["f-aarch64.so"]);
+    assert_eq!(expand(EM_RISCV, name), ["f-<platform>.so"]);
+    // A path past PATH_MAX does not open, so no more of it is kept.
+    let long = expanded_names(
+        &"$ORIGIN/".repeat(3000),
+        Path::new(&format!("/{}", "\u{e9}".repeat(1000))),
+        &info(EM_AARCH64),
+        "lib/x",
+    );
+    assert!(
+        long[0].ends_with("...") && long[0].len() > 4090,
+        "{}",
+        long[0].len()
+    );
+    assert!(long[0].len() <= 4099, "{}", long[0].len());
 }
 
 // The stager links a bare name only where the loader looks for it, so an edge says whether a
@@ -4141,10 +4253,10 @@ fn a_noted_library_ldconfig_does_not_cache_is_named_as_unloadable() {
         vec![format!(
             "RUNPATH entry `lib` of {}: ld.so does not search this entry, because it reads a \
              relative entry against the working directory, not the object's directory. The \
-             image's ld.so cannot find `foo.so` either, because ldconfig does not cache it \
-             under that name: it caches only names that start with `lib` or `ld-` and hold \
+             image's ld.so cannot find `foo.so` through its cache either, because ldconfig does not cache \
+             it under that name: it caches only names that start with `lib` or `ld-` and hold \
              `.so`, or start with `ld.so.` or `ld64.so.`. The image's ld.so cannot find \
-             `libbar.so.1` either, because ldconfig does not cache it under that name: it \
+             `libbar.so.1` through its cache either, because ldconfig does not cache it under that name: it \
              lists the file by its SONAME `libbar.so.2`",
             printable(&exe)
         )]
@@ -6298,4 +6410,19 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
         find_lib("./libx.so.1", &[], &libdir, Path::new("/")),
         Some(libdir.join("./libx.so.1"))
     );
+}
+
+#[test]
+fn a_relative_include_leaves_the_build_and_keeps_the_rest_as_written() {
+    for (name, at) in [
+        ("./tool", "/t/x/bin/tool"),
+        ("../bin/../bin/tool", "/t/x/bin/../bin/tool"),
+        (".././/../link/../a.so", "/t/link/../a.so"),
+        ("../../../r/a.so", "/t/../r/a.so"),
+        ("../../a.so/", "/t/a.so/"),
+    ] {
+        // As text, because `Path` takes `a.so/` and `a.so` as equal.
+        let path = from_program(Path::new("/t/x/bin/tool"), name);
+        assert_eq!(path.to_str().unwrap(), at, "{name}");
+    }
 }

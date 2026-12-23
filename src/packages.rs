@@ -955,7 +955,7 @@ fn skipped(err: anyhow::Error) -> anyhow::Error {
 /// On an error the guard built so far is dropped, so a failed call leaves nothing behind.
 ///
 /// A record that would land on anything already in the tree stops the call: that is a file
-/// this pack staged (the binary, a library, an `--add-file`), because the output directory
+/// this pack staged (the binary, a library, an `--add-file`), because the staging directory
 /// starts empty. It is never replaced or removed behind the user's back. `protected` are the
 /// `--add-file` destinations, named in the error so the user knows which flag collided.
 ///

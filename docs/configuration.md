@@ -64,7 +64,9 @@ A key that is not in this table, a value of the wrong type, or a `[fetch]` table
 ecosystem, such as `cgo = true` with `github`, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is `include`: a relative path there starts at the directory of
-the binary's real file.
+the binary's real file. Whether `[fetch]` or the command line names the source, that is
+`/usr/local/bin` for `github`, and for `go` the temporary directory of the build
+[until 3.0](deprecations.md#go-relative-include).
 
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 

@@ -137,6 +137,44 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
+syft and grype read it in the private folder. If your syft or grype runs in a container and sees
+only some folders, set `TMPDIR` to one of them, or the pack runs twice.
+
+If something else changes the output directory while the pack runs, the pack
+[can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
+only you can write to.
+
+The pack warns and stages in the output directory itself in these cases:
+
+- `$TMPDIR` is the output directory, or the pack cannot make the private folder.
+- strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
+  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  for a missing tool, or when `--scan-fail-on` or a severity limit in grype's own configuration
+  refuses the tree.
+- An entry of your own takes a name of the tree before the pack copies it, in a directory that only
+  you can change.
+
+It also does so if there is too little room for:
+
+- the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
+  file that they rewrite
+- four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
+  `--packages image`. syft and grype [copy files there](#files-that-syft-and-grype-copy-to-tmpdir),
+  and on an rpm host, rpmdb builds the database of the package records there.
+- the copy in the output directory
+
+When the pack stages in the output directory itself, it does not look for changes by something else.
+So this is [deprecated](deprecations.md#output-staged-in-place) when another user can change the
+output directory.
+
+A second run does not build or download the program of `pack go` or `pack github` again. That
+program has no such fallback. Without a writable `$TMPDIR` that [has room for it](#temporary-directories),
+the pack exits `1`.
+
+To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
+loader can miss a library found through `$ORIGIN`.
+
 ### Write an OCI archive
 
 Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
@@ -525,11 +563,15 @@ A static ELF, or a shared library, names no interpreter, so the interpreter chec
 `$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the file's directory in the image. So the pack fails when a
 program or library that uses `$ORIGIN` is given a `DST` in another directory, and the message names
-the `DST` to use. Under `--sysroot DIR`, that is the file's place without the `DIR` prefix, as in
-`--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too until 3.0. But there the file can fail to load, because its libraries are staged
-without the prefix. If one of the file's entries has `$ORIGIN` only after its start, such as
-`/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
+the `DST` that it accepts. Under `--sysroot DIR`, that is the file's place without the `DIR` prefix,
+as in `--add-binary DIR/opt/tool:/opt/tool`. It is the path with the prefix if the image can load a
+library only from there, which can happen with an entry such as `/x/$ORIGIN/lib`. It is also that
+path if a needed name with `$ORIGIN` does not start with `$ORIGIN/` or has another token.
+
+This check accepts the path with the prefix for every such file, and a bare `SRC` gives that path
+[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start,
+often with no warning that says so, or its pack can fail with `unresolved dependencies`, because its
+libraries belong at paths without the prefix.
 
 <details markdown="1">
 <summary markdown="block">
@@ -580,9 +622,12 @@ scratchsmith pack --include libplugin.so.1 ./app
   binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
   `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
 - A relative path is read from the directory of the binary's real file, not from the current
-  directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs `--workdir` set to that directory. For a glibc program, a path can also start
-  with `$ORIGIN/`, which here always names that directory. Put it in single quotes in a shell.
+  directory. For `pack github`, it is read from `/usr/local/bin`. For `pack go`, it is read from the
+  temporary directory of the build, which is [deprecated](deprecations.md#go-relative-include), so
+  write an absolute path there. The image has the library at the same path. So a program that opens it
+  by a relative path also needs `--workdir` set to that directory. For a glibc program, a path can
+  also start with `$ORIGIN/`, which here always names the directory of the binary (`/usr/local/bin`
+  for `pack go` and `pack github`). Put it in single quotes in a shell.
 - The libraries that the added library needs are staged too.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
@@ -718,6 +763,33 @@ mostly in code the program never links, and grype warns that it may report false
 `--scan-fail-on` turns the scan on, and fails the pack on a finding at or above the severity you
 give: `negligible`, `low`, `medium`, `high` or `critical`. `negligible` blocks every finding, also
 one that grype cannot rank. The other levels ignore a finding that grype cannot rank.
+
+#### Files that syft and grype copy to `$TMPDIR`
+
+syft and grype unpack archives, such as a jar, in `$TMPDIR`. They also copy some other files of the
+image there, such as the package database of an RPM system. They leave out a file that does not fit,
+and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
+tree and 16 MiB.
+
+It also looks in their log for a file that they could not unpack or copy there, because of the room
+or for another reason, such as a missing or read-only `$TMPDIR`. If grype left out a file, a pack
+with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
+For syft it is always a warning, because only grype decides the gate.
+
+grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
+database it has, which can be older. The report then has a warning, and the gate does not fail for
+that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
+so does the pack.
+
+The report also has a warning if syft or grype could not write another temporary file, such as a Go
+module that syft downloads for its license.
+
+The pack cannot see a loss in these cases:
+
+- Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
+- syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
+  does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
+  standard error, before the scan, tells you.
 
 ### Compress with UPX
 
@@ -981,8 +1053,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code for most failures of their own. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
-  started, but that object will not.
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a `$` token. The program started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -1069,9 +1141,10 @@ scratchsmith pack --format json ./app | jq -e '.libc == "musl"'
 What changes for a musl binary:
 
 - **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
-  `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When a library comes from
-  a directory outside musl's defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets an
-  `/etc/ld-musl-x86_64.path` that lists it.
+  `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path
+  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets a
+  path file that lists the directory: `/etc/ld-musl-x86_64.path`, or
+  `<prefix>/etc/ld-musl-x86_64.path` for a loader in `<prefix>/lib`.
 - **No NSS.** musl reads `/etc/passwd` and `/etc/group` itself, so the image always gets the
   minimal pair and no NSS module. `--nss`, or an `nss` key in `scratchsmith.toml`, exits `2`.
 - **No glibc locales.** musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
@@ -1120,10 +1193,10 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
 
 - **A static program.** With cgo off, which is the default, the program is static. The image gets
   no loader, no libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works
-  on Alpine too. An `--add-binary` library that brings libraries of its own still gets the cache,
-  so that pack still needs `ldconfig`. A static program links no libc, so the pack stages no NSS
-  module and prints a warning that says so. That warning is expected. The image still gets
-  `/etc/passwd` and `/etc/group`.
+  on Alpine too. With an `--include` library, or an `--add-binary` library that brings libraries of
+  its own, the image still gets the cache, so that pack still needs `ldconfig`. With neither, the
+  pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
+  That warning is expected. The image still gets `/etc/passwd` and `/etc/group`.
 - **The checksum database.** Go checks each module against a public checksum database, which
   records the hash of each module version. `GOSUMDB` names that database, and the default is
   `sum.golang.org`. Go skips the check in these cases:
@@ -1183,8 +1256,8 @@ on the command line replaces it. `pack go` builds for Linux on the host's archit
     no warning.
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
-- **Settings it keeps.** The rest of your Go environment applies, except `GOCACHE`,
-  `GOCACHEPROG` and `GOTMPDIR` with `--cgo-confine`. So `GOPROXY`, `GOPRIVATE`,
+- **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
+  gets only [a part of it](#build-with-cgo) after the download. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. Go's own output goes to standard error, so `--format json` stays clean on
   standard output.
@@ -1261,6 +1334,23 @@ through Go's own resolver.
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
+    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`:
+        - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
+        - the Go settings that a build uses, such as `CC` and `CGO_CFLAGS`, also from `go env -w`
+        - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
+        - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+          `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
+          `LD_LIBRARY_PATH`, `LD_RUN_PATH` and `SOURCE_DATE_EPOCH`
+        - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
+          `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
+          `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
+    - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
+      `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
+      `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
+    - If your compiler runs through ccache, ccache is off.
+
+    With `--verbose`, the pack names each variable of yours that the build does not get, or gets
+    with another value.
 
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
@@ -1269,18 +1359,23 @@ through Go's own resolver.
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
   as a private module in your module cache. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:
-    - read the build's environment variables, and see that a file exists
+    - read the environment variables that the build gets, and see that a file exists
     - change a file's metadata, such as its permissions and times
     - send signals to your other processes
     - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
     - use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
       such as Docker's
 
-    The packed program is not confined.
+    A later minor release can stop more of these (see
+    [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)). The
+    packed program is not confined.
 
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.
+- **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's
+  place in the image, not from the temporary directory of the build. So `$ORIGIN/../lib` is
+  `/usr/local/lib` on this host.
 - **musl hosts.** On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
   program, which packs by musl's rules. On a host of another architecture whose C compiler
   targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
@@ -1301,7 +1396,11 @@ scratchsmith pack github cli/cli@v2.80.0 \
 
 - `--asset` is the exact file name: the program itself, or a `.tar.gz` or `.tgz` archive.
 - `--asset-member` is the program's path in the archive, needed when there is more than one file.
-  Only the program is taken from the archive. Its libraries come from this host, as for any binary.
+  Only the program is taken from the archive. Its libraries come from this host or the `--sysroot`
+  root. Its `$ORIGIN` is `/usr/local/bin` there. So a library that the archive has in `../lib` is
+  looked for in `/usr/local/lib` and then in the default library directories, and a copy found there
+  ships in place of the archive's own. To ship the archive's own, or if the library is in none of
+  them, unpack the archive yourself and pack the program by its path.
 - `--sha256` is required, with or without `sha256:` in front. GitHub shows the hash beside each file
   on the release page. For an older file with no hash, download it, check it, and run `sha256sum`.
   A wrong hash exits `1` before scratchsmith opens the file. The hash proves that you got that
@@ -1398,15 +1497,18 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     `dpkg-query` and `rpm` open their database files under `DIR` by name, as before.
 
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
-  a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
+  a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
+  as a file in `DIR/usr/local/bin`. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`.
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a glibc program, an entry such as
+  `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
   prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
   relative one is read from the directory of the binary's real file, which can be outside
-  `DIR`.
+  `DIR`. For `pack github`, that is `DIR/usr/local/bin`. For `pack go`, it is the temporary directory
+  of the build [until 3.0](deprecations.md#go-relative-include).
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
   paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
@@ -1628,7 +1730,8 @@ The tree's first line is `binary: `, the binary's file name and, in parentheses,
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
-tree. If the binary has a loader (`PT_INTERP`), the last line names it.
+tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it. Any `warning:`
+lines come last.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -1652,6 +1755,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
+| `warnings` | A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -1688,6 +1792,8 @@ scratchsmith graph --verbose ./app
   it writes)
 - for `pack --push`: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded
+- for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
+  with another value
 
 Standard output and every other line stay as they are without the flag, so `--format json` still
 prints only JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change
@@ -2137,7 +2243,7 @@ and it drops the reports after the first failed write.
 
 - `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
   registry is not the place for an image from every save.
-- `--no-build`. That sink stages into one directory, and a second pack into the same directory
+- `--no-build`. That sink writes into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.
 - `--format json`. Each pack prints a text report.
 - A program from a source (`pack go`, `pack github` or `[fetch]`). It has no file on the host to
@@ -2399,13 +2505,15 @@ object searches. See [Inspect the dependency graph](#inspect-the-dependency-grap
 scratchsmith graph --verbose ./app
 ```
 
-If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
-`graph` also gives the path that scratchsmith read. That path starts at the directory of the file
-that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`, the path
-starts at the directory where the loader finds that library, which can hold only a link to it. For
-a library path in a `--sysroot` root, absolute names included, the error gives the path as that
-root sees it, and names the root.
+If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
+`pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
+the file that needs the library, with links followed, and not at the current directory. For an
+`--include`, that file is the binary. If that file is the program of `pack go` or `pack github`, its
+directory is `/usr/local/bin`. A relative `--include` with `pack go` starts at the temporary
+directory of the build [until 3.0](deprecations.md#go-relative-include). If a glibc library needs a
+name that starts with `$ORIGIN/`, the path starts at the directory where the loader finds that
+library, which can hold only a link to it. For a library path in a `--sysroot` root, absolute names
+included, the error gives the path as that root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
@@ -2458,7 +2566,8 @@ The other fields of the pack report:
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run and some deprecations.
+  such as those of a `--smoke` run, those about the `--output` directory, the one about too little
+  room for syft and grype, and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -2505,7 +2614,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 |---|---|
 | `fetch_ms` | Build or download the program (`pack go`, `pack github` or `[fetch]`) |
 | `resolve_ms` | Read the binary and resolve its libraries |
-| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, and the package lookup |
+| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into `--output` |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
 | `scan_ms` | Scan for vulnerabilities (`--scan`) |
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
@@ -2600,6 +2709,16 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
+syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
+can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
+
+If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
+of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
+an entry holds file names, not the configuration.
+
+A log file that you set in the configuration of syft or grype gets the whole log. It holds file
+names and that configuration, which can include a secret, such as a database URL with a password.
+
 <details markdown="1">
 <summary markdown="block">
 
@@ -2670,7 +2789,8 @@ These tools quote their messages in the error when they fail:
 A failed `--smoke` run quotes the container's messages the same way. The quote follows these
 rules:
 
-- It holds the last 20 lines of the messages.
+- It holds the last 20 lines of the messages. For syft and grype, these are the
+  [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
 - For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
   time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
@@ -2745,12 +2865,19 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 ### Temporary directories
 
-`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image, the archive it
-hands the engine, the rpm database for `--packages`, and the program of `pack go` or `pack github`.
-Only your user can open them (mode 0700, and 0600 for the archive), whatever your umask.
+`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
+rootfs, the archive it hands the engine, the rpm database for `--packages`, what syft and grype unpack
+or copy, and the program of `pack go` or `pack github`. Only your user can open them (mode 0700, and
+0600 for the archive), whatever your umask. If there is no room for the rootfs, a `--no-build` pack
+[stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). The program of
+`pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
+there, or the pack exits `1`.
 
-`pack github` also keeps the release file there, up to 500 MB, until it has taken the program out.
+`pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
+so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
-If a signal ends scratchsmith, the directory of the program can stay behind: `scratchsmith-go-*` or
-`scratchsmith-github-*`. The second holds up to 2 GB. You can remove it.
+If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
+that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
+you pack again. The directory of the program is `scratchsmith-go-*` or `scratchsmith-github-*`. The
+second holds up to 2 GB. You can remove the directories under `$TMPDIR` too.

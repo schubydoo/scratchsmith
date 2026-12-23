@@ -72,6 +72,12 @@
     },
     "sysroot": {
       "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
@@ -80,7 +86,8 @@
     "missing",
     "nodes",
     "root",
-    "sysroot"
+    "sysroot",
+    "warnings"
   ],
   "type": "object"
 }

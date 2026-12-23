@@ -850,6 +850,68 @@ fn a_fetched_program_is_packed_at_its_fixed_path() {
     assert_eq!(report.entrypoint, "/usr/local/bin/my-id");
     let staged = out.path().join("rootfs/usr/local/bin/my-id");
     assert_eq!(std::fs::read(staged).unwrap(), body);
+    assert_eq!(fetched.source.size, body.len() as u64);
     assert_eq!(report.source, Some(fetched.source.report.clone()));
     assert!(report.timings.fetch_ms.is_some());
+}
+
+// The child fetches with `TMPDIR` set to a directory of the parent, whose `lib` holds a library that
+// `$ORIGIN/../lib` leads to from the directory of the program.
+#[test]
+fn a_release_program_takes_no_library_from_the_temporary_directory() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_GITHUB_PLANTED";
+    let Some(program) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+        std::fs::create_dir(at("lib")).unwrap();
+        std::fs::write(at("foo.c"), "int foo(void) { return 0; }").unwrap();
+        let main = "int foo(void); int main(void) { return foo(); }";
+        std::fs::write(at("main.c"), main).unwrap();
+        let cc = |args: &[&str]| std::process::Command::new("cc").args(args).output();
+        let lib = at("lib/libfoo.so");
+        let built = cc(&[
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libfoo.so",
+            &at("foo.c"),
+            "-o",
+            &lib,
+        ]);
+        let built = required!(built.ok(), "no C compiler");
+        assert!(built.status.success(), "{built:?}");
+        let rpath = "-Wl,-rpath,$ORIGIN:$ORIGIN/../lib";
+        let built = cc(&[&at("main.c"), &lib, rpath, "-o", &at("tool")]).unwrap();
+        assert!(built.status.success(), "{built:?}");
+        crate::test_support::rerun(
+            "fetch::github::tests::a_release_program_takes_no_library_from_the_temporary_directory",
+            [(CHILD, at("tool")), ("TMPDIR", at(""))],
+        )
+        .unwrap();
+        return;
+    };
+    let body = std::fs::read(program).unwrap();
+    let fake = Fake::serving("tool", &body);
+    let fetched = fake.fetch(&request("tool", None, sha256(&body))).unwrap();
+    let temp = std::env::temp_dir();
+    let dir = fetched.binary.parent().unwrap();
+    assert!(dir.join("../lib/libfoo.so").is_file(), "{dir:?}");
+    let out = tempfile::tempdir().unwrap();
+    let mut opts = crate::pack::PackOptions::default();
+    let mut pack = |fetched: Option<&Fetched>, name: &str| {
+        if let Some(fetched) = fetched {
+            opts.apply_fetched(fetched);
+        }
+        let sink = crate::pack::Sink::Rootfs(out.path().join(name));
+        crate::pack::pack(&dir.join("tool"), &opts, sink)
+    };
+    // By its path it finds the planted library, so the plant works.
+    pack(None, "by-path").unwrap();
+    for name in ["beside", "in the directory"] {
+        let err = format!("{:#}", pack(Some(&fetched), name).unwrap_err());
+        assert_eq!(
+            err, "cannot pack: unresolved dependencies: \"libfoo.so\"",
+            "{name}"
+        );
+        std::fs::copy(temp.join("lib/libfoo.so"), dir.join("libfoo.so")).unwrap();
+    }
 }

@@ -43,10 +43,13 @@ names each one. This table shows the input shapes that are deprecated now.
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
-| [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, `$ORIGIN/` path) | Fails the pack | Do what the warning says, or leave out the object that it names |
+| [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
+| [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory that syft and grype can read, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
+| [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
+| [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
 Each row has a section below that explains the problem with the input.
@@ -134,8 +137,9 @@ scratchsmith warns, and 3.0 fails the pack.
 `pack` warns that a file will not start when the image lacks one of these:
 
 - a glibc, libstdc++ or libgcc_s version that the file needs, and not only weakly
-- the file that the loader opens for a library needed as `$ORIGIN/<name>`, if `pack` found that
-  library in a directory that is itself named `$ORIGIN`
+- every file that the loader can open for a needed name with `$ORIGIN`, `$LIB` or `$PLATFORM`, if
+  `pack` found the library at the name as written, for example in a directory that is itself named
+  `$ORIGIN`
 
 If that file is the program that the smoke run starts, or a library that it loads at the start, the
 pack [already fails](#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
@@ -197,6 +201,54 @@ that is the same stream, so it holds the archive and then the warning.
 
 </details>
 
+<details markdown="1" id="output-staged-in-place">
+<summary markdown="block">
+
+### An `--output` directory that another user can change: the pack may stage in it
+
+</summary>
+
+When `pack --no-build` cannot use a [private folder](usage.md#stage-a-rootfs-directory-and-build-no-image),
+such as when a tool cannot work on the tree there, it stages in the output directory. Then another
+user can [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the
+directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
+link on the way to it.
+
+</details>
+
+<details markdown="1" id="relative-loader-path">
+<summary markdown="block">
+
+### A relative loader path: the result depends on the current directory
+
+</summary>
+
+The kernel reads such a path (`PT_INTERP`) from the working directory of the program, and
+scratchsmith from the directory you run it in. `pack` also warns when `--workdir` keeps the program
+from starting.
+
+</details>
+
+<details markdown="1" id="go-relative-include">
+<summary markdown="block">
+
+### A relative `--include` path with `pack go`: it is read from a directory with a random name
+
+</summary>
+
+`--include` reads a relative path from the directory of the binary. `pack go` builds the program in
+a new directory under `$TMPDIR`, or `/tmp`, so `../../lib/libplugin.so` is `/tmp/lib/libplugin.so` by
+default. Every local user can put a file there. 2.x still reads the path only there, with or without
+`--cgo`, and warns when it names a file. A path that names the program itself does nothing. 3.0
+reads the path from `/usr/local/bin`, the program's directory in the image, as `pack github` does.
+
+An absolute path has the same meaning in 2.x and 3.0. With `--sysroot`, it is read under the root,
+so first copy a file from outside the root into it. For a file that is already in the root, the
+absolute path puts the library only at its path in the root. Unless `$TMPDIR` is in the root too, the
+relative path also gives the image a link at the library's path on the host.
+
+</details>
+
 <details markdown="1" id="sysroot-source-no-dst">
 <summary markdown="block">
 
@@ -208,11 +260,17 @@ With the command in the table, the file lands at `/srv/root/etc/app.conf` in the
 program looks for it.
 
 One kind of program needs the path with the prefix, for
-[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
-says. Any other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
+[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). A library that a program loads from such a
+path needs it too. If `pack` sees such a need, the warning says to set the `DST` to that path. Any
+other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
 
-If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
-another `DST` or leave the entry out.
+`pack` does not see every use of a file. Examples are a library that a program loads with `dlopen` or
+finds through `LD_LIBRARY_PATH`, and a file that a script opens. So any other advice starts with "If
+nothing in the image opens it at this path". If something does, set the `DST` to the path with the
+prefix.
+
+Otherwise, if the image already holds the path without the prefix, as it holds its own `/etc/passwd`,
+choose another `DST` or leave the entry out.
 
 </details>
 
@@ -230,7 +288,7 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and one flag pair made a gate pass what it never checked. The
+Some input was the attack itself, and in two cases a gate passed what it never checked. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
 in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
@@ -238,9 +296,9 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -344,7 +402,10 @@ release is under each of them, with the part that changed.
 - Through 2.6.5:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
+    - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked)
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 
@@ -557,6 +618,30 @@ once the write is done. The refused copy is removed, so an `--output` tree keeps
 
 </details>
 
+<details markdown="1" id="library-through-the-directory-of-a-go-build">
+<summary markdown="block">
+
+#### A library found through the temporary directory of a Go build
+
+</summary>
+
+`pack go` builds the program in a new directory under `$TMPDIR`, or `/tmp`. With `--cgo`, a module
+can set the program's library search path. Through 2.6.5, `pack` read `$ORIGIN` in that path, and a
+relative path, from the directory of the build. So by default `$ORIGIN/../../lib` was `/tmp/lib`,
+where every local user can put a library. `pack` staged that library with no warning and exited `0`,
+and on glibc the image loaded it.
+
+Now `pack` reads both from `/usr/local/bin`, the program's directory in the image, which is also what
+the image's loader takes for `$ORIGIN`. So `$ORIGIN/../lib` is `/usr/local/lib`. A library that is
+only in the old place is an unresolved dependency, and the pack exits `1`. A relative `--include`
+path has [a deprecation](#go-relative-include) instead.
+
+Go puts nothing but the program in that directory, so a library beside it is never part of the
+build. If you put a library in `$TMPDIR/lib` yourself, install it in a directory that the search path
+names from `/usr/local/bin`, or in a default library directory such as `/usr/lib`.
+
+</details>
+
 <details markdown="1">
 <summary markdown="block">
 
@@ -665,8 +750,9 @@ readable, or pack with `--packages none`.
 
 ### Other flags of `pack`
 
-These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, and about `--oci-archive` to a
-stream.
+These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
+could not unpack or copy, about `--oci-archive` to a stream, and about the `--output` directory of
+`--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -715,6 +801,24 @@ from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a p
 
 </details>
 
+<details markdown="1" id="scan-fail-on-file-not-checked">
+<summary markdown="block">
+
+#### `--scan-fail-on` with a file that grype could not unpack or copy
+
+</summary>
+
+grype leaves out an archive that it cannot unpack
+[in `$TMPDIR`](usage.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
+it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
+2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now the pack exits
+`1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
+when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
+another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
+more room.
+
+</details>
+
 <details markdown="1">
 <summary markdown="block">
 
@@ -746,6 +850,42 @@ seconds. Then the pack warns and writes the archive. If that process writes to t
 archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
 text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
 the dependable choice is a file path for `--oci-archive`.
+
+</details>
+
+<details markdown="1" id="output-directory-that-changes-while-pack-runs">
+<summary markdown="block">
+
+#### An `--output` directory that something else changes while `pack` runs
+
+</summary>
+
+Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another user who could write
+to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
+copies the finished tree into `DIR`. It exits `1` in these cases:
+
+- an entry of another user is in `DIR`, or in a directory that the pack filled there
+- another user [can change `DIR`](#output-staged-in-place), and something took a name that the pack
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
+
+`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
+working pack depends on that.
+
+If only you can change `DIR`, the pack only warns about a replaced or removed entry. It also warns
+about any other entry of your own user, which stays in `DIR`. The usual cause is a cache that syft
+or grype makes for `--sbom` or `--scan`, when `HOME`, `XDG_CACHE_HOME`, `GRYPE_DB_CACHE_DIR` or another
+cache setting points into `DIR`. The SBOM and the scan do not cover such an entry. Another user who
+can write to `DIR` can sometimes place a file of yours there, by a hard link or a rename, and it gets
+the same warning. It changes nothing in the tree that the pack staged.
+
+The pack knows an entry of another user by its owner. A network file system can show one owner for
+several users, such as NFS with `all_squash` or `root_squash`, or CIFS and 9p with `uid=`. An entry of
+such a user gets the warning.
+
+The pack does not notice a change to the content of a file that it copied, or a change after it
+looked. It can also miss an entry that your own user, or one that the file system shows as you,
+replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
+was made). When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
 
 </details>
 

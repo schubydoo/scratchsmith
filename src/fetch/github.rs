@@ -3,7 +3,7 @@
 //! anything reads the file's content. The spec, the release's JSON and the archive are untrusted
 //! input, so each has a fuzz target.
 
-use super::{is_safe_name, Ecosystem, Fetched, PackedSource, SourceReport, IMAGE_BIN_DIR};
+use super::{is_safe_name, size_of, Ecosystem, Fetched, PackedSource, SourceReport, IMAGE_BIN_DIR};
 use crate::display::{escape_if_line_breaking, printable, quoted, quoted_char};
 use crate::unpack::shown_archive_text as shown;
 use anyhow::{bail, Context, Result};
@@ -443,10 +443,12 @@ fn fetch_from(
         format!("org.opencontainers.image.source=https://github.com/{repository}"),
         format!("org.opencontainers.image.version={version}"),
     ];
+    let size = size_of(&binary)?;
     Ok(Fetched {
         binary,
         source: PackedSource {
             image_path: Path::new(IMAGE_BIN_DIR).join(name),
+            size,
             report: SourceReport {
                 ecosystem: Ecosystem::Github,
                 spec: spec.spec.clone(),

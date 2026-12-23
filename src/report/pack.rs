@@ -21,7 +21,7 @@ pub struct Timings {
     /// Reading the ELF and resolving its dependency graph.
     pub resolve_ms: u64,
     /// Building the rootfs: libraries, loader, NSS, runtime extras, added files, locales,
-    /// strip and UPX, and the package lookup (`--packages`).
+    /// strip and UPX, the package lookup (`--packages`), and the copy into `--output`.
     pub stage_ms: u64,
     /// Generating the SBOM (`--sbom`).
     pub sbom_ms: Option<u64>,
