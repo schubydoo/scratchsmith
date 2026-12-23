@@ -159,8 +159,9 @@ fn read_as_file(path: &str) -> bool {
     blob_digest(path).is_some() || path == "index.json" || path == "manifest.json"
 }
 
-// A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or
-// file at the blob directories, lets them read other bytes than the entry `unpack` verified.
+// A link, directory or sparse entry (GNU or PAX) at a name the image tools open as a file, or
+// anything but a plain directory at the blob directories, lets them read other bytes than the entry
+// `unpack` verified, or fails there.
 // The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
 // holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
 // few header bytes can claim any size: this refuses one before reading it.

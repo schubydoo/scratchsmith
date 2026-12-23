@@ -51,7 +51,8 @@ struct Spec {
     sparse_index: u8,
     // Rare on purpose (like `tamper`): a second index.json, stored as `index.json` or
     // `./index.json`, under a name that only Go reads as `index.json`, or with sparse records that
-    // give no other name to Go, which `read_archive` must refuse rather than keep the last one or skip it.
+    // give no other name to Go, which `read_archive` must refuse rather than keep the last one or
+    // skip it.
     second_index: u8,
     // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
     // image, which still unpacks, or another image the index does not list, which unpack must
@@ -325,12 +326,18 @@ fn put_second_index(ar: &mut tar::Builder<Vec<u8>>, which: u8, data: &[u8]) {
             b"13 comment=\n\n19 path=index.json\n",
             data,
         ),
-        13 => put_hidden_index(
-            ar,
-            tar::EntryType::XHeader,
-            b"22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n30 GNU.sparse.name=index.json\n",
-            data,
-        ),
+        // Format 1.0, whose data starts with a block that holds the map.
+        13 => {
+            let mut mapped = format!("1\n0\n{}\n", data.len()).into_bytes();
+            mapped.resize(512, 0);
+            mapped.extend_from_slice(data);
+            put_hidden_index(
+                ar,
+                tar::EntryType::XHeader,
+                b"22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n30 GNU.sparse.name=index.json\n",
+                &mapped,
+            );
+        }
         // Go joins the one empty offset into an empty map, so this is a plain file under the
         // header's name.
         14 => {

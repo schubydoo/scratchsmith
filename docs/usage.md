@@ -2103,7 +2103,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
-- a link or file at `blobs/` or `blobs/sha256/`
+- anything but a plain directory at `blobs/` or `blobs/sha256/`
 - a PAX header, other than a global one, that `docker load` cannot split into records
 - an entry whose data ends at another place to `docker load` than to `unpack`
 - a `manifest.json` that names a path that is not one of the blobs of the archive

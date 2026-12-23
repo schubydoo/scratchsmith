@@ -793,10 +793,12 @@ fn long_name(name: &[u8]) -> (tar::Header, Vec<u8>) {
     (h, name.to_vec())
 }
 
-const SPARSE_01: [(&str, &str); 4] = [
+const SPARSE_01: [(&str, &str); 5] = [
     ("GNU.sparse.major", "0"),
     ("GNU.sparse.minor", "1"),
     ("GNU.sparse.size", "2"),
+    // Go refuses an entry of formats 0.x without it.
+    ("GNU.sparse.numblocks", "1"),
     ("GNU.sparse.map", "0,2"),
 ];
 
@@ -844,6 +846,7 @@ fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
             vec![
                 pax(&[
                     ("GNU.sparse.name", "manifest.json"),
+                    ("GNU.sparse.numblocks", "1"),
                     ("GNU.sparse.offset", "0"),
                     ("GNU.sparse.numbytes", "2"),
                 ]),
@@ -862,6 +865,19 @@ fn a_second_index_json_that_only_go_sees_refuses_the_archive() {
         let err = read_after_index(entries).expect(want);
         assert!(err.contains(want), "{want}: {err}");
     }
+}
+
+// TASK-807: two empty values join to a comma, which is no empty map, so Go takes the entry's sparse
+// name. It then fails on the map, and `unpack` refuses the name.
+#[test]
+fn a_sparse_map_joined_from_two_empty_values_is_not_empty() {
+    let records = pax(&[
+        ("GNU.sparse.name", "index.json"),
+        ("GNU.sparse.offset", ""),
+        ("GNU.sparse.numbytes", ""),
+    ]);
+    let err = read_after_index(vec![records, file("unused", b"{}")]).unwrap();
+    assert!(err.contains("the entry is not one"), "{err}");
 }
 
 // TASK-807: where Go and tar end an entry at different places, one of them finds entries in what

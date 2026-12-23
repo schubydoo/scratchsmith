@@ -381,8 +381,8 @@ fn pax_records(mut body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
 
 // A GNU sparse entry, or a PAX one (formats 0.x and 1.0 mark a regular entry with
 // `GNU.sparse.*` records). tar does not expand the PAX kind, so it would write the sparse map
-// under a different name than the runtime does. A record that does not parse fails: tar skips
-// it, but Go's reader (and so Docker) refuses the layer.
+// under a different name than the runtime does. A record that the tar crate cannot split fails,
+// also one that Go can, such as a value with a newline.
 pub(crate) fn is_sparse<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
     if e.header().entry_type().is_gnu_sparse() {
         return Ok(true);
