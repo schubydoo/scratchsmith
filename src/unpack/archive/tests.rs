@@ -712,7 +712,7 @@ fn a_repositories_file_without_a_manifest_json_refuses_the_archive() {
         (vec![old(".//repositories", Regular), index], true),
         (vec![index, old("repositories", Symlink)], true),
         (vec![index, old("repositories", Link)], true),
-        // What Docker 25 and later save.
+        // What Docker 25 and later save from the classic image store.
         (vec![index, old("repositories", Regular), manifest], false),
         (vec![manifest, index, old("repositories", Regular)], false),
         // `docker load` cannot read these as the file.

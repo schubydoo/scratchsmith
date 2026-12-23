@@ -159,8 +159,9 @@ fn parse_index(bytes: Option<Vec<u8>>) -> Result<serde_json::Value> {
 
 // Without a manifest.json, `docker load` with the classic image store of Docker 28 and older reads
 // the image format from before Docker 1.10: `<id>/json` and `<id>/layer.tar` for each image, and
-// the `repositories` file for their tags. It never reads index.json (TASK-852). That load fails
-// without the `repositories` file, so an OCI archive that has neither file passes.
+// the `repositories` file for their tags. It never reads index.json (TASK-852). Without the
+// `repositories` file that load ends with an error, though it can leave an untagged image in the
+// store, so an OCI archive that has neither file passes.
 fn refuse_old_load(repositories: bool, docker_manifest: bool) -> Result<()> {
     if repositories && !docker_manifest {
         bail!(

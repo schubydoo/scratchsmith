@@ -820,7 +820,7 @@ fuzz_target!(|spec: Spec| {
         Ok(report) => {
             assert!(
                 !expect.refused && !expect.layout_refused,
-                "unpack accepted a sparse or `..` entry, bytes after a layer's end a second \
+                "unpack accepted a sparse or `..` entry, bytes after a layer's end, a second \
                  index.json, or `repositories` without a manifest.json"
             );
             assert_eq!(
