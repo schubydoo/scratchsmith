@@ -173,8 +173,8 @@ A change that breaks one of these is wrong, even with every test green:
 | You change | Do this in the same PR | What fails without it |
 |---|---|---|
 | A long flag, a `scratchsmith.toml` key, or an action input or output | Document it. The test says where. | `tests/docs_coverage.rs` |
-| The CLI surface | Make sure that the change is intended and not breaking, then run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
-| A `--format json` report or `scratchsmith.toml` | Make sure that the change is intended and not breaking, then run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. | the schema golden tests |
+| The CLI surface | After a review of the change, run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
+| A `--format json` report or `scratchsmith.toml` | After a review of the change, run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). | the schema golden tests |
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
 | A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |
 | A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |
@@ -238,8 +238,8 @@ release, `tests/scratchsmith.released.usage.kdl`. It also compares the inputs an
 `action.yml` with `tests/action.released.yml`. It fails on a breaking change. Such a change needs the
 deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md).
 
-Normally only the release PR changes the two released files. You change them by hand (a re-baseline) in two
-cases:
+Normally only the release PR changes the two released files. You change them by hand (a re-baseline)
+in two cases:
 
 - **A breaking change that is allowed:** the removal at the end of a deprecation cycle, in a major, or
   a refusal under the security exception. In the same PR, copy `tests/scratchsmith.usage.kdl` over
