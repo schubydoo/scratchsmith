@@ -472,9 +472,10 @@ mod tests {
         }
     }
 
-    // One at the name of another format, or at SQLite's -wal, is no reason to refuse a real database.
+    // One at the name of another format, or at SQLite's -wal, is no reason to refuse a real
+    // database.
     #[test]
-    fn a_fifo_that_the_lookup_can_do_without_is_left_out() {
+    fn a_fifo_at_the_name_of_another_format_or_the_wal_is_left_out() {
         for (name, mains) in [
             ("Index.db", &["rpmdb.sqlite"][..]),
             ("Packages.db", &["rpmdb.sqlite"]),
