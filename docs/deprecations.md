@@ -368,7 +368,8 @@ release is under each of them, with the part that changed.
     - [A layer whose bytes are compressed another way than its media type says](#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says)
     - [A malformed, repeated or empty PAX record in a layer](#a-malformed-repeated-or-empty-pax-record-in-a-layer):
       a repeated or empty record, or a wrong `size`
-    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way)
+    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
+      every entry in its list
     - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently)
     - [An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](#an-image-whose-layers-decompress-past-16-gib-in-all):
       what each listing of a layer counts, and the limit of 500 layers
@@ -408,6 +409,10 @@ release is under each of them, with the part that changed.
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
+- Through 2.7.0:
+    - [An OCI archive whose tar headers `docker load` reads another way](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
+    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
+      a zero byte in a name or in a link's target
 
 </details>
 
@@ -1045,6 +1050,37 @@ OCI layout writer stores any of these.
 <details markdown="1">
 <summary markdown="block">
 
+#### An OCI archive whose tar headers `docker load` reads another way
+
+</summary>
+
+`docker load` reads the archive with Go's tar library, which can give an entry another name than
+`unpack` did. Through 2.7.0, an archive could hide a second `index.json` in that way: `unpack`
+showed one image and exited `0`, and `docker load` loaded another.
+
+Now `unpack` gives each entry of the archive the name that Go reads. It reads PAX records by their
+length, so an archive from `tar --format=pax --xattrs` still unpacks when the value of an attribute
+holds a newline. These archives now exit `1` before `unpack` writes any file:
+
+- One where Go reads a second `index.json` or `manifest.json`, or another entry that `unpack`
+  refuses by its name. Go cuts a GNU long name at its first zero byte. It takes a PAX `path` that
+  follows an empty line in another record's value, and takes no `path` from inside a value. It
+  names a PAX sparse entry by its `GNU.sparse.name`.
+- One with an entry whose data ends at another place to Go, so that the two read different entries
+  after it. The causes are a `size` record that only one of them reads, and an `isextended` byte of
+  a GNU sparse entry that is neither `0` nor `1`.
+- One with an entry that is not a directory, but whose name ends in `/` to Go only. Under the legacy
+  empty type, Go makes it a directory and reads any data as further entries.
+- One with a PAX header that Go cannot split into records. `docker load` fails on it too.
+
+No OCI layout writer that we know of stores any of these, so no working image depends on the old
+reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
 #### An OCI archive whose `manifest.json` names another image
 
 </summary>
@@ -1328,6 +1364,13 @@ is one that a runtime reads as different files than `unpack` did, and Docker's a
 writers emit none of them, so no working image depends on the old reading. A prefix or mode that
 both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
 not a directory, still unpacks.
+
+Through 2.7.0, `unpack` also kept a zero byte inside a GNU long name, where Go ends the name. So it
+skipped an entry such as `usr/bin/evil`, a zero byte and `/.wh.` as a whiteout, and exited `0`,
+where a runtime extracts `usr/bin/evil`. Now `unpack` refuses a layer with a zero byte in the name
+of an entry or in the target of a link, and exits `1` before it writes or deletes any file for that
+layer. The zero byte that ends a long name does not count. Go's tar library refuses such a name in a
+PAX record, and its writer does not write one, so no working image has one.
 
 </details>
 

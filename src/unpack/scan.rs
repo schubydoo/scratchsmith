@@ -2,7 +2,7 @@
 //! place another way.
 
 use super::blobs::SPOOL_BUF;
-use super::headers::{is_sparse, read_two_ways};
+use super::headers::{is_sparse, read_two_ways, refuse_zero_byte};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_PATH, SHOWN_MAX};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
@@ -96,6 +96,7 @@ pub(super) fn scan_layer<R: Read>(mut tar: R) -> Result<LayerScan> {
         if read_two_ways(&mut e, "a layer")? {
             continue;
         }
+        refuse_zero_byte(&e, "a layer")?;
         let path = e.path()?.into_owned();
         if path.as_os_str().len() > MAX_IMAGE_PATH {
             bail!(

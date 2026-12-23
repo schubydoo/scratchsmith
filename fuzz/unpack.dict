@@ -59,3 +59,8 @@
 # A whole PAX `size` record, its length prefix included, which tar needs to parse it: with it the
 # engine reaches the guard's PAX size branch (TASK-422) without finding the prefix byte by byte.
 "13 size=1024\x0a"
+# Names that Go's tar reader ends or takes another way than the tar crate: a zero byte in a long
+# name, a PAX record after an empty line, and the name of a PAX sparse entry.
+"index.json\x00x"
+"13 comment=\x0a\x0a19 path=index.json\x0a"
+"30 GNU.sparse.name=index.json\x0a"

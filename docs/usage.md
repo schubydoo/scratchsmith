@@ -2032,6 +2032,7 @@ It also refuses an entry that a container runtime reads another way:
 - a repeated or empty PAX `path`, `linkpath` or `size`
 - a PAX `size` that is not a number or differs from the header's
 - an empty GNU long name or link
+- in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
 
 It refuses these whiteouts:
@@ -2048,13 +2049,15 @@ It refuses these too:
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
-`unpack` reads the name of each archive entry as an extracting tool cleans it, so `/index.json`
-counts as a second `index.json`. It also refuses these in the archive:
+`unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
+tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
 
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
 - a link or file at `blobs/` or `blobs/sha256/`
+- a PAX header that `docker load` cannot split into records
+- an entry whose data ends at another place to `docker load` than to `unpack`
 - a `manifest.json` that names a path that is not one of the blobs of the archive
 
 </details>

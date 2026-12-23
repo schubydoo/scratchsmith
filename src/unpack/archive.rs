@@ -2,7 +2,7 @@
 //! against its digest.
 
 use super::blobs::{Blobs, Hashing, SPOOL_BUF};
-use super::headers::read_two_ways;
+use super::headers::{read_as_go, read_two_ways, GoEntry};
 use super::json::{checked_json, Doc};
 use super::limits::{
     escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
@@ -41,7 +41,9 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
     let source = budget.source;
-    let mut ar = tar::Archive::new(TarGuard::new(&file, &budget));
+    let guard = TarGuard::new(&file, &budget);
+    let described = guard.entry();
+    let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();
     let mut end = 0u64;
     let mut index_bytes = None;
@@ -51,7 +53,10 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         if read_two_ways(&mut e, "the OCI archive")? {
             continue;
         }
-        let stored = e.path()?.to_string_lossy().into_owned();
+        // The name that `docker load` reads, which can differ from tar's: a PAX value may hold a
+        // newline, and a GNU long name a zero byte.
+        let GoEntry { name, kind } = read_as_go(&e, &described.borrow(), "the OCI archive")?;
+        let stored = String::from_utf8_lossy(&name).into_owned();
         // Match the name as the tools that extract the archive read it: `tar -cf img.tar .`
         // inside a layout directory stores `./index.json`, and `/index.json`, `a/../index.json`
         // or `index.json/` name the same file to them. So no alias can hide a second index
@@ -62,7 +67,6 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
                 shown(&stored, SHOWN_MAX)
             );
         };
-        let kind = e.header().entry_type();
         let digest = blob_digest(&path);
         refuse_misread_kind(kind, &path, &stored)?;
         if !read_as_file(&path) {
