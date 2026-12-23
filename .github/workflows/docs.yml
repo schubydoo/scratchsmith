@@ -29,8 +29,6 @@ name: Docs
 #   - Settings → Environments → github-pages: allow the branch `main`.
 #   - Settings → Pages → Source: "GitHub Actions". While it is "Deploy from a branch"
 #     (gh-pages, /), GitHub publishes each push to gh-pages itself and `pages` is skipped.
-#   - The scratchsmith-ci App: the repository permission Pages, read and write. Without it, both
-#     attempts use GITHUB_TOKEN.
 
 on:
   push:
@@ -293,40 +291,30 @@ jobs:
             echo "::error::gh-pages is at '$tip', but this run uploaded '$SHA'. Start a new Docs run on main."
             exit 1
           fi
-      # The App has its own API limit. The repo's GITHUB_TOKEN limit is shared by all runs.
-      - name: Mint scratchsmith-ci App token
-        id: app-token
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          permission-pages: write
+      # Both attempts use GITHUB_TOKEN. A job can have only one environment, and this one needs
+      # github-pages, so it cannot get the App key from release-app (TASK-833).
       - name: Deploy
         id: first
         continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
-          token: ${{ steps.app-token.outputs.token || github.token }}
           artifact_name: ${{ needs.deploy.outputs.artifact }}
       - name: Wait before the retry
         if: steps.first.outcome == 'failure'
         run: sleep 60
-      - name: Deploy again with GITHUB_TOKEN
+      - name: Deploy again
         id: retry
         if: steps.first.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: ${{ needs.deploy.outputs.artifact }}
-      - name: Record which token deployed
+      - name: Record both attempts
         if: ${{ !cancelled() }}
         env:
-          MINT: ${{ steps.app-token.outcome }}
           FIRST: ${{ steps.first.outcome }}
           RETRY: ${{ steps.retry.outcome }}
         run: |
-          echo "App token mint: $MINT. First deploy (App token if minted): $FIRST. Retry (GITHUB_TOKEN): $RETRY." \
-            >> "$GITHUB_STEP_SUMMARY"
+          echo "First deploy: $FIRST. Retry: $RETRY." >> "$GITHUB_STEP_SUMMARY"
       # "Reported success" is not proof: see the note on release tags at the top.
       - name: Read the deployed commit back from the live site
         env:
