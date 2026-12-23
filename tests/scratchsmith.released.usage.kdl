@@ -135,6 +135,16 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
         conflicts "--push" "--no-build"
     }
     flag --cgo
+    flag --cgo-confine
+    flag --asset {
+        arg <NAME>
+    }
+    flag --asset-member {
+        arg <PATH>
+    }
+    flag --sha256 {
+        arg <HEX>
+    }
     flag --no-hooks
     flag --format default=text {
         arg <FORMAT> {
