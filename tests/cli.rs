@@ -4843,8 +4843,8 @@ fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
             let said = |tool: &str| {
                 let what = if tool == "syft" { "SBOM" } else { "scan" };
                 format!(
-                    "{tool} could not unpack an archive in {} ({why}), so the {what} does not \
-                     cover all files{hint}",
+                    "{tool} could not unpack an archive or copy a file of the image in {} ({why}), \
+                     so the {what} does not cover all files{hint}",
                     tmpdir.display()
                 )
             };
@@ -4902,7 +4902,7 @@ fn a_database_update_that_grype_cannot_write_never_fails_the_scan_gate() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
         if code == 1 {
-            let error = "this pack: grype could not unpack an archive in";
+            let error = "this pack: grype could not unpack an archive or copy a file";
             assert!(stderr.contains(error), "{case}: {stderr}");
             continue;
         }
@@ -4969,8 +4969,11 @@ fn an_archive_that_the_second_run_left_out_fails_the_scan_gate() {
             assert!(!said.contains(trace), "{said}");
         }
         // The failure says nothing of the archives.
-        assert!(!said.contains("unpack archives in TMPDIR too"), "{said}");
-        let lost = said.contains("grype could not unpack an archive");
+        assert!(
+            !said.contains("copy files of the image in TMPDIR too"),
+            "{said}"
+        );
+        let lost = said.contains("grype could not unpack an archive or copy a file");
         assert_eq!(lost, code == 1, "{said}");
     }
 }
@@ -5081,13 +5084,19 @@ fn a_tmpdir_with_little_room_for_syft_and_grype_warns_once() {
     // The message about the stage tells it already.
     let said = packed("stage", "12m", staged).unwrap();
     assert!(said.contains("itself. Set TMPDIR to a"), "{said}");
-    assert!(said.contains("unpack archives in TMPDIR too"), "{said}");
+    assert!(
+        said.contains("copy files of the image in TMPDIR too"),
+        "{said}"
+    );
     assert_eq!(said.lines().count(), 1, "{said}");
     // Here it has another cause.
     let same = staged.replace("-o out", "-o small");
     let said = packed("same", "12m", &same).unwrap();
     assert!(said.contains("(it is the output directory)"), "{said}");
-    assert!(!said.contains("unpack archives in TMPDIR too"), "{said}");
+    assert!(
+        !said.contains("copy files of the image in TMPDIR too"),
+        "{said}"
+    );
     assert_eq!(said.matches(low).count(), 1, "{said}");
     let said = packed("same-roomy", "64m", &same).unwrap();
     assert!(!said.contains(low), "{said}");
@@ -5141,7 +5150,7 @@ fn syft_tells_of_an_archive_that_had_no_room() {
         assert_eq!(said.contains("too little room"), lost, "{size}: {said}");
         let report = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
-            report.contains("syft could not unpack an archive"),
+            report.contains("syft could not unpack an archive or copy a file"),
             lost,
             "{size}: {report}"
         );

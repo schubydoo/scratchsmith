@@ -431,8 +431,8 @@ fn limit_for(tool: Tool) -> Duration {
 /// What syft or grype could not write in `$TMPDIR`, although it exited 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unwritten {
-    /// An archive of the scanned files, so the tool left it out.
-    Archive,
+    /// An archive or another file of the image, so the tool left it out.
+    ImageFile,
     /// The update of grype's database, so grype used the one it had.
     Database,
     Other,
@@ -471,9 +471,9 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
     run_traced(tool.name(), args, &tool.install_hint(), limit_for(tool))
 }
 
-// syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, and only their trace log
-// (`-vvv`) tells every case (TASK-781). That log also shows their configuration, so an error quotes
-// only its warnings and errors.
+// syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of the
+// image there, and only their trace log (`-vvv`) tells every case (TASK-781). That log also shows
+// their configuration, so an error quotes only its warnings and errors.
 fn run_traced(
     tool: &str,
     args: &[OsString],
@@ -547,8 +547,8 @@ impl<R> TraceLog<R> {
             loss_at(before, &rest[..rest.len().min(Self::REST)])
         });
         for loss in losses {
-            // An archive can still be lost after another write failed.
-            if loss.what == Unwritten::Archive {
+            // A file of the image can still be lost after another write failed.
+            if loss.what == Unwritten::ImageFile {
                 self.loss = Some(loss);
                 break;
             }
@@ -603,15 +603,15 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
         all.find(|(reason, _)| why.trim_start().starts_with(reason))
     });
     if let Some(error) = own {
-        return Some(loss(Unwritten::Archive, error));
+        return Some(loss(Unwritten::ImageFile, error));
     }
     // `write DIR/syft-cataloger-1/archive-contents-2/archive-app.jar: no space left on device`
     let path = text.strip_prefix('/')?;
-    // A Go module that syft downloads for its license is no archive of the image.
+    // A Go module that syft downloads for its license is no file of the image.
     let module = |p: &str| p.starts_with("gomodule-");
     let (what, unusable) =
         if path.starts_with("syft-") && !path.split('/').nth(1).is_some_and(module) {
-            (Unwritten::Archive, &[][..])
+            (Unwritten::ImageFile, &[][..])
         } else if path.starts_with("getter") || path.starts_with("grype-") {
             // `getter1/archive` or `grype-db-listing1`
             (Unwritten::Database, &UNUSABLE[..])
@@ -664,7 +664,10 @@ impl<R: Read> Read for TraceLog<R> {
                 self.settle();
                 continue;
             }
-            if self.loss.is_none_or(|loss| loss.what != Unwritten::Archive) {
+            if self
+                .loss
+                .is_none_or(|loss| loss.what != Unwritten::ImageFile)
+            {
                 self.look(&buf[..n]);
             }
             self.pass(&buf[..n]);
@@ -1128,7 +1131,7 @@ mod tests {
             let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));
             for step in [61, 8192, 100_000] {
                 let found = read_log(log.as_bytes(), step).0;
-                assert_eq!(found, Some((Unwritten::Archive, reason)), "{step}: {error}");
+                assert_eq!(found, Some((Unwritten::ImageFile, reason)), "{step}: {error}");
             }
         }
         let mut root = TraceLog::new(
@@ -1162,7 +1165,7 @@ mod tests {
 
     // TASK-781: grype 0.122 writes the update of its database to `$TMPDIR` too, at the same time.
     #[test]
-    fn a_failed_write_of_another_file_is_no_lost_archive() {
+    fn a_failed_write_of_a_tool_s_own_file_is_no_lost_file_of_the_image() {
         let full = "no space left on device";
         let update = "[0000]  WARN error updating db error=";
         let archive = "\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: file too large";
@@ -1206,7 +1209,11 @@ mod tests {
             }
             for log in [format!("{alone}{archive}"), format!("{archive}\n{alone}")] {
                 let found = read_log(log.as_bytes(), 61).0;
-                assert_eq!(found, Some((Unwritten::Archive, "file too large")), "{log}");
+                assert_eq!(
+                    found,
+                    Some((Unwritten::ImageFile, "file too large")),
+                    "{log}"
+                );
             }
         }
     }

@@ -231,8 +231,8 @@ working image depends on. An example is an ELF with more than 65536 `DT_SONAME` 
 check. Such a file is refused, so the soname check keeps a fixed amount of memory. The same
 holds for a flag combination whose gate passes what it never checked, such as `--upx` with
 `--scan-fail-on` on a Go program: no working gate depends on it. It also holds for a
-`--scan-fail-on` gate when grype's own log shows that it could not unpack an archive in `$TMPDIR`:
-the gate never checked that archive.
+`--scan-fail-on` gate when grype's own log shows that it could not unpack an archive, or copy
+another file of the image, in `$TMPDIR`: the gate never checked that file.
 
 ## How this is enforced
 

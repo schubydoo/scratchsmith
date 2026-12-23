@@ -159,7 +159,7 @@ It also does so if there is too little room for:
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
 - four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
-  `--packages image`. syft and grype [unpack archives there](#archives-that-need-room-in-tmpdir),
+  `--packages image`. syft and grype [copy files there](#files-that-syft-and-grype-copy-to-tmpdir),
   and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
@@ -743,14 +743,15 @@ program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you sc
 file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.
 
-#### Archives that need room in `$TMPDIR`
+#### Files that syft and grype copy to `$TMPDIR`
 
-syft and grype unpack archives, such as a jar, in `$TMPDIR`. They leave out one that does not fit,
+syft and grype unpack archives, such as a jar, in `$TMPDIR`. They also copy some other files of the
+image there, such as the package database of an RPM system. They leave out a file that does not fit,
 and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
 tree and 16 MiB.
 
-It also looks in their log for an archive that they could not unpack there, because of the room or
-for another reason, such as a missing or read-only `$TMPDIR`. If grype left out an archive, a pack
+It also looks in their log for a file that they could not unpack or copy there, because of the room
+or for another reason, such as a missing or read-only `$TMPDIR`. If grype left out a file, a pack
 with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
 For syft it is always a warning, because only grype decides the gate.
 
@@ -2585,7 +2586,7 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
-can make one. It [reads that log](#archives-that-need-room-in-tmpdir).
+can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
 
 If the tool fails or reaches its time limit, scratchsmith quotes only warnings and errors from the
 log. A file name with a line break can make the rest of another entry look like an error, but such

@@ -55,8 +55,8 @@ fn maybe_sbom(
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
 // `--sbom` wrote an SBOM, so the Go findings count only code the program links (see
 // `run_grype`). A `fail_on` gate turns a finding at or above that severity into a hard error,
-// before anything is delivered. A gate must not pass what grype did not see, so an
-// archive that it left out is an error too, and else a warning (TASK-781, decision-155). An update
+// before anything is delivered. A gate must not pass what grype did not see, so a
+// file that it left out is an error too, and else a warning (TASK-781, decision-155). An update
 // of its database that it could not write is only a warning, if grype can go on without it.
 fn maybe_scan(
     rootfs: &Path,
@@ -80,7 +80,7 @@ fn maybe_scan(
             );
         }
     }
-    let gated = req.fail_on.is_some() && loss.is_some_and(|loss| loss.what == Unwritten::Archive);
+    let gated = req.fail_on.is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
     let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
     if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
@@ -90,8 +90,8 @@ fn maybe_scan(
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
     let (failed, so) = match loss.what {
-        Unwritten::Archive => (
-            "unpack an archive",
+        Unwritten::ImageFile => (
+            "unpack an archive or copy a file of the image",
             format!(", so the {output} does not cover all files"),
         ),
         Unwritten::Database => (
@@ -1429,8 +1429,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
             let mut warning = output.in_place_warning(&why, tools);
             let warned = reads_tree && output::is_about_temp_dir(&why);
             if warned {
-                warning += ". syft and grype unpack archives in TMPDIR too, and leave out one \
-                            that they cannot unpack there";
+                warning += ". syft and grype unpack archives and copy files of the image in \
+                            TMPDIR too, and leave out what they cannot write there";
             }
             crate::stderr::line(format_args!("warning: {warning}"));
             let lost = millis(started);
@@ -1991,7 +1991,7 @@ mod tests {
 
     // TASK-781: such as a Go module that syft downloads for its license.
     #[test]
-    fn a_temporary_file_that_a_tool_could_not_write_is_no_lost_archive() {
+    fn a_temporary_file_that_a_tool_could_not_write_is_no_lost_file_of_the_image() {
         let loss = Loss {
             what: Unwritten::Other,
             reason: "file too large",

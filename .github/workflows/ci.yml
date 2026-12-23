@@ -992,9 +992,9 @@ jobs:
           [ "$plain" = "$with_sbom" ] || { echo "::error::--sbom changed what --scan counts"; exit 1; }
           jq -e --argjson n "$from_file" '.total < $n' <<<"$plain" >/dev/null \
             || { echo "::error::the SBOM scan did not count more than --scan; recheck the docs' claim"; exit 1; }
-      # grype exits 0 when it cannot unpack an archive, and only `-vvv` tells every case (TASK-781).
-      # A changed line in that log fails here. The first tmpfs has no room for the jar, and the
-      # second none for what is in it.
+      # grype exits 0 when it cannot unpack an archive or copy a file of the image, and only `-vvv`
+      # tells every case (TASK-781). A changed line in that log fails here. The first tmpfs has no
+      # room for the jar, and the second none for what is in it.
       - name: "scan: an archive that grype cannot unpack"
         run: |
           set -euo pipefail
@@ -1003,6 +1003,7 @@ jobs:
           trap 'sudo umount "$dir/4m" "$dir/9m" || true' EXIT
           head -c 6000000 /dev/urandom > x.jar
           python3 -m zipfile -c app.jar x.jar
+          lost="grype could not unpack an archive or copy a file of the image"
           gate() {
             local want=$1 reason=$2 rc=0
             shift 2
@@ -1011,7 +1012,7 @@ jobs:
               --scan-fail-on critical "$@" /usr/bin/id > report 2>&1 || rc=$?
             cat report
             [ "$rc" -eq "$want" ] || { echo "::error::exit $rc, not $want"; exit 1; }
-            [ -z "$reason" ] || grep -q "grype could not unpack an archive in .*($reason)" report \
+            [ -z "$reason" ] || grep -q "$lost in .*($reason)" report \
               || { echo "::error::no message about: $reason"; exit 1; }
           }
           for size in 4m 9m; do
