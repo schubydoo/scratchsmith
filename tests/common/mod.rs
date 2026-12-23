@@ -21,13 +21,14 @@ use std::time::{Duration, Instant};
 
 pub mod differential;
 
-/// A tiny dynamic binary to pack in tests that exercise delivery or config rather than the
+/// A dynamic binary of the host to pack in tests that exercise delivery or config rather than the
 /// binary itself.
 ///
-/// `/usr/bin/id` is ~50 KB and packs almost instantly, where packing the ~130 MB debug binary
-/// dominated their runtime (30-45s each in CI). On the usual hosts it is linked against glibc,
-/// exercises the NSS staging, and prints a checkable `uid=`. On a musl host such as Alpine it
-/// is busybox, so a test that needs glibc uses [`glibc_fixture`].
+/// `/usr/bin/id` packs much faster than the ~130 MB debug binary, which dominated their runtime
+/// (30-45s each in CI). It is 11.8 MB on Ubuntu 26.04 and far smaller on Debian, so a test that
+/// packs often or compresses uses [`small_program`]. On the usual hosts it is linked against
+/// glibc, exercises the NSS staging, and prints a checkable `uid=`. On a musl host such as Alpine
+/// it is busybox, so a test that needs glibc uses [`glibc_fixture`].
 ///
 /// `None` when absent, so a caller skips rather than panicking on a minimal host. The one
 /// dogfood test still packs scratchsmith itself, to prove the real binary works.
@@ -45,6 +46,36 @@ pub fn small_fixture() -> Option<&'static Path> {
 /// `to_str` cannot return `None` here, because the candidates are ASCII literals.
 pub fn small_fixture_str() -> Option<&'static str> {
     small_fixture().and_then(Path::to_str)
+}
+
+/// A small dynamic program, built once in `dir`, for a test that packs a program often or
+/// compresses one.
+///
+/// `small_fixture` is not small everywhere: on Ubuntu 26.04 `id` is the Rust coreutils program of
+/// 11.8 MB, which the debug build takes about 3 s to pack and `upx --best` about 30 s to
+/// compress. This one looks a user up as `id` does, and holds data that upx can compress. With no
+/// C compiler it is `small_fixture`, so a test needs no more than before.
+pub fn small_program(dir: &Path) -> Option<PathBuf> {
+    if !cc_available() {
+        return small_fixture().map(Path::to_path_buf);
+    }
+    let bin = dir.join("small-program");
+    if !bin.exists() {
+        let src = dir.join("small-program.c");
+        std::fs::write(
+            &src,
+            "#include <pwd.h>\n#include <stdio.h>\n#include <unistd.h>\n\
+             static const char pad[1 << 16] = {1};\n\
+             int main(int argc, char **argv) {\n\
+                 (void)argv;\n\
+                 struct passwd *user = getpwuid(getuid());\n\
+                 printf(\"uid=%d(%s) %d\\n\", (int)getuid(), user ? user->pw_name : \"?\", pad[argc]);\n\
+             }\n",
+        )
+        .unwrap();
+        cc(&["-o".as_ref(), bin.as_os_str(), src.as_os_str()]);
+    }
+    Some(bin)
 }
 
 /// `small_fixture_str` and its loader (`PT_INTERP`), when it is a dynamic glibc program.

@@ -12,7 +12,7 @@ mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
     cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_required,
-    walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
+    small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -3761,8 +3761,9 @@ fn watch_packs_again_when_the_binary_changes() {
 fn watch_reports_each_failed_write_of_its_report() {
     // TASK-668: one failed write muted every later report, and nothing said so while the watch
     // ran. Each round now tries again, and prints one line when its report is lost.
-    let Some(fixture) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let built = tempfile::tempdir().unwrap();
+    let Some(fixture) = small_program(built.path()) else {
+        skip_required("no program to pack");
         return;
     };
     let full = std::fs::OpenOptions::new()
@@ -3776,7 +3777,7 @@ fn watch_reports_each_failed_write_of_its_report() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let app = tmp.path().join("app");
-        std::fs::copy(fixture, &app).unwrap();
+        std::fs::copy(&fixture, &app).unwrap();
         let stderr_path = tmp.path().join("stderr");
         let _child = KillOnDrop(
             Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -3805,7 +3806,7 @@ fn watch_reports_each_failed_write_of_its_report() {
             };
             assert_eq!(stderr.matches(&line).count(), round, "{stderr}");
             let rebuilt = tmp.path().join("app.new");
-            std::fs::copy(fixture, &rebuilt).unwrap();
+            std::fs::copy(&fixture, &rebuilt).unwrap();
             std::fs::rename(&rebuilt, &app).unwrap();
         }
     }
@@ -3817,13 +3818,13 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
     // unchanged, `##[` from the label included, and each round's report follows its archive.
     // A round's report is out long before the next archive, so this does not prove that
     // `raw_output` drains the filter first: the test stays green without that wait.
-    let Some(fixture) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(fixture) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path().join("app");
-    std::fs::copy(fixture, &app).unwrap();
+    std::fs::copy(&fixture, &app).unwrap();
     let label = ["--label", "note=##[error]x"];
     let file = tmp.path().join("img.tar");
     let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -3884,7 +3885,7 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
     }
     // A rebuild: same bytes, new file, new mtime, so the same archive.
     let rebuilt = tmp.path().join("app.new");
-    std::fs::copy(fixture, &rebuilt).unwrap();
+    std::fs::copy(&fixture, &rebuilt).unwrap();
     std::fs::rename(&rebuilt, &app).unwrap();
     wait_for_reports(2);
 
@@ -3912,10 +3913,11 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
 // itself: what was there stays, then the archive, then the report.
 #[test]
 fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
-    let Some(fixture) = common::small_fixture() else {
-        return common::skip_required("no /usr/bin/id to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(fixture) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
+    let fixture = fixture.as_path();
     let pack = |out: &std::path::Path, stdout: std::process::Stdio| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .arg("pack")
@@ -4764,11 +4766,11 @@ exit 0"#;
 // unpack. Only grype decides the gate.
 #[test]
 fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let tools = fake_tools(&base, &[("syft", FAKE_TRACER), ("grype", FAKE_TRACER)]);
     std::fs::create_dir(base.join("t")).unwrap();
@@ -4807,7 +4809,7 @@ fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
             let ran = pack
                 .args(["--sbom-file", base.join("sbom.json").to_str().unwrap()])
                 .args(flags)
-                .arg(bin)
+                .arg(&bin)
                 .env("PATH", &tools)
                 .env("LOST", lost)
                 .env("WHY", why)
@@ -5022,17 +5024,17 @@ echo '{"matches":[]}'"#;
 // decision-155: too little room warns once before syft or grype runs, and never fails the pack.
 #[test]
 fn a_tmpdir_with_little_room_for_syft_and_grype_warns_once() {
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
     let grype = r#"echo '{"matches":[]}'"#;
     let packed = |name: &str, size: &str, script: &str| {
         let dir = tmp.path().join(name);
         std::fs::create_dir(&dir).unwrap();
         let path = fake_tools(&dir, &[("syft", FAKE_SYFT), ("grype", grype)]);
-        let out = with_small_tmpdir(&dir, size, &path, script, bin)?;
+        let out = with_small_tmpdir(&dir, size, &path, script, bin.to_str().unwrap())?;
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert_eq!(out.status.code(), Some(0), "{name}: {said}");
         Some(said)
@@ -5754,12 +5756,12 @@ esac"#;
 
 // Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
 fn fake_smoke(engine: &str, envs: &[(&str, &str)]) -> (std::process::Output, Vec<String>) {
-    let bin = small_fixture().expect("checked by the caller");
     let tmp = tempfile::tempdir().unwrap();
+    let bin = small_program(tmp.path()).expect("checked by the caller");
     let log = tmp.path().join("log");
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--smoke", "--packages", "none", "--runtime", engine])
-        .arg(bin)
+        .arg(&bin)
         .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
         .env("FAKE_LOG", &log)
         .envs(envs.iter().copied())
@@ -7190,15 +7192,15 @@ fn upx_with_a_scan_gate_is_refused_for_a_go_program_and_warns_for_c() {
             "{flags:?}: {stderr}"
         );
     }
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary for the C case");
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program for the C case");
         return;
     };
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--no-build", "--packages", "none"])
         .args(["--upx", "--scan-fail-on", "high", "-o"])
         .arg(tmp.path().join("rootfs-c"))
-        .arg(bin)
+        .arg(&bin)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
