@@ -3938,7 +3938,10 @@ no input on standard input. So choose <code>--cmd</code> defaults that are safe 
   container never started</li>
 <li>the run exits with code 126 or 127, which shells use for a command that did not run</li>
 </ul>
-<p>These runs pass:</p>
+<p>Scratchsmith reads a loader failure from standard error, at any exit code. So a program that starts
+fails the pack too if it prints a message such as <code>cannot open shared object file</code> there, for
+example about an optional plugin that the image lacks.</p>
+<p>If the run prints no such message, these runs pass:</p>
 <ul>
 <li>an app that starts and exits with an error code other than 126 or 127</li>
 <li>a binary still running after 15 seconds, which counts as started. The engine then kills it with
@@ -4146,9 +4149,9 @@ named.</p>
   <code>2</code> with <code>pack go</code> or <code>[fetch]</code> until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
 </ul>
 <p>The <code>[fetch]</code> table of <code>scratchsmith.toml</code> can name the same build, with <code>ecosystem = "go"</code>,
-<code>source</code>, <code>cgo</code> and <code>cgo-confine</code> (see <a href="../configuration/">Configuration</a>). A path or <code>pack go</code>
-on the command line replaces it. <code>pack go</code> builds for Linux on the host's architecture only. The
-<code>:toolbox</code> image has no Go, so run <code>pack go</code> on a host that has it.</p>
+<code>source</code>, <code>cgo</code> and <code>cgo-confine</code> (see <a href="../configuration/">Configuration</a>). A path, <code>pack go</code>
+or <code>pack github</code> on the command line replaces it. <code>pack go</code> builds for Linux on the host's
+architecture only. The <code>:toolbox</code> image has no Go, so run <code>pack go</code> on a host that has it.</p>
 <details>
 <summary>
 <h4 id="how-pack-go-builds-environment-time-limit-and-signals">How <code>pack go</code> builds: environment, time limit and signals<a class="headerlink" href="#how-pack-go-builds-environment-time-limit-and-signals" title="Permanent link">&para;</a></h4>
@@ -4329,7 +4332,9 @@ lists a command, are refused in the same way.</p>
 <p>Set <code>GITHUB_TOKEN</code> for a private repository or a higher rate limit. It goes only to <code>api.github.com</code>.
 If <code>GITHUB_SERVER_URL</code> or <code>GITHUB_API_URL</code> names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download.</p>
+The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
+sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
+seconds.</p>
 <p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
 <code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
@@ -4369,9 +4374,10 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
   there names the distribution.
   <a href="#packages-from-the-database-of-the-root">Packages from the database of the root</a> has the rules.</li>
-<li><strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code> and <code>--init</code> take their files from
-  the root first. If the root lacks one, the host's file is staged with a warning. For another
-  architecture, <code>--init</code> needs the root's tini, as
+<li><strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code>, <code>--locale</code> and <code>--init</code> take their files
+  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  <code>localedef</code> can also build a locale that both lack. For another architecture, <code>--init</code> needs the
+  root's tini, as
   <a href="#pack-for-another-architecture">Pack for another architecture</a> says.</li>
 <li><strong>Another architecture.</strong> <a href="#pack-for-another-architecture">Pack for another architecture</a> shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.</li>
@@ -4594,8 +4600,8 @@ that you release from, such as <code>@refs/heads/main$</code>.</p>
 example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
 repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
-tree. If the binary has a loader (<code>PT_INTERP</code>), a line after the tree names it. Any <code>warning:</code>
-lines come last.</p>
+tree. If the binary has a loader (<code>PT_INTERP</code>) and <code>graph</code> finds it, a line after the tree names it.
+Any <code>warning:</code> lines come last.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
@@ -4619,11 +4625,11 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>interpreter</code></td>
-<td>The loader, or null</td>
+<td>The loader. Null if the binary has none, or if it did not resolve</td>
 </tr>
 <tr>
 <td><code>libc</code></td>
-<td><code>"glibc"</code>, <code>"musl"</code>, or null with no loader</td>
+<td><code>"glibc"</code> or <code>"musl"</code>. Null when <code>interpreter</code> is null</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
@@ -4635,7 +4641,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>missing</code></td>
-<td>Every soname that did not resolve</td>
+<td>Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as <code>libc.so</code> or <code>libc.musl-x86_64.so.1</code>, are only in a node's <code>missing</code></td>
 </tr>
 <tr>
 <td><code>warnings</code></td>
@@ -5602,15 +5608,16 @@ does nothing there.</p>
 <li><code>strip</code>, <code>upx</code>, <code>ldconfig</code> and <code>localedef</code></li>
 <li><code>dpkg-query</code>, <code>rpm</code> and <code>rpmdb</code></li>
 <li>the engine's <code>load</code></li>
-<li><code>go env</code> and <code>go version -m</code> for <code>pack go</code></li>
+<li><code>go env</code> and <code>go version -m</code> for <code>pack go</code>, and <code>go install -n</code>, the download before a build with
+  <code>--cgo-confine</code></li>
 </ul>
 <p>A failed <code>--smoke</code> run quotes the container's messages the same way. The quote follows these
 rules:</p>
 <ul>
 <li>It holds the last 20 lines of the messages. For syft and grype, these are the
   <a href="#the-tools-that-scratchsmith-runs">warnings, errors and a crash</a>.</li>
-<li>For syft, grype, <code>cosign version</code>, <code>cosign verify</code> or <code>cosign verify-attestation</code> stopped at its
-  time limit, it holds the last 10 lines.</li>
+<li>For syft, grype, <code>cosign version</code>, <code>cosign verify</code>, <code>cosign verify-attestation</code> or <code>go install -n</code>
+  stopped at its time limit, it holds the last 10 lines.</li>
 <li>One line stays on the error's own line. Two or more lines go on lines of their own behind <code>|</code>.</li>
 <li>Each line is cut at 512 bytes.</li>
 <li>A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -5640,7 +5647,8 @@ anonymous access and the plain HTTP rule.</p>
 <code>index</code> and <code>verify</code> use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</code>. <code>pack github</code> follows the
 same rules. The
-<a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> works the same way.</p>
+<a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> sets <code>SSL_CERT_FILE</code> to its own
+certificates, so scratchsmith does not use the built-in ones there.</p>
 <details>
 <summary>
 <h4 id="logins-and-token-servers">Logins and token servers<a class="headerlink" href="#logins-and-token-servers" title="Permanent link">&para;</a></h4>
