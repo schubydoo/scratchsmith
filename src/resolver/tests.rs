@@ -6649,7 +6649,9 @@ fn canonical_in_walks_links_inside_the_root() {
         lib.join("libz.so.1"),
     )
     .unwrap();
-    symlink("../../../../../../../../etc/passwd", lib.join("escape")).unwrap();
+    // Enough `..` parts to reach the host's `/`, however deep the temporary directory is.
+    let up = "../".repeat(lib.components().count());
+    symlink(format!("{up}etc/passwd"), lib.join("escape")).unwrap();
     symlink("loop2", lib.join("loop1")).unwrap();
     symlink("loop1", lib.join("loop2")).unwrap();
     let real = lib.join("libz.so.1.3");
