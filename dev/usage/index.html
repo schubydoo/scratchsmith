@@ -4981,10 +4981,14 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <li>a second <code>manifest.json</code></li>
 <li>a name that climbs above the root of the archive</li>
 <li>a link, directory or sparse entry at <code>index.json</code>, <code>manifest.json</code> or the name of a blob</li>
+<li>an entry beneath a name that an earlier entry stores as a link, because <code>docker load</code> with the
+  classic image store follows the link</li>
 <li>anything but a plain directory at <code>blobs/</code> or <code>blobs/sha256/</code></li>
 <li>a PAX header, other than a global one, that <code>docker load</code> cannot split into records</li>
 <li>an entry whose data ends at another place to <code>docker load</code> than to <code>unpack</code></li>
 <li>a <code>manifest.json</code> that names a path that is not one of the blobs of the archive</li>
+<li>a <code>repositories</code> file without a <code>manifest.json</code>, because <code>docker load</code> of Docker 28 and older, with
+  the classic image store, then ignores <code>index.json</code></li>
 </ul>
 </details>
 <details>
@@ -5029,6 +5033,10 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 </tr>
 <tr>
 <td>The setuid, setgid and restricted directory paths and the hard link names that <code>unpack</code> records, in all</td>
+<td>64 MiB</td>
+</tr>
+<tr>
+<td>The names of the links that the archive itself stores, and 80 bytes for each link, in all</td>
 <td>64 MiB</td>
 </tr>
 <tr>

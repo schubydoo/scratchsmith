@@ -2671,7 +2671,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
 <td><code>unpack</code></td>
-<td><code>index.json</code>, <code>manifest.json</code>, two images for one platform, JSON keys, tar headers, size limits, an archive that changes</td>
+<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes</td>
 </tr>
 <tr>
 <td><a href="#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
@@ -2810,6 +2810,9 @@ release is under each of them, with the part that changed.</p>
 </ul>
 </li>
 <li>Through 2.7.0:<ul>
+<li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
+  an entry beneath a link, links that take more than 64 MiB of memory, and a <code>repositories</code> file
+  without a <code>manifest.json</code></li>
 <li><a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
 <li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
   a zero byte in a name or in a link's target</li>
@@ -3328,6 +3331,23 @@ archive, and so do two <code>manifest.json</code> files. It also refuses these e
 </ul>
 <p>A tool that follows one of the last two reads other bytes than the entry <code>unpack</code> verified. No
 OCI layout writer stores any of these.</p>
+<p>Through 2.7.0, <code>unpack</code> skipped an entry beneath a link, such as <code>d/manifest.json</code> after a symlink
+<code>d</code> to <code>.</code>. With the classic image store, <code>docker load</code> extracts the whole archive before it reads
+<code>manifest.json</code>. It follows the link, so it could load another image than <code>unpack</code> showed. Now
+<code>unpack</code> refuses an entry beneath a name that an earlier entry stores as a symlink or a hard link,
+and exits <code>1</code> before it writes any file. An entry that replaces the link first, such as a directory
+<code>d/</code>, ends that. A link with nothing beneath it still passes. No Docker version that we checked
+(20.10, 25, 28 and 29) saves an entry beneath a link. <code>unpack</code> also refuses an archive whose links
+take more than 64 MiB of memory, counted as the length of each name and 80 bytes more. No image
+archive that we know of comes near that.</p>
+<p>Through 2.7.0, <code>unpack</code> also ignored a <code>repositories</code> file in an archive with no <code>manifest.json</code>. For
+such an archive, <code>docker load</code> of Docker 28 and older, with the classic image store, reads the image
+format from before Docker 1.10 and ignores <code>index.json</code>. So it could load another image than <code>unpack</code>
+showed. Now <code>unpack</code> refuses the archive and exits <code>1</code> before it writes any file. Without the
+<code>repositories</code> file that load ends with an error, though it can leave an image without a tag in the
+store. So an archive with neither file still unpacks. The OCI archives that we checked, from skopeo,
+buildah, podman and BuildKit, have neither. <code>docker save</code> of Docker 25, 28 and 29 writes
+<code>manifest.json</code> too.</p>
 </details>
 <details>
 <summary>
