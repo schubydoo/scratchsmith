@@ -469,7 +469,9 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         let auth = auth.await?;
         // On a registry that sends a Bearer challenge, get the pull token once. The fetches
         // below share the cache, and on a cold cache each would ask for its own token. A
-        // failure here is left to the fetches, which report it per source as before.
+        // failure here is left to the fetches, which report it per source as before. With a Basic
+        // login held (`hold_basic`), this asks without it. A registry that still asks for Basic
+        // gives no token, so the login stays held.
         if let Some((_, first)) = source_refs.first() {
             let _ = client.auth(first, &auth, RegistryOperation::Pull).await;
         }
@@ -914,7 +916,8 @@ async fn resolve_auth(
 /// first (TASK-322). For a Bearer challenge the exchange runs here, at a realm `token_realm`
 /// allows, with the token client, which follows no redirect, and oci-client gets the token. A
 /// registry that asks for auth but not for Bearer gets the login itself, as Basic. One that
-/// names no challenge gets no login: nothing asked for it.
+/// names no challenge gets no login: nothing asked for it. One whose probe keeps failing gets
+/// none either, with a warning: it can still take requests without a login.
 ///
 /// Never give the `RegistryAuth::Basic` from here to oci-client as it is: see `hold_basic`.
 async fn login_with_password(
@@ -924,10 +927,21 @@ async fn login_with_password(
     user: String,
     pass: String,
 ) -> Result<RegistryAuth> {
-    let (mut url, service) = match auth_challenge(http, endpoint).await? {
-        Challenge::Bearer(url, service) => (url, service),
+    let without_login = |why: &str| {
+        crate::stderr::line(format_args!(
+            "warning: {why}; scratchsmith goes on without the stored login for {endpoint}"
+        ));
+        Ok(RegistryAuth::Anonymous)
+    };
+    let (mut url, service, late) = match auth_challenge(http, endpoint).await? {
+        Challenge::Bearer {
+            realm,
+            service,
+            late,
+        } => (realm, service, late),
         Challenge::Other => return Ok(RegistryAuth::Basic(user, pass)),
         Challenge::None => return Ok(RegistryAuth::Anonymous),
+        Challenge::Failed(why) => return without_login(&why),
     };
     let shown = crate::display::escape_for_display;
     url.query_pairs_mut()
@@ -938,18 +952,33 @@ async fn login_with_password(
         .basic_auth(&user, Some(&pass))
         .send()
         .await
-        .with_context(|| format!("logging in at {}", shown(url.as_str())))?;
-    let token = read_token(res, &url, "login").await?;
-    Ok(RegistryAuth::Bearer(token))
+        .with_context(|| format!("logging in at {}", shown(url.as_str())));
+    let redirected = matches!(&res, Ok(r) if r.status().is_redirection());
+    let token = match res {
+        Ok(res) => read_token(res, &url, "login").await,
+        Err(e) => Err(e),
+    };
+    match token {
+        Ok(token) => Ok(RegistryAuth::Bearer(token)),
+        // Through 2.7.0 oci-client ran this exchange, and went on without a login when it failed.
+        // A redirect stays refused: it asks for the login at an address that nothing checked.
+        Err(e) if late && !redirected => without_login(&format!("{e:#}")),
+        Err(e) => Err(e),
+    }
 }
 
 /// Make the auth safe to give to oci-client. Given `RegistryAuth::Basic`, it reads `/v2/` again
 /// before it sends the login, follows redirects there, and asks whatever Bearer realm it finds
 /// for a token, plain http included. So a registry that changes its answer after our probe would
 /// get the login sent to a realm that `token_realm` never saw. A Basic login in its token cache
-/// is used as it is, for requests to the registry itself, and never expires. The cache is keyed by
-/// registry, repository and operation, so the session must stay in `reference`'s repository. A
-/// request that misses the cache finds only `Anonymous`, so no login can leave by that way.
+/// is used as it is, for requests to the registry itself, and never expires. Only `Client::auth`
+/// can replace it, and with `Anonymous` only by a token that it got without the login. The cache is
+/// keyed by registry, repository and operation, so the session must stay in `reference`'s
+/// repository. A request that misses the cache finds only `Anonymous`, so no login can leave by
+/// that way.
+///
+/// All this is how oci-client 0.18.0 works inside. On each bump, read `get_auth_token`,
+/// `Client::auth` and `apply_auth` again.
 async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) -> RegistryAuth {
     let RegistryAuth::Basic(user, pass) = auth else {
         return auth;
@@ -963,18 +992,55 @@ async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) 
 
 /// What a registry's answer to `/v2/` asks for.
 enum Challenge {
-    /// A token from this realm, which `token_realm` allows, for this service.
-    Bearer(reqwest::Url, String),
+    /// A token from this realm, which `token_realm` allows, for this service. `late` when the
+    /// first answer was a redirect or a failure, so that a later one named the realm.
+    Bearer {
+        realm: reqwest::Url,
+        service: String,
+        late: bool,
+    },
     /// Auth, but no Bearer challenge that we can read: in practice Basic.
     Other,
-    /// Nothing: the answer has no `WWW-Authenticate` header.
+    /// Nothing: the answer has no `WWW-Authenticate` header, and is no failure.
     None,
+    /// Not known: every probe failed, the last one for this reason, escaped for display.
+    Failed(String),
 }
 
+// The waits before each probe of `/v2/`. A failed probe says nothing about the login, so a short
+// outage must not turn into a push without it.
+const PROBE_WAITS: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_millis(250),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
 // The auth challenge that `/v2/` answers with, its realm checked by `token_realm`. Both logins use
-// it, so both see every challenge and the same checks (TASK-468).
+// it, so both see every challenge and the same checks (TASK-468). A failed probe is repeated, and
+// each repeat gets every check. A registry that cannot be reached at the first try is an error.
 async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challenge> {
-    let (probe, plain_hop) = probe_v2(http, endpoint).await?;
+    let mut why = String::new();
+    let mut answered = None;
+    for (n, wait) in PROBE_WAITS.into_iter().enumerate() {
+        tokio::time::sleep(wait).await;
+        match probe_v2(http, endpoint).await {
+            Ok(Probe::Answer {
+                answer,
+                redirected,
+                plain_hop,
+            }) => {
+                answered = Some((answer, plain_hop, redirected || n > 0));
+                break;
+            }
+            Ok(Probe::Failed(e)) => why = e,
+            Err(e) if n == 0 => return Err(e),
+            Err(e) => why = crate::display::escape_for_display(&format!("{e:#}")),
+        }
+    }
+    let Some((probe, plain_hop, late)) = answered else {
+        return Ok(Challenge::Failed(why));
+    };
     let found: Vec<&str> = probe
         .headers()
         .get_all(reqwest::header::WWW_AUTHENTICATE)
@@ -997,7 +1063,7 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
     if let Some(hop) = plain_hop {
         anyhow::bail!(
             "{endpoint} redirects its auth challenge to {}, which is not https; scratchsmith \
-             sends a registry login or identity token only where an https answer asks for it",
+             exchanges a registry login or identity token only where an https answer asks for it",
             shown(hop.as_str())
         );
     }
@@ -1007,10 +1073,27 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
             shown(challenge)
         )
     })?;
-    let url = token_realm(&realm, endpoint)?;
+    let realm = token_realm(&realm, endpoint)?;
     let service =
         extract_challenge_param(challenge, "service").unwrap_or_else(|| endpoint.to_string());
-    Ok(Challenge::Bearer(url, service))
+    Ok(Challenge::Bearer {
+        realm,
+        service,
+        late,
+    })
+}
+
+// One probe of `/v2/`, after its redirects.
+enum Probe {
+    // The last answer, whether a redirect led to it, and the first redirect target that
+    // `may_get_login` refuses.
+    Answer {
+        answer: reqwest::Response,
+        redirected: bool,
+        plain_hop: Option<reqwest::Url>,
+    },
+    // No challenge, but a 429 or 5xx, or a redirect target that gave no answer. Why, escaped.
+    Failed(String),
 }
 
 // The most redirects the `/v2/` probe follows, as many as oci-client's own probe.
@@ -1018,19 +1101,17 @@ const PROBE_REDIRECTS: usize = 10;
 
 // Ask `/v2/` for the auth challenge, with no login. A registry can redirect `/v2/` to the
 // address that holds its challenge, so the redirects are followed, by hand because the token
-// client follows none. Also returns the first redirect target that `may_get_login` refuses. An
-// answer that already has a challenge is the last one. So is a redirect that cannot be followed.
-async fn probe_v2(
-    http: &reqwest::Client,
-    endpoint: &str,
-) -> Result<(reqwest::Response, Option<reqwest::Url>)> {
+// client follows none. An answer that already has a challenge is the last one. So is a redirect
+// with no `Location` that parses. An error when the registry itself gives no answer.
+async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
     let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
     let mut answer = http
         .get(&v2)
         .send()
         .await
         .with_context(|| format!("probing {v2} for an auth challenge"))?;
-    let mut plain_hop = None;
+    let shown = crate::display::escape_for_display;
+    let (mut redirected, mut plain_hop) = (false, None);
     for _ in 0..PROBE_REDIRECTS {
         let headers = answer.headers();
         // The statuses that reqwest follows.
@@ -1046,15 +1127,37 @@ async fn probe_v2(
         else {
             break;
         };
-        let Ok(followed) = http.get(next.clone()).send().await else {
-            break;
+        let followed = match http.get(next.clone()).send().await {
+            Ok(followed) => followed,
+            Err(e) => {
+                let e = format!("{:#}", anyhow::Error::new(e));
+                return Ok(Probe::Failed(format!(
+                    "{endpoint} redirects {v2} to an address that gives no answer: {}",
+                    shown(&e)
+                )));
+            }
         };
+        redirected = true;
         if plain_hop.is_none() && !may_get_login(&next, endpoint) {
             plain_hop = Some(next);
         }
         answer = followed;
     }
-    Ok((answer, plain_hop))
+    let status = answer.status();
+    let asks = answer
+        .headers()
+        .contains_key(reqwest::header::WWW_AUTHENTICATE);
+    if !asks && (status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS) {
+        return Ok(Probe::Failed(format!(
+            "{} answered {status} and named no login challenge",
+            shown(answer.url().as_str())
+        )));
+    }
+    Ok(Probe::Answer {
+        answer,
+        redirected,
+        plain_hop,
+    })
 }
 
 /// The Bearer challenge in one `WWW-Authenticate` line, from its scheme to the next challenge.
@@ -1133,8 +1236,12 @@ async fn exchange_identity_token(
     refresh_token: &str,
 ) -> Result<String> {
     // 1. Discover the token realm from the registry's Bearer challenge.
-    let Challenge::Bearer(realm, service) = auth_challenge(http, endpoint).await? else {
-        bail!("{endpoint} presented no Bearer challenge; cannot exchange the identity token");
+    let (realm, service) = match auth_challenge(http, endpoint).await? {
+        Challenge::Bearer { realm, service, .. } => (realm, service),
+        Challenge::Failed(why) => bail!("{why}; cannot exchange the identity token"),
+        Challenge::Other | Challenge::None => {
+            bail!("{endpoint} presented no Bearer challenge; cannot exchange the identity token")
+        }
     };
 
     // 2. Run the refresh-token grant and pull the access token out of the response.
@@ -2910,9 +3017,12 @@ mod tests {
         })
     }
 
+    // For `login_via_mock`: `/v2/` answers 200 with no `WWW-Authenticate` header.
+    const ANSWERS_200: Option<&str> = Some("");
+
     // TASK-322 (F13). Log in with a username and password against a mock registry whose `/v2/`
     // answers with `challenge` (`{realm}` is the mock's `/token`, `None` sends no header, and
-    // `Some("")` answers 200 with none) and whose realm answers a GET with `token`. Returns the
+    // `ANSWERS_200` a 200 with none) and whose realm answers a GET with `token`. Returns the
     // auth and the requests the server saw.
     fn login_via_mock(
         challenge: Option<&str>,
@@ -2922,7 +3032,7 @@ mod tests {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
             match challenge {
-                Some("") => mount_v2(&server, 200, &[]).await,
+                ANSWERS_200 => mount_v2(&server, 200, &[]).await,
                 Some(c) => mount_v2(&server, 401, &[&c.replace("{realm}", &realm)]).await,
                 None => mount_v2(&server, 401, &[]).await,
             }
@@ -3044,12 +3154,54 @@ mod tests {
     }
 
     #[test]
-    fn a_redirect_that_leads_nowhere_names_no_challenge() {
-        // A loop ends at the limit. Nothing listens on port 1.
-        for (hop, asked) in [("/v2/", PROBE_REDIRECTS + 1), ("http://127.0.0.1:1/", 1)] {
+    fn a_redirect_that_leads_nowhere_uses_no_login() {
+        // A loop ends at the limit. Nothing listens on port 1, which is a failed probe.
+        for (hop, asked) in [
+            ("/v2/", PROBE_REDIRECTS + 1),
+            ("http://127.0.0.1:1/", PROBE_WAITS.len()),
+        ] {
             let (got, seen) = auth_via_redirect(password(), hop, "https://auth.example.com/");
             assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
             assert_eq!(probes(&seen), asked, "{hop}");
+        }
+    }
+
+    // TASK-808. `/v2/` answers 503 `failures` times, then with a Bearer challenge.
+    #[test]
+    fn an_identity_token_waits_out_a_failed_probe() {
+        let last = u64::try_from(PROBE_WAITS.len()).unwrap() - 1;
+        for (failures, works) in [(last, true), (last + 1, false)] {
+            let got = block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(path("/v2/"))
+                    .respond_with(ResponseTemplate::new(503))
+                    .up_to_n_times(failures)
+                    .mount(&server)
+                    .await;
+                let challenge = format!(r#"Bearer realm="{}/token""#, server.uri());
+                mount_v2(&server, 401, &[&challenge]).await;
+                Mock::given(path("/token"))
+                    .respond_with(token_ok())
+                    .mount(&server)
+                    .await;
+                resolve_auth(
+                    identity_token(),
+                    &server.address().to_string(),
+                    "owner/img",
+                    Access::Push,
+                    &test_token_client(),
+                )
+                .await
+            });
+            if works {
+                assert_eq!(bearer(got.expect("the last try answers")), "tok");
+            } else {
+                let err = format!("{:#}", got.expect_err("every try failed"));
+                assert!(
+                    err.contains("answered 503") && err.contains("identity token"),
+                    "{err}"
+                );
+            }
         }
     }
 
@@ -3126,7 +3278,7 @@ mod tests {
             (Some(r#"Basic realm="registry""#), true),
             (Some("Negotiate"), true),
             (None, false),
-            (Some(""), false),
+            (ANSWERS_200, false),
         ] {
             let (got, seen) = login_via_mock(challenge, ResponseTemplate::new(500));
             match got.expect("no exchange, so no failure") {

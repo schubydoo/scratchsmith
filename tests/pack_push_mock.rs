@@ -112,7 +112,7 @@ fn run_with_login(
     rt: &tokio::runtime::Runtime,
     server: &wiremock::MockServer,
     args: &[&str],
-) -> (Option<i32>, String, Vec<(String, String)>) {
+) -> (Option<i32>, String, Seen) {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("config.json"),
@@ -254,6 +254,128 @@ fn a_login_works_at_a_registry_that_redirects_its_challenge() {
             .collect();
         assert!(!pulls.is_empty(), "{seen:?}");
         assert!(pulls.iter().all(|(_, auth)| auth == want), "{seen:?}");
+    }
+}
+
+// A status and one header.
+type Answer<'a> = (u16, Option<(&'a str, &'a str)>);
+// The path and `Authorization` header of each request.
+type Seen = Vec<(String, String)>;
+
+// A mock registry whose `/v2/` first gives `first` `times` times, then `challenge` ("{realm}" is
+// its `/token`), and whose `/token` answers `token`. Pushes with `LOGIN` stored. Returns the exit
+// code, stderr, and the requests, those to `/upload` apart.
+fn push_after(
+    bin: &str,
+    (first, times): (Answer, u64),
+    challenge: &str,
+    token: Answer,
+) -> (Option<i32>, String, Seen, Seen) {
+    let (rt, server) = mock_registry();
+    let challenge = challenge.replace("{realm}", &format!("{}/token", server.uri()));
+    let asks = Some(("WWW-Authenticate", challenge.as_str()));
+    if times > 0 {
+        mount_get(&rt, &server, "/v2/", times, first.0, first.1);
+    }
+    for at in ["/v2/", "/v2"] {
+        mount_get(&rt, &server, at, u64::MAX, 401, asks);
+    }
+    mount_get(&rt, &server, "/token", u64::MAX, token.0, token.1);
+    let target = format!("{}/app:1", server.address());
+    let args = ["pack", "--packages", "none", "--push", &target, bin];
+    let (code, stderr, seen) = run_with_login(&rt, &server, &args);
+    let (uploads, others) = seen.into_iter().partition(|(at, _)| at == "/upload");
+    (code, stderr, uploads, others)
+}
+
+const BASIC: &str = r#"Basic realm="x""#;
+const BEARER: &str = r#"Bearer realm="{realm}",service="s""#;
+const WITHOUT_LOGIN: &str = "scratchsmith goes on without the stored login";
+
+#[test]
+fn a_failed_first_probe_does_not_lose_the_login() {
+    // TASK-808. A short outage of an honest registry: the probe is repeated.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    let token = (200, None);
+    for status in [503, 429] {
+        for (challenge, want) in [(BASIC, LOGIN), (BEARER, "Bearer tok")] {
+            let (code, stderr, uploads, _) = push_after(bin, ((status, None), 1), challenge, token);
+            assert_eq!(code, Some(0), "{status} {challenge}: {stderr}");
+            assert!(!stderr.contains(WITHOUT_LOGIN), "{stderr}");
+            assert!(!uploads.is_empty(), "{status} {challenge}");
+            assert!(uploads.iter().all(|(_, auth)| auth == want), "{uploads:?}");
+        }
+    }
+}
+
+#[test]
+fn a_probe_that_keeps_failing_pushes_without_the_login_and_says_so() {
+    // TASK-808. The registry takes a push without a login, as it did with 2.7.0. Nothing
+    // listens on port 1.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    for (first, why) in [
+        ((503, None), "answered 503"),
+        (
+            (307, Some(("Location", "http://127.0.0.1:1/"))),
+            "gives no answer",
+        ),
+    ] {
+        let (code, stderr, uploads, others) =
+            push_after(bin, (first, u64::MAX), BASIC, (200, None));
+        assert_eq!(code, Some(0), "{why}: {stderr}");
+        let said = stderr
+            .lines()
+            .filter(|l| l.starts_with("warning: ") && l.contains(why) && l.contains(WITHOUT_LOGIN))
+            .count();
+        assert_eq!(said, 1, "{stderr}");
+        assert!(!uploads.is_empty(), "{why}");
+        let mut seen = uploads.iter().chain(&others);
+        assert!(
+            !seen.any(|(_, auth)| auth == LOGIN),
+            "{uploads:?} {others:?}"
+        );
+    }
+}
+
+#[test]
+fn a_realm_that_refuses_the_login_behind_a_redirect_does_not_fail_the_push() {
+    // TASK-808. With 2.7.0 a stale login failed the push only at a registry that names its realm
+    // in the first answer. A redirect from the realm fails it in both cases.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    let to_v2 = ((307, Some(("Location", "/v2"))), u64::MAX);
+    let bearer_first = ((200, None), 0);
+    let refuses = (401, None);
+    let redirects = (307, Some(("Location", "/elsewhere")));
+    for (first, token, want) in [
+        (to_v2, refuses, 0),
+        (bearer_first, refuses, 1),
+        (to_v2, redirects, 1),
+        (bearer_first, redirects, 1),
+    ] {
+        let (code, stderr, uploads, others) = push_after(bin, first, BEARER, token);
+        assert_eq!(code, Some(want), "{first:?} {token:?}: {stderr}");
+        assert_eq!(stderr.contains(WITHOUT_LOGIN), want == 0, "{stderr}");
+        assert_eq!(uploads.is_empty(), want == 1, "{uploads:?}");
+        assert!(
+            !uploads.iter().any(|(_, auth)| auth == LOGIN),
+            "{uploads:?}"
+        );
+        assert!(
+            !others.iter().any(|(at, _)| at == "/elsewhere"),
+            "{others:?}"
+        );
     }
 }
 
