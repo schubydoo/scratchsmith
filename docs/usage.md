@@ -2609,8 +2609,8 @@ grype's limit leaves room for its first run, which downloads its vulnerability d
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
 can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
 
-If the tool fails or reaches its time limit, scratchsmith quotes only warnings and errors from the
-log. A file name with a line break can make the rest of another entry look like an error, but such
+If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
+of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
 an entry holds file names, not the configuration.
 
 A log file that you set in the configuration of syft or grype gets the whole log. It holds file
@@ -2687,7 +2687,7 @@ A failed `--smoke` run quotes the container's messages the same way. The quote f
 rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
-  [warnings and errors](#the-tools-that-scratchsmith-runs).
+  [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
 - For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
   time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
