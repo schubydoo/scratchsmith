@@ -418,6 +418,8 @@ release is under each of them, with the part that changed.
       the 1 MiB limit inside a layer
     - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
       a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
+    - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
+      a Bearer challenge that the first answer of `/v2/` does not name
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, and a database of
       more than 4 GiB
@@ -962,7 +964,7 @@ Now the trade follows the
 [identity-token rules](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect): the realm
 must be `https`, or `http` on a loopback address for a local registry, and a redirect from it is
 refused, not followed. Either one fails the command with exit `1`. A registry that asks for Basic
-auth, or for none, still gets the login directly. Hosted registries name an `https` realm, and a
+auth and not for a token still gets the login directly. Hosted registries name an `https` realm, and a
 local test registry keeps working, so no working push depends on the refused realm. The error
 names the realm that the registry sent. If it is your own registry, configure its token service
 to advertise an `https` realm, or run a local test registry at `localhost`.
@@ -971,6 +973,22 @@ Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header lin
 one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An `http` realm there, or a redirect from it, fails the command with exit `1`.
+
+Through 2.7.0, if the first answer of the registry's `/v2/` address named no Bearer challenge,
+scratchsmith passed the password to the registry client. That client asked `/v2/` again, followed
+redirects, and sent the password to the realm of a Bearer challenge there with no check. Now
+scratchsmith follows the redirects itself, without the login, and
+[asks again after a failed try](usage.md#logins-and-token-servers). If that leads to a Bearer
+challenge, these fail the command with exit `1`:
+
+- No realm, or a realm that is not a URL.
+- A realm that is not `https`, other than an `http` one on a loopback address for a local registry.
+- A redirect from the realm.
+- A redirect of `/v2/` through an `http` address, other than a loopback one for a local registry, even
+  if the realm is `https`: anyone on the network path could change the realm. 2.7.0 accepted this. Make
+  the registry, or the proxy before it, redirect to `https`.
+
+A later change of the registry's answer sends the password to no other address.
 
 </details>
 
