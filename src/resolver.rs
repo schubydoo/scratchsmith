@@ -699,7 +699,8 @@ pub struct Resolution {
     /// A staged library of another ELF class or machine than the binary, one line each. ld.so will
     /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
     /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
-    /// and stages the library as it did before. `graph` lists them in its report.
+    /// and stages the library as it did before. `graph` lists them in its report. Also a library that
+    /// only the search path of an `--include` library finds (`walk_in_order`).
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -1162,8 +1163,9 @@ impl Resolution {
         }
     }
 
-    /// Fold an added ELF's resolution into this one, the packed binary's. The libraries stage
-    /// at their own host paths, so one real path is one file in the image: keep the first.
+    /// Fold an added ELF's resolution into this one, the packed binary's, or the walk of the same
+    /// binary in the old order (`walk_in_order`). The libraries stage at their own host paths, so one
+    /// real path is one file in the image: keep the first.
     /// Every field is named, so a new field does not compile until it gets a merge rule.
     pub(crate) fn merge(&mut self, theirs: Resolution) {
         let Resolution {
@@ -2195,33 +2197,95 @@ enum Order {
 }
 
 // Walk in the loader's order. If that fails and the old order finds every library, stage what both
-// found: a file that packed before must pack until 3.0 (COMPATIBILITY.md), and an image can load a
-// library through its ld.so.cache where the search path of the object has none.
-fn walk_in_order(includes: bool, walk: impl Fn(Order) -> Result<Resolution>) -> Result<Resolution> {
+// found, with a warning: a file that packed before must pack until 3.0 (COMPATIBILITY.md). `cached`
+// says whether the image's ld.so.cache leads the loader to a file by a name.
+fn walk_in_order(
+    root_path: &Path,
+    includes: bool,
+    cached: impl Fn(&str, &Path) -> bool,
+    walk: impl Fn(Order) -> Result<Resolution>,
+) -> Result<Resolution> {
     let resolution = walk(Order::AsLoaded);
     if !includes || resolution.as_ref().is_ok_and(|r| r.missing.is_empty()) {
         return resolution;
     }
     crate::verbose::line(|| {
-        "a library is missing in the order of the loader, so walk the --include libraries together \
-         with the program too"
-            .to_owned()
+        let why = match &resolution {
+            Ok(_) => "a library is missing".to_owned(),
+            Err(e) => format!("the walk failed ({e:#})"),
+        };
+        format!(
+            "{why} in the order of the loader, so walk the --include libraries together with the \
+             program too"
+        )
     });
-    let Some(merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
+    let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
         return resolution;
     };
-    let Ok(mut resolution) = resolution else {
-        return Ok(merged);
+    let mut resolution = match resolution {
+        Ok(resolution) => resolution,
+        Err(e) => {
+            merged.arch_warnings.push(refused_in_order(&e));
+            return Ok(merged);
+        }
     };
+    let warnings = missing_in_order(&resolution.edges, &merged.edges, root_path, cached);
     // The merged walk found each of these.
     resolution.missing.clear();
     resolution.hints.clear();
     resolution.edges.retain(|e| e.to.is_some());
     resolution.merge(merged);
+    resolution.arch_warnings.extend(warnings);
     keep_new(&mut resolution.edges, 0, &mut HashSet::new());
     keep_new(&mut resolution.notes, 0, &mut HashSet::new());
     keep_new(&mut resolution.arch_warnings, 0, &mut HashSet::new());
     Ok(resolution)
+}
+
+// The warning for a file that the walk in the loader's order refused, and the old order never met.
+// The image can hold another copy that the loader finds, so the effect is only possible.
+fn refused_in_order(error: &anyhow::Error) -> String {
+    format!(
+        "only the search path of an --include library leads past a file that Scratchsmith refuses: \
+         {error:#}. The program can fail to start, or to open an --include library. If it cannot \
+         start, 3.0 will refuse the pack. Replace or remove that file"
+    )
+}
+
+// A warning for each name that the walk in the loader's order did not find, with what that costs in
+// the image. An --include library that finds it can be opened first, and then the object is loaded
+// with it, so only a name that the start needs is sure to stop the program.
+fn missing_in_order(
+    edges: &[DepEdge],
+    merged: &[DepEdge],
+    root_path: &Path,
+    cached: impl Fn(&str, &Path) -> bool,
+) -> Vec<String> {
+    let at_start = loaded_at_start(edges, root_path);
+    let missed = edges.iter().filter(|e| e.to.is_none());
+    let warn = |miss: &DepEdge| {
+        let found = merged
+            .iter()
+            .filter(|e| e.from == miss.from && e.soname == miss.soname)
+            .find_map(|e| e.to.as_deref());
+        let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
+        let effect = if found.is_some_and(|to| cached(&miss.soname, to)) {
+            "The loader finds a copy only through the image's /etc/ld.so.cache".to_owned()
+        } else if miss.from == root_path || at_start.contains(miss.from.as_path()) {
+            "So the program cannot start. This is deprecated, and 3.0 will refuse the pack"
+                .to_owned()
+        } else {
+            format!(
+                "So the program cannot open an --include library that loads {from}, unless another \
+                 one has loaded {from} before"
+            )
+        };
+        format!(
+            "{from} needs `{name}`, which only the search path of an --include library finds. \
+             {effect}. Put a copy in a directory that the loader searches for what {from} needs"
+        )
+    };
+    missed.map(warn).collect()
 }
 
 // Drop each item from `start` on that `seen` holds, and add the others to it.
@@ -2418,7 +2482,15 @@ fn walk_from(
     let declared_needed = root_info.needed.len();
     root_info.needed.extend(includes.names);
     let has_includes = root_info.needed.len() > declared_needed;
-    walk_in_order(has_includes, |order| {
+    // musl has no cache.
+    let cached = |name: &str, real: &Path| {
+        let root = sysroot.root.path();
+        !root_info.is_musl()
+            && is_bare(name)
+            && arch_fits(source, root, real, &root_info)
+            && cache_miss(name, real, source, root).is_none()
+    };
+    walk_in_order(root_path, has_includes, cached, |order| {
         let build_includes = includes.from_build.clone();
         // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
         // musl walk and none of the glibc one.
@@ -2531,7 +2603,8 @@ struct GlibcWalk<'a> {
     // Every file in `resolution.libs`.
     taken: HashSet<PathBuf>,
     // Each name a loaded object answers to, with its real file. The first object loaded wins. It
-    // covers the same objects as `visited`.
+    // holds the names of the loader too, and with `Order::Merged` only those of what the program
+    // loads at its start.
     loaded: HashMap<String, PathBuf>,
     queue: VecDeque<WalkItem<SearchDirs>>,
     // Each entry that ld.so does not search, with the sonames found only through it, in the
@@ -3002,9 +3075,9 @@ impl<'a> GlibcWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch. A root with no loader is a library that a
-    // program opens after its start, such as an `--add-binary` one, so nothing it needs stops
-    // the start.
+    // The warning for each library of another arch. A root with no loader is a static program, which
+    // loads only an `--include` library, or a library that a program opens after its start, such as
+    // an `--add-binary` one. So nothing it needs stops the start.
     fn arch_warnings(&self) -> Vec<String> {
         if self.misfits.is_empty() {
             return Vec::new();

@@ -51,6 +51,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 | [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot` and a file from outside the root, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
+| [A library that the program needs at its start, and that only an `--include` library's search path finds](#library-only-an-include-finds), when the loader in the image cannot find it | 2.7.1 | Refused | A copy of the library in a directory that the loader searches for the object that needs it. The warning names both |
 
 Each row has a section below that explains the problem with the input.
 
@@ -271,6 +272,34 @@ prefix.
 
 Otherwise, if the image already holds the path without the prefix, as it holds its own `/etc/passwd`,
 choose another `DST` or leave the entry out.
+
+</details>
+
+<details markdown="1" id="library-only-an-include-finds">
+<summary markdown="block">
+
+### A library that only an `--include` library's search path finds: the program cannot start
+
+</summary>
+
+A program loads all that it needs before it opens an `--include` library. So the loader does not
+search the `RPATH` of that library for what the program needs. Up to 2.7.0, `pack` could
+take a library from there with no warning. 2.x still packs it and exits `0`, and `pack` and `graph`
+warn. What the image does depends on the case:
+
+- **The loader cannot find the library.** The program exits `127` at its start. This is so for musl,
+  and for glibc when `ldconfig` does not cache the library under the name that is needed, such as
+  `x.so`. Only this case is deprecated, and 3.0 refuses the pack.
+- **glibc finds it through `/etc/ld.so.cache`.** Scratchsmith writes that file into the image, and it
+  lists the directory of the copy. The program can start in the image and still fail on the host. 3.0
+  does not refuse this.
+- **Only another `--include` library needs it.** The program can open that library only after one that
+  finds the missing file. 3.0 does not refuse this.
+
+The warning also covers a file that Scratchsmith refuses, such as a text file with the name of the
+library, where the loader looks first. The image does not get that file for the program. The loader can
+then find another copy or none, so the warning says only that the program can fail. 3.0 refuses the
+pack if the program cannot start.
 
 </details>
 

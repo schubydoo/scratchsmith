@@ -73,8 +73,11 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   or as its `DT_SONAME`. That name then resolves to that object with no search, as `ld.so` does.
 - **`--include` libraries.** A program loads all that it needs before it opens a library itself. So
   Scratchsmith resolves the program first, then each `--include` alone, as if the program opened only
-  that one, by the rules of glibc or musl. If a library is then missing, it also resolves all of them
-  in one walk, as up to 2.7.0. If that walk finds every library, the image gets what both found.
+  that one, by the rules of glibc or musl. If a library is then missing, or a file is refused, it also
+  resolves all of them in one walk, as up to 2.7.0. If that walk finds every library, the image gets
+  what both found, or after a refusal only what that walk found. The loader does not search as that
+  walk does, so the program can fail to start or to open an `--include` library. `pack` and `graph`
+  then [warn](deprecations.md#library-only-an-include-finds).
 - **Symlinks.** A library found through a symlink expands `$ORIGIN` to the directory that holds the
   symlink, as `ld.so` does, and stages from its real file.
 - **Another architecture.** Like `ld.so`, the search skips a file of another ELF class or machine

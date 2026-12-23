@@ -1762,7 +1762,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+| `warnings` | A line for each library of another ELF class or machine than the binary, and for each library that [only an `--include` library's search path finds](deprecations.md#library-only-an-include-finds). For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -1793,6 +1793,8 @@ scratchsmith graph --verbose ./app
 - the directories that an object searches
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
+- that a library is missing, or a file is refused, in the order of the loader, so that a second walk
+  takes the `--include` libraries together with the program
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
 - for `pack`: each link it makes
 - for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file

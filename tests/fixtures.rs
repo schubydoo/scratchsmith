@@ -2503,6 +2503,148 @@ fn a_library_of_two_plugins_is_searched_through_the_chain_of_each() {
     }
 }
 
+// `dir/app`, and two plugins that both lead to a library which needs `x`. The search path of
+// `one/plugin.so` finds it. `own` says what the program's own directory holds under that name.
+fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start: bool) {
+    let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
+        build_object(libc, dir, file, body, needs, rpath);
+    };
+    let (own_x, one_x) = (format!("lib/{x}"), format!("one/{x}"));
+    object(&one_x, "int x(void){return 0;}", &[], "");
+    object(
+        "lib/libdep.so",
+        "int x(void);int dep(void){return x();}",
+        &[&one_x],
+        "",
+    );
+    object(
+        "lib/libb.so",
+        "int dep(void);int b(void){return dep();}",
+        &["lib/libdep.so"],
+        "",
+    );
+    object(
+        "lib/liba.so",
+        "int b(void);int a(void){return b();}",
+        &["lib/libb.so"],
+        "",
+    );
+    match own {
+        "text" => std::fs::write(dir.join(&own_x), "no library").unwrap(),
+        "library" => object(&own_x, "int x(void){return 0;}", &[], ""),
+        _ => {}
+    }
+    let run = "int dep(void);int run(void){return dep();}";
+    object(
+        "one/plugin.so",
+        run,
+        &["lib/libdep.so"],
+        "$ORIGIN:$ORIGIN/../lib",
+    );
+    object("two/plugin.so", run, &["lib/libdep.so"], "$ORIGIN/../lib");
+    if at_start {
+        object("app", &opener("a"), &["lib/liba.so"], "$ORIGIN/lib");
+    } else {
+        object("app", &opener(""), &[], "");
+    }
+}
+
+// TASK-785. A library that only a plugin's search path finds still packs, and the warning says what
+// the loader does with the image.
+#[test]
+fn a_library_that_only_a_plugin_finds_warns_of_what_the_image_does() {
+    let from_cache = "only through the image's /etc/ld.so.cache";
+    let (no_start, no_open) = (
+        "the program cannot start",
+        "the program cannot open an --include",
+    );
+    let can_fail = "The program can fail to start";
+    // The name of the library, the file in the program's own directory, whether the program needs
+    // it at its start, then the warning and the exit code on glibc and on musl. ldconfig caches no
+    // `x.so`.
+    let cases = [
+        ("libx.so", "none", true, [(from_cache, 0), (no_start, 127)]),
+        ("x.so", "none", true, [(no_start, 127), (no_start, 127)]),
+        ("libx.so", "text", true, [(can_fail, 0), (can_fail, 127)]),
+        ("libx.so", "none", false, [(from_cache, 0), (no_open, 99)]),
+        ("x.so", "none", false, [(no_open, 99), (no_open, 99)]),
+        ("libx.so", "library", true, [("", 0), ("", 0)]),
+    ];
+    for (i, libc) in ["glibc", "musl"].into_iter().enumerate() {
+        if !can_build_for(libc) {
+            return;
+        }
+        for (x, own, at_start, effects) in cases {
+            let (warning, exit) = effects[i];
+            let case = format!("{libc} {x} {own} {at_start}");
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = &tmp.path().canonicalize().unwrap();
+            build_plugin_that_finds(libc, dir, x, own, at_start);
+            let at = |file: &str| dir.join(file).to_str().unwrap().to_string();
+            let (app, one, two, rootfs) = (
+                at("app"),
+                at("one/plugin.so"),
+                at("two/plugin.so"),
+                at("rootfs"),
+            );
+            let scratchsmith = |args: &[&str]| {
+                let includes = ["--include", &one, "--include", &two, &app];
+                let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                    .args(args)
+                    .args(includes)
+                    .output()
+                    .expect("run scratchsmith");
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                assert!(out.status.success(), "{case}: {stderr}");
+                (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+            };
+            let (_, stderr) = scratchsmith(&["--verbose", "pack", "-n", "-o", &rootfs]);
+            let lines = |start: &str| -> Vec<&str> {
+                stderr
+                    .lines()
+                    .filter_map(|l| l.strip_prefix(start))
+                    .collect()
+            };
+            let warnings = lines("warning: ");
+            let (graph, _) = scratchsmith(&["graph", "--format", "json"]);
+            let graph: serde_json::Value = serde_json::from_str(&graph).unwrap();
+            assert_eq!(graph["warnings"], serde_json::json!(warnings), "{case}");
+            let mut walks = lines("verbose: ");
+            walks.retain(|l| {
+                l.ends_with("walk the --include libraries together with the program too")
+            });
+            if own == "library" {
+                assert!(warnings.is_empty() && walks.is_empty(), "{case}: {stderr}");
+            } else {
+                assert_eq!((warnings.len(), walks.len()), (1, 1), "{case}: {stderr}");
+                assert!(warnings[0].contains(warning), "{case}: {stderr}");
+                assert!(warnings[0].contains(x), "{case}: {stderr}");
+                let why = if own == "text" {
+                    "the walk failed ("
+                } else {
+                    "a library is missing in"
+                };
+                assert!(walks[0].starts_with(why), "{case}: {}", walks[0]);
+            }
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                continue;
+            }
+            std::fs::create_dir_all(dir.join("rootfs/proc")).unwrap();
+            let image = |open: &[&str]| {
+                let out = in_rootfs(Path::new(&rootfs), Path::new(&app))
+                    .args(open)
+                    .output();
+                out.unwrap().status.code()
+            };
+            assert_eq!(image(&[&two]), Some(exit), "{case}");
+            if !at_start {
+                assert_eq!(image(&[&one, &two]), Some(0), "{case}");
+            }
+        }
+    }
+}
+
 // TASK-784. A library of another arch that only an `--include` or an `--add-binary` file needs does
 // not stop the packed program, and the warning says what it stops.
 #[test]

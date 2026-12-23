@@ -5808,6 +5808,78 @@ fn a_library_that_only_a_plugins_chain_finds_still_stages() {
     }
 }
 
+// TASK-785. Exit 0 stays until 3.0, so the warning is all that tells the user of such a library.
+#[test]
+fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
+    // `x.so` is a name that ldconfig does not cache.
+    let tree = |x: &'static str, start: &'static [&'static str]| -> Vec<TreeFile<'static>> {
+        let (needs, own, plug): (&[&str], _, _) = if x == "x.so" {
+            (&["x.so"], "/own/x.so", "/one/x.so")
+        } else {
+            (&["libx.so"], "/own/libx.so", "/one/libx.so")
+        };
+        vec![
+            ("/app/exe", Some(start), &["/own"]),
+            ("/own/liba.so", Some(&["libb.so"]), &[]),
+            ("/own/libb.so", Some(&["libdep.so"]), &[]),
+            ("/own/libdep.so", Some(needs), &[]),
+            ("/one/plugin.so", Some(&["libdep.so"]), &["/one:/own"]),
+            ("/two/plugin.so", Some(&["libdep.so"]), &["/own"]),
+            (plug, Some(&[]), &[]),
+            (own, Some(&[]), &[]),
+        ]
+    };
+    let plugins = ["/one/plugin.so", "/two/plugin.so"];
+    let from_cache = "The loader finds a copy only through the image's /etc/ld.so.cache";
+    let no_start = "So the program cannot start. This is deprecated, and 3.0 will refuse the pack";
+    for interp in BOTH_LOADERS {
+        let warnings = |tree: Tree| {
+            let (_, res) = staged_from(interp, tree, &plugins).unwrap();
+            // The root is a temporary directory, so the paths are shown without it.
+            let root = res.root().display().to_string();
+            let shown = res.arch_warnings.iter().map(|w| w.replace(&root, ""));
+            shown.collect::<Vec<_>>()
+        };
+        for x in ["libx.so", "x.so"] {
+            for start in [&["liba.so"][..], &[]] {
+                let tree = tree(x, start);
+                // With its own copy there is nothing to say.
+                assert!(warnings(&tree).is_empty(), "{interp} {x} {start:?}");
+                let effect = if interp == GLIBC_LOADER && x == "libx.so" {
+                    from_cache
+                } else if start.is_empty() {
+                    "So the program cannot open an --include library that loads /own/libdep.so, \
+                     unless another one has loaded /own/libdep.so before"
+                } else {
+                    no_start
+                };
+                let want = format!(
+                    "/own/libdep.so needs `{x}`, which only the search path of an --include library \
+                     finds. {effect}. Put a copy in a directory that the loader searches \
+                     for what /own/libdep.so needs"
+                );
+                assert_eq!(
+                    warnings(&tree[..tree.len() - 1]),
+                    [want],
+                    "{interp} {start:?}"
+                );
+            }
+        }
+        // A file that is no ELF, where the loader finds it first.
+        let mut tree = tree("libx.so", &["liba.so"]);
+        tree.last_mut().unwrap().1 = None;
+        let refused = warnings(&tree);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        for part in [
+            "leads past a file that Scratchsmith refuses: ",
+            "/own/libx.so",
+            "If it cannot start, 3.0 will refuse the pack",
+        ] {
+            assert!(refused[0].contains(part), "{interp} {part}: {refused:?}");
+        }
+    }
+}
+
 // TASK-785. If one library is found only as 2.7.0 searched, the program still gets its own copy of
 // the others.
 #[test]

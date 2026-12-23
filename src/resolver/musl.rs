@@ -363,7 +363,8 @@ impl MuslStart {
 
 // Resolve a musl program, or a library the program dlopen's (`start` says which), the way musl's
 // loader does. `root_info.needed` already holds the --include entries after its first
-// `declared_needed` names. Returns the resolution and what it loaded at start.
+// `declared_needed` names. Returns the resolution and what it loaded, which is what
+// loads at start if there is no --include.
 pub(super) fn resolve_musl(
     root_path: &Path,
     root_info: &ElfInfo,
@@ -468,7 +469,7 @@ struct MuslWalk<'a> {
     system: Vec<(PathBuf, PathBuf)>,
     resolution: Resolution,
     search: MuslSearch,
-    // `loaded`, `visited` and `taken` are as in `GlibcWalk`.
+    // `loaded`, `visited` and `taken` are as in `GlibcWalk`, but `visited` holds the loader too.
     loaded: MuslLoaded,
     visited: HashSet<PathBuf>,
     taken: HashSet<PathBuf>,
