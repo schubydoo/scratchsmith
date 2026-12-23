@@ -2860,8 +2860,18 @@ does. Through 2.6.2 it found the realm by a text search. So for a challenge with
 repeated realm, the two can find different realms, or only one of them finds a realm. See
 [Deprecations](deprecations.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
 
-A registry that asks for Basic auth, or for none, gets the username and password directly. A
-registry that offers both Basic and Bearer gets the token exchange.
+scratchsmith asks the registry's `/v2/` address for the challenge once, without the login. If the
+registry answers with a redirect and no challenge, scratchsmith follows it, up to 10 times. The
+answer decides what happens to the login, also if the registry gives another answer later:
+
+- A Bearer challenge: the token exchange, also if the registry offers Basic too. If a redirect on the
+  way led to an `http` address, other than a loopback one for a local registry, the command fails
+  with exit code 1.
+- Another challenge, such as Basic: the registry itself gets the username and password, as Basic
+  auth. An identity token cannot be used there, so the command fails with exit code 1.
+- No challenge: scratchsmith sends no username and password, not even to the registry itself, and
+  goes on without a login. The registry can then still refuse a request. With an identity token, the
+  command fails with exit code 1.
 
 A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same

@@ -408,6 +408,9 @@ release is under each of them, with the part that changed.
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
+- Through 2.7.0:
+    - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
+      a Bearer challenge that a redirect of `/v2/`, or a later answer, names
 
 </details>
 
@@ -934,7 +937,7 @@ Now the trade follows the
 [identity-token rules](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect): the realm
 must be `https`, or `http` on a loopback address for a local registry, and a redirect from it is
 refused, not followed. Either one fails the command with exit `1`. A registry that asks for Basic
-auth, or for none, still gets the login directly. Hosted registries name an `https` realm, and a
+auth and not for a token still gets the login directly. Hosted registries name an `https` realm, and a
 local test registry keeps working, so no working push depends on the refused realm. The error
 names the realm that the registry sent. If it is your own registry, configure its token service
 to advertise an `https` realm, or run a local test registry at `localhost`.
@@ -943,6 +946,20 @@ Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header lin
 one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An `http` realm there, or a redirect from it, fails the command with exit `1`.
+
+Through 2.7.0, scratchsmith read only the first answer of the registry's `/v2/` address and followed
+no redirect there. If that answer named no Bearer challenge, it passed the password to the registry
+client, which asked `/v2/` again and followed redirects. A Bearer challenge in the later answer got the
+password sent to its realm with no check. Now the registry client never gets a password that it can
+send to a realm:
+
+- If `/v2/` redirects to a Bearer challenge, scratchsmith follows the redirect and checks the realm by
+  the same rules. An `http` realm, or a redirect from the realm, fails the command with exit `1`. So
+  does a redirect of `/v2/` that leads through an `http` address, other than a loopback one for a local
+  registry, because anyone on the network path could change the realm there. Any other redirect to a
+  challenge with an `https` realm keeps working.
+- If the registry changes its answer, the first one counts. After a Basic challenge, scratchsmith
+  sends the password only to the registry itself. After no challenge, it sends the password nowhere.
 
 </details>
 
