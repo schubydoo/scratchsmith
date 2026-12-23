@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod db_copy;
+
 /// A place the package data can go, selectable with `--packages` / the `packages` config key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -183,27 +185,71 @@ pub enum Manager {
     Rpm,
 }
 
+impl Manager {
+    // The host's tool that reads the database, for a message.
+    fn tool(self) -> &'static str {
+        match self {
+            Manager::Dpkg => "dpkg-query",
+            Manager::Rpm => "rpm",
+        }
+    }
+}
+
+/// A package database to ask, and where this host's tools read it: the host's own in place, and
+/// one under a `--sysroot` root only as a private copy, which lives as long as this value.
+#[derive(Debug)]
+pub struct Database {
+    manager: Manager,
+    // `None` is the host's own. An error is why the root's was refused, for the lookup to give.
+    copy: Result<Option<db_copy::DbCopy>, String>,
+}
+
+impl Database {
+    fn open(manager: Manager, root: &Path, dir: &Path) -> Self {
+        let copy = if crate::resolver::is_host(root) {
+            Ok(None)
+        } else {
+            database_in_root(root, dir, manager.tool())
+                .and_then(|()| db_copy::DbCopy::new(manager, root, dir))
+                .map(Some)
+                .map_err(|e| format!("{e:#}"))
+        };
+        Database { manager, copy }
+    }
+
+    // The root that the tools are given.
+    fn tool_root(&self) -> Result<&Path> {
+        match &self.copy {
+            Ok(None) => Ok(Path::new("/")),
+            Ok(Some(copy)) => Ok(copy.root()),
+            Err(why) => bail!("{why}"),
+        }
+    }
+}
+
 /// The package manager this host has a database for. dpkg is asked first: a Debian host can
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
 #[must_use]
 pub fn manager() -> Option<Manager> {
-    manager_in(Path::new("/"))
+    database_in(Path::new("/")).map(|db| db.manager)
 }
 
-/// [`manager`] for the database under `root` (`--sysroot`), read with this host's tools.
+/// The database under `root`, the host's `/` or a `--sysroot` root, that this host's tools can
+/// read. dpkg's is looked for first, as in [`manager`]. One that is refused still counts, so the
+/// lookup gives the reason, and no tool ever runs on it.
 #[must_use]
-pub fn manager_in(root: &Path) -> Option<Manager> {
+pub fn database_in(root: &Path) -> Option<Database> {
     if dpkg_available_in(root) {
-        Some(Manager::Dpkg)
-    } else if crate::rpm::available_in(root) {
-        Some(Manager::Rpm)
-    } else {
-        None
+        return Some(Database::open(Manager::Dpkg, root, &admin_dir(root)));
     }
+    let dir = crate::rpm::database_dir(root)?;
+    let db = Database::open(Manager::Rpm, root, &dir);
+    let counts = db.tool_root().map_or(true, crate::rpm::answers);
+    counts.then_some(db)
 }
 
 /// The database under `root` that this host has no tool to read, as (the database, the tool
-/// to install). A `--sysroot` root brings its database but not its tools, so [`manager_in`]
+/// to install). A `--sysroot` root brings its database but not its tools, so [`database_in`]
 /// finds none there, and saying which tool is missing beats saying the root has no database.
 pub fn unread_database_in(root: &Path) -> Option<(&'static str, &'static str)> {
     unread_database(root, tool_runs)
@@ -253,8 +299,7 @@ fn dpkg_available_in(root: &Path) -> bool {
     let known = crate::resolver::canonical_in(root, &admin.join("status"))
         .and_then(|status| std::fs::metadata(status).ok())
         .is_some_and(|m| m.len() > 0);
-    // A database that dpkg-query would read elsewhere still counts, so the lookup refuses it
-    // with the reason (`database_in_root`) and never runs dpkg-query on it.
+    // A database that `database_in_root` refuses still counts, as `database_in` says.
     (known || database_in_root(root, &admin, "dpkg-query").is_err()) && tool_runs("dpkg-query")
 }
 
@@ -281,18 +326,23 @@ pub fn owners(
     conventions: &[(&str, PathBuf)],
     want_records: bool,
 ) -> Result<Owners> {
-    owners_in(manager, Path::new("/"), files, conventions, want_records)
+    let host = Database {
+        manager,
+        copy: Ok(None),
+    };
+    owners_in(&host, Path::new("/"), files, conventions, want_records)
 }
 
-/// [`owners`] from the database under `root` (`--sysroot`). That database knows a file by its
+/// [`owners`] from `db`, the database that [`database_in`] found under `root` (`--sysroot`). That database knows a file by its
 /// path inside the root, so each host path is asked without the root prefix, and a file from
 /// outside the root (the user's binary, an `--add-file`) is not asked: it names no package.
 ///
 /// # Errors
 ///
-/// As [`owners`], and when a link in the database would lead the host's tool out of `root`.
+/// As [`owners`], and when the database was refused: a link in it would lead the host's tool out
+/// of `root`, or it could not be copied.
 pub fn owners_in(
-    manager: Manager,
+    db: &Database,
     root: &Path,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
@@ -303,16 +353,12 @@ pub fn owners_in(
         .filter_map(|(host, image)| Some((in_db(root, host)?, image.clone())))
         .collect();
     let files = files.as_slice();
-    match manager {
-        Manager::Dpkg => {
-            database_in_root(root, &admin_dir(root), "dpkg-query")?;
-            dpkg_owners(root, files, conventions, want_records)
-        }
+    let tools = db.tool_root()?;
+    match db.manager {
+        Manager::Dpkg => dpkg_owners(root, tools, files, conventions, want_records),
         Manager::Rpm => {
-            let (packages, headers) = rpm_checked(root, crate::rpm::db_dir_in(root), || {
-                // rpm takes a literal path, so no path is left unasked.
-                crate::rpm::owners(root, files, conventions, want_records)
-            })?;
+            // rpm takes a literal path, so no path is left unasked.
+            let (packages, headers) = crate::rpm::owners(tools, files, conventions, want_records)?;
             let owners = |headers| Owners {
                 packages,
                 unasked: Vec::new(),
@@ -357,18 +403,6 @@ impl RecordsFailed {
     }
 }
 
-// Run `lookup` only once the rpm database under `root` has passed `database_in_root`. A
-// database path rpm did not give is an error, never a skipped check (TASK-358).
-fn rpm_checked<T>(
-    root: &Path,
-    db_dir: Option<PathBuf>,
-    lookup: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    let db = db_dir.context("asking rpm where its database lives")?;
-    database_in_root(root, &db, "rpm")?;
-    lookup()
-}
-
 // The path a database under `root` knows `host` by. `None` outside the root.
 fn in_db(root: &Path, host: &Path) -> Option<PathBuf> {
     if crate::resolver::is_host(root) {
@@ -383,7 +417,9 @@ fn admin_dir(root: &Path) -> PathBuf {
 }
 
 // Refuse a database under a `--sysroot` root that `tool` would read from somewhere else than the
-// root names (TASK-357, TASK-358). The host's tool walks each link the host's way, so a link in
+// root names (TASK-357, TASK-358). The tool reads only a copy (`db_copy`), whose opens stay in the
+// root, so this keeps the refusal that the docs promise and is not what confines the tool. It does
+// not look at a link that leads nowhere, or at what a file holds. The host's tool walks each link the host's way, so a link in
 // the database that leads out of the root, or an absolute one, which the host reads from its own
 // `/`, would hand it a host file. The check covers the directory, each entry in it, and each
 // entry one level down (dpkg's `info/` and `updates/`), which is all that dpkg-query and rpm
@@ -460,8 +496,10 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     Ok(())
 }
 
+// `root` is where the files are, and `tools` the root that dpkg-query is given.
 fn dpkg_owners(
     root: &Path,
+    tools: &Path,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     want_records: bool,
@@ -477,7 +515,7 @@ fn dpkg_owners(
     // One host file can be in the image twice: the loader is staged where PT_INTERP names
     // it, and again at its real path when libc lists it as a library. Both are named.
     let mut by_package: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (package, host) in search(root, &host_paths)? {
+    for (package, host) in search(root, tools, &host_paths)? {
         let image_paths = files
             .iter()
             .filter(|(h, _)| h.to_string_lossy() == host)
@@ -491,7 +529,7 @@ fn dpkg_owners(
         // configuration left behind, or never installed), so the status is checked. Only an
         // installed package can be what the bundle on this host was built from.
         let known = dpkg_query(
-            root,
+            tools,
             &["-W", "-f", "${binary:Package}\\t${db:Status-Status}\\n"],
             &[package],
             &[0, 1],
@@ -513,7 +551,7 @@ fn dpkg_owners(
     let qualified = as_strs(&names);
 
     let shown = dpkg_query(
-        root,
+        tools,
         &[
             "-W",
             "-f",
@@ -529,7 +567,7 @@ fn dpkg_owners(
     // disagree about what is in the image. A report-only pack reads none, as rpm's half does
     // (TASK-383).
     let mut records = if want_records {
-        parse_records(&dpkg_query(root, &["-s"], &qualified, &[0])?)?
+        parse_records(&dpkg_query(tools, &["-s"], &qualified, &[0])?)?
     } else {
         Vec::new()
     };
@@ -557,7 +595,7 @@ fn dpkg_owners(
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
 // all (it reads as unowned), and every answer is kept only when it is for a path that was
 // asked, so a package can never enter the report for a file the image does not hold.
-fn search(root: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
+fn search(root: &Path, tools: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
     let asked = asked_paths(host_paths);
     let shorts = short_spellings(root, &asked);
     let args = search_args(&asked, &shorts);
@@ -566,7 +604,7 @@ fn search(root: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> 
     let mut out = String::new();
     for run in crate::proc::exec_runs(&args, crate::proc::exec_args_budget()) {
         // Exit 1 is normal: one path with no owner, and every found owner is still printed.
-        out.push_str(&dpkg_query(root, &["-S"], run, &[0, 1])?);
+        out.push_str(&dpkg_query(tools, &["-S"], run, &[0, 1])?);
     }
     Ok(credit(&parse_search(&out), &asked, &shorts))
 }
@@ -1238,7 +1276,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
-        assert_eq!(manager_in(&root), Some(Manager::Dpkg));
+        let db = database_in(&root).unwrap();
+        assert_eq!(db.manager, Manager::Dpkg);
         let image = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
         let files = vec![
             (
@@ -1247,7 +1286,7 @@ mod tests {
             ),
             (PathBuf::from("/usr/bin/id"), PathBuf::from("/app")),
         ];
-        let owners = owners_in(Manager::Dpkg, &root, &files, &[], true).unwrap();
+        let owners = owners_in(&db, &root, &files, &[], true).unwrap();
         assert_eq!(owners.packages.len(), 1, "{:?}", owners.packages);
         let p = &owners.packages[0];
         assert_eq!(
@@ -1454,36 +1493,12 @@ mod tests {
         let root = fresh("owners");
         std::fs::remove_file(root.join(admin).join("status")).unwrap();
         symlink(host.join("status"), root.join(admin).join("status")).unwrap();
-        let err = owners_in(Manager::Dpkg, &root, &[], &[], true).unwrap_err();
+        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root));
+        let err = owners_in(&db, &root, &[], &[], true).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing the package database"),
             "{err:#}"
         );
-    }
-
-    #[test]
-    fn an_rpm_lookup_without_a_database_path_fails_before_rpm_runs() {
-        // TASK-497. With no `%{_dbpath}` the TASK-358 check cannot run, so the lookup must not.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let ran = std::cell::Cell::new(false);
-        let err = rpm_checked(&root, None, || {
-            ran.set(true);
-            Ok(())
-        })
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("asking rpm where its database lives"),
-            "{err:#}"
-        );
-        assert!(!ran.get(), "rpm ran without the database check");
-        // With the path, a database that passes the check runs the lookup.
-        rpm_checked(&root, Some(root.join("var/lib/rpm")), || {
-            ran.set(true);
-            Ok(())
-        })
-        .unwrap();
-        assert!(ran.get());
     }
 
     #[test]
@@ -1499,10 +1514,8 @@ mod tests {
             root.join("usr/lib/aarch64-linux-gnu/libfake.so.1"),
             PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1"),
         )];
-        let records = |want| match owners_in(Manager::Dpkg, &root, &files, &[], want)
-            .unwrap()
-            .records
-        {
+        let db = database_in(&root).unwrap();
+        let records = |want| match owners_in(&db, &root, &files, &[], want).unwrap().records {
             Records::Dpkg(r) => r.len(),
             Records::Rpm(_) => unreachable!(),
         };
@@ -1513,7 +1526,7 @@ mod tests {
     #[test]
     fn a_root_without_a_database_has_no_manager_and_no_os_release() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(manager_in(tmp.path()), None);
+        assert!(database_in(tmp.path()).is_none());
         let owners = Owners {
             records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
             ..Owners::default()
@@ -1988,13 +2001,23 @@ mod tests {
         // On a dpkg host `dpkg-query -S '/usr/bin/i?'` answers for id AND ip. Neither is
         // the file that was asked about, so the answer must be empty. A pattern is never
         // asked, so dpkg-query does not run and the answer is empty on every host.
-        let found = search(Path::new("/"), &[PathBuf::from("/usr/bin/i?")]).unwrap();
+        let found = search(
+            Path::new("/"),
+            Path::new("/"),
+            &[PathBuf::from("/usr/bin/i?")],
+        )
+        .unwrap();
         assert_eq!(found, Vec::<(String, String)>::new());
         let premise = (dpkg_available() && Path::new("/usr/bin/id").exists()).then_some(());
         required!(premise, "no dpkg database that owns /usr/bin/id");
         // Guard the premise: the literal path IS owned, so an empty answer above is the
         // filter at work and not a host that knows nothing.
-        let literal = search(Path::new("/"), &[PathBuf::from("/usr/bin/id")]).unwrap();
+        let literal = search(
+            Path::new("/"),
+            Path::new("/"),
+            &[PathBuf::from("/usr/bin/id")],
+        )
+        .unwrap();
         assert!(
             literal.iter().all(|(_, p)| p == "/usr/bin/id"),
             "{literal:?}"
@@ -2128,7 +2151,8 @@ mod tests {
             root.join("usr/lib/libold.so.1"),
             PathBuf::from("/usr/lib/libold.so.1"),
         )];
-        let owners = owners_in(Manager::Dpkg, &root, &files, &[], false).unwrap();
+        let db = database_in(&root).unwrap();
+        let owners = owners_in(&db, &root, &files, &[], false).unwrap();
         assert!(
             owners
                 .packages
@@ -2149,7 +2173,7 @@ mod tests {
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
         let owned = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
-        let alone = search(&root, std::slice::from_ref(&owned)).unwrap();
+        let alone = search(&root, &root, std::slice::from_ref(&owned)).unwrap();
         assert_eq!(
             alone,
             [("libfake1:arm64".into(), owned.to_string_lossy().into())]
@@ -2174,7 +2198,7 @@ mod tests {
             one.map(|_| ()).map_err(|e| e.raw_os_error()),
             Err(Some(libc::E2BIG))
         );
-        assert_eq!(search(&root, &host).unwrap(), alone);
+        assert_eq!(search(&root, &root, &host).unwrap(), alone);
     }
 
     #[test]

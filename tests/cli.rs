@@ -2936,9 +2936,8 @@ esac"#,
 
 #[test]
 fn an_rpm_pack_asks_for_the_database_path_once_and_keeps_every_argv() {
-    // TASK-497. `report,image` reaches all four users of the database path: the probe, the
-    // guard before the lookup, the import and the staging. `--ca-certs` adds the `rpm -q` of
-    // the CA convention.
+    // TASK-497. `report,image` reaches all three users of the database path: the probe, the
+    // import and the staging. `--ca-certs` adds the `rpm -q` of the CA convention.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;

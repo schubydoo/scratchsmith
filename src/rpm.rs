@@ -26,25 +26,21 @@ use std::time::{Duration, Instant};
 /// capability and not by name.
 #[must_use]
 pub fn available() -> bool {
-    available_in(Path::new("/"))
+    database_dir(Path::new("/")).is_some() && answers(Path::new("/"))
 }
 
-/// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
-#[must_use]
-pub fn available_in(root: &Path) -> bool {
-    // The database is found as the root sees it. One that rpm would read elsewhere still counts,
-    // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
-    let Some(db) = db_dir_in(root) else {
-        return false;
-    };
-    if !crate::resolver::canonical_in(root, &db).is_some_and(|d| d.is_dir()) {
-        return false;
-    }
-    crate::packages::database_in_root(root, &db, "rpm").is_err()
-        || rpm_in(root, "rpm")
-            .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
-            .output()
-            .is_ok_and(|out| out.status.success())
+/// The directory of the rpm database under `root`, found as the root sees it, if there is one.
+pub(crate) fn database_dir(root: &Path) -> Option<PathBuf> {
+    db_dir_in(root).filter(|db| crate::resolver::canonical_in(root, db).is_some_and(|d| d.is_dir()))
+}
+
+/// Whether the database under `root` answers, as [`available`] says. `root` is the host's `/` or
+/// the private copy of a `--sysroot` root's database, never that root: rpm can write there.
+pub(crate) fn answers(root: &Path) -> bool {
+    rpm_in(root, "rpm")
+        .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 /// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
@@ -113,6 +109,7 @@ struct Nevra {
 /// records. The export behind that list reads every package on the host, so a pack that only
 /// fills the report does not pay for it. The list is a `Result` of its own: when only it
 /// fails, the owners are still known, and a caller that can do without the records keeps them.
+/// `root` is the one that [`answers`] was asked about.
 ///
 /// # Errors
 ///

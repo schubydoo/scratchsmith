@@ -297,7 +297,7 @@ seven groups, by what the case is about:
 | Group | Commands | The cases are about |
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
-| [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
+| [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
@@ -408,6 +408,9 @@ release is under each of them, with the part that changed.
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
+- Through 2.7.0:
+    - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
+      a file that is not a regular file, and a database of more than 4 GiB
 
 </details>
 
@@ -741,10 +744,17 @@ named the host's packages and not the root's, so no working image depends on it.
 with the file it names in the root, or pack with `--packages none`.
 
 A database directory that scratchsmith cannot list, or a directory one level down in it, is
-refused the same way. The tool still opens the files in such a directory by name, so a link
-there that the check cannot see would read a host file. dpkg and rpm install their databases
-readable, so no working image depends on one that cannot be listed. Make the directory
+refused the same way, because the check cannot see a link there. dpkg and rpm install their
+databases readable, so no working image depends on one that cannot be listed. Make the directory
 readable, or pack with `--packages none`.
+
+Through 2.7.0, the tool opened the database under the root in place. So a root could make the
+host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
+pack forever. Now the tool reads [a private copy](usage.md#packages-from-the-database-of-the-root) of
+the files that it needs. A file to copy that is not a regular file, such as a FIFO or a directory,
+is refused as above, and so are files of more than 4 GiB in all. dpkg and rpm write only regular
+files there, and the database of a distro image takes tens of megabytes, so no working image depends
+on such a database. Replace the file, or pack with `--packages none`.
 
 </details>
 

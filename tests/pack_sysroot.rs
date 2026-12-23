@@ -16,8 +16,8 @@ use std::process::Command;
 mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
-    cc, cc_available, fake_tools, glibc_fixture, skip_optional, skip_required, small_fixture,
-    small_program,
+    cc, cc_available, fake_rpm, fake_tools, glibc_fixture, skip_optional, skip_required,
+    small_fixture, small_program,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -617,6 +617,72 @@ fn a_root_unpacked_from_an_image_packs_like_the_host() {
 }
 
 // `--sysroot` takes a directory, and anything else is a usage error before any pack.
+// TASK-802. rpm creates a missing database file through a dangling link, and Berkeley DB makes its
+// files where a `DB_CONFIG` file says. The fake rpm does both in the root it is given, so with a
+// trap in the root's database, a file outside the root shows that rpm was run on it in place.
+#[test]
+fn a_trap_in_a_root_s_rpm_database_makes_no_file_outside_the_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(
+        r#"  "--root "*) db="$2$FAKE_DB"; : >> "$db/rpmdb.sqlite"
+    if [ -f "$db/DB_CONFIG" ]; then read -r _ dir < "$db/DB_CONFIG"; : > "$dir/Packages"; fi
+    case "$*" in
+      *"--whatprovides rpm") echo rpm ;;
+      *" -qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+      *) echo "package is not installed"; exit 1 ;;
+    esac ;;"#,
+    );
+    let planted = base.join("planted");
+    std::fs::create_dir(&planted).unwrap();
+    for trap in ["none", "link", "config"] {
+        let root = base.join(trap);
+        mirror_libraries(&bin, &root);
+        let db = root.join("var/lib/rpm");
+        std::fs::create_dir_all(&db).unwrap();
+        match trap {
+            "link" => {
+                std::os::unix::fs::symlink(planted.join("db"), db.join("rpmdb.sqlite")).unwrap();
+            }
+            "config" => {
+                let line = format!("set_data_dir {}\n", planted.display());
+                std::fs::write(db.join("DB_CONFIG"), line).unwrap();
+            }
+            _ => {}
+        }
+        let before = tree(&root);
+        let out = rpm
+            .command()
+            .env("FAKE_DB", "/var/lib/rpm")
+            .args(["pack", "--no-build", "--format", "json"])
+            .args(["--packages", "report", "--sysroot"])
+            .arg(&root)
+            .arg("-o")
+            .arg(base.join(format!("out-{trap}")))
+            .arg(&bin)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{trap}: {stderr}");
+        assert_eq!(tree(&planted), [], "{trap}: a file outside the root");
+        assert_eq!(tree(&root), before, "{trap}: the root changed");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["packages"][0]["name"], "a", "{trap}: {report}");
+    }
+    let calls = rpm.calls();
+    let roots: Vec<_> = calls.iter().filter(|c| c[2] == "--root").collect();
+    assert!(roots.len() > 3, "{calls:#?}");
+    assert!(
+        roots.iter().all(|c| !Path::new(&c[3]).starts_with(&base)),
+        "rpm was given the root itself: {roots:#?}"
+    );
+}
+
 #[test]
 fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
     let bin = env!("CARGO_BIN_EXE_scratchsmith");

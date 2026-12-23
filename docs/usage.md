@@ -1499,9 +1499,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - the stager's copies, NSS modules, locale files and `--add-file` sources
     - the value of an `--add-file` link that `--symlinks` keeps
     - the os-release that `--packages` copies
+    - the copy of the package database that `dpkg-query` and `rpm` read
 
     So a link swapped into `DIR` during the pack does not lead those reads out of it.
-    `dpkg-query` and `rpm` open their database files under `DIR` by name, as before.
 
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
@@ -1539,15 +1539,20 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   message names the one to install.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
   `sbom` or `image` fails the pack.
-- The host tool follows links the host's way. So a link in the database that leads out of
-  `DIR`, or an absolute one, reads a host file. Scratchsmith refuses such a database before the
-  tool runs, and the error names the link. An explicit `sbom` or `image` fails the pack with
-  exit `1`. Otherwise the report warns and names no packages. Replace the link in `DIR` with
-  the file it names, or pack with `--packages none`.
-- A relative link that stays in `DIR` is fine.
-- A database directory that scratchsmith cannot list, or a directory one level down in it, is
-  refused the same way. The check cannot see the links in it, but the tool still opens its
-  files by name. Make the directory readable, or pack with `--packages none`.
+- The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
+  to a private directory in `$TMPDIR`, and the tool reads that copy. So nothing in `DIR` can make
+  the tool write a file outside the copy, and the lookup does not change `DIR`. Other files in the
+  database directory, such as a `DB_CONFIG` file of Berkeley DB, have no effect. The copy needs
+  room in `$TMPDIR`, and is removed after the lookup.
+- Scratchsmith refuses some databases before the tool runs, and the error names the file. An
+  explicit `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and
+  names no packages. Fix what the error names, or pack with `--packages none`. It refuses:
+    - a link in the database that leads out of `DIR`, or an absolute one. Replace it with the file
+      that it names. A relative link that stays in `DIR` is fine.
+    - a database directory that scratchsmith cannot list, or a directory one level down in it,
+      because it cannot check the links there
+    - a file to copy that is not a regular file, such as a FIFO
+    - files to copy of more than 4 GiB in all
 
 </details>
 
@@ -2875,8 +2880,8 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 ### Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the rpm database for `--packages`, what syft and grype unpack
-or copy, and the program of `pack go` or `pack github`. Only your user can open them (mode 0700, and
+rootfs, the archive it hands the engine, the rpm database for `--packages`, the copy of the package
+database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or `pack github`. Only your user can open them (mode 0700, and
 0600 for the archive), whatever your umask. If there is no room for the rootfs, a `--no-build` pack
 [stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). The program of
 `pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs

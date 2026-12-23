@@ -1125,7 +1125,7 @@ fn finish_staging(
         &conventions,
         selection,
         &db_root,
-        || packages::manager_in(&db_root),
+        || packages::database_in(&db_root),
         (opts.sbom.is_some(), opts.scan.is_some()),
         warnings,
     )?;
