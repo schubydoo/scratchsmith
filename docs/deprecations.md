@@ -267,7 +267,7 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and one flag pair made a gate pass what it never checked. The
+Some input was the attack itself, and in two cases a gate passed what it never checked. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
 in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
@@ -277,7 +277,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -382,6 +382,7 @@ release is under each of them, with the part that changed.
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
@@ -703,8 +704,9 @@ readable, or pack with `--packages none`.
 
 ### Other flags of `pack`
 
-These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, about `--oci-archive` to a
-stream, and about the `--output` directory of `--no-build`.
+These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
+could not unpack or copy, about `--oci-archive` to a stream, and about the `--output` directory of
+`--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -750,6 +752,24 @@ in 2.x would break gates that work. They warn, as the table in
 [Deprecated input shapes](#deprecated-input-shapes) says, and 3.0 refuses the pair. A Rust
 program built with `cargo auditable` does carry its crate list, and the compression may hide it
 from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a program now.
+
+</details>
+
+<details markdown="1" id="scan-fail-on-file-not-checked">
+<summary markdown="block">
+
+#### `--scan-fail-on` with a file that grype could not unpack or copy
+
+</summary>
+
+grype leaves out an archive that it cannot unpack
+[in `$TMPDIR`](usage.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
+it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
+2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now the pack exits
+`1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
+when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
+another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
+more room.
 
 </details>
 
