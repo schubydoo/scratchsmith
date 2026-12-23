@@ -121,6 +121,7 @@ component_management:
       name: packages (dpkg, rpm ownership)
       paths:
         - src/packages.rs
+        - src/packages/
         - src/rpm.rs
     - component_id: verify
       name: verify (signature and attestation checks)
