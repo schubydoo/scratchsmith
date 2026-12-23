@@ -2786,6 +2786,8 @@ release is under each of them, with the part that changed.</p>
 </ul>
 </li>
 <li>Through 2.7.0:<ul>
+<li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
+  a Bearer challenge that the first answer of <code>/v2/</code> does not name</li>
 <li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
   a FIFO, a socket or a device in place of a database file that the tool reads, and a database of
   more than 4 GiB</li>
@@ -3195,7 +3197,7 @@ could then read the password.</p>
 <a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">identity-token rules</a>: the realm
 must be <code>https</code>, or <code>http</code> on a loopback address for a local registry, and a redirect from it is
 refused, not followed. Either one fails the command with exit <code>1</code>. A registry that asks for Basic
-auth, or for none, still gets the login directly. Hosted registries name an <code>https</code> realm, and a
+auth and not for a token still gets the login directly. Hosted registries name an <code>https</code> realm, and a
 local test registry keeps working, so no working push depends on the refused realm. The error
 names the realm that the registry sent. If it is your own registry, configure its token service
 to advertise an <code>https</code> realm, or run a local test registry at <code>localhost</code>.</p>
@@ -3203,6 +3205,21 @@ to advertise an <code>https</code> realm, or run a local test registry at <code>
 one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
+<p>Through 2.7.0, if the first answer of the registry's <code>/v2/</code> address named no Bearer challenge,
+scratchsmith passed the password to the registry client. That client asked <code>/v2/</code> again, followed
+redirects, and sent the password to the realm of a Bearer challenge there with no check. Now
+scratchsmith follows the redirects itself, without the login, and
+<a href="../usage/#logins-and-token-servers">asks again after a failed try</a>. If that leads to a Bearer
+challenge, these fail the command with exit <code>1</code>:</p>
+<ul>
+<li>No realm, or a realm that is not a URL.</li>
+<li>A realm that is not <code>https</code>, other than an <code>http</code> one on a loopback address for a local registry.</li>
+<li>A redirect from the realm.</li>
+<li>A redirect of <code>/v2/</code> through an <code>http</code> address, other than a loopback one for a local registry, even
+  if the realm is <code>https</code>: anyone on the network path could change the realm. 2.7.0 accepted this. Make
+  the registry, or the proxy before it, redirect to <code>https</code>.</li>
+</ul>
+<p>A later change of the registry's answer sends the password to no other address.</p>
 </details>
 <details>
 <summary>
