@@ -2089,6 +2089,7 @@ It also refuses an entry that a container runtime reads another way:
 - a repeated or empty PAX `path`, `linkpath` or `size`
 - a PAX `size` that is not a number or differs from the header's
 - an empty GNU long name or link
+- in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
 
 It refuses these whiteouts:
@@ -2105,13 +2106,15 @@ It refuses these too:
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
-`unpack` reads the name of each archive entry as an extracting tool cleans it, so `/index.json`
-counts as a second `index.json`. It also refuses these in the archive:
+`unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
+tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
 
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
-- a link or file at `blobs/` or `blobs/sha256/`
+- anything but a plain directory at `blobs/` or `blobs/sha256/`
+- a PAX header, other than a global one, that `docker load` cannot split into records
+- an entry whose data ends at another place to `docker load` than to `unpack`
 - a `manifest.json` that names a path that is not one of the blobs of the archive
 
 </details>
@@ -2130,9 +2133,10 @@ counts as a second `index.json`. It also refuses these in the archive:
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
-| Parent directories that one entry makes | 1,024 |
+| The paths of one layer's entries and whiteouts, in all | 256 MiB |
+| Parent directories that one entry makes, or that its path in a layer names | 1,024 |
 | The setuid, setgid and restricted directory paths and the hard link names that `unpack` records, in all | 64 MiB |
-| A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry | 1 MiB |
+| A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
 | One archive entry | 2 GiB plus 2 MiB (2050 MiB) |
 | `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |

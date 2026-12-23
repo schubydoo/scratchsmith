@@ -2,6 +2,7 @@
 //! crate does, and read an entry's owner as that runtime does.
 
 use super::limits::{escape_tar_err, shown, SHOWN_MAX};
+use super::tar_guard::Described;
 use anyhow::{bail, Context, Result};
 use std::io::Read;
 
@@ -40,13 +41,7 @@ pub(super) fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> 
             name()
         );
     }
-    let header_only = kind.is_dir()
-        || kind.is_symlink()
-        || kind.is_hard_link()
-        || kind.is_character_special()
-        || kind.is_block_special()
-        || kind.is_fifo();
-    if header_only && (e.size() != 0 || header.entry_size().map_err(escape_tar_err)? != 0) {
+    if header_only(kind) && (e.size() != 0 || header.entry_size().map_err(escape_tar_err)? != 0) {
         bail!(
             "refusing entry {} in {place}: a directory, link, device or FIFO entry with a size \
              that is not 0, which container runtimes read as further entries",
@@ -76,6 +71,16 @@ pub(super) fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> 
     let shown_name = name();
     pax_read_two_ways(e).with_context(|| format!("refusing entry {shown_name} in {place}"))?;
     Ok(false)
+}
+
+// An entry that Go reads no data for, whatever its size says.
+fn header_only(kind: tar::EntryType) -> bool {
+    kind.is_dir()
+        || kind.is_symlink()
+        || kind.is_hard_link()
+        || kind.is_character_special()
+        || kind.is_block_special()
+        || kind.is_fifo()
 }
 
 // The name prefix Go reads from a header, where tar reads another (TASK-318). Go reads a star
@@ -234,10 +239,150 @@ fn pax_read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<()> {
     Ok(())
 }
 
+// Refuse a layer entry whose name, or whose target if it is a link, holds a zero byte. Go cuts a
+// GNU long name there, where tar drops only one zero byte at its end, so a runtime extracts a
+// file that unpack skipped as a whiteout marker, or that failed the layer midway. Go refuses a
+// zero byte in a PAX `path` or `linkpath`, and both readers end a name in the header itself at
+// one.
+pub(super) fn refuse_zero_byte<R: Read>(e: &tar::Entry<'_, R>, place: &str) -> Result<()> {
+    let kind = e.header().entry_type();
+    let name = e.path_bytes();
+    let what = if name.contains(&0) {
+        "name"
+    } else if (kind.is_symlink() || kind.is_hard_link())
+        && e.link_name_bytes().is_some_and(|l| l.contains(&0))
+    {
+        "link target"
+    } else {
+        return Ok(());
+    };
+    bail!(
+        "refusing entry {} in {place}: its {what} holds a zero byte, where container runtimes end \
+         it or refuse the entry",
+        shown(String::from_utf8_lossy(&name), SHOWN_MAX)
+    );
+}
+
+// An entry of the OCI archive as Go's tar reader, and so `docker load`, reads it.
+pub(super) struct GoEntry {
+    pub(super) name: Vec<u8>,
+    // tar's kind, or a GNU sparse one if Go expands the entry as a PAX sparse file, where tar
+    // reads the stored bytes.
+    pub(super) kind: tar::EntryType,
+}
+
+// The entry's name to Go, from the bytes `read` that stand before it: a `GNU.sparse.name`, else
+// the GNU long name up to its first zero byte, else the last PAX `path`, else the header's name,
+// and an empty one of the first three counts as none. It refuses an entry whose data ends at
+// another place to Go than to tar, since the two then find different entries after it, and a PAX
+// header that Go cannot split into records, since Go reads no entry of such an archive from there
+// on. `read_two_ways` has passed the entry.
+pub(super) fn read_as_go<R: Read>(
+    e: &tar::Entry<'_, R>,
+    read: &Described,
+    place: &str,
+) -> Result<GoEntry> {
+    go_entry(e, read).with_context(|| {
+        let name = e.path_bytes();
+        let name = shown(String::from_utf8_lossy(&name), SHOWN_MAX);
+        format!("refusing entry {name} in {place}")
+    })
+}
+
+fn go_entry<R: Read>(e: &tar::Entry<'_, R>, read: &Described) -> Result<GoEntry> {
+    let header = e.header();
+    let kind = header.entry_type();
+    if read.odd_sparse {
+        bail!(
+            "its sparse header has an `isextended` byte that container runtimes read another way"
+        );
+    }
+    let records = pax_records(read.pax.as_deref().unwrap_or_default())
+        .context("its PAX header holds a malformed record, which container runtimes refuse")?;
+    let last = |key: &str| {
+        let found = records.iter().rev().find(|(k, _)| *k == key.as_bytes());
+        found.map_or(&b""[..], |(_, value)| value)
+    };
+    let size = match last("size") {
+        b"" => header.entry_size().map_err(escape_tar_err)?,
+        value => std::str::from_utf8(value)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .context("its PAX header gives a `size` that is not a number")?,
+    };
+    if size != read.size && !header_only(kind) {
+        bail!(
+            "container runtimes read its size as {size}, not {}",
+            read.size
+        );
+    }
+    let long = read.long_name.as_deref().unwrap_or_default();
+    let long = long.split(|&b| b == 0).next().unwrap_or_default();
+    let mut name = match (long, last("path")) {
+        (b"", b"") => header.path_bytes().into_owned(),
+        (b"", path) => path.to_vec(),
+        (long, _) => long.to_vec(),
+    };
+    // `read_two_ways` checks the same of the name that tar reads.
+    if !kind.is_dir() && name.ends_with(b"/") {
+        bail!(
+            "container runtimes read its name as {}, which ends in `/`, but it is not a directory",
+            shown(String::from_utf8_lossy(&name), SHOWN_MAX)
+        );
+    }
+    // Go joins the values of format 0.0's `offset` and `numbytes` records with commas, and that
+    // replaces the `map` record. So one empty value alone leaves the map empty.
+    let mut pairs = records
+        .iter()
+        .filter(|(k, _)| matches!(*k, b"GNU.sparse.offset" | b"GNU.sparse.numbytes"));
+    let mapped = match pairs.next() {
+        Some((_, value)) => !value.is_empty() || pairs.next().is_some(),
+        None => !last("GNU.sparse.map").is_empty(),
+    };
+    let pax_sparse = !kind.is_gnu_sparse()
+        && match (last("GNU.sparse.major"), last("GNU.sparse.minor")) {
+            (b"0", b"0" | b"1") | (b"1", b"0") => true,
+            (b"", b"") => mapped,
+            _ => false,
+        };
+    if pax_sparse && !last("GNU.sparse.name").is_empty() {
+        name = last("GNU.sparse.name").to_vec();
+    }
+    let kind = if pax_sparse {
+        tar::EntryType::GNUSparse
+    } else {
+        kind
+    };
+    Ok(GoEntry { name, kind })
+}
+
+// The records of a PAX header as Go splits them, each by its own length, so a value may hold
+// newlines, where tar ends a record at the first one. `None` for a header that Go cannot split.
+fn pax_records(mut body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+    let mut records = Vec::new();
+    while !body.is_empty() {
+        let space = body.iter().position(|&b| b == b' ')?;
+        let len: usize = std::str::from_utf8(&body[..space]).ok()?.parse().ok()?;
+        // Go refuses a length under 5 too, which no record with a key fits.
+        let (b'\n', record) = body.get(space + 1..len)?.split_last()? else {
+            return None;
+        };
+        let equals = record.iter().position(|&b| b == b'=')?;
+        let (key, value) = (&record[..equals], &record[equals + 1..]);
+        let text = matches!(key, b"path" | b"linkpath" | b"uname" | b"gname");
+        if key.is_empty() || if text { value } else { key }.contains(&0) {
+            return None;
+        }
+        records.push((key, value));
+        body = &body[len..];
+    }
+    Some(records)
+}
+
 // A GNU sparse entry, or a PAX one (formats 0.x and 1.0 mark a regular entry with
 // `GNU.sparse.*` records). tar does not expand the PAX kind, so it would write the sparse map
-// under a different name than the runtime does. A record that does not parse fails: tar skips
-// it, but Go's reader (and so Docker) refuses the layer.
+// under a different name than the runtime does. A record that the tar crate cannot split fails,
+// also one that Go can, such as a value with a newline.
 pub(crate) fn is_sparse<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
     if e.header().entry_type().is_gnu_sparse() {
         return Ok(true);

@@ -7,7 +7,7 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 // The image manifest to apply: the one for `platform`, or the index's first with none given, and
@@ -290,6 +290,8 @@ pub(super) fn docker_manifest_agrees(
         if !blobs.contains_key(&image.config) {
             return Ok(None);
         }
+        #[cfg(test)]
+        CONFIG_READS.set(CONFIG_READS.get() + 1);
         let config = checked_json(&blob(blobs, &image.config)?, Doc::Config)
             .context("parsing image config")?;
         let part = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
@@ -299,6 +301,9 @@ pub(super) fn docker_manifest_agrees(
         }))
     };
     let applied_platform = config_platform(&applied)?;
+    // The configs found to be for another host. Many items can name one config, which can hold
+    // 4 MiB, so read each once (TASK-807).
+    let mut elsewhere = HashSet::new();
     for item in items {
         let path = |value: &serde_json::Value| -> Result<String> {
             let stored = value
@@ -335,7 +340,10 @@ pub(super) fn docker_manifest_agrees(
                 shown(&image.config, SHOWN_MAX)
             );
         }
-        // A config that cannot be read could name any platform, so it counts as this one.
+        if elsewhere.contains(&image.config) {
+            continue;
+        }
+        // A config that the archive lacks could name any platform, so it counts as this one.
         let same = match (config_platform(&image)?, &applied_platform) {
             (Some(theirs), Some(ours)) => theirs.runs_as(ours),
             _ => true,
@@ -348,9 +356,14 @@ pub(super) fn docker_manifest_agrees(
                 shown(&image.config, SHOWN_MAX)
             );
         }
+        elsewhere.insert(image.config);
     }
     Ok(())
 }
+
+// How many configs `docker_manifest_agrees` has read, for a test.
+#[cfg(test)]
+thread_local!(static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 // An image config's `os` and `architecture`. The variant does not matter here: one host runs
 // every variant of its arch up to its own.

@@ -708,7 +708,7 @@ jobs:
           # CONTRIBUTING.md.
           # renovate: datasource=github-releases depName=jdx/usage
           USAGE_VERSION: "7.6.1"
-          USAGE_SHA256: "815761db2bfb98551f3ab9615d91524efa3f2d7b3404717a1f2d82e5f1c0c8f5"
+          USAGE_SHA256: "815761db2bfb98551f3ab9615d91524efa3f2d7b3404717a1f2d82e5f1c0c8f5" # for 7.6.1
         run: |
           set -euo pipefail
           file=usage-x86_64-unknown-linux-musl.tar.gz
@@ -836,16 +836,18 @@ jobs:
           # Pinned by version and by the sha256 GitHub publishes for each release asset.
           # Renovate bumps the three versions as one weekly group, and its postUpgradeTask
           # `python3 scripts/check_binary_dep_pins.py --fix` rewrites the hashes in the same
-          # commit. binary-dep-pins.yml verifies them. A moved asset fails the sha256 -c.
+          # commit. binary-dep-pins.yml verifies them. The version after each hash is the one that
+          # it was taken for. If upstream replaces the asset of that version, --fix refuses to
+          # rewrite the hash, so the moved asset fails the sha256 -c.
           # renovate: datasource=github-releases depName=astral-sh/ruff
           RUFF_VERSION: "0.17.6"
-          RUFF_SHA256: "94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3"
+          RUFF_SHA256: "94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3" # for 0.17.6
           # renovate: datasource=github-releases depName=astral-sh/uv
           UV_VERSION: "0.13.13"
-          UV_SHA256: "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
+          UV_SHA256: "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9" # for 0.13.13
           # renovate: datasource=github-releases depName=duckdb/duckdb
           DUCKDB_VERSION: "2.0.1"
-          DUCKDB_SHA256: "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca"
+          DUCKDB_SHA256: "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca" # for 2.0.1
           # gh attestation verify reads each project's public attestations through the API.
           GH_TOKEN: ${{ github.token }}
         run: |

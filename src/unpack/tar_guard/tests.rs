@@ -12,7 +12,11 @@ fn pax_record(key: &str, len: usize) -> Vec<u8> {
 
 // The names tar reads from `bytes` through a `TarGuard`, each body read through.
 fn guarded_names(bytes: &mut &[u8], left: u64, source: Source) -> std::io::Result<Vec<String>> {
-    let mut ar = tar::Archive::new(TarGuard::new(bytes, &Budget { left, source }));
+    let mut ar = tar::Archive::new(TarGuard::new(
+        bytes,
+        &Budget { left, source },
+        "the archive",
+    ));
     let mut names = Vec::new();
     for entry in ar.entries()? {
         let mut entry = entry?;
@@ -195,6 +199,7 @@ fn guard_reads(bytes: &[u8], chunks: &[usize]) -> std::io::Result<()> {
                 left: u64::MAX,
                 source: Source::File,
             },
+            "the archive",
         ),
         &mut std::io::sink(),
     )
@@ -501,7 +506,7 @@ fn the_tar_guard_budget_ends_at_its_last_byte() {
     let bytes = tar_of(&[("a", b"x")]);
     let len = bytes.len() as u64;
     for source in [Source::Pipe, Source::File] {
-        let mut guard = TarGuard::new(&bytes[..], &Budget { left: len, source });
+        let mut guard = TarGuard::new(&bytes[..], &Budget { left: len, source }, "the archive");
         std::io::copy(&mut guard, &mut std::io::sink()).unwrap();
     }
     for (source, said) in [
@@ -514,6 +519,7 @@ fn the_tar_guard_budget_ends_at_its_last_byte() {
                 left: len - 1,
                 source,
             },
+            "the archive",
         );
         let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
         assert!(err.to_string().contains(said), "{err}");
@@ -528,7 +534,7 @@ fn the_tar_guard_pipe_message_names_the_limit() {
         left: 1,
         source: Source::Pipe,
     };
-    let mut guard = TarGuard::new(&bytes[..], &budget);
+    let mut guard = TarGuard::new(&bytes[..], &budget, "the archive");
     let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
     assert_eq!(
         err.to_string(),
