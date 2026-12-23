@@ -33,7 +33,9 @@ jobs:
       actions: read
     uses: schubydoo/shared-workflows/.github/workflows/claude-review.yml@141175b99748f6e721afd8952cd69f0abfbc83b8 # v1.0.54
     secrets:
-      app-client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-      app-private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
+      # An App of its own, with no write access to code. The key of the scratchsmith-ci App is only
+      # in the release-app environment, and a job that calls a workflow cannot name an environment.
+      app-client-id: ${{ secrets.REVIEW_APP_CLIENT_ID }}
+      app-private-key: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
       # Only for the `auth: oauth` fallback.
       claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
