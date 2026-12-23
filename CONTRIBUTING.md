@@ -70,6 +70,7 @@ These are strict in CI:
 - the host timezone at `/etc/localtime`
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp)
 - a `/proc/<pid>/wchan` that names what a process waits for
+- Landlock with TCP rules (Linux 6.7 or later)
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
