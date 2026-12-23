@@ -859,6 +859,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --scan-fail-on with a file that grype could not unpack or copy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1830,6 +1841,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --scan-fail-on with a file that grype could not unpack or copy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2526,7 +2548,7 @@ the exit code stays the same.</p>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
-<p>Some input was the attack itself, and one flag pair made a gate pass what it never checked. The
+<p>Some input was the attack itself, and in two cases a gate passed what it never checked. The
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
 in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
@@ -2553,7 +2575,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--oci-archive</code> to a stream in GitHub Actions, and an <code>--output</code> directory that changes while <code>pack</code> runs</td>
+<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack or copy, <code>--oci-archive</code> to a stream in GitHub Actions, and an <code>--output</code> directory that changes while <code>pack</code> runs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -2692,6 +2714,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the check of the NSS modules</li>
 <li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
+<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
 <li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
 <li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
@@ -2933,8 +2956,9 @@ readable, so no working image depends on one that cannot be listed. Make the dir
 readable, or pack with <code>--packages none</code>.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
-<p>These cases are about <code>--smoke</code>, about <code>--upx</code> with <code>--scan-fail-on</code>, about <code>--oci-archive</code> to a
-stream, and about the <code>--output</code> directory of <code>--no-build</code>.</p>
+<p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
+could not unpack or copy, about <code>--oci-archive</code> to a stream, and about the <code>--output</code> directory of
+<code>--no-build</code>.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
 <summary>
 <h4 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h4>
@@ -2968,6 +2992,19 @@ in 2.x would break gates that work. They warn, as the table in
 <a href="#deprecated-input-shapes">Deprecated input shapes</a> says, and 3.0 refuses the pair. A Rust
 program built with <code>cargo auditable</code> does carry its crate list, and the compression may hide it
 from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> for such a program now.</p>
+</details>
+<details id="scan-fail-on-file-not-checked">
+<summary>
+<h4 id="-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"><code>--scan-fail-on</code> with a file that grype could not unpack or copy<a class="headerlink" href="#-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy" title="Permanent link">&para;</a></h4>
+</summary>
+<p>grype leaves out an archive that it cannot unpack
+<a href="../usage/#files-that-syft-and-grype-copy-to-tmpdir">in <code>$TMPDIR</code></a>, or another file of the image that
+it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
+2.6.5, <code>--scan-fail-on</code> then passed an image with a vulnerable library in it. Now the pack exits
+<code>1</code> if grype's log shows that. The log shows it for each file except a Nix database. This applies
+when <code>$TMPDIR</code> has too little room, when it is missing or read-only with <code>--no-build</code>, or when
+another error stops the write, such as a file size limit. Set <code>TMPDIR</code> to a writable directory with
+more room.</p>
 </details>
 <details>
 <summary>
