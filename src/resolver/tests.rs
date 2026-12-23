@@ -5873,7 +5873,8 @@ fn a_library_that_only_a_plugins_chain_finds_warns_of_what_the_image_loads() {
         for part in [
             "leads past a file that Scratchsmith refuses: ",
             "/own/libx.so",
-            "a real library. The program can fail to start",
+            "a real library. The program can load another copy of a library",
+            "or fail to start or to open",
         ] {
             assert!(refused[0].contains(part), "{interp} {part}: {refused:?}");
         }
@@ -5963,9 +5964,8 @@ fn a_copy_that_lacks_a_library_does_not_join_an_image_that_ran_without_it() {
             want.sort_unstable();
             assert_eq!(staged, want, "{interp} {name}");
             assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
-            let start = format!(
-                "{from} needs `{name}`, which the loader's search path does not always lead to"
-            );
+            let start =
+                format!("{from} needs `{name}`, which the loader's search can fail to find");
             assert!(res.arch_warnings[0].contains(&start), "{res:?}");
 
             // With a copy on the program's path, the image gets the program's own files.

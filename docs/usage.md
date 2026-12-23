@@ -649,9 +649,8 @@ else, such as `LD_LIBRARY_PATH`, supplies it:
 
 If only another `--include` library needs it, and neither that cache nor anything else supplies it, the
 program must first open one that finds it. In either case, if the loader first finds a file that
-Scratchsmith refuses, such as a text file, the warning names that file. If one library is
-found only through an `--include` library, the image can also hold another copy of a second library
-than the program's own search path leads to, and the warning says so.
+Scratchsmith refuses, such as a text file, the warning names that file. If the image can
+hold another copy of a library than the loader's search leads to, the warning says so.
 
 ### Keep a symlink as a symlink
 
@@ -1780,7 +1779,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary, for each library that [only an `--include` library's search path finds](#library-only-an-include-finds), and for a file refused or a library not found in the loader's order. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each library that [the loader can fail to find](#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 

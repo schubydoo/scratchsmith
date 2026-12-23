@@ -699,9 +699,9 @@ pub struct Resolution {
     /// A staged library of another ELF class or machine than the binary, one line each. ld.so will
     /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
     /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
-    /// and stages the library as it did before. `graph` lists them in its report. Also a library that
-    /// only the search path of an `--include` library finds, and a file that only the loader's order
-    /// meets and that is refused (`walk_in_order`).
+    /// and stages the library as it did before. `graph` lists them in its report. Also, if only the
+    /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
+    /// or the file that it meets and that is refused.
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -2245,8 +2245,9 @@ fn walk_in_order(
 fn refused_in_order(error: &anyhow::Error) -> String {
     let error = format!("{error:#}");
     format!(
-        "only the search path of an --include library leads past a file that Scratchsmith refuses: \
-         {}. The program can fail to start, or to open an --include library. Replace or remove that \
+        "only one search for the program and each --include library together leads past a file that \
+         Scratchsmith refuses: {}. The program can load another copy of a library than the loader's \
+         search leads to, or fail to start or to open an --include library. Replace or remove that \
          file",
         error.trim_end_matches('.')
     )
@@ -2269,11 +2270,11 @@ fn opens_only_files_of(resolution: &Resolution, merged: &Resolution) -> bool {
 fn lost_in_order(miss: &DepEdge) -> String {
     let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
     format!(
-        "{from} needs `{name}`, which the loader's search path does not always lead to. So the image \
-         holds the libraries that one search for the program and each --include library together \
-         finds. The program can load another copy of a library than its own search path leads to, or \
-         fail to start or to open an --include library. Put a copy of `{name}` in a directory that \
-         the loader searches for what {from} needs"
+        "{from} needs `{name}`, which the loader's search can fail to find. So the image holds the \
+         libraries that one search for the program and each --include library together finds. The \
+         program can load another copy of a library than the loader's search leads to, or fail to \
+         start or to open an --include library. Put a copy of `{name}` in a directory that the \
+         loader searches for what {from} needs"
     )
 }
 
