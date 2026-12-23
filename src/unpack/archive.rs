@@ -6,16 +6,19 @@ use super::headers::{read_as_go, read_two_ways, GoEntry};
 use super::json::{checked_json, Doc};
 use super::limits::{
     escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
-    SHOWN_MAX,
+    MAX_RECORD_BYTES, SHOWN_MAX,
 };
 use super::tar_guard::TarGuard;
 use crate::display::printable;
 use crate::image::hex;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::io::{Read, Write as _};
-use std::path::Path;
+use std::ops::Bound;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 
 // What `read_archive` takes out of the OCI-layout tarball.
 #[derive(Debug)]
@@ -46,8 +49,8 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
     let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();
     let mut end = 0u64;
-    let mut index_bytes = None;
-    let mut docker_manifest = None;
+    let (mut index_bytes, mut docker_manifest, mut repositories) = (None, None, false);
+    let mut links = Links::default();
     for entry in ar.entries().context("reading OCI archive")? {
         let mut e = entry.map_err(escape_tar_err)?;
         if read_two_ways(&mut e, "the OCI archive")? {
@@ -61,14 +64,17 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         // inside a layout directory stores `./index.json`, and `/index.json`, `a/../index.json`
         // or `index.json/` name the same file to them. So no alias can hide a second index
         // from the check below. Errors still quote the stored name.
-        let Some(path) = clean_archive_name(&stored) else {
+        let Some(raw) = clean_archive_name(&name) else {
             bail!(
                 "refusing {} in the OCI archive: the name climbs above the archive's root",
                 shown(&stored, SHOWN_MAX)
             );
         };
-        let digest = blob_digest(&path);
+        // Compared only with ASCII names and hashes, which a replaced byte never matches.
+        let path = String::from_utf8_lossy(&raw);
         refuse_misread_kind(kind, &path, &stored)?;
+        links.follow(kind, &raw, &stored)?;
+        repositories |= path == "repositories" && !kind.is_dir();
         if !read_as_file(&path) {
             continue; // unused, so never read
         }
@@ -83,7 +89,7 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
                 shown(&stored, SHOWN_MAX)
             );
         }
-        if let Some(digest) = digest {
+        if let Some(digest) = blob_digest(&path) {
             // A copy of a blob already seen is hashed and charged, but not stored again, so a
             // small piped archive cannot repeat one large blob to fill the target's file system.
             // tar reads a blob entry (a plain file, checked above) as its bytes in the archive
@@ -129,11 +135,8 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
             docker_manifest = Some(buf);
         }
     }
-    let index = checked_json(
-        &index_bytes.context("archive has no index.json — not an OCI image layout")?,
-        Doc::Manifest,
-    )
-    .context("parsing index.json")?;
+    let index = parse_index(index_bytes)?;
+    refuse_old_load(repositories, docker_manifest.is_some())?;
     drop(ar);
     Ok(Layout {
         blobs: Blobs {
@@ -147,6 +150,26 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         index,
         docker_manifest,
     })
+}
+
+fn parse_index(bytes: Option<Vec<u8>>) -> Result<serde_json::Value> {
+    let bytes = bytes.context("archive has no index.json — not an OCI image layout")?;
+    checked_json(&bytes, Doc::Manifest).context("parsing index.json")
+}
+
+// Without a manifest.json, `docker load` with the classic image store of Docker 28 and older reads
+// the image format from before Docker 1.10: `<id>/json` and `<id>/layer.tar` for each image, and
+// the `repositories` file for their tags. It never reads index.json (TASK-852). Without the
+// `repositories` file that load ends with an error, though it can leave an untagged image in the
+// store, so an OCI archive that has neither file passes.
+fn refuse_old_load(repositories: bool, docker_manifest: bool) -> Result<()> {
+    if repositories && !docker_manifest {
+        bail!(
+            "refusing the OCI archive: it holds `repositories` and no manifest.json, so `docker \
+             load` can load an image that index.json does not name"
+        );
+    }
+    Ok(())
 }
 
 // The digest that a cleaned entry name gives, if it is a blob's.
@@ -179,22 +202,84 @@ fn refuse_misread_kind(kind: tar::EntryType, path: &str, stored: &str) -> Result
     Ok(())
 }
 
+#[derive(Default)]
+struct Links {
+    // The names that are links once a tool has extracted the entries so far, none beneath another.
+    names: BTreeSet<PathBuf>,
+    // The length of every link name so far, and `LINK_COST` for each, also of one that another entry
+    // replaced.
+    bytes: u64,
+}
+
+// About what a link takes in `Links::names` beside its name.
+const LINK_COST: u64 = 80;
+
+impl Links {
+    // Refuse an entry beneath a link. With the classic image store, `docker load` extracts the whole
+    // archive first and follows the link, so after a link `d` to `.`, the entry `d/manifest.json`
+    // replaces the `manifest.json` read here (TASK-852). A hard link can name a symlink, so it
+    // counts too. `path` is the cleaned name in bytes: two names can be the same text once a byte
+    // that is not UTF-8 is replaced.
+    fn follow(&mut self, kind: tar::EntryType, path: &[u8], stored: &str) -> Result<()> {
+        if path.is_empty() {
+            return Ok(()); // the root, which those tools skip
+        }
+        let path = Path::new(OsStr::from_bytes(path));
+        // Paths sort by component, so a link above `path` comes right before it.
+        let before = (Bound::Unbounded, Bound::Excluded(path));
+        let above = self.names.range::<Path, _>(before).next_back();
+        if let Some(link) = above.filter(|link| path.starts_with(link)) {
+            bail!(
+                "refusing {} in the OCI archive: it lies beneath {}, which the archive stores as a \
+                 link, so image tools can write it to another place",
+                shown(stored, SHOWN_MAX),
+                shown(link.display(), SHOWN_MAX)
+            );
+        }
+        // An entry replaces what is at its name. Only a directory over a directory keeps what lies
+        // beneath, and nothing lies beneath a link.
+        if kind.is_dir() {
+            self.names.remove(path);
+            return Ok(());
+        }
+        let from = (Bound::Included(path), Bound::Unbounded);
+        while let Some(gone) = self.names.range::<Path, _>(from).next() {
+            if !gone.starts_with(path) {
+                break;
+            }
+            let gone = gone.clone();
+            self.names.remove(&gone);
+        }
+        if kind.is_symlink() || kind.is_hard_link() {
+            self.bytes += path.as_os_str().len() as u64 + LINK_COST;
+            if self.bytes > MAX_RECORD_BYTES {
+                bail!(
+                    "refusing an OCI archive whose links take more than {} MiB of memory",
+                    MAX_RECORD_BYTES >> 20
+                );
+            }
+            self.names.insert(path.to_path_buf());
+        }
+        Ok(())
+    }
+}
+
 // A stored name as `path.Clean` reads it once its leading `/` is dropped, which is where an
 // extracting tool writes the entry: `.` parts and repeated or trailing `/` drop, and `..` takes
 // back the part before it. `None` for a name that climbs above the root, which those tools
 // refuse. The root itself is "".
-pub(super) fn clean_archive_name(name: &str) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in name.split('/') {
+pub(super) fn clean_archive_name(name: &[u8]) -> Option<Vec<u8>> {
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for part in name.split(|&b| b == b'/') {
         match part {
-            "" | "." => {}
-            ".." => {
+            b"" | b"." => {}
+            b".." => {
                 parts.pop()?;
             }
             part => parts.push(part),
         }
     }
-    Some(parts.join("/"))
+    Some(parts.join(&b'/'))
 }
 
 // The entries read can never hold more bytes than the archive file itself. A pipe reports no

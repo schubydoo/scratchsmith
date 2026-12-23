@@ -49,14 +49,15 @@ struct Spec {
     // `read_archive` must refuse before reading, because tar fills its hole with zeros of any
     // claimed size. A sparse blob name is refused the same way.
     sparse_index: u8,
-    // Rare on purpose (like `tamper`): a second index.json, stored as `index.json` or
-    // `./index.json`, under a name that only Go reads as `index.json`, or with sparse records that
-    // give no other name to Go, which `read_archive` must refuse rather than keep the last one or
-    // skip it.
+    // Rare on purpose (like `tamper`): a second index.json, which `read_archive` must refuse rather
+    // than keep the last one or skip it. It is stored as `index.json` or `./index.json`, under a
+    // name that only Go reads as `index.json`, with sparse records that give no other name to Go, or
+    // beneath a link to the root.
     second_index: u8,
     // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
     // image, which still unpacks, or another image the index does not list, which unpack must
-    // refuse, because `docker load` reads manifest.json.
+    // refuse, because `docker load` reads manifest.json. Or no manifest.json but `repositories`,
+    // which unpack must refuse too.
     docker_manifest: u8,
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
@@ -293,9 +294,10 @@ fn put_file(ar: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8]) {
 
 // As `put_file`, but the name goes into the header as written: the tar builder drops a
 // leading `./`, which some layout writers store.
-fn put_raw_name(ar: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8]) {
+fn put_raw_name(ar: &mut tar::Builder<Vec<u8>>, name: impl AsRef<[u8]>, data: &[u8]) {
+    let name = name.as_ref();
     let mut h = header(data.len() as u64, tar::EntryType::Regular);
-    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+    h.as_old_mut().name[..name.len()].copy_from_slice(name);
     h.set_cksum();
     let _ = ar.append(&h, data);
 }
@@ -346,6 +348,22 @@ fn put_second_index(ar: &mut tar::Builder<Vec<u8>>, which: u8, data: &[u8]) {
             h.set_cksum();
             let _ = ar.append(&h, &records[..]);
             put_raw_name(ar, "index.json", data);
+        }
+        // At the root for a tool that extracts the archive and follows the link.
+        15 => {
+            let mut h = header(0, tar::EntryType::Symlink);
+            let _ = ar.append_link(&mut h, "d", ".");
+            put_raw_name(ar, "d/index.json", data);
+        }
+        // As above. The file between has another name than the link, unless both are read as text.
+        16 => {
+            let mut h = header(0, tar::EntryType::Symlink);
+            h.as_old_mut().name[..2].copy_from_slice(b"d\xff");
+            h.as_old_mut().linkname[0] = b'.';
+            h.set_cksum();
+            let _ = ar.append(&h, &b""[..]);
+            put_raw_name(ar, b"d\xfe", b"");
+            put_raw_name(ar, b"d\xff/index.json", data);
         }
         _ => {}
     }
@@ -596,8 +614,8 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
 fn sound_layout(spec: &Spec) -> bool {
     !spec.tamper.is_multiple_of(32)
         && spec.sparse_index % 32 != 5
-        && !matches!(spec.second_index % 32, 9..=14)
-        && !matches!(spec.docker_manifest % 32, 11 | 12)
+        && !matches!(spec.second_index % 32, 9..=16)
+        && !matches!(spec.docker_manifest % 32, 11..=13)
 }
 
 // A `docker save` manifest.json that lists the first image, or `another` one: the same with the
@@ -715,11 +733,15 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let index_bytes = serde_json::to_vec(&index).unwrap_or_default();
     put_file(&mut ar, "index.json", &index_bytes);
     put_second_index(&mut ar, spec.second_index % 32, &index_bytes);
-    expect.layout_refused |= matches!(spec.second_index % 32, 9..=14);
+    expect.layout_refused |= matches!(spec.second_index % 32, 9..=16);
     if matches!(spec.docker_manifest % 32, 11 | 12) {
         let another = spec.docker_manifest % 32 == 12;
         put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);
         expect.layout_refused |= another;
+    }
+    if spec.docker_manifest % 32 == 13 {
+        put_raw_name(&mut ar, "repositories", b"{}");
+        expect.layout_refused = true;
     }
     if spec.include_dir_entry {
         let mut h = header(0, tar::EntryType::Directory);
@@ -798,8 +820,8 @@ fuzz_target!(|spec: Spec| {
         Ok(report) => {
             assert!(
                 !expect.refused && !expect.layout_refused,
-                "unpack accepted a sparse or `..` entry, bytes after a layer's end or a second \
-                 index.json"
+                "unpack accepted a sparse or `..` entry, bytes after a layer's end, a second \
+                 index.json, or `repositories` without a manifest.json"
             );
             assert_eq!(
                 report.files, expect.extracted,

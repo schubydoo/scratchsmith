@@ -623,6 +623,156 @@ fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
     }
 }
 
+// TASK-852: `docker load` with the classic image store extracts the archive first, so an entry
+// beneath a link lands where the link points.
+#[test]
+fn an_entry_beneath_a_link_refuses_the_archive() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("link.tar");
+    let link = |name, target| (name, Symlink, 0o777, target);
+    let put = |name| (name, Regular, 0o644, "");
+    let dir = |name| (name, Directory, 0o755, "");
+    let index = ("index.json", Regular, 0o644, "{}");
+    for (entries, want) in [
+        (vec![link("d", "."), put("d/manifest.json")], Some("\"d\"")),
+        (vec![link("d", "/"), put("d/index.json")], Some("\"d\"")),
+        (
+            vec![link("a/d", ".."), put("x"), put("./a//d/b/f")],
+            Some("\"a/d\""),
+        ),
+        // The name `d-e` sorts between `d` and `d/f` as text.
+        (
+            vec![link("d", "."), link("d-e", "x"), put("d/f")],
+            Some("\"d\""),
+        ),
+        (
+            vec![link("d", "."), ("h", Link, 0o644, "d"), put("h/f")],
+            Some("\"h\""),
+        ),
+        (vec![link("d", "."), dir("d/blobs")], Some("\"d\"")),
+        (vec![link("d", "."), link("d/f", "x")], Some("\"d\"")),
+        (
+            vec![put("d/f"), link("d", "."), put("d/manifest.json")],
+            Some("\"d\""),
+        ),
+        // A directory over a directory keeps the link beneath it.
+        (
+            vec![link("a/d", ".."), dir("a"), put("a/d/f")],
+            Some("\"a/d\""),
+        ),
+        // What Docker 20.10 saves for a layer that is stored already.
+        (
+            vec![
+                dir("a"),
+                put("a/layer.tar"),
+                dir("b"),
+                link("b/layer.tar", "../a/layer.tar"),
+                put("b/json"),
+            ],
+            None,
+        ),
+        // Another entry replaces the link, or a file above it does.
+        (vec![link("d", "."), dir("d"), put("d/f")], None),
+        (vec![link("d", "."), put("d"), link("e", "d")], None),
+        (
+            vec![link("a/d", ".."), put("a"), dir("a"), put("a/d/f")],
+            None,
+        ),
+        (vec![put("d/f"), link("d", ".")], None),
+        (vec![link(".", "x"), put("d/f")], None),
+    ] {
+        let names: Vec<&str> = entries.iter().map(|e| e.0).collect();
+        let all: Vec<_> = std::iter::once(index).chain(entries.clone()).collect();
+        std::fs::write(&path, tar_entries(&all)).unwrap();
+        let read = read_archive(&path, spool_file(tmp.path()).unwrap());
+        match (read, want) {
+            (Ok(_), None) => {}
+            (Err(err), Some(link)) => assert!(
+                err.to_string().contains(&format!("lies beneath {link},")),
+                "{names:?}: {err}"
+            ),
+            (read, _) => panic!("{names:?}: {read:?}"),
+        }
+    }
+}
+
+// TASK-852: with `repositories` and no manifest.json, `docker load` can load an image that index.json
+// does not name.
+#[test]
+fn a_repositories_file_without_a_manifest_json_refuses_the_archive() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("old.tar");
+    let index = ("index.json", Regular, 0o644, "{}");
+    let manifest = ("manifest.json", Regular, 0o644, "[]");
+    let old = |name, kind| (name, kind, 0o644, "x");
+    for (entries, refused) in [
+        (vec![index, old("repositories", Regular)], true),
+        (vec![old(".//repositories", Regular), index], true),
+        (vec![index, old("repositories", Symlink)], true),
+        (vec![index, old("repositories", Link)], true),
+        // What Docker 25 and later save from the classic image store.
+        (vec![index, old("repositories", Regular), manifest], false),
+        (vec![manifest, index, old("repositories", Regular)], false),
+        // `docker load` cannot read these as the file.
+        (vec![index, ("repositories", Directory, 0o755, "")], false),
+        (vec![index, old("a/repositories", Regular)], false),
+    ] {
+        std::fs::write(&path, tar_entries(&entries)).unwrap();
+        let read = read_archive(&path, spool_file(tmp.path()).unwrap());
+        match read.map(|_| ()) {
+            Ok(()) => assert!(!refused, "{entries:?}"),
+            Err(e) => assert!(
+                refused && e.to_string().contains("holds `repositories`"),
+                "{entries:?}: {e}"
+            ),
+        }
+    }
+}
+
+// TASK-852: `\xff` and `\xfe` both read as U+FFFD, but they are two names to Docker, so the file
+// does not replace the link.
+#[test]
+fn a_file_whose_name_only_looks_like_a_links_does_not_replace_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("link.tar");
+    let mut link = raw_name(b"d\xff", b"");
+    link.0.set_entry_type(tar::EntryType::Symlink);
+    link.0.set_link_name(".").unwrap();
+    let read = |second: &[u8], third: &[u8]| {
+        let entries = vec![
+            raw_name(b"index.json", b"{}"),
+            link.clone(),
+            raw_name(second, b""),
+            raw_name(third, b""),
+        ];
+        std::fs::write(&path, tar_raw(entries)).unwrap();
+        read_archive(&path, spool_file(tmp.path()).unwrap())
+    };
+    for beneath in [&b"d\xff/manifest.json"[..], b"./x/..//d\xff/f"] {
+        let err = read(b"d\xfe", beneath).unwrap_err().to_string();
+        assert!(err.contains("lies beneath"), "{err}");
+    }
+    read(b"x", b"d\xfe/f").unwrap();
+    read(b"d\xff", b"x").unwrap();
+}
+
+// TASK-852: the links are held in memory, so they have a limit, for long names and for many.
+#[test]
+fn the_links_of_an_archive_are_bounded_in_all() {
+    for len in [1 << 20, 4] {
+        let name = "n".repeat(len).into_bytes();
+        let mut links = Links::default();
+        let mut put = || links.follow(tar::EntryType::Symlink, &name, "stored");
+        for _ in 0..MAX_RECORD_BYTES / (len as u64 + LINK_COST) {
+            put().unwrap();
+        }
+        let err = put().unwrap_err().to_string();
+        assert!(err.contains("take more than 64 MiB of memory"), "{err}");
+    }
+}
+
 // TASK-422 (criterion 2): a regular file that reads past its length, as a /proc file does,
 // is a file that grew, not a pipe.
 #[test]

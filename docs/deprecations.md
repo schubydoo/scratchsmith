@@ -300,7 +300,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
@@ -411,6 +411,9 @@ release is under each of them, with the part that changed.
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 - Through 2.7.0:
+    - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
+      an entry beneath a link, links that take more than 64 MiB of memory, and a `repositories` file
+      without a `manifest.json`
     - [An OCI archive whose tar headers `docker load` reads another way](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
     - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
       a zero byte in a name or in a link's target
@@ -1085,6 +1088,25 @@ archive, and so do two `manifest.json` files. It also refuses these entries:
 
 A tool that follows one of the last two reads other bytes than the entry `unpack` verified. No
 OCI layout writer stores any of these.
+
+Through 2.7.0, `unpack` skipped an entry beneath a link, such as `d/manifest.json` after a symlink
+`d` to `.`. With the classic image store, `docker load` extracts the whole archive before it reads
+`manifest.json`. It follows the link, so it could load another image than `unpack` showed. Now
+`unpack` refuses an entry beneath a name that an earlier entry stores as a symlink or a hard link,
+and exits `1` before it writes any file. An entry that replaces the link first, such as a directory
+`d/`, ends that. A link with nothing beneath it still passes. No Docker version that we checked
+(20.10, 25, 28 and 29) saves an entry beneath a link. `unpack` also refuses an archive whose links
+take more than 64 MiB of memory, counted as the length of each name and 80 bytes more. No image
+archive that we know of comes near that.
+
+Through 2.7.0, `unpack` also ignored a `repositories` file in an archive with no `manifest.json`. For
+such an archive, `docker load` of Docker 28 and older, with the classic image store, reads the image
+format from before Docker 1.10 and ignores `index.json`. So it could load another image than `unpack`
+showed. Now `unpack` refuses the archive and exits `1` before it writes any file. Without the
+`repositories` file that load ends with an error, though it can leave an image without a tag in the
+store. So an archive with neither file still unpacks. The OCI archives that we checked, from skopeo,
+buildah, podman and BuildKit, have neither. `docker save` of Docker 25, 28 and 29 writes
+`manifest.json` too.
 
 </details>
 
