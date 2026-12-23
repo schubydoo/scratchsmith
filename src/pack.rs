@@ -1071,8 +1071,12 @@ enum Goes<'a> {
     /// To this `--no-build` directory, as a copy.
     To(&'a Output<'a>),
     /// Nowhere: it is the stage of an image, or in that directory already. `warned` says that a
-    /// message told the user of a `$TMPDIR` that is no use to syft and grype.
-    Stays { warned: bool },
+    /// message told the user of a `$TMPDIR` that is no use to syft and grype. `within` is that
+    /// directory.
+    Stays {
+        warned: bool,
+        within: Option<&'a Output<'a>>,
+    },
 }
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
@@ -1113,19 +1117,23 @@ fn finish_staging(
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
     match goes {
         Goes::To(_) if reads_tree || selection.image => output::room_for_tools(dest)?,
-        Goes::Stays { warned: false } if reads_tree => {
+        Goes::Stays { warned: false, .. } if reads_tree => {
             if let Some(warning) = output::room_warning(dest, opts.source.as_ref()) {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
         }
         _ => {}
     }
+    let near = match goes {
+        Goes::To(output) => Some(output),
+        Goes::Stays { within, .. } => within,
+    };
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
         selection,
         &db_root,
-        || packages::manager_in(&db_root),
+        || packages::database_in(&db_root, &output::spare_dirs(near)),
         (opts.sbom.is_some(), opts.scan.is_some()),
         warnings,
     )?;
@@ -1482,7 +1490,11 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
             if output.clear()? && !output::is_taken(&why) {
                 opts.max_size = None;
             }
-            let mut common = stage_rootfs(binary, Goes::Stays { warned }, out_dir, &opts)?;
+            let goes = Goes::Stays {
+                warned,
+                within: Some(&output),
+            };
+            let mut common = stage_rootfs(binary, goes, out_dir, &opts)?;
             common.clock.timings.stage_ms += lost;
             common
         }
@@ -1611,7 +1623,10 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         scan,
     } = finish_staging(
         &tree,
-        Goes::Stays { warned: false },
+        Goes::Stays {
+            warned: false,
+            within: None,
+        },
         opts,
         &mut warnings,
         &mut clock.timings,
