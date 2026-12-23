@@ -3524,6 +3524,22 @@ with <code>graph</code> first, then pack:</p>
   is complete.</li>
 <li>In <code>scratchsmith.toml</code>, the key is <code>include</code>.</li>
 </ul>
+<p><a id="library-only-an-include-finds"></a></p>
+<p>A program loads all that it needs before it opens an <code>--include</code> library, so the loader does not
+search the <code>RPATH</code> of that library for the program. If <code>pack</code> finds a library only there, it still
+stages it, and <code>pack</code> and <code>graph</code> warn. If the program needs the library at its start, and nothing
+else, such as <code>LD_LIBRARY_PATH</code>, supplies it:</p>
+<ul>
+<li>On musl, the program exits <code>127</code> at its start.</li>
+<li>On glibc, the loader can find the copy through the image's <code>/etc/ld.so.cache</code>, so the program can
+  start in the image and still fail on the host. If <code>ldconfig</code> does not cache the library under the
+  needed name, such as <code>x.so</code>, the program exits <code>127</code> in the image too.</li>
+</ul>
+<p>If only another <code>--include</code> library needs it, and neither that cache nor anything else supplies it, the
+program must first open one that finds it. In either case, if the loader first finds a file that
+Scratchsmith refuses, such as a text file, the warning names that file. The image can also
+hold another copy of a library than the loader's search leads to, and the warning does not always say
+so.</p>
 <h3 id="keep-a-symlink-as-a-symlink">Keep a symlink as a symlink<a class="headerlink" href="#keep-a-symlink-as-a-symlink" title="Permanent link">&para;</a></h3>
 <p>Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
 not the link. That loses the path itself. If you pack <code>/usr/bin/python3</code>, which is a link to
@@ -4645,7 +4661,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>warnings</code></td>
-<td>A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written</td>
+<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written</td>
 </tr>
 </tbody>
 </table>
@@ -4690,6 +4706,8 @@ or after the subcommand:</p>
 <li>the directories that an object searches</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
+<li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
+  takes the <code>--include</code> libraries together with the program</li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
