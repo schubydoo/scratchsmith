@@ -173,14 +173,15 @@ A change that breaks one of these is wrong, even with every test green:
 | You change | Do this in the same PR | What fails without it |
 |---|---|---|
 | A long flag, a `scratchsmith.toml` key, or an action input or output | Document it. The test says where. | `tests/docs_coverage.rs` |
-| The CLI surface | After the review of the change, run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
-| A `--format json` report or `scratchsmith.toml` | After the review of the change, run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. | the schema golden tests |
+| The CLI surface | Make sure that the change is intended and not breaking, then run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
+| A `--format json` report or `scratchsmith.toml` | Make sure that the change is intended and not breaking, then run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. | the schema golden tests |
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
 | A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |
 | A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |
-| A new workflow that runs cargo | Add a `setup-rust-toolchain` step with [the Rust version of the release](#rust-versions-in-ci). | `scripts/check_rust_toolchains.py`, for a wrong version |
+| A new workflow that runs cargo | Add a `setup-rust-toolchain` step with [the Rust version of the release](#rust-versions-in-ci). | Nothing, if the step is missing. A wrong version fails `scripts/check_rust_toolchains.py`. |
 
-`BLESS` does not work when `CI` is set: each golden check then refuses it.
+When the strict CI gate is on (see [Development setup](#development-setup)), each golden check
+refuses `BLESS`.
 
 Two scripts only print, for you to judge:
 
@@ -203,18 +204,20 @@ CI runs all the checks of step 2, and also these:
 - ShellCheck on `install.sh`, an install of the latest release with it through curl and through
   wget, and a test that it refuses a missing or bad signature bundle
 - clippy on the fuzz targets (see `fuzz/README.md`)
-- the shell completions
+- a test of the shell completions
 - `pack real tools`: packs and runs three real third-party tools
 - `pack on Alpine (musl)`: runs the static binary in Alpine, compares its graphs with musl's loader,
   and packs and runs curl with `--ca-certs`
-- the secret scan, the workflow lint (arbitre) and CodeQL
+- the secret scan and CodeQL
 - `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
   map in `AGENTS.md`
-- `scripts/check_markdown_links.py`: looks at the links in the Markdown files that lead to a file or
+- `scripts/check_markdown_links.py`: checks the links in the Markdown files that lead to a file or
   heading of this repository
-- `scripts/check_changesets.py`: looks at the changesets
+- `scripts/check_changesets.py`: checks the changesets
 
 Where one of the scripts cannot be sure, it only warns. Any other fault fails the `lint` job.
+
+### Draft PRs
 
 On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL checks run.
 `ci required checks passed` fails on a draft on purpose. Mark the PR ready for review to start the
@@ -235,7 +238,8 @@ release, `tests/scratchsmith.released.usage.kdl`. It also compares the inputs an
 `action.yml` with `tests/action.released.yml`. It fails on a breaking change. Such a change needs the
 deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md).
 
-Normally only the release PR changes the two released files. You change them by hand in two cases:
+Normally only the release PR changes the two released files. You change them by hand (a re-baseline) in two
+cases:
 
 - **A breaking change that is allowed:** the removal at the end of a deprecation cycle, in a major, or
   a refusal under the security exception. In the same PR, copy `tests/scratchsmith.usage.kdl` over
@@ -243,8 +247,8 @@ Normally only the release PR changes the two released files. You change them by 
   then prints a warning that the released file changed, and the maintainer reviews it.
 - **A new version of `usage`** (`usage-lib` in `Cargo.toml`, `USAGE_VERSION` in `ci.yml`): a spec from
   another version can read as a false break.
-  1. Run `BLESS=1 cargo test --test usage_spec`.
-  2. Export the last release tag to a temporary worktree.
+  1. To regenerate `tests/scratchsmith.usage.kdl`, run `BLESS=1 cargo test --test usage_spec`.
+  2. To regenerate the released spec, export the last release tag to a temporary worktree.
   3. Copy the current `Cargo.toml`, `Cargo.lock`, `src/test_support.rs` and `tests/usage_spec.rs`
      into it.
   4. Run `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there.
@@ -289,7 +293,7 @@ A docs-only PR needs none even when users read those docs (`README.md`, `docs/`)
 ## Review
 
 Every PR that is ready for review runs CI (a draft runs only the checks listed under
-[What CI adds](#what-ci-adds)). To request a second-opinion pass, comment `@claude review`
+[Draft PRs](#draft-prs)). To request a second-opinion pass, comment `@claude review`
 (maintainer-only). Merge does **not** require an approving review
 (`required_approving_review_count: 0`, because this is a solo project). Merge **does**
 require all review threads resolved and the required checks green. Be kind, and see the
