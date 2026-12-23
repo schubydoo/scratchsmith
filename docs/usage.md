@@ -1029,7 +1029,11 @@ These results fail the pack, because the binary did not start:
   container never started
 - the run exits with code 126 or 127, which shells use for a command that did not run
 
-These runs pass:
+Scratchsmith reads a loader failure from standard error, at any exit code. So a program that starts
+fails the pack too if it prints a message such as `cannot open shared object file` there, for
+example about an optional plugin that the image lacks.
+
+If the run prints no such message, these runs pass:
 
 - an app that starts and exits with an error code other than 126 or 127
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
@@ -1228,9 +1232,9 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
 
 The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
-`source`, `cgo` and `cgo-confine` (see [Configuration](configuration.md)). A path or `pack go`
-on the command line replaces it. `pack go` builds for Linux on the host's architecture only. The
-`:toolbox` image has no Go, so run `pack go` on a host that has it.
+`source`, `cgo` and `cgo-confine` (see [Configuration](configuration.md)). A path, `pack go`
+or `pack github` on the command line replaces it. `pack go` builds for Linux on the host's
+architecture only. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1418,7 +1422,9 @@ lists a command, are refused in the same way.
 Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
 If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
 scratchsmith does not use the token and prints a warning.
-The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download.
+The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
+sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
+seconds.
 
 The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
@@ -1467,9 +1473,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
   there names the distribution.
   [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
-- **Extras.** With any `--sysroot`, `--ca-certs`, `--tz` and `--init` take their files from
-  the root first. If the root lacks one, the host's file is staged with a warning. For another
-  architecture, `--init` needs the root's tini, as
+- **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
+  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
+  root's tini, as
   [Pack for another architecture](#pack-for-another-architecture) says.
 - **Another architecture.** [Pack for another architecture](#pack-for-another-architecture) shows
   how to pack an x86_64 or aarch64 binary on a host of the other one.
@@ -1730,8 +1737,8 @@ The tree's first line is `binary: `, the binary's file name and, in parentheses,
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
-tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it. Any `warning:`
-lines come last.
+tree. If the binary has a loader (`PT_INTERP`) and `graph` finds it, a line after the tree names it.
+Any `warning:` lines come last.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -1750,11 +1757,11 @@ under its payload sizes (`size.entries` in `--format json`).
 | Field | Meaning |
 |---|---|
 | `root` | The binary's real path |
-| `interpreter` | The loader, or null |
-| `libc` | `"glibc"`, `"musl"`, or null with no loader |
+| `interpreter` | The loader. Null if the binary has none, or if it did not resolve |
+| `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null |
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
-| `missing` | Every soname that did not resolve |
+| `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
 | `warnings` | A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
@@ -2784,15 +2791,16 @@ These tools quote their messages in the error when they fail:
 - `strip`, `upx`, `ldconfig` and `localedef`
 - `dpkg-query`, `rpm` and `rpmdb`
 - the engine's `load`
-- `go env` and `go version -m` for `pack go`
+- `go env` and `go version -m` for `pack go`, and `go install -n`, the download before a build with
+  `--cgo-confine`
 
 A failed `--smoke` run quotes the container's messages the same way. The quote follows these
 rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
   [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
-- For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
-  time limit, it holds the last 10 lines.
+- For syft, grype, `cosign version`, `cosign verify`, `cosign verify-attestation` or `go install -n`
+  stopped at its time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -2827,7 +2835,8 @@ If the host has no CA certificate store that works, such as a minimal container,
 `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
 same rules. The
-[`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) works the same way.
+[`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) sets `SSL_CERT_FILE` to its own
+certificates, so scratchsmith does not use the built-in ones there.
 
 <details markdown="1">
 <summary markdown="block">

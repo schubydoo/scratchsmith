@@ -52,7 +52,9 @@ Report security-relevant behavior such as the following:
   [its limits](docs/usage.md#the-limits-of-unpack) allow.
 - An ELF makes `pack`, `graph` or `lint` copy more than
   [the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
-- A `--sysroot` pack reads or ships a host file.
+- A `--sysroot` pack reads or ships a host file that
+  [the rules for paths under the root](docs/usage.md#how-scratchsmith-reads-paths-under-the-root) and
+  [the sysroot section](docs/usage.md#pack-against-a-sysroot) do not name.
 - A registry login or token goes to anything but an `https` realm (or a loopback `http` one).
 - On GitHub Actions, the runner reads output from scratchsmith or a tool it runs as any workflow
   command.
