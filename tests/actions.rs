@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{fake_tools, one_page_pipe, skip_required, small_fixture};
+use common::{fake_tools, one_page_pipe, skip_required, small_fixture, small_program};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -173,16 +173,13 @@ fn pack_archive(
         cmd.args(["--label", "note=##[error]x"]);
     }
     let [stdout, stderr] = streams;
-    cmd.args([
-        "--oci-archive",
-        out,
-        small_fixture().unwrap().to_str().unwrap(),
-    ])
-    .env("GITHUB_ACTIONS", "true")
-    .stdout(stdout)
-    .stderr(stderr)
-    .output()
-    .unwrap()
+    cmd.args(["--oci-archive", out])
+        .arg(small_program(dir).unwrap())
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(stdout)
+        .stderr(stderr)
+        .output()
+        .unwrap()
 }
 
 // TASK-654 (decision-126): `--oci-archive /dev/stdout` opened the filter's pipe, so the filter
@@ -339,10 +336,10 @@ fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
 fn an_oci_archive_on_another_path_to_a_stream_is_unchecked_and_warns() {
     // TASK-662: 3.0 checks it as it does `/dev/stdout`. Until then it goes out as in 2.6.x, a
     // command included, and the warning comes after it, as the stream can be standard error.
-    let Some(fixture) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(fixture) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
     let archive = file_archive(tmp.path(), true);
     assert!(archive.windows(3).any(|w| w == b"##["));
     for (i, redirect) in ["3>&1", "3>&2"].into_iter().enumerate() {
@@ -352,7 +349,7 @@ fn an_oci_archive_on_another_path_to_a_stream_is_unchecked_and_warns() {
                 "exec \"$0\" pack --label \"note=##[error]x\" --oci-archive /dev/fd/3 \"$1\" {redirect}"
             ))
             .arg(env!("CARGO_BIN_EXE_scratchsmith"))
-            .arg(fixture)
+            .arg(&fixture)
             .env("GITHUB_ACTIONS", "true")
             .output()
             .unwrap();
@@ -376,10 +373,10 @@ fn an_oci_archive_on_another_path_to_a_stream_is_unchecked_and_warns() {
 fn an_oci_archive_on_another_path_to_a_streams_file_starts_the_file() {
     // TASK-662: such a path opens the file again, at offset 0 and truncated. The text after the
     // archive then went to the stream's old offset, over the archive's start.
-    let Some(fixture) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(fixture) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
     let archive = file_archive(tmp.path(), false);
     let hook = "[hooks]\npost-pack = [[\"echo\", \"after\"]]\n";
     std::fs::write(tmp.path().join("post.toml"), hook).unwrap();
@@ -414,17 +411,25 @@ fn an_oci_archive_on_another_path_to_a_streams_file_starts_the_file() {
             "\nafter\n",
         ),
     ] {
-        starts_the_file(tmp.path(), fixture, &archive, redirect, before, args, after);
+        starts_the_file(
+            tmp.path(),
+            &fixture,
+            &archive,
+            redirect,
+            before,
+            args,
+            after,
+        );
     }
 }
 
 #[test]
 fn an_oci_archive_starts_the_file_while_a_process_that_a_hook_left_writes() {
     // Apart from the test above, as the hook's end waits 5 s for that process.
-    let Some(fixture) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(fixture) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
     let archive = file_archive(tmp.path(), false);
     // The process writes on until this pack ends and SIGPIPE stops it.
     let hook =
@@ -434,7 +439,7 @@ fn an_oci_archive_starts_the_file_while_a_process_that_a_hook_left_writes() {
     let report = "wrote OCI archive";
     starts_the_file(
         tmp.path(),
-        fixture,
+        &fixture,
         &archive,
         "> f 2>&1 3>&1",
         0,

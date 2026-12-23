@@ -21,8 +21,8 @@ use std::sync::{Mutex, PoisonError};
 mod common;
 use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
-    skip_optional, skip_required, small_fixture, strip_available, syft_available, tool_available,
-    unique_name, upx_available, DockerCleanup, FAKE_SYFT,
+    skip_optional, skip_required, small_fixture, small_program, strip_available, syft_available,
+    tool_available, unique_name, upx_available, DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -1129,12 +1129,13 @@ fn upx_packed_image_smoke_runs() {
         skip_required("no upx");
         return;
     }
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
         return;
     };
     let _g = docker_lock();
-    let (_own, bin) = own_name(bin);
+    let (_own, bin) = own_name(&bin);
     // upx compresses the binary; smoke:true runs the image once and bails if the loader could
     // not start it — so a successful return proves the compressed image still starts.
     let opts = PackOptions {
@@ -1725,17 +1726,17 @@ fn an_empty_or_zero_spelled_user_warns_as_root() {
 // start such an image, so it gets no root warning.
 #[test]
 fn a_uid_of_only_whitespace_is_deprecated() {
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
     for user in [" ", "\t:1000", "65532"] {
         let archive = tmp.path().join("img.tar");
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--user", user, "--format", "json", "--oci-archive"])
             .arg(&archive)
-            .arg(bin)
+            .arg(&bin)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2465,17 +2466,17 @@ fn index_signs_by_digest_and_reports_it(port: u16, target: &str, child: &str) {
 // files must stay under a low open-file limit. The files past it still ship as read.
 #[test]
 fn many_added_binaries_pack_under_a_low_open_file_limit() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
     let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
     let out_dir = tmp.path().join("out");
     // A walk of the image holds one directory per level, and the filters that GitHub Actions
     // turns on hold some descriptors too, so both are the same on every host.
     let deep = tmp.path().join("a/b/c/d/e/f");
     std::fs::create_dir_all(&deep).unwrap();
     let main = deep.join("app");
-    std::fs::copy(bin, &main).unwrap();
+    std::fs::copy(&bin, &main).unwrap();
     let mut pack = Command::new("sh");
     pack.env("GITHUB_ACTIONS", "true")
         .args(["-c", "ulimit -n 40 && exec \"$0\" \"$@\""])
@@ -2484,14 +2485,14 @@ fn many_added_binaries_pack_under_a_low_open_file_limit() {
         .args([&out_dir, &main]);
     for i in 0..60 {
         let tool = tmp.path().join(format!("tool{i}"));
-        std::fs::copy(bin, &tool).unwrap();
+        std::fs::copy(&bin, &tool).unwrap();
         let spec = format!("{}:/opt/tool{i}", tool.display());
         pack.args(["--add-binary", &spec]);
     }
     let out = pack.output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    let original = std::fs::read(bin).unwrap();
+    let original = std::fs::read(&bin).unwrap();
     for i in 0..60 {
         let staged = std::fs::read(out_dir.join(format!("opt/tool{i}"))).unwrap();
         assert!(staged == original, "tool{i}");
