@@ -153,7 +153,7 @@ A change that breaks one of these is wrong, even with every test green:
    (`feat/…`, `fix/…`, `docs/…`, `ci/…`). External contributors: **fork** the repo and
    branch there. You do not have push access here. The `no-changelog` label needs
    triage rights, so a maintainer applies it for you.
-2. **Keep it green** before pushing:
+2. **Run the checks** before you push:
    ```sh
    cargo fmt --all --check
    cargo clippy --all-targets --all-features -- -D warnings
@@ -164,66 +164,91 @@ A change that breaks one of these is wrong, even with every test green:
    # when you change a workflow or a composite action (CI adds --online=strict):
    uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck
    ```
-   `Cargo.toml` turns on the `clippy::pedantic` lints for the main crate, and `fuzz/Cargo.toml`
-   for the fuzz targets, so clippy fails on a new hit. Fix the hit if you can. If the code is
-   better as it is, put `#[allow(clippy::<lint>)]` on that one item, with the reason in a comment
-   beside or above it.
-   CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
-   also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
-   release with it through curl and through wget, tests that it refuses a missing or bad
-   signature bundle, runs clippy on the fuzz targets (see `fuzz/README.md`), tests the shell
-   completions, and packs and runs three real third-party tools
-   (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
-   graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
-   hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
-   `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (arbitre) and
-   CodeQL gates run too.
-   Each job that sets up Rust uses the version that builds the release, pinned in
-   `.github/actions/release-build/action.yml`. The exceptions are the MSRV build, the weekly
-   `rust-stable-canary.yml` on the newest stable Rust, and the fuzzing builds on nightly. A new
-   workflow needs a `setup-rust-toolchain` step with the same value.
-   `scripts/check_rust_toolchains.py` fails on another value, but it cannot see a job that runs
-   cargo with no such step, on the Rust of the runner.
-   A new file under `src/` needs a component in `codecov.yml`, unless its folder is listed there.
-   `scripts/check_codecov_components.py` checks this.
-   `scripts/check_doc_lists.py` compares lists in the docs with the code, such as the
-   architecture map in `AGENTS.md`. `scripts/check_markdown_links.py` checks the links in the
-   Markdown files that lead to a file or heading of this repository, and
-   `scripts/check_changesets.py` checks the changesets. Where a script cannot be sure, it only
-   warns. Any other fault fails the `lint` job.
-   Two scripts only print, for you to judge: `scripts/removed_names.py` lists the places that still
-   name a function, type or constant (Rust or Python) or a Rust module that your branch removed.
-   `scripts/prose_words.py` counts the net words of prose that your
-   branch adds.
-   On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
-   checks run. `ci required checks passed` fails on a draft on purpose. Mark
-   the PR ready for review to start the rest of CI.
-   `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
-   input or output reaches no doc. Document it in the same PR (see the test for where).
-   `tests/cli_surface.rs` and `tests/usage_spec.rs` pin the CLI surface in golden files. After a
-   reviewed CLI change, regenerate both with `BLESS=1 cargo test --test cli_surface --test usage_spec`.
-   Neither golden records help text, so a help edit needs no regen.
-   The JSON Schemas of the `--format json` reports and of `scratchsmith.toml` are goldens too,
-   `tests/*.schema.json`. After a reviewed report or config change, regenerate them with
-   `BLESS=1 cargo test --lib schema_golden`. Doc comments are not in them. A new `--format json`
-   report (a new `emit` call) gets a line in `json_reports!` in `src/report.rs`, and does not
-   compile without one. Under `CI`, each golden check refuses `BLESS`.
-   The `usage diff (CLI contract)` job compares the regenerated `tests/scratchsmith.usage.kdl`
-   with the spec of the last release and fails on a breaking change. Such a change needs the
-   deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that
-   cycle, in a major, and a security-exception refusal land with a re-baseline in the same PR: copy
-   `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
-   prints a warning that the released spec changed, and the maintainer reviews it.
-   The job also compares the inputs and outputs of `action.yml` with `tests/action.released.yml`,
-   under the same rules. There, a re-baseline copies `action.yml` over the released file.
-   After a usage version bump, regenerate `tests/scratchsmith.usage.kdl` with
-   `BLESS=1 cargo test --test usage_spec`. Then regenerate the released spec from the last tag.
-   Export the tag to a temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock`,
-   `src/test_support.rs` and `tests/usage_spec.rs` into it, and run
-   `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there. Then copy its
-   `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`.
-3. **Add a changeset** for any user-facing change (see below).
-4. Open the PR and fill in the template.
+   Some changes need one more step. See [Extra steps for some changes](#extra-steps-for-some-changes).
+3. **Add a changeset** for any user-facing change (see [Changesets](#changesets-release-notes)).
+4. **Open the PR** and fill in the template.
+
+### Extra steps for some changes
+
+| You change | Do this in the same PR | What fails without it |
+|---|---|---|
+| A long flag, a `scratchsmith.toml` key, or an action input or output | Document it. The test says where. | `tests/docs_coverage.rs` |
+| The CLI surface | After the review of the change, run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
+| A `--format json` report or `scratchsmith.toml` | After the review of the change, run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. | the schema golden tests |
+| A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
+| A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |
+| A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |
+| A new workflow that runs cargo | Add a `setup-rust-toolchain` step with [the Rust version of the release](#rust-versions-in-ci). | `scripts/check_rust_toolchains.py`, for a wrong version |
+
+`BLESS` does not work when `CI` is set: each golden check then refuses it.
+
+Two scripts only print, for you to judge:
+
+- `scripts/removed_names.py` lists the places that still name a function, type or constant (Rust or
+  Python) or a Rust module that your branch removed.
+- `scripts/prose_words.py` counts the net words of prose that your branch adds.
+
+### Clippy lints
+
+`Cargo.toml` turns on the `clippy::pedantic` lints for the main crate, and `fuzz/Cargo.toml` for the
+fuzz targets, so clippy fails on a new hit. Fix the hit if you can. If the code is better as it is,
+put `#[allow(clippy::<lint>)]` on that one item, with the reason in a comment beside or above it.
+
+### What CI adds
+
+CI runs all the checks of step 2, and also these:
+
+- an MSRV build, coverage (**≥ 90%** of lines) and `cargo audit`
+- the build of the static musl binary
+- ShellCheck on `install.sh`, an install of the latest release with it through curl and through
+  wget, and a test that it refuses a missing or bad signature bundle
+- clippy on the fuzz targets (see `fuzz/README.md`)
+- the shell completions
+- `pack real tools`: packs and runs three real third-party tools
+- `pack on Alpine (musl)`: runs the static binary in Alpine, compares its graphs with musl's loader,
+  and packs and runs curl with `--ca-certs`
+- the secret scan, the workflow lint (arbitre) and CodeQL
+- `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
+  map in `AGENTS.md`
+- `scripts/check_markdown_links.py`: looks at the links in the Markdown files that lead to a file or
+  heading of this repository
+- `scripts/check_changesets.py`: looks at the changesets
+
+Where one of the scripts cannot be sure, it only warns. Any other fault fails the `lint` job.
+
+On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL checks run.
+`ci required checks passed` fails on a draft on purpose. Mark the PR ready for review to start the
+rest of CI.
+
+### Rust versions in CI
+
+Each job that sets up Rust uses the version that builds the release, pinned in
+`.github/actions/release-build/action.yml`. The exceptions are the MSRV build, the weekly
+`rust-stable-canary.yml` on the newest stable Rust, and the fuzzing builds on nightly.
+`scripts/check_rust_toolchains.py` fails on another value. It cannot see a job that runs cargo with
+no `setup-rust-toolchain` step, on the Rust of the runner.
+
+### The contract with the last release
+
+The `usage diff (CLI contract)` job compares `tests/scratchsmith.usage.kdl` with the spec of the last
+release, `tests/scratchsmith.released.usage.kdl`. It also compares the inputs and outputs of
+`action.yml` with `tests/action.released.yml`. It fails on a breaking change. Such a change needs the
+deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md).
+
+Normally only the release PR changes the two released files. You change them by hand in two cases:
+
+- **A breaking change that is allowed:** the removal at the end of a deprecation cycle, in a major, or
+  a refusal under the security exception. In the same PR, copy `tests/scratchsmith.usage.kdl` over
+  `tests/scratchsmith.released.usage.kdl`, or `action.yml` over `tests/action.released.yml`. The job
+  then prints a warning that the released file changed, and the maintainer reviews it.
+- **A new version of `usage`** (`usage-lib` in `Cargo.toml`, `USAGE_VERSION` in `ci.yml`): a spec from
+  another version can read as a false break.
+  1. Run `BLESS=1 cargo test --test usage_spec`.
+  2. Export the last release tag to a temporary worktree.
+  3. Copy the current `Cargo.toml`, `Cargo.lock`, `src/test_support.rs` and `tests/usage_spec.rs`
+     into it.
+  4. Run `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there.
+  5. Copy its `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`.
 
 ## Conventional PR titles
 
@@ -264,7 +289,7 @@ A docs-only PR needs none even when users read those docs (`README.md`, `docs/`)
 ## Review
 
 Every PR that is ready for review runs CI (a draft runs only the checks listed under
-"Keep it green"). To request a second-opinion pass, comment `@claude review`
+[What CI adds](#what-ci-adds)). To request a second-opinion pass, comment `@claude review`
 (maintainer-only). Merge does **not** require an approving review
 (`required_approving_review_count: 0`, because this is a solo project). Merge **does**
 require all review threads resolved and the required checks green. Be kind, and see the
