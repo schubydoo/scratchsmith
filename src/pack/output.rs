@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
+use std::io::Write as _;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -192,15 +193,17 @@ impl<'a> Output<'a> {
         Ok(())
     }
 
+    /// Write the SBOM for a pipe. It can wait for a reader or fail, so it comes last.
+    pub(super) fn write_pending(&self) -> Result<()> {
+        let pending = self.pending.take();
+        pending.map_or(Ok(()), |(path, sbom)| write_within(path, sbom, SBOM_LIMIT))
+    }
+
     /// Copy what is not yet there of the staged tree at `rootfs`, and look at the directory. An
     /// entry of another user is an error, and so is another entry at a name of the tree, if
     /// another user could have put it there. Any other entry stays, as through 2.6.5, and comes
     /// back in a warning. `tools` says whether syft or grype ran.
     pub(super) fn fill(&self, rootfs: &Path, tools: bool) -> Result<Vec<String>> {
-        if let Some((path, sbom)) = self.pending.take() {
-            let writing = SbomFile(printable(&path));
-            write_within(path, sbom, SBOM_LIMIT).context(writing)?;
-        }
         let mut copied = self.copied.borrow_mut();
         let mut copy = TreeCopy::new(self, &mut copied);
         let dirs = copy.tree(rootfs)?;
@@ -907,14 +910,29 @@ fn open_dir(
 // How long a pipe can take the SBOM, as long as syft may run.
 const SBOM_LIMIT: Duration = Duration::from_mins(15);
 
-// Write `text` to the pipe `path`. One with no reader blocks the open, so a thread does it, which
-// ends with the process.
-fn write_within(path: PathBuf, text: String, limit: Duration) -> std::io::Result<()> {
+// Write the SBOM `text` to the pipe `path`. One that does not fit in the pipe waits for a reader, so
+// a thread does it, which ends with the process.
+fn write_within(path: PathBuf, text: String, limit: Duration) -> Result<()> {
+    let shown = printable(&path);
     let (done, written) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(std::fs::write(path, text)));
-    written
-        .recv_timeout(limit)
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+    std::thread::spawn(move || {
+        // As syft opens it. To write only, the open itself would wait for a reader.
+        let mut open = File::options();
+        let file = open
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path);
+        done.send(file.and_then(|mut file| file.write_all(text.as_bytes())))
+    });
+    match written.recv_timeout(limit) {
+        Ok(written) => written.context(SbomFile(shown)),
+        Err(_) => bail!(
+            "nothing read the whole SBOM from the pipe {shown} within {}",
+            crate::proc::limit_text(limit)
+        ),
+    }
 }
 
 // What `access` says of the directory. Any other error says nothing: a seccomp filter can refuse the
@@ -1129,11 +1147,20 @@ mod tests {
         let pipe = tmp.path().join("pipe");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        let err = write_within(pipe, "x".into(), Duration::from_millis(50)).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        let large = "x".repeat(1 << 20);
+        let write =
+            |text: &str, secs| write_within(pipe.clone(), text.into(), Duration::from_secs(secs));
+        // A small one fits in the pipe, as through 2.6.5.
+        write("x", 60).unwrap();
+        let err = write(&large, 1).unwrap_err().to_string();
+        let shown = printable(&pipe);
+        assert_eq!(
+            err,
+            format!("nothing read the whole SBOM from the pipe {shown} within 1 second")
+        );
         let file = tmp.path().join("file");
-        write_within(file.clone(), "x".into(), Duration::from_secs(60)).unwrap();
-        assert_eq!(std::fs::read(file).unwrap(), b"x");
+        write_within(file.clone(), large.clone(), Duration::from_mins(1)).unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), large);
     }
 
     // The reason of a failed first run is only here, and the words are the tool's.

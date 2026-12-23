@@ -1410,7 +1410,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         if let Ok(common) = &mut common {
             common.clock.timings.stage_ms += millis(copying);
         }
-        Ok(common.and_then(|common| filled.map(|_| common)))
+        let piped = output.write_pending();
+        Ok(common.and_then(|common| filled.and(piped).map(|()| common)))
     });
     let mut common = match staged {
         Ok(common) => common?,
