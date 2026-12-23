@@ -4636,6 +4636,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
     let files = files.map(|entry| entry.unwrap().metadata().unwrap());
     let tree: u64 = files.map(|m| m.len().next_multiple_of(4096)).sum();
     let tight = format!("{}", tree + (256 << 10));
+    let roomy = format!("{}", 6 * tree + (16 << 20));
     if Command::new("strip").arg("--version").output().is_ok() {
         let (code, said, dir) = packed("real", &tight, &[], "out --packages none --strip").unwrap();
         assert_eq!(code, Some(0), "{said}");
@@ -4661,7 +4662,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
 cat /dev/zero > "$TMPDIR/full" 2> /dev/null
 echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     let gate = "out --packages none --scan --scan-fail-on high";
-    let (code, said, dir) = packed("gate", "64m", &[("grype", grype)], gate).unwrap();
+    let (code, said, dir) = packed("gate", &roomy, &[("grype", grype)], gate).unwrap();
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("vulnerability scan failed"), "{said}");
     assert!(!said.contains("TMPDIR"), "{said}");
@@ -4701,9 +4702,10 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
 case "$*" in */small/*) cat /dev/zero > "$TMPDIR/full" 2> /dev/null || :;; esac"#
     );
     let flags = format!("out --packages none --sbom --sbom-file out/sbom.json {link}");
-    let (code, said, dir) = packed("cleared", "64m", &[("syft", &full)], &flags).unwrap();
+    let (code, said, dir) = packed("cleared", &roomy, &[("syft", &full)], &flags).unwrap();
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("stages it in out itself"), "{said}");
+    assert!(!said.contains("too little room"), "{said}");
     assert!(dir.join("out/sbom.json").exists());
     assert!(dir.join("out/lnk").is_symlink());
 
