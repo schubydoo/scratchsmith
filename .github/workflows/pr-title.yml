@@ -27,21 +27,9 @@ jobs:
     permissions:
       pull-requests: read
     steps:
-      # Mint a short-lived scratchsmith-ci App token (higher REST rate limit than
-      # the github-actions[bot] pool). Same-repo PRs only (forks can't read App
-      # secrets). Soft-fail: an empty token falls back to GITHUB_TOKEN.
-      - name: Mint scratchsmith-ci App token
-        id: app-token
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          permission-pull-requests: read
       - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           types: |
             feat

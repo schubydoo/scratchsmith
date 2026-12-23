@@ -2318,7 +2318,7 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
         let effect = if musl {
             "musl does not check the machine of a library, so the program can fail to start"
         } else {
-            "the loader will not load it and the image cannot start"
+            "the loader will not load it and the program cannot start"
         };
         assert!(of_pack[0].contains(effect), "{}", of_pack[0]);
 
@@ -2338,6 +2338,779 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             let report: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");
         }
+    }
+}
+
+// Whether the host has the compiler of `build_for`. Skips the test if not.
+fn can_build_for(libc: &str) -> bool {
+    let compiler = if libc == "musl" { "musl-gcc" } else { "cc" };
+    let found = tool_available(compiler);
+    if !found {
+        skip_required(&format!("no {compiler}"));
+    }
+    found
+}
+
+fn build_for(libc: &str, args: &[&str]) {
+    if libc == "musl" {
+        musl_gcc(args);
+    } else {
+        cc(args);
+    }
+}
+
+// Compile `dir/<file>`: a library, or a program if it is `app`, that defines `body` and needs each
+// of `needs`, a path under `dir`, by its file name. It searches `rpath`, as DT_RPATH, which a glibc
+// object passes on, as each musl object does.
+fn build_object(libc: &str, dir: &Path, file: &str, body: &str, needs: &[&str], rpath: &str) {
+    let out = dir.join(file);
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let src = dir.join("object.c");
+    std::fs::write(&src, body).unwrap();
+    let mut args = vec!["-o".to_string(), out.display().to_string()];
+    if file != "app" {
+        args.extend(["-shared".to_string(), "-fPIC".to_string()]);
+    }
+    args.push(src.display().to_string());
+    for need in needs {
+        let need = dir.join(need);
+        args.push(format!("-L{}", need.parent().unwrap().display()));
+        let name = need.file_name().unwrap().to_str().unwrap();
+        args.push(format!("-l:{name}"));
+    }
+    args.push("-Wl,--disable-new-dtags,--allow-shlib-undefined".to_string());
+    if !rpath.is_empty() {
+        args.push(format!("-Wl,-rpath,{rpath}"));
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    build_for(libc, &args);
+}
+
+// The program calls `start`, if it has one, then opens each argument and calls its `run`. It exits
+// with the first result that is not 0.
+fn opener(start: &str) -> String {
+    let (declare, call) = if start.is_empty() {
+        (String::new(), "0".to_string())
+    } else {
+        (format!("int {start}(void);"), format!("{start}()"))
+    };
+    format!(
+        "#include <dlfcn.h>\n{declare}\nint main(int argc,char**argv){{int r={call};\
+         for(int i=1;i<argc&&!r;i++){{void*h=dlopen(argv[i],RTLD_NOW);if(!h)return 99;\
+         r=((int(*)(void))dlsym(h,\"run\"))();}}return r;}}"
+    )
+}
+
+// Pack `dir/app` with each of `plugins` as an `--include`. Then run it on the host and in the image,
+// with each list of plugins to open, and compare the exit codes: the real loader is the judge.
+fn image_runs_as_the_host(libc: &str, dir: &Path, plugins: &[&str], runs: &[(&[&str], i32)]) {
+    let rootfs = dir.join("rootfs");
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", "-n", "-o"]).arg(&rootfs);
+    for plugin in plugins {
+        pack.arg("--include").arg(dir.join(plugin));
+    }
+    let out = pack
+        .arg(dir.join("app"))
+        .output()
+        .expect("run scratchsmith");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{libc}: {stderr}");
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    for (open, want) in runs {
+        let app = dir.join("app");
+        let open: Vec<_> = open.iter().map(|plugin| dir.join(plugin)).collect();
+        let host = Command::new(&app).args(&open).output().expect("run app");
+        assert_eq!(host.status.code(), Some(*want), "{libc} host: {open:?}");
+        let image = in_rootfs(&rootfs, &app).args(&open).output().unwrap();
+        let stderr = String::from_utf8_lossy(&image.stderr);
+        assert_eq!(
+            image.status.code(),
+            Some(*want),
+            "{libc} {open:?}: {stderr}"
+        );
+    }
+}
+
+// TASK-785. The loader loads all that the program needs before the program opens a plugin. So a
+// library of both is searched through the program's chain, also when the plugin is nearer to it.
+#[test]
+fn a_library_that_a_plugin_needs_too_is_searched_as_the_program_loads_it() {
+    for libc in ["glibc", "musl"] {
+        if !can_build_for(libc) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = &tmp.path().canonicalize().unwrap();
+        let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
+            build_object(libc, dir, file, body, needs, rpath);
+        };
+        object("lib/libx.so", "int x(void){return 0;}", &[], "");
+        object("plug/other/libx.so", "int x(void){return 7;}", &[], "");
+        object("plug/other/libown.so", "int own(void){return 0;}", &[], "");
+        let calls = |name: &str, needs: &str| {
+            format!("int {needs}(void);int {name}(void){{return {needs}();}}")
+        };
+        object("lib/libdep.so", &calls("dep", "x"), &["lib/libx.so"], "");
+        object("lib/libb.so", &calls("b", "dep"), &["lib/libdep.so"], "");
+        object("lib/liba.so", &calls("a", "b"), &["lib/libb.so"], "");
+        object(
+            "plug/plugin.so",
+            "int dep(void);int own(void);int run(void){return dep()+own();}",
+            &["lib/libdep.so", "plug/other/libown.so"],
+            "$ORIGIN/other:$ORIGIN/../lib",
+        );
+        object("app", &opener("a"), &["lib/liba.so"], "$ORIGIN/lib");
+        let runs: [(&[&str], i32); 2] = [(&[], 0), (&["plug/plugin.so"], 0)];
+        image_runs_as_the_host(libc, dir, &["plug/plugin.so"], &runs);
+    }
+}
+
+// TASK-785. The program can open one plugin and not the other, so a library of both needs what each
+// one's chain finds.
+#[test]
+fn a_library_of_two_plugins_is_searched_through_the_chain_of_each() {
+    for libc in ["glibc", "musl"] {
+        if !can_build_for(libc) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = &tmp.path().canonicalize().unwrap();
+        let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
+            build_object(libc, dir, file, body, needs, rpath);
+        };
+        object("one/liby.so", "int y(void){return 11;}", &[], "");
+        object("two/liby.so", "int y(void){return 22;}", &[], "");
+        let shared = "int y(void);int shared(void){return y();}";
+        object("lib/libshared.so", shared, &["one/liby.so"], "");
+        for plugin in ["one/plugin.so", "two/plugin.so"] {
+            let body = "int shared(void);int run(void){return shared();}";
+            object(
+                plugin,
+                body,
+                &["lib/libshared.so"],
+                "$ORIGIN:$ORIGIN/../lib",
+            );
+        }
+        object("app", &opener(""), &[], "");
+        let plugins = ["one/plugin.so", "two/plugin.so"];
+        let runs: [(&[&str], i32); 2] = [(&["one/plugin.so"], 11), (&["two/plugin.so"], 22)];
+        image_runs_as_the_host(libc, dir, &plugins, &runs);
+    }
+}
+
+// `dir/app`, and two plugins that both lead to a library which needs `x`. The search path of
+// `one/plugin.so` finds it. `own` says what the program's own directory holds under that name, or
+// how ldconfig sees the copies.
+fn build_plugin_that_finds(libc: &str, dir: &Path, x: &str, own: &str, at_start: bool) {
+    let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
+        build_object(libc, dir, file, body, needs, rpath);
+    };
+    let (own_x, one_x) = (format!("lib/{x}"), format!("one/{x}"));
+    object(&one_x, "int x(void){return 0;}", &[], "");
+    object(
+        "lib/libdep.so",
+        "int x(void);int dep(void){return x();}",
+        &[&one_x],
+        "",
+    );
+    object(
+        "lib/libb.so",
+        "int dep(void);int b(void){return dep();}",
+        &["lib/libdep.so"],
+        "",
+    );
+    object(
+        "lib/liba.so",
+        "int b(void);int a(void){return b();}",
+        &["lib/libb.so"],
+        "",
+    );
+    match own {
+        "text" => std::fs::write(dir.join(&own_x), "no library").unwrap(),
+        "library" => object(&own_x, "int x(void){return 0;}", &[], ""),
+        _ => {}
+    }
+    let run = "int dep(void);int run(void){return dep();}";
+    object(
+        "one/plugin.so",
+        run,
+        &["lib/libdep.so"],
+        "$ORIGIN:$ORIGIN/../lib",
+    );
+    object("two/plugin.so", run, &["lib/libdep.so"], "$ORIGIN/../lib");
+    if at_start {
+        object("app", &opener("a"), &["lib/liba.so"], "$ORIGIN/lib");
+    } else {
+        object("app", &opener(""), &[], "");
+    }
+    set_up_copies(libc, dir, x, own);
+}
+
+// The rest of `build_plugin_that_finds`, for an `own` that is about the copies.
+fn set_up_copies(libc: &str, dir: &Path, x: &str, own: &str) {
+    let object = |file: &str, body: &str, needs: &[&str], rpath: &str| {
+        build_object(libc, dir, file, body, needs, rpath);
+    };
+    let one_x = format!("one/{x}");
+    // After the links, which would record the DT_SONAME.
+    let with_soname = |file: &str, soname: &str| {
+        let (out, src) = (dir.join(file), dir.join("object.c"));
+        std::fs::write(&src, "int x(void){return 0;}").unwrap();
+        let soname = format!("-Wl,-soname,{soname}");
+        let (out, src) = (out.to_str().unwrap(), src.to_str().unwrap());
+        build_for(libc, &["-shared", "-fPIC", &soname, "-o", out, src]);
+    };
+    let third = |name: &str| {
+        let need = format!("three/{name}");
+        object(&need, "int x(void){return 0;}", &[], "");
+        let run = "int x(void);int run(void){return x();}";
+        object("three/plugin.so", run, &[&need], "$ORIGIN");
+    };
+    // A need with no DT_SONAME yet is the path as given.
+    let needs_by_path = |needs: &[&str]| {
+        let (out, src) = (dir.join("three/plugin.so"), dir.join("object.c"));
+        std::fs::create_dir_all(dir.join("three")).unwrap();
+        std::fs::write(&src, "int x(void);int run(void){return x();}").unwrap();
+        let needs = needs.iter().map(|need| format!("{}/{need}", dir.display()));
+        let needs: Vec<String> = needs.collect();
+        let mut args = vec!["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"];
+        args.extend([out.to_str().unwrap(), src.to_str().unwrap()]);
+        args.extend(needs.iter().map(String::as_str));
+        build_for(libc, &args);
+    };
+    match own {
+        "soname" => with_soname(&one_x, "libother.so"),
+        "soname, and a third plugin's copy" => {
+            third(x);
+            with_soname(&one_x, "libother.so");
+        }
+        "a third plugin's library with the soname" => {
+            third("libthird.so");
+            with_soname("three/libthird.so", x);
+        }
+        "link" => {
+            let file = format!("{one_x}.1");
+            with_soname(&file, &format!("{x}.1"));
+            std::fs::remove_file(dir.join(&one_x)).unwrap();
+            std::os::unix::fs::symlink(format!("{x}.1"), dir.join(&one_x)).unwrap();
+        }
+        "a link beside the real file" | "that link's name on another library" => {
+            std::fs::create_dir(dir.join("real")).unwrap();
+            if own == "that link's name on another library" {
+                let other = format!("real/{x}");
+                object(&other, "int x(void){return 0;}", &[], "");
+                needs_by_path(&[&other]);
+                with_soname(&other, "libthird.so");
+            }
+            with_soname(&format!("real/{x}.1"), &format!("{x}.1"));
+            std::os::unix::fs::symlink(format!("real/{x}.1"), dir.join(x)).unwrap();
+            with_soname(&one_x, "libother.so");
+        }
+        "a library that lacks one" => {
+            object("lib/libgone.so", "int gone(void){return 0;}", &[], "");
+            let body = "int gone(void);int x(void){return gone();}";
+            object(&format!("lib/{x}"), body, &["lib/libgone.so"], "");
+            std::fs::remove_file(dir.join("lib/libgone.so")).unwrap();
+        }
+        "a link by path" | "a link by path beside a library" => {
+            object("other/libo.so", "int o(void){return 0;}", &[], "");
+            std::os::unix::fs::symlink(format!("../{one_x}"), dir.join("other").join(x)).unwrap();
+            let by_path = format!("lib/../other/{x}");
+            if own == "a link by path" {
+                needs_by_path(&[&by_path]);
+            } else {
+                needs_by_path(&[&by_path, "other/libo.so"]);
+            }
+            with_soname(&one_x, &format!("{x}.1"));
+        }
+        _ => {}
+    }
+}
+
+const FROM_CACHE: &str = "only through the image's /etc/ld.so.cache";
+const NO_START: &str = "the program cannot start";
+const NO_OPEN: &str = "the program cannot open an --include";
+const REFUSED: &str = "leads past a file that Scratchsmith refuses";
+
+// The name of the library, `own` of `build_plugin_that_finds`, whether the program needs it at its
+// start, then the warning and the exit code on glibc and on musl. ldconfig caches no file
+// named `x.so`.
+type PluginFindsCase = (&'static str, &'static str, bool, [(&'static str, i32); 2]);
+const OTHER_COPY: &str = "The program can load another copy of a library";
+const PLUGIN_FINDS: [PluginFindsCase; 15] = [
+    ("libx.so", "none", true, [(FROM_CACHE, 0), (NO_START, 127)]),
+    ("x.so", "none", true, [(NO_START, 127), (NO_START, 127)]),
+    ("libx.so", "text", true, [(REFUSED, 0), (REFUSED, 127)]),
+    ("libx.so", "none", false, [(FROM_CACHE, 0), (NO_OPEN, 99)]),
+    ("x.so", "none", false, [(NO_OPEN, 99), (NO_OPEN, 99)]),
+    ("libx.so", "library", true, [("", 0), ("", 0)]),
+    (
+        "libx.so",
+        "soname",
+        true,
+        [(NO_START, 127), (NO_START, 127)],
+    ),
+    ("libx.so", "link", true, [(FROM_CACHE, 0), (NO_START, 127)]),
+    (
+        "libx.so",
+        "soname, and a third plugin's copy",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    (
+        "x.so",
+        "a third plugin's library with the soname",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    // The image of 2.7.0 lacked the program's own copy, so glibc started it.
+    (
+        "libx.so",
+        "a library that lacks one",
+        true,
+        [(OTHER_COPY, 0), (OTHER_COPY, 127)],
+    ),
+    // The third `--include` is `./libx.so`, so the stager links that name beside the real file.
+    (
+        "libx.so",
+        "a link beside the real file",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+    (
+        "libx.so",
+        "that link's name on another library",
+        true,
+        [(NO_START, 127), (NO_START, 127)],
+    ),
+    // ld.so.conf lists the directory of the link only if a library or the loader is staged there.
+    (
+        "libx.so",
+        "a link by path",
+        true,
+        [(NO_START, 127), (NO_START, 127)],
+    ),
+    (
+        "libx.so",
+        "a link by path beside a library",
+        true,
+        [(FROM_CACHE, 0), (NO_START, 127)],
+    ),
+];
+
+// TASK-785. A library that only a plugin's search path finds still packs, and the warning says what
+// the loader does with the image.
+#[test]
+fn a_library_that_only_a_plugin_finds_warns_of_what_the_image_does() {
+    for (i, libc) in ["glibc", "musl"].into_iter().enumerate() {
+        if !can_build_for(libc) {
+            return;
+        }
+        for (x, own, at_start, effects) in PLUGIN_FINDS {
+            let (warning, exit) = effects[i];
+            let case = format!("{libc} {x} {own} {at_start}");
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = &tmp.path().canonicalize().unwrap();
+            build_plugin_that_finds(libc, dir, x, own, at_start);
+            let at = |file: &str| dir.join(file).to_str().unwrap().to_string();
+            let (app, one, two, three, rootfs) = (
+                at("app"),
+                at("one/plugin.so"),
+                at("two/plugin.so"),
+                at("three/plugin.so"),
+                at("rootfs"),
+            );
+            let scratchsmith = |args: &[&str]| {
+                let mut includes = vec!["--include", &one, "--include", &two];
+                let relative = format!("./{x}");
+                if dir.join(x).exists() {
+                    includes.extend(["--include", &relative]);
+                }
+                if Path::new(&three).exists() {
+                    includes.extend(["--include", &three]);
+                }
+                let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                    .args(args)
+                    .args(includes)
+                    .arg(&app)
+                    .output()
+                    .expect("run scratchsmith");
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                assert!(out.status.success(), "{case}: {stderr}");
+                (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+            };
+            let (_, stderr) = scratchsmith(&["--verbose", "pack", "-n", "-o", &rootfs]);
+            let lines = |start: &str| -> Vec<&str> {
+                stderr
+                    .lines()
+                    .filter_map(|l| l.strip_prefix(start))
+                    .collect()
+            };
+            let warnings = lines("warning: ");
+            let (graph, _) = scratchsmith(&["graph", "--format", "json"]);
+            let graph: serde_json::Value = serde_json::from_str(&graph).unwrap();
+            assert_eq!(graph["warnings"], serde_json::json!(warnings), "{case}");
+            let mut walks = lines("verbose: ");
+            walks.retain(|l| {
+                l.ends_with("walk the --include libraries together with the program too")
+            });
+            if own == "library" {
+                assert!(warnings.is_empty() && walks.is_empty(), "{case}: {stderr}");
+            } else {
+                assert_eq!((warnings.len(), walks.len()), (1, 1), "{case}: {stderr}");
+                assert!(warnings[0].contains(warning), "{case}: {stderr}");
+                assert!(warnings[0].contains(x), "{case}: {stderr}");
+                let why = if own == "text" {
+                    "the walk failed ("
+                } else {
+                    "a library is missing in"
+                };
+                assert!(walks[0].starts_with(why), "{case}: {}", walks[0]);
+            }
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                continue;
+            }
+            std::fs::create_dir_all(dir.join("rootfs/proc")).unwrap();
+            let image = |open: &[&str]| {
+                let out = in_rootfs(Path::new(&rootfs), Path::new(&app))
+                    .args(open)
+                    .output();
+                out.unwrap().status.code()
+            };
+            assert_eq!(image(&[&two]), Some(exit), "{case}");
+            if !at_start {
+                assert_eq!(image(&[&one, &two]), Some(0), "{case}");
+            }
+        }
+    }
+}
+
+// Each tree is `(file, body, needs, search path)` for `build_object`, then the plugins of the pack.
+// Then the names that the loader can miss, and what each start exits with on glibc and on musl. All
+// of it is what the image of 2.7.0 does.
+type OldImageCase = (
+    &'static str,
+    &'static [(
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static str,
+    )],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [(&'static [&'static str], [i32; 2])],
+);
+const OLD_IMAGES: [OldImageCase; 3] = [
+    // The program starts because `one/libx.so` loads `g.so`. Its own `lib/libx.so` does not.
+    (
+        "a",
+        &[
+            ("one/g.so", "int g(void){return 0;}", &[], ""),
+            (
+                "one/libx.so",
+                "int g(void);int x(void){return g();}",
+                &["one/g.so"],
+                "$ORIGIN",
+            ),
+            ("lib/libx.so", "int x(void){return 0;}", &[], ""),
+            (
+                "lib/libfrom.so",
+                "int g(void);int from(void){return g();}",
+                &["one/g.so"],
+                "",
+            ),
+            (
+                "lib/libdep.so",
+                "int x(void);int from(void);int dep(void){return x()+from();}",
+                &["lib/libx.so", "lib/libfrom.so"],
+                "",
+            ),
+            (
+                "lib/libb.so",
+                "int dep(void);int b(void){return dep();}",
+                &["lib/libdep.so"],
+                "",
+            ),
+            (
+                "lib/liba.so",
+                "int b(void);int a(void){return b();}",
+                &["lib/libb.so"],
+                "",
+            ),
+            (
+                "one/plugin.so",
+                "int dep(void);int run(void){return dep();}",
+                &["lib/libdep.so"],
+                "$ORIGIN:$ORIGIN/../lib",
+            ),
+            ("app", "", &["lib/liba.so"], "$ORIGIN/lib"),
+        ],
+        &["one/plugin.so"],
+        &["g.so"],
+        &[(&[], [0, 127]), (&["one/plugin.so"], [0, 127])],
+    ),
+    // `b/B.so` opens because the image has only the `libmid.so` of `a/A.so`, which finds `y.so`.
+    (
+        "",
+        &[
+            ("a/y.so", "int y(void){return 0;}", &[], ""),
+            (
+                "c/libshared.so",
+                "int y(void);int shared(void){return y();}",
+                &["a/y.so"],
+                "",
+            ),
+            (
+                "a/libmid.so",
+                "int shared(void);int mid(void){return shared();}",
+                &["c/libshared.so"],
+                "$ORIGIN",
+            ),
+            (
+                "b/libmid.so",
+                "int shared(void);int mid(void){return shared();}",
+                &["c/libshared.so"],
+                "",
+            ),
+            (
+                "c/libq.so",
+                "int mid(void);int q(void){return mid();}",
+                &["a/libmid.so"],
+                "",
+            ),
+            (
+                "a/A.so",
+                "int q(void);int run(void){return q();}",
+                &["c/libq.so"],
+                "$ORIGIN:$ORIGIN/../c",
+            ),
+            (
+                "b/B.so",
+                "int q(void);int run(void){return q();}",
+                &["c/libq.so"],
+                "$ORIGIN:$ORIGIN/../c",
+            ),
+            ("app", "", &[], ""),
+        ],
+        &["a/A.so", "b/B.so"],
+        &["y.so"],
+        &[(&["a/A.so"], [0, 0]), (&["b/B.so"], [0, 99])],
+    ),
+    // The search path of `a/A.so` finds `liby.so`. No search finds `libgone.so`.
+    (
+        "",
+        &[
+            ("a/liby.so", "int y(void){return 0;}", &[], ""),
+            (
+                "c/libshared.so",
+                "int y(void);int shared(void){return y();}",
+                &["a/liby.so"],
+                "",
+            ),
+            (
+                "a/A.so",
+                "int shared(void);int run(void){return shared();}",
+                &["c/libshared.so"],
+                "$ORIGIN:$ORIGIN/../c",
+            ),
+            (
+                "b/B.so",
+                "int shared(void);int run(void){return shared();}",
+                &["c/libshared.so"],
+                "$ORIGIN/../c",
+            ),
+            ("u/libgone.so", "int gone(void){return 0;}", &[], ""),
+            ("t/libz.so", "int z(void){return 0;}", &[], ""),
+            (
+                "u/libz.so",
+                "int gone(void);int z(void){return gone();}",
+                &["u/libgone.so"],
+                "",
+            ),
+            (
+                "c2/libq2.so",
+                "int z(void);int q2(void){return z();}",
+                &["t/libz.so"],
+                "",
+            ),
+            (
+                "t/T.so",
+                "int q2(void);int run(void){return q2();}",
+                &["c2/libq2.so"],
+                "$ORIGIN:$ORIGIN/../c2",
+            ),
+            (
+                "u/U.so",
+                "int q2(void);int run(void){return q2();}",
+                &["c2/libq2.so"],
+                "$ORIGIN:$ORIGIN/../c2",
+            ),
+            ("app", "", &[], ""),
+        ],
+        &["a/A.so", "b/B.so", "t/T.so", "u/U.so"],
+        &["liby.so", "libgone.so"],
+        &[
+            (&["a/A.so"], [0, 0]),
+            (&["b/B.so"], [0, 99]),
+            (&["t/T.so"], [0, 0]),
+            (&["u/U.so"], [0, 99]),
+        ],
+    ),
+];
+
+// TASK-785. If the loader can miss a library that 2.7.0 staged, the image starts what the image of
+// 2.7.0 started. A file that 2.7.0 left out does not join it, and no warning denies a copy that the
+// search path of a plugin finds.
+#[test]
+fn an_image_with_a_library_that_the_loader_can_miss_starts_what_it_started_before() {
+    for (i, libc) in ["glibc", "musl"].into_iter().enumerate() {
+        if !can_build_for(libc) {
+            return;
+        }
+        for (start, objects, plugins, missed, runs) in OLD_IMAGES {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = &tmp.path().canonicalize().unwrap();
+            for (file, body, needs, rpath) in objects {
+                let opener = opener(start);
+                let body = if *file == "app" { &opener } else { *body };
+                build_object(libc, dir, file, body, needs, rpath);
+            }
+            let gone = dir.join("u/libgone.so");
+            if gone.exists() {
+                std::fs::remove_file(gone).unwrap();
+            }
+            let (app, rootfs) = (dir.join("app"), dir.join("rootfs"));
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "-n", "-o"]).arg(&rootfs);
+            for plugin in plugins {
+                pack.arg("--include").arg(dir.join(plugin));
+            }
+            let out = pack.arg(&app).output().expect("run scratchsmith");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let case = format!("{libc} {missed:?}: {stderr}");
+            assert!(out.status.success(), "{case}");
+            let warnings: Vec<_> = stderr
+                .lines()
+                .filter(|l| l.starts_with("warning: "))
+                .collect();
+            assert_eq!(warnings.len(), missed.len(), "{case}");
+            for name in missed {
+                let text = format!(" needs `{name}`, which the loader's search can fail to find");
+                assert!(warnings.iter().any(|w| w.contains(&text)), "{case}");
+            }
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                continue;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            for (open, exits) in runs {
+                let open: Vec<_> = open.iter().map(|plugin| dir.join(plugin)).collect();
+                let image = in_rootfs(&rootfs, &app).args(&open).output().unwrap();
+                assert_eq!(image.status.code(), Some(exits[i]), "{open:?} {case}");
+            }
+        }
+    }
+}
+
+// TASK-784. A library of another arch that only an `--include` or an `--add-binary` file needs does
+// not stop the packed program, and the warning says what it stops.
+#[test]
+fn a_library_of_another_arch_that_the_program_does_not_need_warns_and_the_image_starts() {
+    let effects = [
+        (
+            "glibc",
+            "the loader will not load it and the program cannot start",
+            "the loader will not load it and the program cannot open it",
+        ),
+        (
+            "musl",
+            "so the program can fail to start, or crash",
+            "so the program can fail to open it, or crash",
+        ),
+    ];
+    for (libc, no_start, no_open) in effects {
+        if !can_build_for(libc) {
+            return;
+        }
+        let build = |args: &[&str]| build_for(libc, args);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(dir.join("dep.c"), "int dep(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("lib.c"),
+            "int dep(void); int lib(void){return dep();}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("app.c"), "int main(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("tool.c"),
+            "int dep(void); int main(void){return dep();}",
+        )
+        .unwrap();
+        build(&["-o", &p("app"), &p("app.c")]);
+        for (file, src, dep, shared) in [
+            ("plugin.so", "lib.c", "libofplugin.so", true),
+            ("libadded.so", "lib.c", "libofadded.so", true),
+            ("tool", "tool.c", "liboftool.so", false),
+        ] {
+            build(&["-shared", "-fPIC", "-o", &p(dep), &p("dep.c")]);
+            let kind: &[&str] = if shared { &["-shared", "-fPIC"] } else { &[] };
+            let (out, src, by_name) = (p(file), p(src), format!("-l:{dep}"));
+            let link = [
+                "-o",
+                &out,
+                &src,
+                "-L",
+                &p(""),
+                &by_name,
+                "-Wl,-rpath,$ORIGIN",
+            ];
+            build(&[kind, &link].concat());
+            let mut bytes = std::fs::read(p(dep)).unwrap();
+            // e_machine is the little-endian u16 at offset 18 of the ELF header.
+            bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+            std::fs::write(p(dep), bytes).unwrap();
+        }
+        let rootfs = dir.join("rootfs");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o", rootfs.to_str().unwrap()])
+            .args(["--include", &p("plugin.so"), "--add-binary", &p("tool")])
+            .args(["--add-binary", &p("libadded.so"), &p("app")])
+            .output()
+            .expect("run scratchsmith");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{libc}: {stderr}");
+        for (dep, effect) in [
+            ("libofplugin.so", no_open),
+            ("libofadded.so", no_open),
+            ("liboftool.so", no_start),
+        ] {
+            let start = format!("warning: `{dep}` resolved to ");
+            let of_dep: Vec<_> = stderr.lines().filter(|l| l.starts_with(&start)).collect();
+            assert_eq!(of_dep.len(), 1, "{libc} {dep}: {stderr}");
+            assert!(of_dep[0].contains(effect), "{libc}: {}", of_dep[0]);
+        }
+        if !chroot_available() {
+            skip_required("no unprivileged user namespace for `unshare -r chroot`");
+            return;
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let status = |program: &str| {
+            in_rootfs(&rootfs, &dir.join(program))
+                .output()
+                .unwrap()
+                .status
+        };
+        assert!(status("app").success(), "{libc}");
+        // musl loads the library, as it reads no machine. Its code is this host's here.
+        assert_eq!(status("tool").success(), libc == "musl");
     }
 }
 

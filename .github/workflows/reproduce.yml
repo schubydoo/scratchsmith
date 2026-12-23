@@ -75,23 +75,10 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
-      # scratchsmith-ci App token, so this API call counts against the App's own rate limit and
-      # not the 1,000/hr GITHUB_TOKEN pool. Soft: without it (a fork PR), github.token is used.
-      - name: Mint scratchsmith-ci App token
-        id: app-token
-        if: >-
-          ${{ github.event_name != 'pull_request'
-          || github.event.pull_request.head.repo.full_name == github.repository }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          permission-contents: read
       - name: Compare with the published binary
         if: github.event_name != 'pull_request'
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
           REBUILT: ${{ steps.build.outputs.binary }}
         run: |
           set -euo pipefail
