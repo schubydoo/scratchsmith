@@ -1,6 +1,6 @@
 //! Daemonless registry push via oci-client: blobs before manifest, auth from the Docker
-//! config. Username/password creds ride oci-client's own token exchange; an identity-token
-//! credential is exchanged here for a bearer access token (oci-client can't do that grant).
+//! config. A username and password and an identity token are both exchanged here for a bearer
+//! token, at a checked realm. A Basic login goes to oci-client only through its token cache.
 
 use crate::image::{self, ImageConfig};
 use crate::stager::StagedTree;
