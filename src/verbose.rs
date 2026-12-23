@@ -1,5 +1,6 @@
-//! `--verbose`: one stderr line for each resolver and stager decision. Off by default, so
-//! a run without the flag prints exactly what it printed before (TASK-011).
+//! `--verbose`: one stderr line for each resolver and stager decision and each blob check of a
+//! push, and one for the variables that a confined cgo build does not get as the user set them.
+//! Off by default, so a run without the flag prints exactly what it printed before (TASK-011).
 //!
 //! A plain switch, not the `tracing` crate: the lines are for a person reading one run, and
 //! a subscriber would add dependencies to the musl build for no line a user could not read.

@@ -817,7 +817,9 @@ several users, such as NFS with `all_squash` or `root_squash`, or CIFS and 9p wi
 such a user gets the warning.
 
 The pack does not notice a change to the content of a file that it copied, or a change after it
-looked. When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
+looked. It can also miss an entry that your own user, or one that the file system shows as you,
+replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
+was made). When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
 
 </details>
 

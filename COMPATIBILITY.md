@@ -16,7 +16,8 @@ A breaking change to any of these requires a new **major** version. This page is
   The contract also covers their short aliases, their defaults, and whether they take a value
   or are repeatable. It covers the accepted **enum values** too (for example
   `--sbom-format cyclonedx-json`, `--scan-fail-on high`), and the ecosystem word of
-  `pack <ecosystem> <source>`, which is `go`.
+  `pack <ecosystem> <source>`, which is `go`. What `pack go --cgo-confine` stops can grow in a
+  minor release, so a build that needs more than the documented access can stop working.
 - **`scratchsmith.toml`**: the config keys and their types, and the accepted values of a key
   that takes a fixed set, such as `[fetch] ecosystem = "go"`.
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`,
@@ -172,7 +173,7 @@ wrong-exit-`0` rule.
 |--------|------|------|
 | **Additive**: a new flag, subcommand, optional config key, JSON field, Action output, or optional Action input | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
+| **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. What `pack go --cgo-confine` stops is not under this rule (see **CLI surface** above). |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
 Neither the fix of a wrong exit `0` nor the security exception allows a removal or a rename on any
