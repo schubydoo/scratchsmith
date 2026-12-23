@@ -4955,6 +4955,7 @@ deletes any file:</p>
 <li>a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code></li>
 <li>a PAX <code>size</code> that is not a number or differs from the header's</li>
 <li>an empty GNU long name or link</li>
+<li>in a layer, a name with a zero byte, or a link whose target has one</li>
 <li>a name prefix or mode that Go reads another way</li>
 </ul>
 <p>It refuses these whiteouts:</p>
@@ -4971,13 +4972,15 @@ deletes any file:</p>
 <li>image JSON that gives a key that <code>unpack</code> reads in another case, or any key twice, because
   Go-based tools match keys in any case</li>
 </ul>
-<p><code>unpack</code> reads the name of each archive entry as an extracting tool cleans it, so <code>/index.json</code>
-counts as a second <code>index.json</code>. It also refuses these in the archive:</p>
+<p><code>unpack</code> gives each archive entry the name that <code>docker load</code> reads, and cleans it as an extracting
+tool does, so <code>/index.json</code> counts as a second <code>index.json</code>. It also refuses these in the archive:</p>
 <ul>
 <li>a second <code>manifest.json</code></li>
 <li>a name that climbs above the root of the archive</li>
 <li>a link, directory or sparse entry at <code>index.json</code>, <code>manifest.json</code> or the name of a blob</li>
-<li>a link or file at <code>blobs/</code> or <code>blobs/sha256/</code></li>
+<li>anything but a plain directory at <code>blobs/</code> or <code>blobs/sha256/</code></li>
+<li>a PAX header, other than a global one, that <code>docker load</code> cannot split into records</li>
+<li>an entry whose data ends at another place to <code>docker load</code> than to <code>unpack</code></li>
 <li>a <code>manifest.json</code> that names a path that is not one of the blobs of the archive</li>
 </ul>
 </details>
@@ -5014,7 +5017,11 @@ counts as a second <code>index.json</code>. It also refuses these in the archive
 <td>64 KiB</td>
 </tr>
 <tr>
-<td>Parent directories that one entry makes</td>
+<td>The paths of one layer's entries and whiteouts, in all</td>
+<td>256 MiB</td>
+</tr>
+<tr>
+<td>Parent directories that one entry makes, or that its path in a layer names</td>
 <td>1,024</td>
 </tr>
 <tr>
@@ -5022,7 +5029,7 @@ counts as a second <code>index.json</code>. It also refuses these in the archive
 <td>64 MiB</td>
 </tr>
 <tr>
-<td>A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry</td>
+<td>A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer</td>
 <td>1 MiB</td>
 </tr>
 <tr>

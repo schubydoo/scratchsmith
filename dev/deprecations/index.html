@@ -1003,6 +1003,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive whose tar headers docker load reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2007,6 +2018,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive whose tar headers docker load reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2727,15 +2749,17 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a></li>
 <li><a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a></li>
 <li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
-  the 1 MiB limit, and what counts toward the limit of a pipe</li>
+  the 1 MiB limit in the archive itself, and what counts toward the limit of a pipe</li>
 <li><a href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says">A layer whose bytes are compressed another way than its media type says</a></li>
 <li><a href="#a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer</a>:
   a repeated or empty record, or a wrong <code>size</code></li>
-<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a></li>
+<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
+  every entry in its list</li>
 <li><a href="#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a></li>
 <li><a href="#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a>:
   what each listing of a layer counts, and the limit of 500 layers</li>
-<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a></li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  the limits in its list</li>
 </ul>
 </li>
 <li>Through 2.6.0:<ul>
@@ -2786,6 +2810,13 @@ release is under each of them, with the part that changed.</p>
 </ul>
 </li>
 <li>Through 2.7.0:<ul>
+<li><a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
+<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
+  a zero byte in a name or in a link's target</li>
+<li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
+  the 1 MiB limit inside a layer</li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer</li>
 <li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
   a Bearer challenge that the first answer of <code>/v2/</code> does not name</li>
 <li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
@@ -3300,6 +3331,39 @@ OCI layout writer stores any of these.</p>
 </details>
 <details>
 <summary>
+<h4 id="an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way<a class="headerlink" href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>docker load</code> reads the archive with Go's tar library, which can give an entry another name than
+<code>unpack</code> did. Through 2.7.0, an archive could hide a second <code>index.json</code> in that way: <code>unpack</code>
+showed one image and exited <code>0</code>, and <code>docker load</code> loaded another.</p>
+<p>Now <code>unpack</code> gives each entry of the archive the name that Go reads. It reads the PAX records of the
+outer archive by their length, so an OCI archive from <code>tar --format=pax --xattrs</code> still unpacks when
+the value of an attribute holds a newline. The exception is a value with a line that is itself a
+whole <code>path</code>, <code>linkpath</code> or <code>size</code> record: <code>unpack</code> can still refuse that, as it did before. These
+archives now exit <code>1</code> before <code>unpack</code> writes any file:</p>
+<ul>
+<li>One where Go reads a second <code>index.json</code> or <code>manifest.json</code>, or another entry that <code>unpack</code>
+  refuses by its name. Go cuts a GNU long name at its first zero byte. It takes a PAX <code>path</code> that
+  follows an empty line in another record's value, and takes no <code>path</code> from inside a value. It
+  names a PAX sparse entry by its <code>GNU.sparse.name</code>.</li>
+<li>One with a PAX sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name, even if nothing
+  uses that blob. <code>unpack</code> read it as a plain file, but Go puts zeros in its holes, so the two can
+  read other bytes. A GNU sparse entry there was refused already.</li>
+<li>One with PAX sparse records on the <code>blobs/</code> or <code>blobs/sha256/</code> directory entry, on which
+  <code>docker load</code> fails.</li>
+<li>One with an entry whose data ends at another place to Go, so that the two read different entries
+  after it. The causes are a <code>size</code> record that only one of them reads, and an <code>isextended</code> byte of
+  a GNU sparse entry that is neither <code>0</code> nor <code>1</code>.</li>
+<li>One with an entry that is not a directory, but whose name ends in <code>/</code> to Go only. Under the legacy
+  empty type, Go makes it a directory and reads any data as further entries.</li>
+<li>One with a PAX header, other than a global one, that Go cannot split into records. <code>docker load</code>
+  fails on it too.</li>
+</ul>
+<p>No OCI layout writer that we know of stores any of these, so no working image depends on the old
+reading.</p>
+</details>
+<details>
+<summary>
 <h4 id="an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image<a class="headerlink" href="#an-oci-archive-whose-manifestjson-names-another-image" title="Permanent link">&para;</a></h4>
 </summary>
 <p><code>docker save</code> writes a Docker <code>manifest.json</code> beside the OCI layout, and <code>docker load</code> reads it
@@ -3380,6 +3444,11 @@ extension blocks in the archive was read whole into memory before either limit c
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
 those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
 are a few hundred bytes, so no image archive holds one near the limit.</p>
+<p>Through 2.7.0, the 1 MiB limit did not apply inside a layer. So an archive of 1 MiB, with one long
+name of 1 GiB in a gzip layer, took 2 GiB of memory. Now <code>unpack</code> holds the layers to the same
+limit, and refuses such a layer with exit <code>1</code> before it writes or deletes any file for that layer.
+Linux opens no path over 4096 bytes, and Go's tar library, with which Docker extracts a layer, has
+refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image needs more.</p>
 </details>
 <details>
 <summary>
@@ -3450,7 +3519,7 @@ Zeros there are only padding, and still pass. A layer cut short inside an entry 
 </summary>
 <p>A sparse tar entry stores only part of a file, and the reader fills the holes with zeros. A
 few header bytes can then claim a file of any size, and fill the disk. Through 2.0.0, <code>unpack</code>
-wrote such an entry from a layer. It already refused one in the outer archive.</p>
+wrote such an entry from a layer. It already refused a GNU one at <code>index.json</code> in the outer archive.</p>
 <p>Now <code>unpack</code> refuses a sparse entry in a layer, in GNU or PAX form, and exits <code>1</code>. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
 library, which cannot write a sparse entry, so no working image has one.</p>
@@ -3509,6 +3578,12 @@ is one that a runtime reads as different files than <code>unpack</code> did, and
 writers emit none of them, so no working image depends on the old reading. A prefix or mode that
 both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
 not a directory, still unpacks.</p>
+<p>Through 2.7.0, <code>unpack</code> also kept a zero byte inside a GNU long name, where Go ends the name. So it
+skipped an entry such as <code>usr/bin/evil</code>, a zero byte and <code>/.wh.</code> as a whiteout, and exited <code>0</code>,
+where a runtime extracts <code>usr/bin/evil</code>. Now <code>unpack</code> refuses a layer with a zero byte in the name
+of an entry or in the target of a link, and exits <code>1</code> before it writes or deletes any file for that
+layer. The zero byte that ends a long name does not count. Go's tar library refuses such a name in a
+PAX record, and its writer does not write one, so no working image has one.</p>
 </details>
 <details>
 <summary>
@@ -3605,6 +3680,16 @@ layer could make those records many times its size.</p>
 <li>setuid, setgid and restricted directory paths and hard link names over 64 MiB in all</li>
 </ul>
 <p>A layer whose entries alone pass the first limit is refused before it changes anything.</p>
+<p>Through 2.7.0, the limit of 1,024 counted only the directories that <code>unpack</code> had to make, after a
+check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
+deep path took more than 1 GiB of memory. Now <code>unpack</code> also refuses a layer in which the path of an
+entry or a whiteout names more than 1,024 parent directories, even when they exist already. It
+exits <code>1</code> before it writes or deletes any file for that layer. No image that we know of nests
+directories near that deep.</p>
+<p>Through 2.7.0, nothing bounded the paths of one layer in all, and <code>unpack</code> holds them in memory. So
+an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now <code>unpack</code> refuses a layer
+whose paths, whiteouts included, take more than 256 MiB in all, in the same way. A layer of 2.6
+million files with paths of 100 bytes stays under that limit.</p>
 </details>
 <h3 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h3>
 <details id="checksums-signed-from-another-branch">
