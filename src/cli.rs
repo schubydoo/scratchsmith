@@ -216,8 +216,9 @@ pub struct Cli {
     /// Emit a shell completion script to stdout and exit (bash, zsh, fish).
     #[arg(long, value_enum, value_name = "SHELL")]
     pub completions: Option<Shell>,
-    /// Print each library-resolution and staging decision (pack and graph), and each blob
-    /// check of a push, on stderr.
+    /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
+    /// check of a push, and the environment variables that a --cgo-confine build does not get, or
+    /// gets with another value.
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
@@ -410,8 +411,8 @@ pub struct PackArgs {
     pub cgo: bool,
     /// Confine the --cgo build with Landlock: it reads little more than the system's folders such
     /// as /usr, the Go root and the module cache, writes only its temporary directory and
-    /// /dev/null, and cannot connect out over plain TCP. Needs Linux 6.7 or later, and fails
-    /// without it.
+    /// /dev/null, cannot connect out over plain TCP, and gets few of your environment variables.
+    /// Needs Linux 6.7 or later, and fails without it.
     #[arg(long)]
     pub cgo_confine: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.
