@@ -4139,6 +4139,12 @@ exits <code>1</code> and says how to build a Go program instead. The other ecosy
   pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
   That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
 </li>
+<li><strong>Code you trust.</strong> Every <code>pack go</code> build runs the Go tools as you on files that the authors of
+  the module and its dependencies wrote, and only <a href="#build-with-cgo"><code>--cgo --cgo-confine</code></a> limits
+  what they can read. So with cgo off too, an assembly file in a module can <code>#include</code> any text file
+  that you can read. The build log can then show parts of that file, such as the first word of a line.
+  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
+  the program, and so in the image, with no message.</li>
 <li>
 <p><strong>The checksum database.</strong> Go checks each module against a public checksum database, which
   records the hash of each module version. <code>GOSUMDB</code> names that database, and the default is
@@ -4262,7 +4268,7 @@ through Go's own resolver.</p>
   lint or the SBOM shows it. So use <code>--cgo</code> only for a module whose code and dependencies you
   would run as you, or run the pack in an account or container that holds no secrets. There,
   write the image with <code>--oci-archive</code> and push it from where your registry login lives. A build
-  with cgo off compiles no C code.</li>
+  with cgo off compiles no C code, but <a href="#fetch-and-pack-a-go-module">it is not confined either</a>.</li>
 <li>
 <p><strong>Confine the build.</strong> With <code>--cgo-confine</code> too, the kernel's Landlock limits the build:</p>
 <ul>
