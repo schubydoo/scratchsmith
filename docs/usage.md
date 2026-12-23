@@ -159,8 +159,8 @@ It also does so if there is too little room for:
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
 - four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
-  `--packages image`. syft and grype unpack archives there, and give no message when they leave out
-  one that does not fit
+  `--packages image`. syft and grype [copy files there](#files-that-syft-and-grype-copy-to-tmpdir),
+  and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
 When the pack stages in the output directory itself, it does not look for changes by something else.
@@ -742,6 +742,33 @@ each Go program links, and it drops a Go vulnerability whose affected functions 
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
 file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.
+
+#### Files that syft and grype copy to `$TMPDIR`
+
+syft and grype unpack archives, such as a jar, in `$TMPDIR`. They also copy some other files of the
+image there, such as the package database of an RPM system. They leave out a file that does not fit,
+and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
+tree and 16 MiB.
+
+It also looks in their log for a file that they could not unpack or copy there, because of the room
+or for another reason, such as a missing or read-only `$TMPDIR`. If grype left out a file, a pack
+with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
+For syft it is always a warning, because only grype decides the gate.
+
+grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
+database it has, which can be older. The report then has a warning, and the gate does not fail for
+that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
+so does the pack.
+
+The report also has a warning if syft or grype could not write another temporary file, such as a Go
+module that syft downloads for its license.
+
+The pack cannot see a loss in these cases:
+
+- Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
+- syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
+  does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
+  standard error, before the scan, tells you.
 
 ### Compress with UPX
 
@@ -2437,7 +2464,8 @@ The other fields of the pack report:
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run, those about the `--output` directory and some deprecations.
+  such as those of a `--smoke` run, those about the `--output` directory, the one about too little
+  room for syft and grype, and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -2578,6 +2606,16 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
+syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
+can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
+
+If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
+of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
+an entry holds file names, not the configuration.
+
+A log file that you set in the configuration of syft or grype gets the whole log. It holds file
+names and that configuration, which can include a secret, such as a database URL with a password.
+
 <details markdown="1">
 <summary markdown="block">
 
@@ -2648,7 +2686,8 @@ These tools quote their messages in the error when they fail:
 A failed `--smoke` run quotes the container's messages the same way. The quote follows these
 rules:
 
-- It holds the last 20 lines of the messages.
+- It holds the last 20 lines of the messages. For syft and grype, these are the
+  [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
 - For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
   time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
@@ -2723,8 +2762,9 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 ### Temporary directories
 
 `pack` stages the image or the `--no-build` rootfs, the archive it hands the engine, the rpm database
-for `--packages`, and a `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user
-can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
-`--no-build` pack [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A
-pack that is killed can leave its directory behind, and an `--output` directory that is empty,
-partly filled, or complete but not yet scanned. Remove the output directory before you pack again.
+for `--packages`, a `pack go` build and what syft and grype unpack or copy in directories under
+`$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive), whatever
+your umask. If there is no room, a `--no-build` pack
+[stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A pack that is killed
+can leave its directory behind, and an `--output` directory that is empty, partly filled, or complete
+but not yet scanned. Remove the output directory before you pack again.
