@@ -1,8 +1,8 @@
 name: Release image setup
 description: >-
-  Download the published release tarballs for this tag, lay out dist/ for a Dockerfile, and
-  install buildx, cosign and a GHCR login. Shared by the `image` and `toolbox` jobs in
-  release.yml, which repeated all of it word for word.
+  Download the published release tarballs for this tag, check their signature and hashes, lay out
+  dist/ for a Dockerfile, and install buildx, cosign and a GHCR login. Shared by the `image` and
+  `toolbox` jobs in release.yml, which repeated all of it word for word.
 
 # The checkout stays in the CALLING job on purpose. A local action referenced by path only
 # exists on the runner once the repository is checked out, so it cannot check itself out.
@@ -23,7 +23,9 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Download the published release tarballs
+    - name: Install cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+    - name: Download and verify the published release tarballs
       # Source the binaries from the release knope-release.yml published for this tag, so the
       # image packs the exact signed artifacts users download.
       shell: bash
@@ -34,7 +36,9 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p artifacts
-        gh release download "$TAG" --pattern 'scratchsmith-*.tar.gz' --dir artifacts
+        gh release download "$TAG" --dir artifacts --pattern 'scratchsmith-*.tar.gz' \
+          --pattern checksums.txt --pattern checksums.txt.sigstore.json
+        scripts/verify-release-tarballs.sh "$TAG" artifacts
     - name: Lay out dist/ for the Dockerfile
       # Both Dockerfiles consume the two static binaries at dist/${TARGETARCH}/scratchsmith.
       # Extract each from its release tarball.
@@ -57,8 +61,6 @@ runs:
       if: inputs.qemu == 'true'
       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-    - name: Install cosign
-      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
     - name: Log in to GHCR
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
