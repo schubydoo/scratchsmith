@@ -8,8 +8,8 @@ name: Security
 # contents:read), so a leak surfaces as a failed required check plus the job
 # log/summary, not in the Security tab. Rust SAST lives in codeql.yml, and Rust
 # supply-chain (cargo audit/deny) lives in ci.yml; this file deliberately does
-# not duplicate them. There is no container image to scan (scratchsmith BUILDS
-# images, it does not ship one), so there is no trivy job here.
+# not duplicate them. It does not scan the container images that release.yml
+# publishes.
 #
 # NOTE: action refs are pinned to full commit SHAs and the arbitre install is
 # version-, sha256- and attestation-pinned (the repo's Actions policy requires
