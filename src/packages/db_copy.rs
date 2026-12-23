@@ -155,13 +155,15 @@ impl DbCopy {
     }
 
     /// `err`, from dpkg-query, with the refusal of the blocked list that it is about, if any. Not
-    /// every dpkg names the file, but each names the package.
+    /// every dpkg names the file, but each names the package, some with its architecture.
     pub(super) fn explain(&self, err: anyhow::Error) -> anyhow::Error {
         let said = format!("{err:#}");
         let about = |list: &str| {
             let package = list.strip_suffix(".list").unwrap_or(list);
             said.contains(&format!("/{list}"))
-                || said.contains("files list") && said.contains(&format!("'{package}'"))
+                || said.contains("files list")
+                    && (said.contains(&format!("'{package}'"))
+                        || said.contains(&format!("'{package}:")))
         };
         match self.blocked.iter().find(|(name, _)| about(name)) {
             Some((_, refusal)) => err.context(refusal.clone()),
@@ -433,8 +435,8 @@ mod tests {
         assert!(!to.join("triggers").exists());
     }
 
-    // A FIFO with no writer and a socket in place of a file that the lookup needs: each is refused, and
-    // the open of the FIFO does not wait.
+    // A FIFO with no writer and a socket in place of a database file that the tool reads: each is
+    // refused, also one that may be missing, and the open of the FIFO does not wait.
     #[test]
     fn a_database_file_that_is_not_regular_is_refused() {
         const DPKG: &str = "var/lib/dpkg";
@@ -470,7 +472,7 @@ mod tests {
         }
     }
 
-    // One such file beside a real database is no reason to refuse that database.
+    // One at the name of another format, or at SQLite's -wal, is no reason to refuse a real database.
     #[test]
     fn a_fifo_that_the_lookup_can_do_without_is_left_out() {
         for (name, mains) in [
@@ -517,7 +519,11 @@ mod tests {
             assert_eq!(mode & 0o777, 0);
         }
         // The refusal names the blocked list, whether or not the tool does.
-        for said in ["cannot open info/x.list", "files list of package 'x'"] {
+        for said in [
+            "cannot open info/x.list",
+            "files list of package 'x'",
+            "files list file for package 'x:arm64'",
+        ] {
             let err = format!("{:#}", copy.explain(anyhow::anyhow!(said)));
             assert!(err.contains("info/x.list is not a regular file"), "{err}");
             assert!(err.ends_with(said), "{err}");
@@ -527,6 +533,7 @@ mod tests {
             "bad format",
             "cannot open info/libx.list",
             "files list of package 'y'",
+            "files list file for package 'libx:arm64'",
         ] {
             let err = format!("{:#}", copy.explain(anyhow::anyhow!(said)));
             assert_eq!(err, said);

@@ -243,8 +243,9 @@ pub fn manager() -> Option<Manager> {
 /// The database under `root`, the host's `/` or a `--sysroot` root, that this host's tools can
 /// read. dpkg's is looked for first, as in [`manager`]. One that is refused still counts, so the
 /// lookup gives the reason. So does one that rpm fails on, or whose format it does not know. One
-/// that rpm reads as empty does not count, and some damaged ones read as empty. `spare` lists directories for the private
-/// copy when `$TMPDIR` cannot take it, where no other user can swap an entry of this one.
+/// that rpm reads as empty does not count, and some damaged ones read as empty. `spare` lists
+/// directories for the private copy when `$TMPDIR` cannot take it, where no other user can swap an
+/// entry of this one.
 #[must_use]
 pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
     let dpkg = || Database::open(Manager::Dpkg, root, &admin_dir(root), spare);
@@ -792,8 +793,6 @@ fn dpkg_command(root: &Path) -> Command {
     let mut cmd = Command::new("dpkg-query");
     if !crate::resolver::is_host(root) {
         cmd.arg(format!("--admindir={}", admin_dir(root).display()));
-        // `DbCopy::explain` reads the messages.
-        cmd.env("LC_ALL", "C");
     }
     cmd
 }
@@ -810,7 +809,8 @@ fn dpkg_query(root: &Path, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<
         // `--` so a path can never be read as an option.
         .arg("--")
         .args(args)
-        // Parsed below, so the text must not depend on the user's locale.
+        // The output is parsed, and `DbCopy::explain` reads the messages, so the text must not
+        // depend on the user's locale.
         .env("LC_ALL", "C")
         .output()
         .context("running dpkg-query")?;
@@ -1227,11 +1227,6 @@ mod tests {
         };
         assert!(args("/").is_empty(), "{:?}", args("/"));
         assert_eq!(args("/srv/root"), ["--admindir=/srv/root/var/lib/dpkg"]);
-        assert_eq!(dpkg_command(Path::new("/")).get_envs().count(), 0);
-        let under = dpkg_command(Path::new("/srv/root"));
-        assert!(under
-            .get_envs()
-            .eq([("LC_ALL".as_ref(), Some("C".as_ref()))]));
     }
 
     // Runs between the walk to the root's os-release and its read (TASK-562).
@@ -1630,12 +1625,7 @@ mod tests {
         let fifo = rustix::fs::FileType::Fifo;
         let stray = info.join("stray.list");
         rustix::fs::mknodat(rustix::fs::CWD, &stray, fifo, mode, 0).unwrap();
-        std::fs::write(
-            info.join("format"),
-            "99
-",
-        )
-        .unwrap();
+        std::fs::write(info.join("format"), "99\n").unwrap();
         let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
         let files = [(root.join(lib), Path::new("/").join(lib))];
         let db = database_in(&root, &[]).unwrap();

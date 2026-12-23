@@ -1567,9 +1567,12 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       stays in `DIR` is fine.
     - a database directory that scratchsmith cannot list, or a directory one level down in it,
       because it cannot check the links there
-    - a FIFO, a socket or a device in place of a file that the lookup needs. For the
-      `info/<package>.list` file of a dpkg package, that is when `dpkg-query` fails on it. In each
-      other case, the tool does not run on the database.
+    - a FIFO, a socket or a device in place of a database file that the tool reads, also one that
+      may be missing, such as an rpm index or dpkg's `triggers/File`. The `info/<package>.list` file
+      of a dpkg package is refused only when `dpkg-query` fails on it. In each other refused case,
+      the tool does not run on the database. A FIFO, a socket or a device at the name of another
+      database format beside a real database, or at `rpmdb.sqlite-wal`, is left out of the copy and
+      not refused.
     - files to copy of more than 4 GiB in all
 - A damaged rpm database, or one in a format that this host's `rpm` does not know, is treated as
   [on a host](#hosts-with-no-package-database).
