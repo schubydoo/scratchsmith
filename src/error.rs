@@ -1,5 +1,6 @@
-//! The usage-error type: a refusal of the command line that `main` exits 2 for. A leaf module,
-//! so the core modules can raise it without depending on `cli`.
+//! Error types that the code asks for by type: `UsageError`, a refusal of the command line that
+//! `main` exits 2 for, and `ToolFailed`, the failure of a tool that scratchsmith ran. A leaf module, so
+//! the core modules can raise them without depending on `cli` or `pack`.
 
 /// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
 /// clap cannot see, because it needs the config or the other flags. `main` exits 2 for it, the
@@ -28,9 +29,58 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
+/// The failure of a tool that scratchsmith ran. The text can quote what the tool said.
+#[derive(Debug)]
+pub(crate) struct ToolFailed {
+    err: anyhow::Error,
+    /// The tool, if it could pass on a tree in another place. It can see only some directories, or
+    /// have no room, and gives the reason only in words. Only `--no-build` reads this, for a tool
+    /// that worked on the private tree: it then runs the whole pack again in the output directory.
+    /// Never set it for the refusal of a gate, or for a time limit.
+    pub(crate) retry: Option<String>,
+}
+
+impl std::fmt::Display for ToolFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.err.fmt(f)
+    }
+}
+
+impl std::error::Error for ToolFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.err.source()
+    }
+}
+
+/// Mark `err` as [`ToolFailed`], with its text and causes kept. An I/O error stays as it is: it
+/// has its own reason, such as a tool that is not installed.
+pub(crate) fn tool_failed(retry: Option<&str>, err: anyhow::Error) -> anyhow::Error {
+    if err
+        .chain()
+        .any(<dyn std::error::Error>::is::<std::io::Error>)
+    {
+        return err;
+    }
+    let retry = retry.map(str::to_string);
+    ToolFailed { err, retry }.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_tool_keeps_its_text_and_causes() {
+        let marked = tool_failed(None, anyhow::anyhow!("inner").context("outer"));
+        assert!(marked.is::<ToolFailed>());
+        assert_eq!(format!("{marked:#}"), "outer: inner");
+        let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let absent = tool_failed(
+            Some("strip"),
+            anyhow::Error::from(absent).context("strip not found"),
+        );
+        assert!(!absent.is::<ToolFailed>());
+    }
 
     #[test]
     fn a_marked_error_keeps_its_text_and_a_plain_one_is_not_usage() {

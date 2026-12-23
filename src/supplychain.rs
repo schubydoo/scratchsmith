@@ -5,7 +5,8 @@
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
 //! SBOM runs against the staged rootfs and is usable on its own.
 
-use anyhow::{bail, Context, Result};
+use crate::error::tool_failed;
+use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`, for a fetched program; without it syft names the staging directory.
+/// version)`; without it syft names the staging directory.
 ///
 /// # Errors
 ///
@@ -59,7 +60,7 @@ pub fn generate_sbom(
     rootfs: &Path,
     format: SbomFormat,
     out: &Path,
-    source: Option<(&str, &str)>,
+    source: Option<(&str, Option<&str>)>,
 ) -> Result<()> {
     run_tool(
         Tool::Syft,
@@ -72,7 +73,7 @@ fn syft_args(
     rootfs: &Path,
     format: SbomFormat,
     out: &Path,
-    source: Option<(&str, &str)>,
+    source: Option<(&str, Option<&str>)>,
 ) -> Vec<OsString> {
     let mut args = vec![
         prefixed("dir:", rootfs),
@@ -80,7 +81,10 @@ fn syft_args(
         prefixed(&format!("{}=", format.syft_name()), out),
     ];
     if let Some((name, version)) = source {
-        args.extend(["--source-name", name, "--source-version", version].map(OsString::from));
+        args.extend(["--source-name", name].map(OsString::from));
+        if let Some(version) = version {
+            args.extend(["--source-version", version].map(OsString::from));
+        }
     }
     args
 }
@@ -520,16 +524,20 @@ fn run_command_within(
                 );
             }
         }
-        bail!(msg);
+        return Err(tool_failed(None, anyhow!(msg)));
     };
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     if !status.success() {
         match io {
-            Io::Captured => bail!(
-                "{tool} failed:{}",
-                crate::proc::quote_output(&stderr, crate::proc::QUOTED_LINES)
-            ),
+            Io::Captured => {
+                let said = crate::proc::quote_output(&stderr, crate::proc::QUOTED_LINES);
+                // With `fail-on-severity` in its own config, grype prints its report and exits 2.
+                // That is a gate, on a tree that it could read.
+                let reported = stdout.trim_ascii_start().starts_with(b"{");
+                let retry = (!reported).then_some(tool);
+                return Err(tool_failed(retry, anyhow!("{tool} failed:{said}")));
+            }
             Io::Terminal => bail!("{tool} failed ({status}); its messages are above"),
         }
     }
@@ -567,7 +575,7 @@ mod tests {
             Path::new("/r"),
             SbomFormat::CyclonedxJson,
             Path::new("/o"),
-            Some(("github.com/o/r", "v1.2.3")),
+            Some(("github.com/o/r", Some("v1.2.3"))),
         );
         assert_eq!(
             args,
@@ -582,6 +590,18 @@ mod tests {
             ]
             .map(OsString::from)
         );
+    }
+
+    #[test]
+    fn a_subject_without_a_version_sets_only_the_name() {
+        let format = SbomFormat::CyclonedxJson;
+        let args = syft_args(
+            Path::new("/r"),
+            format,
+            Path::new("/o"),
+            Some(("out", None)),
+        );
+        assert_eq!(args[3..], ["--source-name", "out"].map(OsString::from));
     }
 
     #[test]
@@ -768,10 +788,10 @@ mod tests {
             Io::Captured,
             Duration::from_secs(1),
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+        assert!(!has_retry(&err));
         assert_eq!(
-            err,
+            err.to_string(),
             "sleep did not finish within 1 second, so scratchsmith stopped it"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -1088,6 +1108,18 @@ mod tests {
     fn run_tool_capture_reports_a_nonzero_exit() {
         let err = run_program("false", &[], Io::Captured).unwrap_err();
         assert!(err.to_string().contains("false failed"));
+        assert!(has_retry(&err));
+        // The gate in the config of grype itself.
+        let gate = "echo '{}'; exit 2";
+        let err = run_program("sh", &["-c".into(), gate.into()], Io::Captured).unwrap_err();
+        assert!(!has_retry(&err));
+        let err = run_program("scratchsmith-no-such-tool", &[], Io::Captured).unwrap_err();
+        assert!(!has_retry(&err));
+    }
+
+    fn has_retry(err: &anyhow::Error) -> bool {
+        let failed = err.downcast_ref::<crate::error::ToolFailed>();
+        failed.is_some_and(|failed| failed.retry.is_some())
     }
 
     // Where the child's fd `n` points, read by the child itself, as /proc shows it.

@@ -47,6 +47,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
+| [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory that syft and grype can read, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
@@ -199,6 +200,21 @@ that is the same stream, so it holds the archive and then the warning.
 
 </details>
 
+<details markdown="1" id="output-staged-in-place">
+<summary markdown="block">
+
+### An `--output` directory that another user can change: the pack may stage in it
+
+</summary>
+
+When `pack --no-build` cannot use a [private folder](usage.md#stage-a-rootfs-directory-and-build-no-image),
+such as when a tool cannot work on the tree there, it stages in the output directory. Then another
+user can [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the
+directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
+link on the way to it.
+
+</details>
+
 <details markdown="1" id="relative-loader-path">
 <summary markdown="block">
 
@@ -261,7 +277,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -366,6 +382,7 @@ release is under each of them, with the part that changed.
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 
@@ -686,8 +703,8 @@ readable, or pack with `--packages none`.
 
 ### Other flags of `pack`
 
-These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, and about `--oci-archive` to a
-stream.
+These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, about `--oci-archive` to a
+stream, and about the `--output` directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -767,6 +784,42 @@ seconds. Then the pack warns and writes the archive. If that process writes to t
 archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
 text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
 the dependable choice is a file path for `--oci-archive`.
+
+</details>
+
+<details markdown="1" id="output-directory-that-changes-while-pack-runs">
+<summary markdown="block">
+
+#### An `--output` directory that something else changes while `pack` runs
+
+</summary>
+
+Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another user who could write
+to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
+copies the finished tree into `DIR`. It exits `1` in these cases:
+
+- an entry of another user is in `DIR`, or in a directory that the pack filled there
+- another user [can change `DIR`](#output-staged-in-place), and something took a name that the pack
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
+
+`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
+working pack depends on that.
+
+If only you can change `DIR`, the pack only warns about a replaced or removed entry. It also warns
+about any other entry of your own user, which stays in `DIR`. The usual cause is a cache that syft
+or grype makes for `--sbom` or `--scan`, when `HOME`, `XDG_CACHE_HOME`, `GRYPE_DB_CACHE_DIR` or another
+cache setting points into `DIR`. The SBOM and the scan do not cover such an entry. Another user who
+can write to `DIR` can sometimes place a file of yours there, by a hard link or a rename, and it gets
+the same warning. It changes nothing in the tree that the pack staged.
+
+The pack knows an entry of another user by its owner. A network file system can show one owner for
+several users, such as NFS with `all_squash` or `root_squash`, or CIFS and 9p with `uid=`. An entry of
+such a user gets the warning.
+
+The pack does not notice a change to the content of a file that it copied, or a change after it
+looked. It can also miss an entry that your own user, or one that the file system shows as you,
+replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
+was made). When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
 
 </details>
 

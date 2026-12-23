@@ -251,7 +251,7 @@ pub struct PackArgs {
     /// Stage the rootfs only; build no image. Requires --output.
     #[arg(short = 'n', long, requires = "output")]
     pub no_build: bool,
-    /// Directory to stage into (with --no-build).
+    /// Directory to write the rootfs into (with --no-build).
     #[arg(short = 'o', long, value_name = "DIR", requires = "no_build")]
     pub output: Option<PathBuf>,
     /// Write a daemonless OCI-archive tarball instead of loading into the container engine.

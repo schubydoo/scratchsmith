@@ -4,6 +4,7 @@
 mod add_binary;
 mod glibc;
 mod locales;
+mod output;
 mod package_lookup;
 mod tag;
 mod target;
@@ -11,6 +12,7 @@ mod target;
 use self::add_binary::{add_binary_libs, loadable_dsts};
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
+use self::output::Output;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
@@ -30,20 +32,21 @@ use std::time::Instant;
 /// How long to let a smoke-run's entrypoint run before treating it as "started".
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
-// Generate the SBOM of the staged rootfs if requested, returning its path.
+// Generate the SBOM of the staged rootfs if requested, returning its path. A rootfs that goes to
+// `output` has an SBOM that names that directory, not the private folder.
 fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
+    output: Option<&Output>,
 ) -> Result<Option<PathBuf>> {
-    match sbom {
-        Some(req) => {
-            let named = source.map(|s| (s.report.name.as_str(), s.report.version.as_str()));
-            supplychain::generate_sbom(rootfs, req.format, &req.path, named)?;
-            Ok(Some(req.path.clone()))
-        }
-        None => Ok(None),
+    let Some(req) = sbom else { return Ok(None) };
+    let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
+    match output {
+        Some(output) => output.sbom(rootfs, req, named)?,
+        None => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
     }
+    Ok(Some(req.path.clone()))
 }
 
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
@@ -189,7 +192,8 @@ struct Added {
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
-/// with `build_rootfs`, so that is where the clock starts.
+/// with `build_rootfs`, so that is where the clock starts. `to_rootfs` can call it twice, and sets
+/// the start of the first.
 struct Clock {
     started: Instant,
     timings: Timings,
@@ -995,15 +999,18 @@ struct Finished {
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
 // reached only one would silently apply to one sink and not the other.
+//
+// `output` is the `--no-build` directory that the tree is copied to.
 fn finish_staging(
-    dest: &Path,
+    tree: &StagedTree,
+    output: Option<&Output>,
     opts: &PackOptions,
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     bundled: Vec<(PathBuf, PathBuf)>,
     added: Added,
-    machine: Option<u16>,
 ) -> Result<Finished> {
+    let (dest, machine) = (tree.root.as_path(), tree.machine);
     let staging = Instant::now();
     let db_root = database_root(opts)?;
     let from = stager::ExtrasFrom {
@@ -1022,6 +1029,9 @@ fn finish_staging(
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    if output.is_some() && (reads_tree || selection.image) {
+        output::room_for_tools(dest)?;
+    }
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
@@ -1046,6 +1056,9 @@ fn finish_staging(
         warnings.extend(keep_image_records(stage_records(owners), selection)?);
     }
     enforce_max_size(dest, opts.max_size)?;
+    if let Some(output) = output {
+        output.copy(dest, reads_tree, opts.sbom.as_ref())?;
+    }
     timings.stage_ms += millis(staging);
     // `--packages sbom` without `image`: syft and grype must see the records and the image
     // must not carry them, so they are in the tree only while those two run. The guard
@@ -1059,7 +1072,7 @@ fn finish_staging(
         }
         _ => None,
     };
-    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
+    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
@@ -1321,47 +1334,6 @@ fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
     anyhow::anyhow!("{err:#}. Remove {asked} from --packages to pack without the records")
 }
 
-/// Refuse a `--no-build` output directory that is not new or empty, before anything is staged.
-/// Staging merges into what is there, so a file from an earlier pack would stay in the tree.
-/// A symlink is followed, as 1.x did, so a link to an empty directory packs. A path that
-/// exists but is not a directory is refused too. An absent directory is created here, so
-/// the pack owns it before any file is staged.
-fn check_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = display::printable(out_dir);
-    let meta = match std::fs::metadata(out_dir) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return claim_output_dir(out_dir),
-        Err(e) => bail!("cannot inspect the output directory {shown}: {e}"),
-    };
-    if !meta.is_dir() {
-        bail!("the output path {shown} exists and is not a directory. Choose another path");
-    }
-    let mut entries = out_dir
-        .read_dir()
-        .map_err(|e| anyhow::anyhow!("cannot read the output directory {shown}: {e}"))?;
-    if entries.next().is_some() {
-        bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
-    }
-    Ok(())
-}
-
-/// Create the absent output directory. `create_dir` on the last name fails when something
-/// made it after the check, or when it is a dangling link, so neither slips a used tree in.
-fn claim_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = display::printable(out_dir);
-    if let Some(parent) = out_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| anyhow::anyhow!("cannot create the parent of {shown}: {e}"))?;
-    }
-    match std::fs::create_dir(out_dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            bail!("the output path {shown} already exists. Choose another directory")
-        }
-        Err(e) => bail!("cannot create the output directory {shown}: {e}"),
-    }
-}
-
 /// Stage `binary`'s rootfs into `out_dir` and stop — no image is built (`-n -o`).
 ///
 /// # Errors
@@ -1372,7 +1344,61 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 }
 
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
-    check_output_dir(out_dir)?;
+    let output = Output::open(out_dir)?;
+    let started = Instant::now();
+    let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
+    let staged = output.private_dir().and_then(|work| {
+        let dest = work.path().join("rootfs");
+        let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
+            // The private directory goes away here.
+            Err(e) if output::helps_in_place(&e) => return Err(e),
+            common => common.map_err(|e| output.named(e, &dest)),
+        };
+        let copying = Instant::now();
+        // A failed pack leaves what it staged, so the user can look at it.
+        let filled = if dest.exists() {
+            output.fill(&dest, reads_tree)
+        } else {
+            Ok(Vec::new())
+        };
+        for warning in filled.iter().flatten() {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+        if let Ok(common) = &mut common {
+            common.clock.timings.stage_ms += millis(copying);
+        }
+        let piped = output.write_pending();
+        Ok(common.and_then(|common| filled.and(piped).map(|()| common)))
+    });
+    let mut common = match staged {
+        Ok(common) => common?,
+        Err(why) => {
+            let tools = reads_tree || opts.packages.image;
+            let warning = output.in_place_warning(&why, tools);
+            crate::stderr::line(format_args!("warning: {warning}"));
+            let lost = millis(started);
+            let mut opts = opts.clone();
+            // The tree passed the check before a tool ran, and a cache of that tool is no part of it.
+            if output.clear()? && !output::is_taken(&why) {
+                opts.max_size = None;
+            }
+            let mut common = stage_rootfs(binary, None, out_dir, &opts)?;
+            common.clock.timings.stage_ms += lost;
+            common
+        }
+    };
+    common.clock.started = started;
+    let staged_dir = out_dir.display().to_string();
+    Ok((Delivered::Rootfs { staged_dir }, common))
+}
+
+// `output` is the directory that the tree at `dest` goes to, unless `dest` is that directory.
+fn stage_rootfs(
+    binary: &Path,
+    output: Option<&Output>,
+    dest: &Path,
+    opts: &PackOptions,
+) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,
@@ -1384,25 +1410,22 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         added,
         mut clock,
         ..
-    } = build_rootfs(binary, out_dir, opts, false)?;
+    } = build_rootfs(binary, dest, opts, false)?;
     // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
         owners, sbom, scan, ..
     } = finish_staging(
-        out_dir,
+        &tree,
+        output,
         opts,
         &mut warnings,
         &mut clock.timings,
         bundled,
         added,
-        tree.machine,
     )?;
-    let unopened = token_warnings(&token_needs, out_dir, None);
+    let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    let delivered = Delivered::Rootfs {
-        staged_dir: tree.root.display().to_string(),
-    };
-    let common = Common {
+    Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
         libc,
@@ -1412,8 +1435,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         scan,
         packages: report_packages(opts.packages, owners),
         clock,
-    };
-    Ok((delivered, common))
+    })
 }
 
 // The shared prep for every image sink: resolve → stage → runtime extras → SBOM →
@@ -1494,13 +1516,13 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         sbom,
         scan,
     } = finish_staging(
-        &dest,
+        &tree,
+        None,
         opts,
         &mut warnings,
         &mut clock.timings,
         bundled,
         added,
-        tree.machine,
     )?;
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
@@ -2483,23 +2505,40 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let with_slash = PathBuf::from(format!("{}/", link.display()));
         for out in [&link, &with_slash] {
-            check_output_dir(out).unwrap();
+            Output::open(out).unwrap();
         }
         std::fs::write(real.join("old"), b"x").unwrap();
         for out in [&link, &with_slash] {
-            let err = check_output_dir(out).unwrap_err().to_string();
+            let err = Output::open(out).err().unwrap().to_string();
             assert!(err.contains("is not empty"), "{}: {err}", out.display());
         }
+    }
+
+    // Before the work of the pack, not after it.
+    #[test]
+    fn an_unwritable_output_dir_is_refused_first() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return crate::test_support::skip_required("root ignores directory permissions");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = format!("{:#}", Output::open(tmp.path()).err().unwrap());
+        assert!(
+            err.contains("cannot write to the output directory"),
+            "{err}"
+        );
+        assert!(err.contains("Permission denied"), "{err}");
     }
 
     #[test]
     fn an_absent_output_dir_is_created_and_one_that_appears_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("a/b/rootfs");
-        check_output_dir(&out).unwrap();
+        Output::open(&out).unwrap();
         assert!(out.is_dir(), "the check claims an absent directory");
         // What a racing writer leaves between the lookup and the claim.
-        let err = claim_output_dir(&out).unwrap_err().to_string();
+        let err = output::claim(&out).unwrap_err().to_string();
         assert!(err.contains("Choose another directory"), "{err}");
     }
 
@@ -2510,7 +2549,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("John's\nout");
         std::fs::write(&out, b"x").unwrap();
-        let err = check_output_dir(&out).unwrap_err().to_string();
+        let err = Output::open(&out).err().unwrap().to_string();
         assert!(err.contains("John\\'s\\nout"), "{err}");
         assert!(!err.contains('\n'), "{err}");
     }
@@ -3362,13 +3401,18 @@ mod tests {
             fds.flatten()
                 .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
         }
+        // The descriptors are those of every test thread, so the hook needs this test's own path.
+        thread_local! {
+            static TOOL: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+        }
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
+        TOOL.with(|tool| *tool.borrow_mut() = base.join("tool"));
         AFTER_COPY.with(|hook| {
             hook.set(Some(|dest| {
                 assert!(dest.join("usr/local/bin/tool").is_file(), "not copied yet");
-                assert!(!is_open(&dest.with_file_name("tool")), "still open");
+                assert!(!TOOL.with(|tool| is_open(&tool.borrow())), "still open");
                 std::fs::write(dest.join("checked"), "").unwrap();
             }));
         });
