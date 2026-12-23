@@ -4,7 +4,7 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, keep_new, load_interpreter, loaded_at_start, locate,
+    find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
     names_token, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
     DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution,
     ResolvedLib, StartFile, Sysroot, WalkItem,
@@ -122,33 +122,25 @@ fn musl_reserved(name: &str) -> bool {
 
 // One object's search path, as musl builds it (`fixup_rpath`): RUNPATH when the object has one,
 // else RPATH, the last tag of that kind. `$ORIGIN` and `${ORIGIN}` are expanded with the
-// directory of the path the object was opened at. Any other `$` drops the whole string, and
-// that earns a note. The result splits on `:` and newlines, and each absolute entry is
-// rerooted. A relative one is under the working directory, which cannot be known, so it is
-// left out.
+// directory of the path the object was opened at, for an object under a `--sysroot` root as a
+// chroot of the root names it. Any other `$` drops the whole string, and that earns a note. The
+// result splits on `:` and newlines, and each absolute entry is rerooted. A relative one is under
+// the working directory, which cannot be known, so it is left out. `double_slash` says that musl
+// opened an object at the top of the root as `//name`, not as `/name`.
 fn musl_object_dirs(
     obj: &ElfInfo,
     obj_path: &Path,
     origin_dir: &Path,
+    double_slash: bool,
     root: &Path,
     notes: &mut Vec<String>,
 ) -> Vec<PathBuf> {
     let Some(raw) = obj.runpaths.last().or(obj.rpaths.last()) else {
         return Vec::new();
     };
-    // One left-to-right pass, as musl's `fixup_rpath` does, so a `$ORIGIN` inside the origin
-    // directory itself is copied, not expanded again.
-    let origin = origin_dir.to_string_lossy();
-    let mut expanded = String::with_capacity(raw.len());
-    let mut rest = raw.as_str();
-    while let Some(at) = rest.find('$') {
-        expanded.push_str(&rest[..at]);
-        let token = &rest[at..];
-        let skip = if token.starts_with("${ORIGIN}") {
-            "${ORIGIN}".len()
-        } else if token.starts_with("$ORIGIN") {
-            "$ORIGIN".len()
-        } else {
+    let as_host: Vec<PathBuf> = match expand_origin(raw, origin_dir) {
+        Ok(entries) => entries.iter().map(|dir| reroot(root, dir)).collect(),
+        Err(token) => {
             push_unique(
                 notes,
                 format!(
@@ -156,20 +148,61 @@ fn musl_object_dirs(
                      $ORIGIN is expanded.",
                     escape_for_display(raw),
                     printable(obj_path),
-                    escape_for_display(dollar_token(token))
+                    escape_for_display(token)
                 ),
             );
             return Vec::new();
-        };
+        }
+    };
+    let in_root = origin_dir.strip_prefix(root).ok();
+    let Some(rel) = in_root.filter(|_| !is_host(root)) else {
+        return as_host;
+    };
+    // musl cuts the opened path at its last `/`. So `/exe` has an empty origin, and `$ORIGIN-x` is a
+    // relative entry. But the origin of `//liba.so`, which the search opens for the entry `/`, is `/`.
+    let origin = if rel.as_os_str().is_empty() && !double_slash {
+        PathBuf::new()
+    } else {
+        Path::new("/").join(rel)
+    };
+    let literal = parse_musl_path_file(raw.as_bytes());
+    let mut dirs: Vec<PathBuf> = expand_origin(raw, &origin)
+        .unwrap_or_default()
+        .iter()
+        .map(|dir| match dir.strip_prefix("/") {
+            // Not `reroot`: the chroot's name of a directory can start with the root's own path.
+            Ok(inside) if !literal.contains(dir) => root.join(inside),
+            _ => reroot(root, dir),
+        })
+        .collect();
+    // Up to 2.7.0, only this reading, which keeps the root in `$ORIGIN`. It stays as the last one, so
+    // that `graph` still finds a library there when no entry of this path that musl reads
+    // has one.
+    let kept: Vec<PathBuf> = as_host.into_iter().filter(|d| !dirs.contains(d)).collect();
+    dirs.extend(kept);
+    dirs
+}
+
+// The absolute entries of a musl search path with `$ORIGIN` as `origin_dir`, or the first other
+// `$` token. One left-to-right pass, as musl's `fixup_rpath` does, so a `$ORIGIN` inside the
+// origin directory itself is copied, not expanded again.
+fn expand_origin<'a>(raw: &'a str, origin_dir: &Path) -> Result<Vec<PathBuf>, &'a str> {
+    let origin = origin_dir.to_string_lossy();
+    let mut expanded = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('$') {
+        expanded.push_str(&rest[..at]);
+        let token = &rest[at..];
+        rest = token
+            .strip_prefix("${ORIGIN}")
+            .or_else(|| token.strip_prefix("$ORIGIN"))
+            .ok_or_else(|| dollar_token(token))?;
         expanded.push_str(&origin);
-        rest = &token[skip..];
     }
     expanded.push_str(rest);
-    parse_musl_path_file(expanded.as_bytes())
-        .into_iter()
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| reroot(root, &dir))
-        .collect()
+    let mut dirs = parse_musl_path_file(expanded.as_bytes());
+    dirs.retain(|dir| dir.is_absolute());
+    Ok(dirs)
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the
@@ -305,6 +338,7 @@ fn walk_musl_library(
         &program_info,
         &program_path,
         program_path.parent().unwrap_or(Path::new("/")),
+        false,
         sysroot.root.path(),
         &mut Vec::new(),
     );
@@ -480,7 +514,8 @@ struct MuslWalk<'a> {
     // As in `MuslStart`.
     dlopened: bool,
     order: Order,
-    queue: VecDeque<WalkItem<Vec<PathBuf>>>,
+    // Each with `double_slash` as in `musl_object_dirs`.
+    queue: VecDeque<(WalkItem<Vec<PathBuf>>, bool)>,
 }
 
 // One musl object off the walk's queue, with the search path it searches for its names.
@@ -550,7 +585,7 @@ impl<'a> MuslWalk<'a> {
 
     // As `GlibcWalk::program`.
     fn program(&mut self, root: WalkItem<Vec<PathBuf>>) -> Result<()> {
-        let object = self.search_list(root);
+        let object = self.search_list(root, false);
         let (declared, includes) = object.obj.needed.split_at(object.declared);
         for (i, name) in declared.iter().enumerate() {
             self.name(&object, i, name)?;
@@ -575,15 +610,15 @@ impl<'a> MuslWalk<'a> {
     }
 
     fn drain(&mut self) -> Result<()> {
-        while let Some(item) = self.queue.pop_front() {
-            self.object(item)?;
+        while let Some((item, double_slash)) = self.queue.pop_front() {
+            self.object(item, double_slash)?;
         }
         Ok(())
     }
 
     // One object off the queue: its search path, then each name it needs, in order.
-    fn object(&mut self, item: WalkItem<Vec<PathBuf>>) -> Result<()> {
-        let object = self.search_list(item);
+    fn object(&mut self, item: WalkItem<Vec<PathBuf>>, double_slash: bool) -> Result<()> {
+        let object = self.search_list(item, double_slash);
         for (i, name) in object.obj.needed.iter().enumerate() {
             self.name(&object, i, name)?;
         }
@@ -602,7 +637,7 @@ impl<'a> MuslWalk<'a> {
 
     // The search path the object searches before the system dirs: its own, then the one it
     // inherits. A path note of its own goes to the resolution's notes.
-    fn search_list(&mut self, item: WalkItem<Vec<PathBuf>>) -> MuslObject {
+    fn search_list(&mut self, item: WalkItem<Vec<PathBuf>>, double_slash: bool) -> MuslObject {
         let WalkItem {
             obj_path,
             found_at,
@@ -614,7 +649,7 @@ impl<'a> MuslWalk<'a> {
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         let root = self.sysroot.root.path();
         let notes = &mut self.resolution.notes;
-        let mut own = musl_object_dirs(&obj, &obj_path, origin_dir, root, notes);
+        let mut own = musl_object_dirs(&obj, &obj_path, origin_dir, double_slash, root, notes);
         own.extend(inherited);
         let object = MuslObject {
             obj_path,
@@ -667,7 +702,7 @@ impl<'a> MuslWalk<'a> {
         let loaded = self.order == Order::AsLoaded || names_it;
         self.record(object, name, &hit, system_dir, (names_it, loaded));
         if let Some(child) = child {
-            self.queue_child(object, hit, child, loaded);
+            self.queue_child(object, name, hit, child, loaded);
         }
         Ok(())
     }
@@ -958,14 +993,17 @@ impl<'a> MuslWalk<'a> {
     }
 
     // Queue a library the walk took, to walk its own names in turn.
-    fn queue_child(&mut self, object: &MuslObject, hit: Hit, child: ElfInfo, loaded: bool) {
-        self.queue.push_back(WalkItem::child_of(
-            hit.real,
-            hit.found,
-            child,
-            object.own.clone(),
-            loaded,
-        ));
+    fn queue_child(
+        &mut self,
+        object: &MuslObject,
+        name: &str,
+        hit: Hit,
+        child: ElfInfo,
+        loaded: bool,
+    ) {
+        let item = WalkItem::child_of(hit.real, hit.found, child, object.own.clone(), loaded);
+        // At the top of the root, only a name such as `/liba.so` is opened with one `/`.
+        self.queue.push_back((item, name.rfind('/') != Some(0)));
     }
 }
 
