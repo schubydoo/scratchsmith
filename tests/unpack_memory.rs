@@ -96,11 +96,11 @@ fn write_archive(
     ar.into_inner().unwrap().flush().unwrap();
 }
 
-// Run `scratchsmith unpack` with `args` and return its peak RSS in KiB, asserting it succeeded.
-// `wait4` reaps the child, which `Child::wait` cannot do and also return its rusage.
+// Run `scratchsmith unpack` with `args` and return its peak RSS in KiB, its exit code and its
+// standard error. `wait4` reaps the child, which `Child::wait` cannot do and also return its rusage.
 // A posix_spawn'd child's ru_maxrss includes this process's peak, so fixtures here stay streamed.
 #[allow(clippy::zombie_processes)]
-fn unpack_peak_rss(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> i64 {
+fn measured_unpack(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> (i64, i32, String) {
     let stderr = dir.join("stderr");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
     cmd.arg("unpack")
@@ -117,12 +117,103 @@ fn unpack_peak_rss(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> i64 {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     let got = unsafe { libc::wait4(pid, &raw mut status, 0, &raw mut usage) };
     assert_eq!(got, pid, "wait4: {}", std::io::Error::last_os_error());
+    let stderr = std::fs::read_to_string(&stderr).unwrap();
+    assert!(libc::WIFEXITED(status), "unpack was killed: {stderr}");
+    (usage.ru_maxrss, libc::WEXITSTATUS(status), stderr)
+}
+
+// As `measured_unpack`, for a run that must succeed.
+fn unpack_peak_rss(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> i64 {
+    let (rss, code, stderr) = measured_unpack(args, dir, env);
+    assert_eq!(code, 0, "unpack failed: {stderr}");
+    rss
+}
+
+// Unpack an archive of one gzip `layer`, which must be refused with `want` within the bound.
+fn assert_refused_in_little_memory(layer: impl FnOnce(&mut dyn Write), want: &str) {
+    let tmp = scratch();
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    layer(&mut enc);
+    let gz = enc.finish().unwrap();
+    let gz_digest = digest_of(&gz[..]);
+    let manifest = json_blob(&serde_json::json!({
+        "layers": [{
+            "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+            "digest": format!("sha256:{gz_digest}"),
+        }],
+    }));
+    let index =
+        serde_json::json!({ "manifests": [{ "digest": format!("sha256:{}", manifest.0) }] });
+    let archive = tmp.path().join("img.tar");
+    write_archive(&archive, &index, &[manifest, (gz_digest, gz)], None);
+    let dest = tmp.path().join("out");
+    let args = [archive.to_str().unwrap(), dest.to_str().unwrap()];
+    let (rss, code, stderr) = measured_unpack(&args, tmp.path(), &[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains(want), "{stderr}");
     assert!(
-        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-        "unpack failed: {}",
-        std::fs::read_to_string(&stderr).unwrap()
+        rss < RSS_BOUND_KIB,
+        "peak RSS {rss} KiB, bound {RSS_BOUND_KIB} KiB"
     );
-    usage.ru_maxrss
+}
+
+// TASK-807: tar read a long name whole, and only then was its length checked.
+#[test]
+fn a_large_long_name_in_a_layer_is_not_held_in_memory() {
+    assert_refused_in_little_memory(
+        |out| {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::GNULongName);
+            h.set_size(BIG);
+            h.set_cksum();
+            out.write_all(h.as_bytes()).unwrap();
+            std::io::copy(&mut std::io::repeat(b'a').take(BIG), out).unwrap();
+        },
+        "refusing a GNU long name of 268435456 bytes",
+    );
+}
+
+// TASK-807: the scan copied the path of every directory above an entry.
+#[test]
+fn a_deep_path_in_a_layer_does_not_multiply_in_memory() {
+    assert_refused_in_little_memory(
+        |out| {
+            let mut ar = tar::Builder::new(out);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            let deep = format!("{}f", "a/".repeat(20_000));
+            ar.append_data(&mut h, deep, &b""[..]).unwrap();
+            ar.finish().unwrap();
+        },
+        "names more than 1024 parent directories",
+    );
+}
+
+// TASK-807: under the limit of directories, the paths above 16 whiteouts of 64 KiB held 512 MiB
+// when the check copied each. It reads whiteouts in order, so the last one, which names a file of
+// the same layer, refuses the layer only after the others.
+#[test]
+fn long_paths_under_the_limits_do_not_multiply_in_memory() {
+    assert_refused_in_little_memory(
+        |out| {
+            let mut ar = tar::Builder::new(out);
+            for n in 0..16 {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(0);
+                let part = format!("{n:02}{}/", "a".repeat(60));
+                ar.append_data(&mut h, format!("{}.wh.f", part.repeat(1024)), &b""[..])
+                    .unwrap();
+            }
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            ar.append_data(&mut h, "00/.wh.x", &b""[..]).unwrap();
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            ar.append_data(&mut h, "00/x", &b""[..]).unwrap();
+            ar.finish().unwrap();
+        },
+        "both deletes",
+    );
 }
 
 #[test]

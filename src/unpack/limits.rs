@@ -34,7 +34,8 @@ pub(super) const MAX_LAYERS: usize = 500;
 // across layers holds one (TASK-351, 352).
 pub(super) const MAX_IMAGE_PATH: usize = 64 * 1024;
 
-// The most directories that extracting one entry may make for the parents its path names.
+// The most directories that extracting one entry may make for its parents, and the most parents
+// that the path of a layer's entry may name, whether they exist or not (TASK-807).
 pub(super) const MAX_DIRS_PER_ENTRY: usize = 1024;
 
 // The most files, directories and links all of an image's layers may make together, counting
@@ -71,10 +72,11 @@ pub(super) struct Budget {
     pub(super) source: Source,
 }
 
-// The most one tar meta entry in an archive may hold: a GNU long name or long link, a PAX
-// header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
-// `read_archive` sees the entry it describes, so no budget there charges it (TASK-363). An OCI
-// layout's names are a few hundred bytes.
+// The most one tar meta entry in an archive or a layer may hold: a GNU long name or long link, a
+// PAX header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
+// `read_archive` or `scan_layer` sees the entry it describes, so no budget there charges it
+// (TASK-363, TASK-807). An OCI layout's names are a few hundred bytes, and a path in an image is
+// at most PATH_MAX (4096) to a program that opens it.
 pub(super) const META_MAX: u64 = 1024 * 1024;
 
 // tar quotes archive bytes (entry paths, link names, raw header fields) in its own errors, so

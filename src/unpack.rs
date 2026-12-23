@@ -261,8 +261,8 @@ pub(crate) fn shown_archive_text(text: &str) -> String {
     shown(text, SHOWN_MAX)
 }
 
-/// `tar` with its extension entries bounded, for another reader of an untrusted tar: the tar crate
-/// reads each long name and PAX header whole into memory. The caller bounds the whole stream.
+/// `tar` with its extension entries bounded, for a layer and for another reader of an untrusted tar:
+/// the tar crate reads each long name and PAX header whole into memory. The caller bounds the whole stream.
 pub(crate) fn bound_tar_meta<R: Read>(tar: R) -> impl Read {
     let budget = limits::Budget {
         left: u64::MAX,

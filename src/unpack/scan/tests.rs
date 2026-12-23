@@ -3,6 +3,7 @@ use crate::unpack::fixtures::{
     ended, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
 };
 use crate::unpack::layer::{apply_layer, Applied};
+use crate::unpack::limits::META_MAX;
 use std::io::Cursor;
 
 // TASK-427 (criterion 1): a layer entry path of exactly MAX_IMAGE_PATH bytes passes the
@@ -492,4 +493,60 @@ fn a_layer_with_data_after_its_end_marker_fails() {
         assert!(err.to_string().contains("after the end"), "{err:#}");
     }
     assert!(!dest.join("hidden").exists());
+}
+
+// TASK-807 (UNPACK-4): the scan keeps a record of each directory above an entry, so a path names
+// no more of them than an entry may make, for a file, a directory and a whiteout.
+#[test]
+fn a_path_that_names_more_parents_than_an_entry_may_make_refuses_the_layer() {
+    use tar::EntryType::{Directory, Regular};
+    for (name, kind) in [("f", Regular), ("d/", Directory), (".wh.f", Regular)] {
+        let layer = |parents| {
+            let deep = format!("{}{name}", "a/".repeat(parents));
+            tar_entries(&[(&*deep, kind, 0o755, "")])
+        };
+        scan_layer(Cursor::new(&layer(MAX_DIRS_PER_ENTRY))).unwrap();
+        let Err(err) = scan_layer(Cursor::new(&layer(MAX_DIRS_PER_ENTRY + 1))) else {
+            panic!("{name}: a path past the limit passed the scan");
+        };
+        assert!(
+            format!("{err:#}").contains("names more than 1024 parent directories"),
+            "{err:#}"
+        );
+    }
+}
+
+// TASK-807 (UNPACK-5): tar reads a long name, a long link or a PAX header whole into memory, so
+// the limit for one in the archive holds in a layer too.
+#[test]
+fn a_tar_meta_entry_over_the_limit_refuses_the_layer() {
+    use tar::EntryType::{GNULongLink, GNULongName, Regular, XHeader};
+    let after = raw_entry(Regular, "f", 0, &[]);
+    for (kind, what) in [
+        (GNULongName, "GNU long name"),
+        (GNULongLink, "GNU long link"),
+        (XHeader, "PAX header"),
+    ] {
+        // No body follows, so the refusal comes before tar reads one.
+        let layer = raw_entry(kind, "x", META_MAX + 1, &[]);
+        let Err(err) = scan_layer(Cursor::new(&layer)) else {
+            panic!("{what}: an entry past the limit passed the scan");
+        };
+        let err = format!("{err:#}");
+        assert!(
+            err.contains(&format!("refusing a {what} of 1048577 bytes")),
+            "{err}"
+        );
+    }
+    let key = "8388608 comment=".len();
+    let size = usize::try_from(META_MAX).unwrap();
+    let value = "a".repeat(size - key - 1);
+    let mut layer = raw_entry(
+        XHeader,
+        "x",
+        META_MAX,
+        format!("{size} comment={value}\n").as_bytes(),
+    );
+    layer.extend(after);
+    scan_layer(Cursor::new(&ended(layer))).unwrap();
 }
