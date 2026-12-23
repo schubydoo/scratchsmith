@@ -61,10 +61,10 @@ permissions:
 
 concurrency:
   # Serialize deploys (they push to gh-pages); do not cancel a push mid-deploy.
-  # PRs key on their own ref; every deploying ref (main→dev, a release tag, a
+  # Each PR run has its own group, so it never waits; every deploying ref (main→dev, a release tag, a
   # dispatch) shares ONE group, so the main-push dev deploy and the tag-push
   # release deploy that a release fires back-to-back can't race on gh-pages.
-  group: docs-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  group: docs-${{ github.event_name == 'pull_request' && github.run_id || 'deploy' }}
   cancel-in-progress: false
   # Without this, a push to main replaces a release run that waits, and its docs are lost.
   queue: max
@@ -219,14 +219,14 @@ jobs:
           fi
           git -C "$pages" commit -m "Update the redirects and llms.txt from latest"
           git -C "$pages" push origin HEAD:gh-pages
-      - name: Choose what the pages job deploys
+      - name: Choose whether to deploy to Pages
         id: pages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Only this one source skips the deploy. On any other answer, a failed call included,
-          # the pages job runs, so a real problem shows there.
+          # Only this one source skips the deploy. On any other answer, a failed call included, the
+          # deploy goes on (`pages` on main, `publish` on a tag), so a real problem shows in `pages`.
           source="$(gh api "repos/$GITHUB_REPOSITORY/pages" \
             --jq '"\(.build_type) \(.source.branch) \(.source.path)"')" || true
           deploy=true
@@ -262,7 +262,9 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main
+        run: |
+          gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main
+          echo "The site shows this release after the Docs run on main that this job started. Look at the result of that run." >> "$GITHUB_STEP_SUMMARY"
 
   # Its own job, because deploy-pages often misses an artifact that the same job has just
   # uploaded (actions/deploy-pages issue 451).
