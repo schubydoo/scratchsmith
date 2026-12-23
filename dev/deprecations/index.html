@@ -609,6 +609,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --output directory that another user can change: the pack may stage in it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-relative-loader-path-the-result-depends-on-the-current-directory" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -852,6 +863,17 @@
     <span class="md-ellipsis">
       
         An OCI archive with a workflow command, written to a stream in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-output-directory-that-something-else-changes-while-pack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --output directory that something else changes while pack runs
       
     </span>
   </a>
@@ -1558,6 +1580,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --output directory that another user can change: the pack may stage in it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-relative-loader-path-the-result-depends-on-the-current-directory" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1801,6 +1834,17 @@
     <span class="md-ellipsis">
       
         An OCI archive with a workflow command, written to a stream in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-output-directory-that-something-else-changes-while-pack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --output directory that something else changes while pack runs
       
     </span>
   </a>
@@ -2316,6 +2360,12 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 <td>A file path</td>
 </tr>
 <tr>
+<td><a href="#output-staged-in-place">An <code>--output</code> directory that another user can change</a>, when the pack cannot stage in <code>$TMPDIR</code></td>
+<td>2.7.0</td>
+<td>Refused</td>
+<td><code>TMPDIR</code> set to a writable directory that syft and grype can read, and <a href="../usage/#stage-a-rootfs-directory-and-build-no-image">enough room</a> there and in the output directory</td>
+</tr>
+<tr>
 <td><a href="#relative-loader-path">A program with a relative loader path</a></td>
 <td>2.7.0</td>
 <td>Refused</td>
@@ -2432,6 +2482,16 @@ runner's log, a workflow command in the archive, for example in a label, acts on
 the pack writes the archive as before, and then prints the warning on standard error. After <code>3&gt;&amp;2</code>,
 that is the same stream, so it holds the archive and then the warning.</p>
 </details>
+<details id="output-staged-in-place">
+<summary>
+<h3 id="an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it">An <code>--output</code> directory that another user can change: the pack may stage in it<a class="headerlink" href="#an-output-directory-that-another-user-can-change-the-pack-may-stage-in-it" title="Permanent link">&para;</a></h3>
+</summary>
+<p>When <code>pack --no-build</code> cannot use a <a href="../usage/#stage-a-rootfs-directory-and-build-no-image">private folder</a>,
+such as when a tool cannot work on the tree there, it stages in the output directory. Then another
+user can <a href="#output-directory-that-changes-while-pack-runs">change the tree during the pack</a>, if the
+directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
+link on the way to it.</p>
+</details>
 <details id="relative-loader-path">
 <summary>
 <h3 id="a-relative-loader-path-the-result-depends-on-the-current-directory">A relative loader path: the result depends on the current directory<a class="headerlink" href="#a-relative-loader-path-the-result-depends-on-the-current-directory" title="Permanent link">&para;</a></h3>
@@ -2493,7 +2553,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, and <code>--oci-archive</code> to a stream in GitHub Actions</td>
+<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--oci-archive</code> to a stream in GitHub Actions, and an <code>--output</code> directory that changes while <code>pack</code> runs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -2632,6 +2692,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the check of the NSS modules</li>
 <li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
+<li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
 <li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
 <li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
 </ul>
@@ -2872,8 +2933,8 @@ readable, so no working image depends on one that cannot be listed. Make the dir
 readable, or pack with <code>--packages none</code>.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
-<p>These cases are about <code>--smoke</code>, about <code>--upx</code> with <code>--scan-fail-on</code>, and about <code>--oci-archive</code> to a
-stream.</p>
+<p>These cases are about <code>--smoke</code>, about <code>--upx</code> with <code>--scan-fail-on</code>, about <code>--oci-archive</code> to a
+stream, and about the <code>--output</code> directory of <code>--no-build</code>.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
 <summary>
 <h4 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h4>
@@ -2934,6 +2995,34 @@ seconds. Then the pack warns and writes the archive. If that process writes to t
 archive goes out, the pack fails with exit <code>1</code>. Otherwise it exits <code>0</code>. From 2.6.0 to 2.6.4, such
 text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
 the dependable choice is a file path for <code>--oci-archive</code>.</p>
+</details>
+<details id="output-directory-that-changes-while-pack-runs">
+<summary>
+<h4 id="an-output-directory-that-something-else-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs<a class="headerlink" href="#an-output-directory-that-something-else-changes-while-pack-runs" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Through 2.6.5, <code>pack --no-build --output DIR</code> staged in <code>DIR</code> itself. So another user who could write
+to <code>DIR</code> could lead a write out of it, or swap the tree that <code>--scan-fail-on</code> reads. Now the pack
+copies the finished tree into <code>DIR</code>. It exits <code>1</code> in these cases:</p>
+<ul>
+<li>an entry of another user is in <code>DIR</code>, or in a directory that the pack filled there</li>
+<li>another user <a href="#output-staged-in-place">can change <code>DIR</code></a>, and something took a name that the pack
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done</li>
+</ul>
+<p><code>DIR</code> is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
+working pack depends on that.</p>
+<p>If only you can change <code>DIR</code>, the pack only warns about a replaced or removed entry. It also warns
+about any other entry of your own user, which stays in <code>DIR</code>. The usual cause is a cache that syft
+or grype makes for <code>--sbom</code> or <code>--scan</code>, when <code>HOME</code>, <code>XDG_CACHE_HOME</code>, <code>GRYPE_DB_CACHE_DIR</code> or another
+cache setting points into <code>DIR</code>. The SBOM and the scan do not cover such an entry. Another user who
+can write to <code>DIR</code> can sometimes place a file of yours there, by a hard link or a rename, and it gets
+the same warning. It changes nothing in the tree that the pack staged.</p>
+<p>The pack knows an entry of another user by its owner. A network file system can show one owner for
+several users, such as NFS with <code>all_squash</code> or <code>root_squash</code>, or CIFS and 9p with <code>uid=</code>. An entry of
+such a user gets the warning.</p>
+<p>The pack does not notice a change to the content of a file that it copied, or a change after it
+looked. It can also miss an entry that your own user, or one that the file system shows as you,
+replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
+was made). When it <a href="#output-staged-in-place">stages in <code>DIR</code> itself</a>, it makes none of these checks.</p>
 </details>
 <h3 id="a-registry-login">A registry login<a class="headerlink" href="#a-registry-login" title="Permanent link">&para;</a></h3>
 <p>These cases are about where <code>--push</code>, <code>index</code> and <code>verify</code> send a login from the Docker config. A

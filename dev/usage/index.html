@@ -3061,6 +3061,34 @@ too. A directory that scratchsmith cannot list is an error, because it cannot pr
 is empty. Remove the old directory first, or choose another. A pack that fails after it starts
 to stage, for example on <code>--deny</code>, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.</p>
+<p>Scratchsmith stages in a <a href="#temporary-directories">private folder</a> first, and then copies the tree.
+syft and grype read it in the private folder. If your syft or grype runs in a container and sees
+only some folders, set <code>TMPDIR</code> to one of them, or the pack runs twice.</p>
+<p>If something else changes the output directory while the pack runs, the pack
+<a href="../deprecations/#output-directory-that-changes-while-pack-runs">can fail</a>, so use a directory that
+only you can write to.</p>
+<p>The pack warns and stages in the output directory itself in these cases:</p>
+<ul>
+<li><code>$TMPDIR</code> is the output directory, or the pack cannot make the private folder.</li>
+<li>strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
+  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  for a missing tool, or when <code>--scan-fail-on</code> or a severity limit in grype's own configuration
+  refuses the tree.</li>
+<li>An entry of your own takes a name of the tree before the pack copies it, in a directory that only
+  you can change.</li>
+</ul>
+<p>It also does so if there is too little room for:</p>
+<ul>
+<li>the tree in the private folder, at its size before <code>--strip</code> or <code>--upx</code>, with a second copy of a
+  file that they rewrite</li>
+<li>four more copies of the tree and 16 MiB in <code>$TMPDIR</code>, with <code>--sbom</code>, <code>--scan</code> or
+  <code>--packages image</code>. syft and grype unpack archives there, and give no message when they leave out
+  one that does not fit</li>
+<li>the copy in the output directory</li>
+</ul>
+<p>When the pack stages in the output directory itself, it does not look for changes by something else.
+So this is <a href="../deprecations/#output-staged-in-place">deprecated</a> when another user can change the
+output directory.</p>
 <p>To run the program with <code>chroot</code>, mount <code>/proc</code> on a new <code>proc</code> directory in the rootfs, or the
 loader can miss a library found through <code>$ORIGIN</code>.</p>
 <h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
@@ -4919,7 +4947,7 @@ and it drops the reports after the first failed write.</p>
 <ul>
 <li><code>--push</code>, and a <code>push</code> key from the configuration file unless <code>--oci-archive</code> replaces it. A
   registry is not the place for an image from every save.</li>
-<li><code>--no-build</code>. That sink stages into one directory, and a second pack into the same directory
+<li><code>--no-build</code>. That sink writes into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.</li>
 <li><code>--format json</code>. Each pack prints a text report.</li>
 <li>A program built from a source, with <code>pack go</code> or the <code>[fetch]</code> table. It has no file on the
@@ -5179,7 +5207,7 @@ that names its loader) chooses that path and not scratchsmith. <code>--format js
   <a href="#how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages</a>
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a <code>--smoke</code> run and some deprecations.</li>
+  such as those of a <code>--smoke</code> run, those about the <code>--output</code> directory and some deprecations.</li>
 <li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, otherwise null.</li>
 <li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
 <li><code>scan</code>: with <code>--scan</code>, the finding counts <code>critical</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>negligible</code>,
@@ -5231,7 +5259,7 @@ of a build trace.</p>
 </tr>
 <tr>
 <td><code>stage_ms</code></td>
-<td>Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, and the package lookup</td>
+<td>Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into <code>--output</code></td>
 </tr>
 <tr>
 <td><code>sbom_ms</code></td>
@@ -5437,9 +5465,12 @@ way.</p>
 <code>index</code> or <code>verify</code> with exit code 1.</p>
 </details>
 <h3 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h3>
-<p><code>pack</code> stages the image, the archive it hands the engine, the rpm database for <code>--packages</code>, and a
-<code>pack go</code> build in directories under <code>$TMPDIR</code> (or <code>/tmp</code>) that only your user can open (mode 0700,
-and 0600 for the archive), whatever your umask.</p>
+<p><code>pack</code> stages the image or the <code>--no-build</code> rootfs, the archive it hands the engine, the rpm database
+for <code>--packages</code>, and a <code>pack go</code> build in directories under <code>$TMPDIR</code> (or <code>/tmp</code>) that only your user
+can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
+<code>--no-build</code> pack <a href="#stage-a-rootfs-directory-and-build-no-image">stages in the output directory</a>. A
+pack that is killed can leave its directory behind, and an <code>--output</code> directory that is empty,
+partly filled, or complete but not yet scanned. Remove the output directory before you pack again.</p>
 
 
 
