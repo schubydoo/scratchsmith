@@ -141,7 +141,7 @@ struct Nevra {
 /// records. The export behind that list reads every package on the host, so a pack that only
 /// fills the report does not pay for it. The list is a `Result` of its own: when only it
 /// fails, the owners are still known, and a caller that can do without the records keeps them.
-/// `root` is the one that [`contents`] was asked about.
+/// `root` is the one that `contents` was asked about.
 ///
 /// # Errors
 ///
