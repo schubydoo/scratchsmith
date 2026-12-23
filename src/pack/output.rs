@@ -1416,7 +1416,6 @@ mod tests {
         assert!(out.join("etc/passwd").is_file());
     }
 
-    // TASK-396. Such a user puts a link in the empty directory before the first file is staged.
     #[test]
     fn an_entry_with_a_used_inode_number_is_another() {
         let file = tempfile::tempfile().unwrap();
@@ -1433,7 +1432,8 @@ mod tests {
         assert!(!id.is(&FileId { kind, ..id }));
     }
 
-    // ext4 gives the new file the number of the old one at once. A tmpfs never does.
+    // ext4 gives the new file the number of the old one at once. A tmpfs never does, so there this
+    // test passes without the birth time too.
     #[test]
     fn what_took_the_place_of_a_copied_entry_is_not_cleared() {
         let (_tmp, out, work) = base();
@@ -1455,6 +1455,7 @@ mod tests {
         assert_eq!(names(&out), ["replaced"]);
     }
 
+    // TASK-396. Such a user puts a link in the empty directory before the first file is staged.
     #[test]
     fn a_link_planted_during_the_pack_is_refused_and_not_followed() {
         fn plant(_: &Path) {
