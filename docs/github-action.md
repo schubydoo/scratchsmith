@@ -91,9 +91,12 @@ pass its path as `binary`:
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 
-Add `--cgo` only for a module you trust. Its C code can copy any file that the job can read, such
-as a registry login that an earlier step wrote, into the image. From v2.7.0, `--cgo-confine`
-limits what it can read, and keeps a `GITHUB_TOKEN` in the job's environment from the build (see
+Use `pack go` only for a module you trust, with or without `--cgo`. The build is not confined, so
+assembly code in the module can `#include` a text file that the job can read, and the job log can
+then show parts of it, such as the first word of a line. With `--cgo`, C code in the module can also
+copy any such file, for example a registry login that an earlier step wrote, into the image. From
+v2.7.0, `--cgo-confine`, which needs `--cgo`, limits what the build can read, and keeps a
+`GITHUB_TOKEN` in the job's environment from the build (see
 [Build with cgo](usage.md#build-with-cgo)).
 
 `pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
