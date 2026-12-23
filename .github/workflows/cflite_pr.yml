@@ -9,10 +9,11 @@
 # (about 13), once for the coverage report and once per target's corpus, and when artifacts
 # expired mid-lookup it paged on until the API limit, which every other job then hit. So this job
 # never uses the artifact list. A same-repo PR reads the corpus and coverage from the private
-# storage repo with a scratchsmith-ci App token that can only read that one repo; the write token
-# (FUZZ_STORAGE_TOKEN) never reaches this job, and code-change mode writes nothing there. With no
-# token (a fork PR) or no access, the job runs with no storage at all: every target, from its
-# seeds, with crash files kept by the upload step at the end.
+# storage repo with FUZZ_CORPUS_READ_TOKEN, a token that can only read that one repo; the write
+# token (FUZZ_STORAGE_TOKEN) never reaches this job, and code-change mode writes nothing there.
+# With no token (a fork PR, or the secret is not set) or no access (it expired), the job runs with
+# no storage at all: every target, from its seeds, with crash files kept by the upload step at the
+# end.
 # Docs: https://google.github.io/clusterfuzzlite/
 name: ClusterFuzzLite PR fuzzing
 
@@ -49,24 +50,12 @@ jobs:
     outputs:
       sarif: ${{ steps.sarif.outputs.artifact-id }}
     steps:
-      # A fork PR cannot read the App secrets, so it skips this and runs with no storage.
-      - name: Mint a corpus read token
-        id: corpus-token
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          owner: schubydoo
-          repositories: scratchsmith-fuzz-corpus
-          permission-contents: read
       # Use the storage repo only when the token can read it. Otherwise ClusterFuzzLite would fall
       # back to the artifact list, the lookup that loops.
       - name: Check the corpus repo answers
         id: storage
         env:
-          TOKEN: ${{ steps.corpus-token.outputs.token }}
+          TOKEN: ${{ secrets.FUZZ_CORPUS_READ_TOKEN }}
         run: |
           # Both branches by full name: the build reads coverage from gh-pages, the run reads
           # the corpus from main. A failed ls-remote counts as 0.
@@ -93,7 +82,7 @@ jobs:
           # Without storage, keep every target: deciding which ones the PR touches reads the
           # coverage report, from the artifact list.
           keep-unaffected-fuzz-targets: ${{ steps.storage.outputs.ok != 'true' }}
-          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', steps.corpus-token.outputs.token) || '' }}
+          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', secrets.FUZZ_CORPUS_READ_TOKEN) || '' }}
           storage-repo-branch: main
           storage-repo-branch-coverage: gh-pages
       - name: Run fuzzers (${{ matrix.sanitizer }})
@@ -108,7 +97,7 @@ jobs:
           mode: code-change
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: true
-          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', steps.corpus-token.outputs.token) || '' }}
+          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', secrets.FUZZ_CORPUS_READ_TOKEN) || '' }}
           storage-repo-branch: main
           storage-repo-branch-coverage: gh-pages
       # With no deployment, ClusterFuzzLite uploads no crash files, so keep them here. They are
