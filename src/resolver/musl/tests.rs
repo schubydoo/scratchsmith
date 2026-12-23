@@ -611,7 +611,6 @@ fn origin_expands_and_any_other_token_drops_the_whole_search_path() {
     assert_eq!(dollar_token("$"), "$");
 }
 
-// musl expands in one pass, so a `$ORIGIN` in the origin directory itself stays as is.
 // TASK-759. The chroot's reading of an `$ORIGIN` inside an entry comes first, for the program and
 // for a library, and then the host's, which was the only one up to 2.7.0. Neither leaves the root.
 #[test]
@@ -655,10 +654,17 @@ fn an_origin_inside_an_entry_is_read_as_the_chroot_names_it() {
     let res = resolve_at(&nested.join("exe"), "$ORIGIN/lib");
     assert_eq!(path_of(&res, "liba.so"), nested.join("lib/liba.so"));
 
-    // `..` stops at the root, so the copy beside it is not found.
+    // An entry with no `$ORIGIN` that starts with the root's own path stays as it is.
+    touch(&nested.with_file_name("literal/liba.so"));
+    touch(&root.join("literal/liba.so"));
+    let res = resolve_at(&exe, root.join("literal").to_str().unwrap());
+    assert_eq!(path_of(&res, "liba.so"), root.join("literal/liba.so"));
+
+    // `..` stops at the root, so the copy beside it, three folders up from `x/app`, is not found.
     touch(&base.join("beside/liba.so"));
-    let up = "/x/$ORIGIN/../../../../../beside";
+    let up = "/x/$ORIGIN/../../../beside";
     assert_eq!(resolve_at(&exe, up).missing, ["liba.so"]);
+    let up = "/x/$ORIGIN/../../../../../beside";
     touch(&root.join("beside/liba.so"));
     let res = resolve_at(&exe, up);
     assert_eq!(
@@ -674,6 +680,48 @@ fn an_origin_inside_an_entry_is_read_as_the_chroot_names_it() {
     assert_eq!(path_of(&resolve_at(&outside, "/x/$ORIGIN"), "liba.so"), at);
 }
 
+// TASK-759. Measured with musl 1.2.5: the origin of an object at the top of the root is empty if a
+// path names the object, as the kernel does for the program, and `/` if a search entry led to it.
+#[test]
+fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let root = &base.join("sr");
+    let (top, exe, liba) = (root.join("exe"), setup(root), root.join("liba.so"));
+    touch(&top);
+    touch(&liba);
+    for dir in ["-x", "x-y", "x/-y", "x/lib", "l"] {
+        touch(&root.join(dir).join("libb.so"));
+    }
+    let entries = ["$ORIGIN-x", "/x$ORIGIN-y", "/x/$ORIGIN/lib", "$ORIGIN/l"];
+    let by_path = [None, Some("x-y"), Some("x/lib"), Some("l")];
+    let by_search = [Some("-x"), Some("x/-y"), Some("x/lib"), Some("l")];
+    let check = |res: &Resolution, dir: Option<&str>, case: &str| match dir {
+        Some(dir) => assert_eq!(
+            path_of(res, "libb.so"),
+            root.join(dir).join("libb.so"),
+            "{case}"
+        ),
+        None => assert_eq!(res.missing, ["libb.so"], "{case}"),
+    };
+    for (i, entry) in entries.into_iter().enumerate() {
+        let infos = HashMap::from([(top.clone(), bin(&["libb.so"], &[], &[entry]))]);
+        check(&resolve(&top, root, infos), by_path[i], entry);
+        for (name, dir) in [("/liba.so", by_path[i]), ("liba.so", by_search[i])] {
+            let infos = HashMap::from([
+                (exe.clone(), bin(&[name], &[], &["/"])),
+                (liba.clone(), elf(&["libb.so"], &[], &[entry], None)),
+            ]);
+            check(
+                &resolve(&exe, root, infos),
+                dir,
+                &format!("{name}: {entry}"),
+            );
+        }
+    }
+}
+
+// musl expands in one pass, so a `$ORIGIN` in the origin directory itself stays as is.
 #[test]
 fn origin_expands_in_one_pass() {
     let obj = bin(&[], &[], &["$ORIGIN/a:${ORIGIN}x:/b"]);
@@ -682,6 +730,7 @@ fn origin_expands_in_one_pass() {
         &obj,
         Path::new("/srv/$ORIGIN/exe"),
         Path::new("/srv/$ORIGIN"),
+        false,
         Path::new("/"),
         &mut notes,
     );
