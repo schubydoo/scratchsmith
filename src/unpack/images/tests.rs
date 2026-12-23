@@ -1341,3 +1341,27 @@ fn an_absent_image_hides_no_other_refusal() {
         .to_string();
     assert!(err.contains("more than one level deep"), "{err}");
 }
+
+// TASK-807 (UNPACK-6): manifest.json can name one config in many items, and `unpack` read and
+// parsed it for each. Compared with one item, so the speed of the host does not matter much.
+#[test]
+fn a_config_that_many_manifest_json_items_name_is_read_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
+    let config = serde_json::json!({
+        "os": "linux", "architecture": "s390x", "pad": vec![0; 200_000],
+    });
+    let other = test_image_with(&config, "other");
+    let time = |items: usize| {
+        let dir = tmp.path().join(items.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let mut loaded = vec![loads(&shown)];
+        loaded.extend(vec![loads(&other); items]);
+        let archive = docker_save(&dir, &[&shown, &other], &serde_json::json!(loaded), &[]);
+        let start = std::time::Instant::now();
+        run(&archive, &dir.join("out")).unwrap();
+        start.elapsed()
+    };
+    let (one, many) = (time(1), time(300));
+    assert!(many < one * 30, "{many:?} for 300 items, {one:?} for one");
+}
