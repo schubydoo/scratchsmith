@@ -21,30 +21,58 @@ use std::time::{Duration, Instant};
 ///
 /// A database directory is not enough: a Debian host can carry the `rpm` tool with an empty
 /// database, and a broken one must not read as "nothing is owned". So the test is a real
-/// question with a known answer, whether the database knows the package that provides `rpm`.
-/// The name of that package varies (`rpm-ndb` on openSUSE Leap), so the question is by
-/// capability and not by name.
+/// question, whether the database names a package.
 #[must_use]
 pub fn available() -> bool {
-    available_in(Path::new("/"))
+    database_dir(Path::new("/")).is_some()
+        && matches!(contents(Path::new("/")), Ok(Contents::Packages))
 }
 
-/// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
-#[must_use]
-pub fn available_in(root: &Path) -> bool {
-    // The database is found as the root sees it. One that rpm would read elsewhere still counts,
-    // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
-    let Some(db) = db_dir_in(root) else {
-        return false;
+/// The directory of the rpm database under `root`, found as the root sees it, if there is one.
+pub(crate) fn database_dir(root: &Path) -> Option<PathBuf> {
+    db_dir_in(root).filter(|db| crate::resolver::canonical_in(root, db).is_some_and(|d| d.is_dir()))
+}
+
+/// What rpm finds in a database that it can open.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Contents {
+    Packages,
+    /// rpm finds the package that provides `rpm` and cannot name it, as in a damaged database.
+    Unnamed,
+    Nothing,
+}
+
+/// What the database under `root` holds. `root` is the host's `/` or the private copy of a
+/// `--sysroot` root's database, never that root: rpm can write there.
+///
+/// Almost every database knows the package that provides `rpm`, and one index answers that. The name
+/// varies (`rpm-ndb` on openSUSE Leap), so the question is by capability. An image can have that
+/// package removed, so the answer "none" leads to the slower question for any package at all.
+pub(crate) fn contents(root: &Path) -> Result<Contents> {
+    let ask = |args: &[&str]| {
+        let mut command = rpm_in(root, "rpm");
+        command.args(args).output().context("running rpm")
     };
-    if !crate::resolver::canonical_in(root, &db).is_some_and(|d| d.is_dir()) {
-        return false;
+    let provider = ask(&["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])?;
+    let known = provider.status.success();
+    if known && !provider.stdout.is_empty() {
+        return Ok(Contents::Packages);
     }
-    crate::packages::database_in_root(root, &db, "rpm").is_err()
-        || rpm_in(root, "rpm")
-            .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
-            .output()
-            .is_ok_and(|out| out.status.success())
+    let all = ask(&["-qa", "--qf", "%{NAME}\\n"])?;
+    // An imported key is a row too, also on a host with no rpm package.
+    let named = String::from_utf8_lossy(&all.stdout)
+        .lines()
+        .any(|name| !["", "gpg-pubkey"].contains(&name));
+    if named {
+        Ok(Contents::Packages)
+    } else if known {
+        Ok(Contents::Unnamed)
+    } else if all.status.success() {
+        Ok(Contents::Nothing)
+    } else {
+        let said = crate::proc::quote_output(&all.stderr, crate::proc::QUOTED_LINES);
+        bail!("rpm -qa failed ({}):{said}", all.status)
+    }
 }
 
 /// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
@@ -113,6 +141,7 @@ struct Nevra {
 /// records. The export behind that list reads every package on the host, so a pack that only
 /// fills the report does not pay for it. The list is a `Result` of its own: when only it
 /// fails, the owners are still known, and a caller that can do without the records keeps them.
+/// `root` is the one that `contents` was asked about.
 ///
 /// # Errors
 ///
@@ -1063,7 +1092,8 @@ mod tests {
         assert!(!unchecked.contains("left behind"), "{unchecked}");
     }
 
-    // TASK-482. Without `--sysroot` rpm and rpmdb get no `--root`; under one they read there.
+    // TASK-482. Without `--sysroot` rpm and rpmdb get no `--root`. Under one they get the root of the
+    // private copy.
     #[test]
     fn rpm_names_a_root_only_under_a_sysroot() {
         for program in ["rpm", "rpmdb"] {

@@ -90,7 +90,7 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //
 // `root` is where the database is read: the host's `/`, or the `--sysroot` root.
 //
-// `manager` is a parameter so each of those is testable on any host. It is a function, so
+// `database` is a parameter so each of those is testable on any host. It is a function, so
 // `--packages none` probes nothing: "looks nothing up" includes the probe.
 //
 // Returns the selection the rest of the pack goes by, beside the owners: a failed lookup of the
@@ -100,7 +100,7 @@ pub(super) fn lookup_owners(
     conventions: &[(&str, PathBuf)],
     selection: PackagesSelection,
     root: &Path,
-    manager: impl FnOnce() -> Option<packages::Manager>,
+    database: impl FnOnce() -> Option<packages::Database>,
     // (--sbom, --scan): whether each reader of the records is on.
     readers: (bool, bool),
     warnings: &mut Vec<String>,
@@ -109,7 +109,7 @@ pub(super) fn lookup_owners(
         return Ok((selection, None));
     }
     let asked = selection.records_label();
-    let Some(manager) = manager() else {
+    let Some(database) = database() else {
         let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
             .is_some_and(|db| db.exists());
         let whose = database_owner(root);
@@ -136,7 +136,8 @@ pub(super) fn lookup_owners(
         }
         return Ok((selection, None));
     };
-    let owners = |records| packages::owners_in(manager, root, files, conventions, records);
+    warnings.extend(database.warning.clone());
+    let owners = |records| packages::owners_in(&database, root, files, conventions, records);
     let found = owners(selection.needs_records());
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
     // the records, also when the text report has no `report`. When only the rpm records failed,
@@ -407,7 +408,7 @@ mod tests {
         }
         // Off is off, down to the probe: `none` must not even ask whether dpkg is there.
         let mut warnings = Vec::new();
-        let probe = || -> Option<packages::Manager> { panic!("--packages none probed the host") };
+        let probe = || -> Option<packages::Database> { panic!("--packages none probed the host") };
         let result = lookup_owners(
             &[],
             &[],
