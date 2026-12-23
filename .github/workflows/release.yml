@@ -264,8 +264,8 @@ jobs:
     # Only after both GHCR images are pushed, signed and verified.
     needs: [image, toolbox]
     # The environment holds the Docker Hub credentials, and its v* tag rule guards them. No
-    # other job reads the token.
-    environment: release-signing
+    # other job uses it, so no other job can read the token.
+    environment: docker-hub
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -294,8 +294,8 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
-          [ -n "$USERNAME" ] || fail "The variable DOCKERHUB_USERNAME is not set in the environment release-signing. GHCR is complete. Set it, then re-run this job."
-          [ "$HAS_TOKEN" = true ] || fail "The secret DOCKERHUB_TOKEN is not set in the environment release-signing. GHCR is complete. Set it, then re-run this job."
+          [ -n "$USERNAME" ] || fail "The variable DOCKERHUB_USERNAME is not set in the environment docker-hub. GHCR is complete. Set it, then re-run this job."
+          [ "$HAS_TOKEN" = true ] || fail "The secret DOCKERHUB_TOKEN is not set in the environment docker-hub. GHCR is complete. Set it, then re-run this job."
           [ -n "$DIGEST" ] || fail "The GHCR job gave no digest; check its build step id and outputs."
           [ -n "$TAGS" ] || fail "The GHCR job gave no tags; check its meta step id and outputs."
       - name: Install cosign
@@ -328,6 +328,12 @@ jobs:
             now=$(digest_of "$src")
             if [ "$now" != "$DIGEST" ]; then
               echo "::warning::$src is now $now, so this run leaves $dst alone."
+              continue
+            fi
+            # A re-run finds the tag in place, and Docker Hub can refuse a write to an immutable tag.
+            # A failed lookup, as for a new tag, goes on to the write.
+            if [ "$(digest_of "$dst" 2>/dev/null)" = "$DIGEST" ]; then
+              echo "$dst is already $DIGEST."
               continue
             fi
             docker buildx imagetools create --tag "$dst" "$DST@$DIGEST"
