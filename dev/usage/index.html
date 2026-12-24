@@ -4862,11 +4862,13 @@ setuid and setgid bits.</p>
 <p>To audit an image you did not build, extract its OCI archive to a directory:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs<span class="w">   </span><span class="c1"># apply the layers into ./rootfs</span>
 </code></pre></div>
-<p><code>unpack</code> reads an OCI-layout archive. That is what <code>pack --oci-archive</code> writes, a skopeo/buildah
-export, or a <code>docker save</code> archive from Docker 25 or later. <code>unpack</code> applies each layer in order.
-A whiteout is a layer entry that deletes a file from a lower layer, and <code>unpack</code> honors it.</p>
+<p><code>unpack</code> reads an OCI-layout archive of a container image. That is what <code>pack --oci-archive</code> writes,
+a skopeo/buildah export, or a <code>docker save</code> archive from Docker 25 or later. <code>unpack</code> applies each
+layer in order. A whiteout is a layer entry that deletes a file from a lower layer, and <code>unpack</code>
+honors it.</p>
 <p><code>unpack</code> reads layers that are gzip-compressed or not compressed. A layer of another type, such
-as zstd, stops the unpack with exit code <code>1</code>, and the message names the media type.</p>
+as zstd, stops the unpack with exit code <code>1</code>, and the message names the media type. The archive
+itself must not be compressed, so decompress an <code>app.oci.tar.gz</code> first.</p>
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
@@ -4927,9 +4929,14 @@ shares with its target, as Docker does. So a setuid link to a plain file is list
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.</p>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
-names what it refused. Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write none of them, so treat
-a refused image as crafted and do not run it until you know who built it. If a tool you trust wrote
-it, report the error as a scratchsmith bug.</p>
+names what it refused. Two of them can hit honest input:</p>
+<ul>
+<li>an archive that somebody compressed. Decompress it first.</li>
+<li>an OCI artifact that is not a container image, such as a Helm chart. <code>unpack</code> cannot read it.</li>
+</ul>
+<p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write none of the others in an image. So treat any
+other refused image as crafted, and do not run it until you know who built it. If a tool you trust
+wrote it, report the error as a scratchsmith bug.</p>
 <p><code>unpack</code> also refuses these, with exit <code>1</code>:</p>
 <ul>
 <li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
@@ -4977,12 +4984,16 @@ deletes any file:</p>
 <ul>
 <li>a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes</li>
+<li>an image whose config does not name each layer by its digest once decompressed, in order, in
+  <code>rootfs.diff_ids</code>, because Docker can take a layer that it already stores by that digest, on the same
+  lower layers</li>
 <li>image JSON that gives a key that <code>unpack</code> reads in another case, or any key twice, because
   Go-based tools match keys in any case</li>
 </ul>
 <p><code>unpack</code> gives each archive entry the name that <code>docker load</code> reads, and cleans it as an extracting
 tool does, so <code>/index.json</code> counts as a second <code>index.json</code>. It also refuses these in the archive:</p>
 <ul>
+<li>first bytes that are gzip, zstd, bzip2 or xz data, because <code>docker load</code> decompresses such an archive</li>
 <li>a second <code>manifest.json</code></li>
 <li>a name that climbs above the root of the archive</li>
 <li>a link, directory or sparse entry at <code>index.json</code>, <code>manifest.json</code> or the name of a blob</li>

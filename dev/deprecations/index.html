@@ -1025,6 +1025,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-archive-whose-first-bytes-are-compressed-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive whose first bytes are compressed data
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1112,6 +1123,17 @@
     <span class="md-ellipsis">
       
         A layer whose bytes are compressed another way than its media type says
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-layer-that-the-image-config-does-not-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer that the image config does not name
       
     </span>
   </a>
@@ -2051,6 +2073,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-archive-whose-first-bytes-are-compressed-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive whose first bytes are compressed data
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2138,6 +2171,17 @@
     <span class="md-ellipsis">
       
         A layer whose bytes are compressed another way than its media type says
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-layer-that-the-image-config-does-not-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer that the image config does not name
       
     </span>
   </a>
@@ -2695,12 +2739,12 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
 <td><code>unpack</code></td>
-<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, one name for two images, JSON keys, tar headers, links, size limits, an archive that changes</td>
+<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes</td>
 </tr>
 <tr>
 <td><a href="#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
 <td><code>unpack</code></td>
-<td>Compression, tar entries, PAX records, whiteouts, limits on size and count</td>
+<td>Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count</td>
 </tr>
 <tr>
 <td><a href="#a-scratchsmith-release">A scratchsmith release</a></td>
@@ -2858,6 +2902,8 @@ release is under each of them, with the part that changed.</p>
   two images in <code>index.json</code></li>
 <li><a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a>:
   the <code>annotations</code> key</li>
+<li><a href="#an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data</a></li>
+<li><a href="#a-layer-that-the-image-config-does-not-name">A layer that the image config does not name</a></li>
 </ul>
 </li>
 </ul>
@@ -3348,7 +3394,8 @@ nothing, because it checked the realm it used.</p>
 </details>
 <h3 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h3>
 <p>These cases are about the archive itself: the image that its <code>index.json</code> and <code>manifest.json</code>
-name, its JSON files, its tar headers, its size, and a change to it while <code>unpack</code> runs.</p>
+name, its JSON files, its tar headers, its first bytes, its size, and a change to it while <code>unpack</code>
+runs.</p>
 <details>
 <summary>
 <h4 id="an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header<a class="headerlink" href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header" title="Permanent link">&para;</a></h4>
@@ -3430,6 +3477,19 @@ archives now exit <code>1</code> before <code>unpack</code> writes any file:</p>
 </ul>
 <p>No OCI layout writer that we know of stores any of these, so no working image depends on the old
 reading.</p>
+</details>
+<details>
+<summary>
+<h4 id="an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data<a class="headerlink" href="#an-archive-whose-first-bytes-are-compressed-data" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>docker load</code> decompresses an archive whose first bytes are gzip, zstd, bzip2 or xz data. Through
+2.7.1, <code>unpack</code> read every archive as a plain tar. So a tar that starts with such bytes could show
+<code>unpack</code> one image and <code>docker load</code> another.</p>
+<p>Now <code>unpack</code> refuses an archive that starts with those bytes, from a file or a pipe, and exits <code>1</code>
+before it writes any file. The first bytes of a plain archive are the name of its first entry, and
+no image tool that we know of writes a name like that, so no working image depends on the old
+reading. <code>unpack</code> never read a compressed archive, and still does not. Decompress it first, such as
+with <code>gunzip app.oci.tar.gz</code>.</p>
 </details>
 <details>
 <summary>
@@ -3558,8 +3618,9 @@ the layers before it are already applied. Only another writer that changes the a
 once, as before.</p>
 </details>
 <h3 id="the-layers-that-unpack-applies">The layers that <code>unpack</code> applies<a class="headerlink" href="#the-layers-that-unpack-applies" title="Permanent link">&para;</a></h3>
-<p>These cases are about the layers of the image: their compression, their tar entries, their
-whiteouts (entries that delete a file from the layers below), and how much they hold.</p>
+<p>These cases are about the layers of the image: their compression, their digests in the image config,
+their tar entries, their whiteouts (entries that delete a file from the layers below), and how much
+they hold.</p>
 <details>
 <summary>
 <h4 id="a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says">A layer whose bytes are compressed another way than its media type says<a class="headerlink" href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says" title="Permanent link">&para;</a></h4>
@@ -3570,6 +3631,29 @@ gzip, zstd, bzip2 or xz data showed <code>unpack</code> one tree and a runtime a
 <p>Now <code>unpack</code> refuses, and exits <code>1</code>, a layer whose first bytes are a compression format that its
 media type does not name. Docker would also misread a tar that starts with those bytes, so no
 working image depends on the old reading.</p>
+</details>
+<details>
+<summary>
+<h4 id="a-layer-that-the-image-config-does-not-name">A layer that the image config does not name<a class="headerlink" href="#a-layer-that-the-image-config-does-not-name" title="Permanent link">&para;</a></h4>
+</summary>
+<p>An image config lists the diff ID of each layer in <code>rootfs.diff_ids</code>. That is the digest of the layer
+once decompressed. Docker does not read a layer from the archive when it already stores one with that
+diff ID on the same lower layers. Through 2.7.1, <code>unpack</code> did not read this list, so it could show
+another layer than the one that Docker runs.</p>
+<p>Now <code>unpack</code> compares each layer with the list, and exits <code>1</code> for these:</p>
+<ul>
+<li>a layer whose diff ID differs from the one in the list. <code>unpack</code> refuses it before it applies any
+  of it, and the layers before it are already applied</li>
+<li>a list that is missing or has another length than the list of layers in the manifest. An image with
+  no layers needs no list</li>
+<li>a manifest that names no config, or a config that is not in the archive</li>
+<li><code>rootfs</code> or <code>diff_ids</code> in another case, or given twice</li>
+</ul>
+<p><code>unpack</code> now reads the config of every image that it applies, so the 4 MiB limit and the check of the
+JSON keys apply to it without <code>--platform</code> too. On a host that does not store the layer,
+<code>docker load</code> already fails when a diff ID is wrong, so no working image depends on the old reading.
+Image tools write the list from the layers themselves. An OCI artifact that is not a container image,
+such as a Helm chart, has no such list, so <code>unpack</code> refuses it too.</p>
 </details>
 <details>
 <summary>
