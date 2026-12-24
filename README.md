@@ -16,7 +16,7 @@
 </p>
 
 Scratchsmith puts a compiled Linux program and the libraries it needs into a small container image, with no Dockerfile.
-The image is a `FROM scratch` OCI image for Docker, podman and other engines, and it runs as a non-root user. The program can be a prebuilt dynamic binary, also one that you cannot recompile.
+The image is a `FROM scratch` OCI image for Docker, podman and other engines, and it runs as a non-root user. The program can be one that you did not build and cannot recompile.
 Scratchsmith can also write an SBOM, scan the image for known vulnerabilities, and sign a pushed image.
 
 ## Install
@@ -44,10 +44,10 @@ docker run --rm scratchsmith/id:packed
 
 To pack your own program, give its path. Four things to know first:
 
-1. Pack a compiled program, not a script.
-2. The libraries in the image come from this host. Pack on a Linux release at least as new as the one that built the program. If the program runs on this host, that is normally the case. If a glibc program needs a newer glibc, libstdc++ or libgcc_s than the image has, `pack` prints a warning.
+1. Pack a compiled program, not a script. To see which one you have, run `file` on it.
+2. If the program runs on this host, you can normally pack it here. The libraries in the image come from this host, so pack on a Linux release that is not older than the one that built the program.
 3. The image has no CA certificates. Add `--ca-certs` if the program uses HTTPS.
-4. For your own Go code, run `go build` and pack the file. `pack go` is for a published module.
+4. For [your own Go code](docs/pack-go.md#pack-your-own-go-code), run `go build` and pack the file. `pack go` is for a published module.
 
 If something fails, look up the message in [Troubleshooting](docs/usage.md#troubleshooting).
 
@@ -62,12 +62,12 @@ If something fails, look up the message in [Troubleshooting](docs/usage.md#troub
 Scratchsmith builds the image itself and needs a container engine only to load it. If you can rebuild your program as a static binary (`CGO_ENABLED=0`, musl), do that. A static binary needs no loader and no shared libraries. Scratchsmith is for the binaries that static linking cannot help:
 
 - Closed-source or vendor binaries that you cannot recompile.
-- glibc binaries that use NSS (glibc's modules for name and user lookups), `dlopen` (plugins) or locales. Static glibc breaks these quietly, often only in production.
+- glibc binaries that use NSS (glibc's modules for name and user lookups), `dlopen` (plugins) or locales. Static glibc breaks these quietly, often only in production. `pack` cannot see which plugins a program opens. It warns if the program itself uses `dlopen`, but not if only one of its libraries does. Name each plugin with `--include`.
 - Go programs built with cgo, which link the host's libc (glibc on most hosts) for the libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it with its libraries.
 
 It packs a static binary too. The resolver detects it and stages no loader and no libraries. `pack go` builds a static Go program and packs it the same way.
 
-You get a non-root image without a hand-written multi-stage build. Add `--sbom` for an SBOM (this needs syft). Run `lint` for a hardening report. [Comparison & limitations](docs/comparison.md) names what it does not do.
+You get a non-root image without a hand-written multi-stage build. Add `--sbom` for an SBOM (this needs syft). Run `lint` for a hardening report. [Comparison & limitations](docs/comparison.md) compares it with distroless, ko and multi-stage builds, and names what it does not do.
 
 ## How it works
 
