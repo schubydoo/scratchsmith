@@ -1013,12 +1013,18 @@ cosign's names for the identity and issuer flags:</p>
 <ul>
 <li><strong>Identity:</strong> give exactly one of <code>--certificate-identity</code> (an exact value) and
   <code>--certificate-identity-regexp</code>. A pattern must start with <code>^</code>. cosign matches a pattern
-  anywhere in the identity, so without the anchor a longer identity that contains it passes too.</li>
+  anywhere in the identity, so without the anchor a longer identity that contains it passes too.
+  verify anchors the whole pattern, so in <code>^a|b</code> the <code>b</code> also matches only
+  <a href="../deprecations/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>.
+  The end stays open. To close it, give each alternative its own <code>$</code>, or write <code>^(a|b)$</code>. To match
+  text further in on purpose, write what can come before it, as in <code>^.*@example\.com$</code>.</li>
 <li><strong><code>--sbom</code>:</strong> also checks the SBOM attestation, of the type that <code>--sbom-format</code> names
   (<code>cyclonedx-json</code> by default, the same values as <code>pack</code>). Leave it out for an image signed
   with no SBOM, or for an index.</li>
 <li><strong>A tag:</strong> verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.</li>
+<li><strong>An attestation alone</strong> <a href="../deprecations/#an-image-with-an-attestation-and-no-signature">does not pass</a>,
+  whatever version of cosign you have.</li>
 <li><strong>An index</strong> that <code>index --sign</code> signed: verify checks the signature on the index. It does not
   check the images that the index lists, and <code>--sbom</code> is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
@@ -1035,6 +1041,8 @@ checked, or null). A failure prints no report.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
+<p>Use cosign 3.1.6 or later here: older versions of cosign 3 also exit <code>0</code> for an image that has only an
+attestation.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nv">IMAGE</span><span class="o">=</span>ghcr.io/you/app:latest<span class="w">   </span><span class="c1"># or the @sha256:... reference that the pack printed</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="c1"># The signature that --sign made</span>

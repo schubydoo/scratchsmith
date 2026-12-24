@@ -1068,6 +1068,45 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-checks-of-verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The checks of verify
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The checks of verify">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#an-image-with-an-attestation-and-no-signature" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image with an attestation and no signature
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-identity-pattern-with-an-alternative-that-is-not-anchored" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An identity pattern with an alternative that is not anchored
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-archive-that-unpack-reads" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2237,6 +2276,45 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-checks-of-verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The checks of verify
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The checks of verify">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#an-image-with-an-attestation-and-no-signature" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image with an attestation and no signature
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-identity-pattern-with-an-alternative-that-is-not-anchored" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An identity pattern with an alternative that is not anchored
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-archive-that-unpack-reads" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2950,7 +3028,7 @@ scratchsmith cannot tell from the attack, or that goes past a limit that stops t
 one fail a gate that would pass what it did not check, stop using a file that the user did not name, or
 make a result safe that is itself the hazard. Each case below says what the old versions did, and what
 scratchsmith does now. If a refusal can also hit rare valid input, the case names that input, and a way
-around the refusal if there is one. The cases are in seven groups, by what the case is about:</p>
+around the refusal if there is one. The cases are in eight groups, by what the case is about:</p>
 <table>
 <thead>
 <tr>
@@ -2979,6 +3057,11 @@ around the refusal if there is one. The cases are in seven groups, by what the c
 <td><a href="#a-registry-login">A registry login</a></td>
 <td><code>pack --push</code>, <code>index</code>, <code>verify</code></td>
 <td>The realm (the token server of a registry) that gets an identity token or a password</td>
+</tr>
+<tr>
+<td><a href="#the-checks-of-verify">The checks of <code>verify</code></a></td>
+<td><code>verify</code></td>
+<td>An image with an attestation and no signature, an identity pattern with an alternative that is not anchored</td>
 </tr>
 <tr>
 <td><a href="#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
@@ -3170,6 +3253,8 @@ release is under each of them, with the part that changed.</p>
 </li>
 <li>Through 2.7.2:<ul>
 <li><a href="#sign-with-a-private-sbom"><code>--sbom --sign</code> with a cosign that cannot read the private folder</a></li>
+<li><a href="#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
+<li><a href="#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
 </ul>
 </li>
 </ul>
@@ -3812,6 +3897,48 @@ is well-formed, the new realm read fails the login only if such a client finds n
 that fails the realm check or is not a URL. 2.6.2 leaked nothing, because it checked the realm it used.
 If the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
 <code>realm</code>.</p>
+</details>
+<h3 id="the-checks-of-verify">The checks of <code>verify</code><a class="headerlink" href="#the-checks-of-verify" title="Permanent link">&para;</a></h3>
+<p>These cases are about what <code>verify</code> accepts as a signature by the signer that you name.</p>
+<details>
+<summary>
+<h4 id="an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature<a class="headerlink" href="#an-image-with-an-attestation-and-no-signature" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>verify</code> checks the signature on an image with <code>cosign verify</code>. cosign 3 up to 3.1.5 also counts an
+attestation there, such as an SBOM, so it reports success for an image that has an attestation by the
+signer and no signature. Through 2.7.2, <code>verify</code> then exited <code>0</code> and reported a signature.</p>
+<p>Now <code>verify</code> reads what cosign found and needs at least one image signature. Without one, or when it
+cannot read cosign's output, it exits <code>1</code>. cosign 3.1.6 and later refuse such an image themselves. If
+<code>verify</code> now fails for your image, sign its digest with <code>cosign sign</code>.</p>
+<p>With cosign 3.0.x to 3.1.5, <code>verify</code> can also refuse a signed image, in two rare cases:</p>
+<ul>
+<li>The signature has the older form, as cosign 2 makes it, and the same signer added an attestation in
+  the cosign 3 form, such as build provenance. cosign 3 then reads only the attestation, and 3.1.6 and
+  later refuse the image too. Sign the digest again with cosign 3.</li>
+<li>cosign cannot convert one of the signer's attestations, and then names no type for anything it
+  found. The error says so. Use cosign 3.1.6 or later.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h4 id="an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored<a class="headerlink" href="#an-identity-pattern-with-an-alternative-that-is-not-anchored" title="Permanent link">&para;</a></h4>
+</summary>
+<p>A pattern for <code>--certificate-identity-regexp</code> must start with <code>^</code>, because cosign matches it
+anywhere in the signer identity. But in <code>^a|b</code> the <code>^</code> belongs to the first alternative only. Through
+2.7.2, <code>verify</code> passed the pattern to cosign as it was, so an identity with <code>b</code> anywhere in it passed
+too, and <code>verify</code> exited <code>0</code>.</p>
+<p>Now <code>verify</code> gives cosign the pattern as <code>^(?:^a|b)</code>, so each alternative matches only from the start
+of the identity, for the signature and for the <code>--sbom</code> attestation. If no alternative does, <code>verify</code>
+exits <code>1</code>. The report still shows the pattern that you gave. These patterns match as before:</p>
+<ul>
+<li>a pattern with no <code>|</code> outside a group, such as <code>^https://github\.com/you/app/</code> or <code>^(a|b)</code></li>
+<li>one whose alternatives all start with <code>^</code>, such as <code>^a|^b</code></li>
+</ul>
+<p>The rare exception is a pattern that repeats its <code>^</code>, such as <code>^*b</code>, which had no anchor either. The
+end stays open, as before. To close it, give each alternative its own <code>$</code>, or write <code>^(a|b)$</code>.</p>
+<p>If you want an alternative to match further in, say so in the pattern. For example, write
+<code>^https://github\.com/you/|^.*@example\.com$</code> in place of
+<code>^https://github\.com/you/|@example\.com$</code>.</p>
 </details>
 <h3 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h3>
 <p>These cases are about the archive itself: the image that its <code>index.json</code> and <code>manifest.json</code>
