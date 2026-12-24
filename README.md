@@ -39,9 +39,18 @@ scratchsmith pack /usr/bin/id
 docker run --rm scratchsmith/id:packed
 ```
 
-`pack` loads the image `scratchsmith/id:packed` into Docker. The container prints a line that starts with `uid=65532(nonroot)`, the non-root user of the image. To pack your own program, give its path. Without Docker, read [Pack without a daemon](#pack-without-a-daemon).
+`pack` loads the image `scratchsmith/id:packed` into Docker. The container prints a line that starts with `uid=65532(nonroot)`, the non-root user of the image. Without Docker, read [Pack without a daemon](#pack-without-a-daemon).
 
-[Website](https://schubydoo.github.io/scratchsmith/) · [Usage](docs/usage.md) · [GitHub Action](docs/github-action.md) · [Configuration](docs/configuration.md) · [Changelog](CHANGELOG.md)
+To pack your own program, give its path. Four things to know first:
+
+1. Pack a compiled program, not a script.
+2. The libraries in the image come from this host. Pack on a host at least as new as the one that built the program.
+3. The image has no CA certificates. Add `--ca-certs` if the program uses HTTPS.
+4. For your own Go code, run `go build` and pack the file. `pack go` is for a published module.
+
+If something fails, look up the message in [Troubleshooting](docs/usage.md#troubleshooting).
+
+[Website](https://schubydoo.github.io/scratchsmith/) · [Usage](docs/usage.md) · [GitHub Action](docs/github-action.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/usage.md#troubleshooting) · [Changelog](CHANGELOG.md)
 
 <p align="center">
   <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532" width="720">
@@ -52,7 +61,7 @@ docker run --rm scratchsmith/id:packed
 Scratchsmith builds the image itself and needs a container engine only to load it. If you can rebuild your program as a static binary (`CGO_ENABLED=0`, musl), do that. A static binary needs no loader and no shared libraries. Scratchsmith is for the binaries that static linking cannot help:
 
 - Closed-source or vendor binaries that you cannot recompile.
-- glibc binaries that use NSS, `dlopen` or locales. Static glibc breaks these quietly, often only in production.
+- glibc binaries that use NSS (glibc's modules for name and user lookups), `dlopen` (plugins) or locales. Static glibc breaks these quietly, often only in production.
 - Go programs built with cgo, which link the host's libc (glibc on most hosts) for the libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it with its libraries.
 
 It packs a static binary too. The resolver detects it and stages no loader and no libraries. `pack go` builds a static Go program and packs it the same way.
@@ -90,55 +99,58 @@ scratchsmith pack --oci-archive ./app.oci.tar ./app       # an OCI archive (skop
 scratchsmith pack --push ghcr.io/you/app:latest ./app     # straight to a registry
 ```
 
-For more recipes, including the SBOM, scan and size gates, image metadata, and signing, read [Usage](docs/usage.md). To pack in CI, read [GitHub Action](docs/github-action.md). To run `pack` inside a container, see the [`:toolbox` section of CI and automation](docs/ci.md#run-pack-in-a-container-the-toolbox-image).
+### In GitHub Actions
+
+The [GitHub Action](docs/github-action.md) installs scratchsmith and packs in a workflow. For another CI system, or to run `pack` inside a container, read [CI and automation](docs/ci.md).
+
+### More recipes
+
+[Usage](docs/usage.md#find-your-task) has a table of tasks, such as files and certificates, the user, an SBOM, a scan, a size limit and a signature.
 
 ## What works today
 
-Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table for each capability and its flag.
+Open the table for each capability and its flag.
 
 <details>
 <summary>Every capability, with the flag that turns it on</summary>
 
 <!-- --8<-- [start:capabilities] -->
 
-| Capability | State |
+| Capability | Flag or command |
 |---|---|
-| Pack a dynamic glibc ELF, or an x86_64 musl one (see below) → runnable `FROM scratch` image | ✅ (loaded via `docker`/`podman`/`nerdctl`) |
-| Loader-faithful dependency resolution, glibc's `ld.so` or musl's (RPATH/RUNPATH/`$ORIGIN`, interpreter, sonames) | ✅ |
-| glibc **NSS** support staged, so name-service lookups like `getent hosts` work. Trim the modules with `--nss` | ✅ |
-| **Non-root** by default (UID 65532), reproducible layers | ✅ |
-| **SBOM** generation: `--sbom` (CycloneDX or SPDX, via syft) | ✅ |
-| **Vulnerability scan**: `--scan` (grype), gate with `--scan-fail-on <severity>` | ✅ |
-| **ELF hardening lint**: `lint` (PIE/RELRO/NX/canary/FORTIFY), gate with `--fail-on` | ✅ |
-| **Library policy gate**: `pack --deny`/`--require <soname>` (a forbidden or missing library fails the pack, by any name it ships under) | ✅ |
-| `dlopen` gap **detection** + `--include` escape hatch | ✅ |
-| **Dependency graph**: `graph` (the resolved dependency tree, ASCII or `--format json`) | ✅ |
-| Symbol strip (`--strip`), UPX compression (`--upx`), size report, smoke-run (`--smoke`) | ✅ |
-| Image **size budget**: `--max-size <SIZE>` (if the staged image exceeds the budget, the build fails) | ✅ |
-| Runtime extras: CA certs (`--ca-certs`), timezone (`--tz`), init/tini (`--init`), writable `/tmp` (`--tmp`) | ✅ |
-| **Add host files**: `--add-file SRC[:DST]` (copy any host file into the image), `--add-binary SRC[:DST]` (a program with its libraries) | ✅ |
-| **Locale data**: `--locale NAME` (stage one compiled glibc locale, never the host archive) | ✅ |
-| **Symlink modes**: `--symlinks` (keep a named symlink as a link, or flatten it) | ✅ |
-| Image metadata: `--entrypoint`, `--cmd`, `--env`, `--workdir`, `--user`, labels (`--label`), `HEALTHCHECK` (`--healthcheck`) | ✅ |
-| Configuration file (`scratchsmith.toml`) + named profiles (`--profile`), JSON output (`--format json`) | ✅ |
-| **Pluggable runtime**: `--runtime` (docker / podman / nerdctl) for the default load sink | ✅ |
-| **Package provenance**: `--packages` (name the distribution package behind each bundled library, in the report, the SBOM, or the image) | ✅ |
-| **Watch mode**: `pack --watch` (pack again each time the binary changes) | ✅ |
-| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with a program from a source or `--watch` yet) | ✅ |
-| Shell completions: `--completions <bash\|zsh\|fish>` | ✅ |
-| **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch image on GHCR and, from v2.7.0 on, Docker Hub | ✅ |
-| **`:toolbox` image**: a runnable image (Wolfi + the tools `pack` uses; no Go, so not `pack go`) that runs `pack` *inside* a container | ✅ |
-| **Dynamic musl/Alpine binaries**: x86_64, by musl's own loader rules (no NSS and no glibc locales; `lint` cannot read fortify) | ✅ |
-| **Daemonless OCI archive**: `--oci-archive <file>` (no daemon, and skopeo/buildah/registry-ready) | ✅ |
-| **Daemonless registry push**: `--push <ref>` (no daemon, and it uses your docker credentials) | ✅ |
-| **Signing the image `pack` produces**: `--push --sign` (cosign keyless, by digest) | ✅ |
-| **Verifying a signed image**: `verify <ref>` (check the signature, and with `--sbom` the SBOM attestation, against the signer you expect) | ✅ |
-| **Pack against a root**: `--sysroot DIR` (read the libraries under a pinned root, or an arm64 root to pack an arm64 glibc binary on an amd64 host, and the other way round) | ✅ |
-| **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
-| **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first, and compare their `privileged_paths` lists for setuid changes) | ✅ |
-| **Fetch and pack a Go program**: `pack go <package>@<version>` (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless `--cgo`, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program) | ✅ |
-| **Fetch and pack a GitHub release file**: `pack github <owner>/<repo>@<tag> --asset <name> --sha256 <hex>` (the program, or a `.tar.gz` that holds it) | ✅ |
-| **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers of an OCI archive or a `docker save` archive from Docker 25 or later to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
+| Pack a dynamic glibc program, a musl one (x86_64 only), or a static one | `pack` |
+| Build and pack a published Go package, at an exact version | `pack go`, with cgo: `--cgo` |
+| Download, check and pack a GitHub release file | `pack github` with `--asset` and `--sha256` |
+| Load into Docker, podman or nerdctl | the default, `--runtime` |
+| Push to a registry, with no daemon | `--push` |
+| Write an OCI archive or a plain directory, with no daemon | `--oci-archive`, `--no-build --output` |
+| Combine the images of several architectures under one tag | `index` |
+| Read the libraries under another root, also for arm64 on amd64 and the other way round (glibc) | `--sysroot` |
+| Run as a non-root user (65532), with reproducible layers | the default, `--user` |
+| Set the entrypoint, arguments, environment, working directory, labels and health check | `--entrypoint`, `--cmd`, `--env`, `--workdir`, `--label`, `--healthcheck` |
+| Add a file, or a program with its libraries | `--add-file`, `--add-binary` |
+| Add a library that the program opens with `dlopen` (`pack` warns about `dlopen`) | `--include` |
+| Add CA certificates, the time zone, an init or a `/tmp` | `--ca-certs`, `--tz`, `--init`, `--tmp` |
+| Add a locale, or choose the name lookup modules (glibc only) | `--locale`, `--nss` |
+| Keep a symlink as a link | `--symlinks` |
+| Make the image smaller, or limit its size | `--strip`, `--upx`, `--max-size` |
+| Write an SBOM (CycloneDX or SPDX, with syft) | `--sbom` |
+| Scan for vulnerabilities (with grype), and fail on a severity | `--scan`, `--scan-fail-on` |
+| Check the ELF hardening (PIE, RELRO, NX, canary, FORTIFY; no FORTIFY for musl) | `lint`, `--fail-on` |
+| Forbid or require a library | `--deny`, `--require` |
+| Name the dpkg or rpm package behind each library | `--packages` |
+| Run the image once to check that it starts | `--smoke` |
+| Sign the pushed image, and check a signature (with cosign) | `--push --sign`, `verify` |
+| Show the dependency tree | `graph` |
+| Compare two staged directories | `diff`, `--exit-code` |
+| Extract an OCI archive, or a `docker save` archive from Docker 25 or later | `unpack`, `--platform` |
+| Pack again when the program changes (not with `pack go` or `pack github`) | `pack --watch` |
+| Run your own commands before and after a pack (not with `--watch`, `pack go` or `pack github`) | `[hooks]`, `--no-hooks` |
+| Keep settings in a file, with profiles | `--config`, `--profile` |
+| Print a JSON report | `--format json` |
+| Shell completions for bash, zsh and fish | `--completions` |
+| Run `pack` inside a container (no Go in it, so no `pack go`) | the `:toolbox` image |
+| Signed releases for amd64 and arm64, with SLSA provenance | [Verifying releases](https://schubydoo.github.io/scratchsmith/latest/verifying/) |
 
 <!-- --8<-- [end:capabilities] -->
 
@@ -174,14 +186,31 @@ Put the defaults for `pack` in a `scratchsmith.toml` and load it with `--config`
 
 The full docs are at <https://schubydoo.github.io/scratchsmith/> (searchable, versioned). The sources also render on GitHub:
 
+Use:
+
 - [Installation](docs/installation.md): every install method, uninstall, and shell completions.
-- [Usage](docs/usage.md): pack recipes, daemonless output, and links to the page for each task.
-- [GitHub Action](docs/github-action.md): pack in a CI workflow with the composite action.
+- [Usage](docs/usage.md): quick start, a table of tasks, where the image goes, and Troubleshooting.
+- [Configure the image](docs/configure-image.md): what the image runs, and the files that you add to it.
+- [Check the image](docs/check-image.md): the SBOM, the scan, the smoke run and the gates.
+- [Go and GitHub sources](docs/pack-go.md): `pack go` and `pack github`.
+- [Platforms](docs/platforms.md): musl, a sysroot, another architecture and multi-arch images.
+- [Inspect and compare](docs/inspect.md): `graph`, `--verbose`, `diff` and `unpack`.
+- [CI and automation](docs/ci.md): CI systems, `--watch`, hooks and the `:toolbox` image.
+- [GitHub Action](docs/github-action.md): pack in a GitHub workflow.
+
+Look up:
+
 - [Configuration](docs/configuration.md): the `scratchsmith.toml` reference and profiles.
-- [Deprecations](docs/deprecations.md): what a warning means, what 2.0 removed, and what to write instead.
+- [Reference](docs/reference.md): the JSON report, the exit codes, the messages, the time limits and the registry rules.
 - [Verifying releases](docs/verifying.md): cosign signatures, SLSA provenance, and the SBOM.
 - [Comparison & limitations](docs/comparison.md): how Scratchsmith compares, and what it does not do.
-- [Architecture](docs/architecture.md): how (fetch →) resolve → stage → assemble works, and the 1.0 stability contract.
+- [Architecture](docs/architecture.md): how scratchsmith resolves, stages and assembles an image.
+- [Compatibility](COMPATIBILITY.md): what stays stable across releases.
+
+Upgrade:
+
+- [Deprecations](docs/deprecations.md): what a warning means, what 2.0 removed, and what to write instead.
+- [Security changes](docs/security-changes.md): what a minor or patch release refuses for security, case by case.
 
 ## Contributing
 
