@@ -523,7 +523,18 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-A plugin, a configuration file or a data file is probably missing. To see which files it opens, see
+A plugin, a configuration file or a data file is probably missing. For a glibc program, the loader can show
+which library it looks for in the image:
+
+```sh
+docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
+```
+
+Look for the last `find library=` before the error. If no `calling init:` line names that library, the
+library is missing. A library that the program opens by a path has no `find library=` line. musl has no
+`LD_DEBUG`.
+
+To see all files that the program opens on the host, see
 [Find what the program opens](configure-image.md#find-what-the-program-opens). Add a library with
 [`--include`](configure-image.md#add-a-library-loaded-with-dlopen), and any other file with
 [`--add-file`](configure-image.md#add-a-host-file). If the program needs a `/tmp`, add

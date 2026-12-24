@@ -293,7 +293,9 @@ not a library or an `--add-binary` program.
     The output shows each file that the program opens or looks at. For a glibc program,
     `LD_DEBUG=libs ./app` also shows each library that the loader opens.
 
-2. Note each `.so` file that `scratchsmith graph ./app` does not show. Leave out `libnss_files` and
+2. Note each `.so` file that `scratchsmith graph ./app` does not show. To see only those lines, add
+   `| grep '\.so'` to the command of step 1. Compare the file names and not the directories, because
+   `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
    `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs.
 
@@ -318,6 +320,10 @@ scratchsmith pack \
 - If the library must have another path in the image, use
   [`--add-binary`](#add-a-program-with-its-libraries). The pack fails if the library uses `$ORIGIN` and
   you give it another directory.
+- A glibc program finds an added library by its path. It also finds it by its soname alone, through the
+  image's `/etc/ld.so.cache`, but only if the file name starts with `lib` and holds `.so`, such as
+  `libplugin.so.1`. The soname is the name that the library records for itself. A plugin named
+  `myplugin.so` is found only by its path, or through a search path of the program.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
 
