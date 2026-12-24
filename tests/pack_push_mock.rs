@@ -232,6 +232,122 @@ fn an_anonymous_push_gets_its_token_from_another_host() {
     assert_eq!(code, Some(0), "{stderr}");
 }
 
+#[test]
+fn a_token_server_that_gives_no_anonymous_token_is_named_with_its_reason() {
+    // oci-client alone says only "Untrusted token realm", which hides why there is no token.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for (status, reason) in [(403, "403 Forbidden"), (503, "503 Service Unavailable")] {
+        for (needed, want) in [(true, 1), (false, 0)] {
+            let (rt, server) = mock_registry();
+            let tokens = rt.block_on(wiremock::MockServer::start());
+            mount_get(&rt, &tokens, "/token", u64::MAX, status, None);
+            let realm = format!("{}/token", tokens.uri());
+            if needed {
+                need_token(&rt, &server, &realm, "tok");
+            } else {
+                let bearer = format!(r#"Bearer realm="{realm}",service="s""#);
+                let challenge = Some(("WWW-Authenticate", bearer.as_str()));
+                mount_get(&rt, &server, "/v2/", u64::MAX, 401, challenge);
+            }
+            let (code, stderr) = push_anonymously(&server, bin);
+            assert_eq!(code, Some(want), "{status}: {stderr}");
+            let warned = stderr.lines().any(|l| {
+                l.starts_with("warning: anonymous login at ")
+                    && l.contains(&realm)
+                    && l.contains(reason)
+                    && l.contains("goes on without a token for")
+            });
+            assert!(warned, "{status}: {stderr}");
+        }
+    }
+    // A token server that does not answer: the port of a listener that is gone.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let realm = format!("http://{}/token", gone.local_addr().unwrap());
+    drop(gone);
+    let (rt, server) = mock_registry();
+    need_token(&rt, &server, &realm, "tok");
+    let (code, stderr) = push_anonymously(&server, bin);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("warning: asking {realm}")) && stderr.contains("refused"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_digest_header_that_differs_fails_sign_and_an_unreadable_one_warns() {
+    use wiremock::matchers::{method, path_regex};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let other = format!("sha256:{}", "0".repeat(64));
+    for (header, sign, want, says) in [
+        (
+            other.as_str(),
+            true,
+            1,
+            "cannot sign: the registry reported digest",
+        ),
+        (
+            other.as_str(),
+            false,
+            0,
+            "warning: the registry reported digest",
+        ),
+        (
+            "sha512:abc",
+            true,
+            0,
+            "warning: the registry reported a digest \"sha512:abc\"",
+        ),
+        (
+            "sha512:abc",
+            false,
+            0,
+            "warning: the registry reported a digest \"sha512:abc\"",
+        ),
+    ] {
+        let (rt, server) = mock_registry();
+        rt.block_on(
+            wiremock::Mock::given(method("PUT"))
+                .and(path_regex("^/v2/app/manifests/"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(201)
+                        .insert_header("Location", "/v2/app/manifests/1")
+                        .insert_header("Docker-Content-Digest", header),
+                )
+                .with_priority(1)
+                .mount(&server),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let asked = tmp.path().join("asked");
+        let tools = fake_tools(tmp.path(), &[("cosign", r#"echo "$*" >> "$ASKED""#)]);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--push"])
+            .arg(format!("{}/app:1", server.address()))
+            .args(sign.then_some("--sign"))
+            .arg(bin)
+            .env("HOME", tmp.path())
+            .env("DOCKER_CONFIG", tmp.path())
+            .env("PATH", tools)
+            .env("ASKED", &asked)
+            .output()
+            .unwrap();
+        // The report's warnings are on stdout.
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert_eq!(out.status.code(), Some(want), "{header} {sign}: {said}");
+        assert!(said.contains(says), "{header} {sign}: {said}");
+        let signed = std::fs::read_to_string(&asked)
+            .is_ok_and(|a| a.lines().any(|l| l.starts_with("sign ")));
+        assert_eq!(signed, sign && want == 0, "{header} {sign}: {said}");
+    }
+}
+
 // base64("u:s3cret")
 const LOGIN: &str = "Basic dTpzM2NyZXQ=";
 

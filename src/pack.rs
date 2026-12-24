@@ -1907,7 +1907,7 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
         supplychain::check_cosign()?;
     }
     // The push returns the pushed image's digest when the registry reports one; a plain push
-    // never fails on a missing or mismatched digest — only signing, which needs it, does.
+    // never fails on a missing or mismatched digest — only signing does, on a mismatched one.
     let (outcome, ms) = timed(|| {
         crate::registry::push_to_registry(&s.tree, reference, &s.cfg, opts.push_untagged)
     })?;
@@ -1923,16 +1923,14 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     } else {
         reference.to_string()
     };
+    // A registry that names a manifest other than the one just pushed, or one that cannot be
+    // compared with it, must not pass in silence. With --sign, the first fails the pack.
+    s.warnings.extend(digest_ref.warning());
     let signed = if opts.sign {
         let (signed, ms) = timed(|| sign_pushed(&pushed, digest_ref, opts))?;
         s.clock.timings.sign_ms = Some(ms);
         Some(signed)
     } else {
-        // Nothing reads the digest without --sign, but a registry that names a manifest other
-        // than the one just pushed must not pass in silence.
-        if let crate::registry::PushedDigest::Mismatch(e) = &digest_ref {
-            s.warnings.push(format!("{e:#}"));
-        }
         None
     };
     Ok((Delivered::Push { pushed, signed }, s.into_common()))

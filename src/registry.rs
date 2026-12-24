@@ -149,8 +149,9 @@ fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
             None,
         ),
         // http's fixed text for a token that no header can hold. Other GenericError sites carry
-        // dynamic text. These arms are all that blob_exists returns in oci-client 0.20.0: re-read
-        // them on a bump.
+        // dynamic text, such as the one for a realm that reqwest takes for too long a URL. But for
+        // that one, these arms are all that blob_exists returns in oci-client 0.20.0: re-read them
+        // on a bump.
         E::GenericError(Some(s)) if s == "failed to parse header value" => (s, None),
         // A variant that reaches here after a bump may hold a URL or a token.
         _ => (
@@ -281,20 +282,37 @@ pub struct IndexOutcome {
 }
 
 /// What a push response says about the digest of the manifest just pushed. cosign signs by
-/// digest, so `--sign` refuses only `Mismatch`; a plain push succeeds with any of the three.
+/// digest, so `--sign` refuses only `Mismatch`; a plain push succeeds with any of the four.
 #[derive(Debug)]
-#[must_use = "a `Mismatch` must reach the user, as a refusal or a warning"]
+#[must_use = "a `Mismatch` or an `Unreadable` must reach the user"]
 pub enum PushedDigest {
     /// The by-digest reference (`registry/repo@sha256:…`) of the manifest pushed.
     Confirmed(String),
     /// The response named no digest. Holds the by-digest reference of the manifest that
     /// scratchsmith PUT, which is what gets signed.
     Unreported(String),
+    /// The response named a digest that cannot be compared with ours, such as a `sha512:` one.
+    Unreadable {
+        /// As in `Unreported`.
+        reference: String,
+        /// What the registry reported.
+        warning: String,
+    },
     /// The response named a digest other than the manifest pushed. Holds the two digests.
     Mismatch(anyhow::Error),
 }
 
 impl PushedDigest {
+    /// What the report warns about, for a push that does not fail on it.
+    #[must_use]
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            Self::Confirmed(_) | Self::Unreported(_) => None,
+            Self::Unreadable { warning, .. } => Some(warning.clone()),
+            Self::Mismatch(err) => Some(format!("{err:#}")),
+        }
+    }
+
     /// The reference to sign, or why there is none.
     ///
     /// # Errors
@@ -303,9 +321,12 @@ impl PushedDigest {
     pub fn for_signing(self) -> Result<String> {
         match self {
             // `Unreported`: the registry named no digest (a tag-based `Location`), so it chose
-            // nothing: sign the digest of the bytes we sent. cosign looks it up, so a registry
-            // that stored other bytes fails the signing instead of passing it.
-            Self::Confirmed(reference) | Self::Unreported(reference) => Ok(reference),
+            // nothing. `Unreadable`: 2.7.2 signed there too, and what it named is not used. So sign
+            // the digest of the bytes we sent. cosign looks it up, so a registry that stored other
+            // bytes fails the signing instead of passing it.
+            Self::Confirmed(reference)
+            | Self::Unreported(reference)
+            | Self::Unreadable { reference, .. } => Ok(reference),
             // The same refusal text as before the enum: the facts, framed as a refusal.
             Self::Mismatch(err) => {
                 bail!("cannot sign: {err:#}; refusing to sign a digest the registry chose")
@@ -725,21 +746,34 @@ fn digest_ref_from(reference: &Reference, manifest_url: &str, pushed: &str) -> P
 
 // What the answer to a manifest PUT says about the digest `pushed`. oci-client fails a push whose
 // `Docker-Content-Digest` header is not the digest of the bytes it sent, or is not text. By then
-// the registry has taken the manifest, and a digest never fails a plain push, so that header is
-// read like the one in `Location`.
+// the registry has taken the manifest, and a digest never fails a plain push, so a `sha256:` header
+// is read like the digest in `Location`. The error does not carry the `Location`, so with a header
+// that cannot be compared nothing is, and the user gets a warning.
 fn manifest_answer(
     reference: &Reference,
     answer: std::result::Result<ManifestPushResponse, OciDistributionError>,
     pushed: &str,
 ) -> Result<PushedDigest> {
-    match answer {
-        Ok(answer) => Ok(digest_ref_from(reference, &answer.url, pushed)),
+    let reported = match answer {
+        Ok(answer) => return Ok(digest_ref_from(reference, &answer.url, pushed)),
         Err(OciDistributionError::DigestError(DigestError::VerificationError {
             actual, ..
-        })) => Ok(compare_digest(reference, Some(&actual), pushed)),
-        Err(OciDistributionError::DigestError(_)) => Ok(compare_digest(reference, None, pushed)),
-        Err(e) => Err(registry_error(e)),
-    }
+        })) if actual.starts_with("sha256:") => {
+            return Ok(compare_digest(reference, Some(&actual), pushed));
+        }
+        Err(OciDistributionError::DigestError(DigestError::VerificationError {
+            actual, ..
+        })) => crate::display::quoted(&actual),
+        Err(OciDistributionError::DigestError(_)) => "that is not text".to_string(),
+        Err(e) => return Err(registry_error(e)),
+    };
+    Ok(PushedDigest::Unreadable {
+        reference: by_digest(reference, pushed),
+        warning: format!(
+            "the registry reported a digest {reported} for the manifest just pushed, which \
+             scratchsmith cannot compare with that manifest's digest {pushed}"
+        ),
+    })
 }
 
 fn compare_digest(reference: &Reference, reported: Option<&str>, pushed: &str) -> PushedDigest {
@@ -1030,25 +1064,45 @@ async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) 
 /// The token that a registry with its token server elsewhere, as GitLab has, gives without a login.
 /// oci-client 0.20.0 asks only a realm that has the registry's own origin, or Docker Hub's. That
 /// rule protects a login, and no credential is sent here, so any realm will do. `None` leaves the
-/// token to oci-client: for a realm at the registry, where it also gets a new one when the first
-/// expires, and after a failure, which the request that needs the token then reports.
-async fn anonymous_token(http: &reqwest::Client, endpoint: &str, scope: &str) -> Option<String> {
+/// token to oci-client: for Docker Hub and for a realm at the registry, where it also gets a new one
+/// when the first expires, and when the registry names no realm that can be asked. An error is a
+/// token server that gave no token. The caller must show it: oci-client then says only that it does
+/// not trust the realm.
+async fn anonymous_token(
+    http: &reqwest::Client,
+    endpoint: &str,
+    scope: &str,
+) -> Result<Option<String>> {
+    if is_docker_hub(endpoint) {
+        return Ok(None);
+    }
     let Ok(Probe::Answer { answer, .. }) = probe_v2(http, endpoint).await else {
-        return None;
+        return Ok(None);
     };
     let found = bearer_challenges(&answer);
-    let challenge = first_with_realm(&found)?;
-    let mut url = reqwest::Url::parse(&extract_challenge_param(challenge, "realm")?).ok()?;
+    let Some(challenge) = first_with_realm(&found) else {
+        return Ok(None);
+    };
+    let realm = extract_challenge_param(challenge, "realm");
+    let Some(mut url) = realm.and_then(|r| reqwest::Url::parse(&r).ok()) else {
+        return Ok(None);
+    };
     let registry = format!("{}://{endpoint}", registry_scheme(endpoint));
-    if url.origin() == reqwest::Url::parse(&registry).ok()?.origin() {
-        return None;
+    if reqwest::Url::parse(&registry).is_ok_and(|r| r.origin() == url.origin()) {
+        return Ok(None);
     }
     if let Some(service) = extract_challenge_param(challenge, "service") {
         url.query_pairs_mut().append_pair("service", &service);
     }
     url.query_pairs_mut().append_pair("scope", scope);
-    let res = http.get(url.clone()).send().await.ok()?;
-    read_token(res, &url, "anonymous login").await.ok()
+    let shown = crate::display::escape_for_display(url.as_str());
+    let res = http
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .with_context(|| format!("asking {shown} for an anonymous token"))?;
+    read_token(res, &url, "anonymous login").await.map(Some)
 }
 
 /// What a registry's answer to `/v2/` asks for.
@@ -1572,7 +1626,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 // request, so on the registry client it would cut off a slow upload.
 const TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-// The plain client for the identity-token exchange, with its limits.
+// The plain client for the token exchanges, with its limits.
 // It follows no redirect: one would resend the refresh token to whatever address it names.
 fn token_client(connect: Duration, read: Duration) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
@@ -1613,8 +1667,17 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
         let mut auth = resolve_auth(plan, &endpoint, &repository, access, &http).await?;
         if matches!(auth, RegistryAuth::Anonymous) {
             let scope = access.scope(&repository);
-            if let Some(token) = anonymous_token(&http, &endpoint, &scope).await {
-                auth = RegistryAuth::Bearer(token);
+            match anonymous_token(&http, &endpoint, &scope).await {
+                Ok(Some(token)) => auth = RegistryAuth::Bearer(token),
+                Ok(None) => {}
+                // Not fatal: the registry can still take requests without a token.
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    let why = crate::display::escape_if_line_breaking(&why);
+                    crate::stderr::line(format_args!(
+                        "warning: {why}; scratchsmith goes on without a token for {endpoint}"
+                    ));
+                }
             }
         }
         if let RegistryAuth::Bearer(token) = &auth {
@@ -1632,7 +1695,8 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
 }
 
 /// The two HTTP clients a registry command uses: oci-client for the registry protocol, and a
-/// plain one for the identity-token exchange that oci-client cannot do.
+/// plain one for the token exchanges that scratchsmith makes itself: for an identity token, for a
+/// password, and for no login at a token server on another host.
 struct Clients {
     registry: Client,
     http: reqwest::Client,
@@ -1977,7 +2041,7 @@ mod tests {
                 assert_eq!(reference, format!("ghcr.io/you/app@{PUSHED}"));
                 None
             }
-            PushedDigest::Mismatch(err) => panic!("{err:#}"),
+            other => panic!("{other:?}"),
         };
         let want = Some(format!("ghcr.io/you/app@{PUSHED}"));
         assert_eq!(
@@ -2054,6 +2118,7 @@ mod tests {
         match digest {
             PushedDigest::Confirmed(_) => "Confirmed",
             PushedDigest::Unreported(_) => "Unreported",
+            PushedDigest::Unreadable { .. } => "Unreadable",
             PushedDigest::Mismatch(_) => "Mismatch",
         }
     }
@@ -2383,6 +2448,21 @@ mod tests {
         }
     }
 
+    // oci-client trusts Docker Hub's token server and renews the token that it gets there.
+    #[test]
+    fn docker_hub_is_never_asked_for_an_anonymous_token_here() {
+        let hub = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = reqwest::Client::builder()
+            .resolve("index.docker.io", hub.local_addr().unwrap())
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let got = block_on(anonymous_token(&http, "index.docker.io", "s"));
+        assert!(got.unwrap().is_none());
+        hub.set_nonblocking(true).unwrap();
+        assert!(hub.accept().is_err(), "a request went to Docker Hub");
+    }
+
     #[test]
     fn a_blob_check_says_why_a_blob_is_or_is_not_uploaded() {
         let d = "sha256:abc";
@@ -2637,11 +2717,12 @@ mod tests {
             (ManifestAnswer::NoLocation, "Confirmed"),
             (ManifestAnswer::Tag, "Unreported"),
             // oci-client fails on these headers, after the registry took the manifest.
-            (ManifestAnswer::Header(b"sha512:abc"), "Unreported"),
-            (ManifestAnswer::Header(b"sha256:\xff"), "Unreported"),
+            (ManifestAnswer::Header(b"sha512:abc"), "Unreadable"),
+            (ManifestAnswer::Header(b"sha256:\xff"), "Unreadable"),
         ] {
             let (got, host, put) = push(answer);
             assert_eq!(variant(&got), want, "{got:?}");
+            assert_eq!(got.warning().is_some(), want == "Unreadable", "{got:?}");
             assert_eq!(got.for_signing().unwrap(), format!("{host}/app@{put}"));
         }
         for answer in [
@@ -2699,11 +2780,12 @@ mod tests {
             (ManifestAnswer::NoLocation, "Confirmed"),
             (ManifestAnswer::Tag, "Unreported"),
             // oci-client fails on these headers, after the registry took the manifest.
-            (ManifestAnswer::Header(b"sha512:abc"), "Unreported"),
-            (ManifestAnswer::Header(b"sha256:\xff"), "Unreported"),
+            (ManifestAnswer::Header(b"sha512:abc"), "Unreadable"),
+            (ManifestAnswer::Header(b"sha256:\xff"), "Unreadable"),
         ] {
             let (got, host, put) = push(answer);
             assert_eq!(variant(&got), want, "{got:?}");
+            assert_eq!(got.warning().is_some(), want == "Unreadable", "{got:?}");
             assert_eq!(got.for_signing().unwrap(), format!("{host}/app@{put}"));
         }
         for answer in [

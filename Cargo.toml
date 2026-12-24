@@ -66,7 +66,7 @@ oci-client = "0.20.0"
 olpc-cjson = "0.1"
 docker_credential = "1.4.0"
 tokio = { version = "1.53.1", features = ["rt", "net", "time", "io-util"] }
-# Identity-token exchange needs a direct HTTP client. Match oci-client's exact TLS feature
+# The token exchanges that oci-client does not make need a direct HTTP client. Match oci-client's exact TLS feature
 # (`reqwest/rustls` = aws-lc-rs + platform-verifier) so Cargo reuses the one compiled reqwest
 # and no second TLS stack is linked — keeps the musl-static build working.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }

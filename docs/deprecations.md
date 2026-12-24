@@ -302,7 +302,7 @@ seven groups, by what the case is about:
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
-| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
+| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password, and with `--sign`, a registry that reports another digest than the one pushed |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
@@ -455,6 +455,8 @@ release is under each of them, with the part that changed.
       the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
+- Through 2.7.2:
+    - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
 
 </details>
 
@@ -1126,7 +1128,8 @@ and then its mode there, such as with `chown root:root` and `chmod u+s`.
 ### A registry login
 
 These cases are about where `--push`, `index` and `verify` send a login from the Docker config. A
-realm is the token server that a registry names for logins.
+realm is the token server that a registry names for logins. The last case is about what the registry
+answers to a push with `--sign`.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1240,6 +1243,28 @@ challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text sea
 another. So where the challenge is well-formed, the new realm read fails the login only if such a
 client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
 nothing, because it checked the realm it used.
+
+</details>
+
+<details markdown="1" id="sign-with-another-digest-in-the-header">
+<summary markdown="block">
+
+#### `--sign` when the registry's header names another digest
+
+</summary>
+
+A registry can name the digest of a pushed manifest in two headers of its answer: `Location` and
+`Docker-Content-Digest`. `pack --push --sign` and `index --sign` refuse to sign if the registry names
+another digest than the manifest that scratchsmith sent. Through 2.7.2, they read only the `Location`.
+If just the `Docker-Content-Digest` header named another `sha256:` digest, they signed the digest that
+scratchsmith sent and exited `0`.
+
+Now they check that header too, and exit `1`. The image or index is pushed by then, but not signed. The
+error names both digests. Without `--sign`, the push still exits `0`, with a warning that names both.
+
+Only a broken or hostile registry, or a proxy before it that changes the manifest or the header, sends
+another digest there. There is no option to sign anyway: correct the registry or the proxy, and push
+again.
 
 </details>
 
