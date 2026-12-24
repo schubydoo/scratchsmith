@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{optional, required, rerun};
+use crate::test_support::{required, rerun};
 use crate::unpack::fixtures::{tar_entries, tar_of, tar_shapes};
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
@@ -38,7 +38,7 @@ fn walk_through_dot_dot(rel: &str) -> Result<Option<Walked>> {
 // The image path counts as it lands: 254 more parts of 256 bytes make exactly 64 KiB.
 #[test]
 fn a_walk_through_dot_dot_to_a_path_at_the_limit_resolves() {
-    optional!(deep_paths(), NO_DEEP_PATHS);
+    required!(deep_paths(), NO_DEEP_PATHS);
     let rel = vec!["x".repeat(255); 254].join("/");
     let Walked { image, .. } = walk_through_dot_dot(&rel).unwrap().unwrap();
     assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
@@ -48,7 +48,7 @@ fn a_walk_through_dot_dot_to_a_path_at_the_limit_resolves() {
 // more.
 #[test]
 fn a_walk_through_dot_dot_to_a_path_past_the_limit_is_refused() {
-    optional!(deep_paths(), NO_DEEP_PATHS);
+    required!(deep_paths(), NO_DEEP_PATHS);
     let rel = format!(
         "{}/{}/{}",
         vec!["x".repeat(255); 253].join("/"),
@@ -540,7 +540,7 @@ fn a_whiteout_deletes_in_the_directory_it_opened_not_by_path() {
 // and records keep that path. The walk refuses a resolved path past MAX_IMAGE_PATH.
 #[test]
 fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
-    optional!(deep_paths(), NO_DEEP_PATHS);
+    required!(deep_paths(), NO_DEEP_PATHS);
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     std::fs::create_dir(&dest).unwrap();
@@ -606,7 +606,7 @@ fn an_entry_path_too_long_or_too_deep_is_refused() {
 // TASK-489: a link to an absolute path starts the image path over, so its length does too.
 #[test]
 fn an_absolute_link_starts_the_image_path_length_over() {
-    optional!(deep_paths(), NO_DEEP_PATHS);
+    required!(deep_paths(), NO_DEEP_PATHS);
     let tmp = tempfile::tempdir().unwrap();
     // 200 parts of 256 bytes: one fits in MAX_IMAGE_PATH, two do not.
     let deep = vec!["x".repeat(255); 200].join("/");
