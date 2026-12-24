@@ -321,7 +321,7 @@ scratchsmith pack \
   [`--add-binary`](#add-a-program-with-its-libraries). The pack fails if the library uses `$ORIGIN` and
   you give it another directory.
 - A glibc program finds an added library by its path. It also finds it by its soname alone, through the
-  image's `/etc/ld.so.cache`, but only if the file name starts with `lib` and holds `.so`, such as
+  image's `/etc/ld.so.cache`, if the file name starts with `lib` or `ld-` and holds `.so`, such as
   `libplugin.so.1`. The soname is the name that the library records for itself. A plugin named
   `myplugin.so` is found only by its path, or if it is in a directory that the loader searches: a search
   path of the program, or a default directory such as `/usr/lib`.
