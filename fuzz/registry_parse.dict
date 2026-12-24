@@ -12,3 +12,7 @@
 "access_token"
 "index"
 "manifest.list"
+"critical"
+"type"
+"https://sigstore.dev/cosign/sign/v1"
+"cosign container image signature"

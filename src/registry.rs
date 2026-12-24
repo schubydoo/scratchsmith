@@ -1499,10 +1499,11 @@ fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
     anyhow::Error::msg(shown(&text))
 }
 
-// Text that a registry or token host can choose, for an error or a warning: with no URL secret,
-// cut to `REGISTRY_TEXT_SHOWN` and escaped. Text that went through it must not do so again, which
-// would double each backslash.
-fn shown(text: &str) -> String {
+/// Text that a registry or token host can choose, for an error or a warning: with no URL secret,
+/// cut to 1 KiB and escaped. Text that went through it must not do so again, which would double
+/// each backslash. Public for the `registry_text` fuzz target.
+#[must_use]
+pub fn shown(text: &str) -> String {
     let text = without_queries(&without_url_secrets(text));
     let mut end = text.len().min(REGISTRY_TEXT_SHOWN);
     while !text.is_char_boundary(end) {
