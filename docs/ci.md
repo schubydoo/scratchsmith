@@ -116,7 +116,7 @@ make                                      # build ./app here
 DOCKER_CONFIG="$(mktemp -d)"
 export DOCKER_CONFIG
 trap 'rm -rf "${DOCKER_CONFIG:?}"' EXIT
-trap 'exit 1' HUP INT TERM    # without this, an aborted job leaves the login behind
+trap 'exit 1' HUP INT TERM    # without this, dash leaves the login behind if the job is aborted
 AUTH="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n')"
 printf '{"auths":{"%s":{"auth":"%s"}}}' "$REGISTRY" "$AUTH" > "$DOCKER_CONFIG/config.json"
 
@@ -128,7 +128,8 @@ crane tag "$image" "$TAG"
 
 - Besides the tools of the GitLab job, the job needs `jq`, `cosign` and `crane`.
 - In Jenkins, `withCredentials` gives the job the user, the password and the key file. Your build then also
-  sees them. If it runs code that you do not trust, build in an earlier step, outside `withCredentials`.
+  sees them. If it runs code that you do not trust, build in an earlier step, outside `withCredentials`, and
+  remove the `make` line here.
 - By default, cosign records the signature in Sigstore's public log. See
   [Sign with your own key](#sign-with-your-own-key).
 - Do not name the key variable `COSIGN_KEY`. cosign reads that variable as its option `--key`, and the
