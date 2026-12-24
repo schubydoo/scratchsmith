@@ -38,13 +38,14 @@ const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
 // write. A rootfs that goes to `output` has an SBOM that names that directory, not the private
-// folder. syft reads `view` if there is one.
+// folder. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
 fn maybe_sbom(
     rootfs: &Path,
     view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
     goes: Goes,
+    sign: bool,
 ) -> Result<(Option<PathBuf>, Option<Loss>)> {
     let Some(req) = sbom else {
         return Ok((None, None));
@@ -55,6 +56,7 @@ fn maybe_sbom(
         Goes::Stays { within, .. } if req.default_path => {
             output::default_sbom(rootfs, view, req, named, within.is_some())?
         }
+        Goes::Stays { .. } if sign => output::signed_sbom(rootfs, view, req, named)?,
         Goes::Stays { .. } => view::generate_sbom(rootfs, view, req.format, &req.path, named)?,
     };
     Ok((Some(req.path.clone()), loss))
@@ -1231,8 +1233,10 @@ fn finish_staging(
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
     let seen = view.as_ref();
-    let ((sbom, loss), ms) =
-        timed(|| maybe_sbom(dest, seen, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
+    let ((sbom, loss), ms) = timed(|| {
+        let (sbom, source) = (opts.sbom.as_ref(), opts.source.as_ref());
+        maybe_sbom(dest, seen, sbom, source, goes, opts.sign)
+    })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
     let ((scan, warning), ms) =
@@ -1927,7 +1931,7 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
     // With --sign, it fails the pack.
     s.warnings.extend(digest_ref.warning());
     let signed = if opts.sign {
-        let (signed, ms) = timed(|| sign_pushed(&pushed, digest_ref, opts))?;
+        let (signed, ms) = timed(|| sign_pushed(&pushed, digest_ref, &s.tree.root, opts))?;
         s.clock.timings.sign_ms = Some(ms);
         Some(signed)
     } else {
@@ -1939,19 +1943,27 @@ fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delive
 // cosign-sign the pushed image by digest, and — if an SBOM was generated — attach it as a
 // signed attestation. Signing by digest (not tag) pins the exact image just pushed. Returns
 // the signed digest reference for the report. The image is public by now, so each failure says
-// how far signing got.
+// how far signing got. The attested SBOM is the private one of the stage at `rootfs`: the file at the
+// user's path can have changed since.
 fn sign_pushed(
     reference: &str,
     digest: crate::registry::PushedDigest,
+    rootfs: &Path,
     opts: &PackOptions,
 ) -> Result<String> {
     let not_signed = || format!("{reference} was pushed, but it is not signed");
     let digest_ref = digest.for_signing().with_context(not_signed)?;
     supplychain::cosign_sign(&digest_ref).with_context(not_signed)?;
     if let Some(req) = &opts.sbom {
-        supplychain::cosign_attest(&digest_ref, &req.path, req.format.cosign_predicate_type())
+        let sbom = output::private_sbom(rootfs);
+        supplychain::cosign_attest(&digest_ref, &sbom, req.format.cosign_predicate_type())
             .with_context(|| {
-                format!("{reference} was pushed and signed, but its SBOM attestation failed")
+                let temp = display::printable(&std::env::temp_dir());
+                format!(
+                    "{reference} was pushed and signed, but its SBOM attestation failed. cosign \
+                     reads the SBOM from a private folder in $TMPDIR ({temp}), so a cosign in a \
+                     container must see that folder"
+                )
             })?;
     }
     Ok(digest_ref)

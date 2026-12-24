@@ -57,8 +57,10 @@ Report security-relevant behavior such as the following:
   [the sysroot section](docs/usage.md#pack-against-a-sysroot) do not name.
 - A `--sysroot` package database makes the host's `rpm` or `dpkg-query` write a file outside its
   private copy.
-- A registry login or token goes to anything but the registry itself, when it asks for a scheme such
-  as Basic, or an `https` realm (or a loopback `http` one).
+- A stored username and password goes to anything but the registry itself, when it asks for a scheme
+  such as Basic, or a realm (token server) that
+  [the login rules](docs/usage.md#logins-and-token-servers) allow. A stored identity token goes to
+  anything but such a realm. An access token from a realm goes to anything but the registry itself.
 - On GitHub Actions, the runner reads output from scratchsmith or a tool it runs as any workflow
   command.
 - On GitHub Actions, the runner reads hook output as a workflow command other than

@@ -611,8 +611,8 @@ pub enum Command {
         /// The exact signer identity the certificate must name (an email, or a workflow URL).
         #[arg(long = "certificate-identity", value_name = "ID")]
         certificate_identity: Option<String>,
-        /// A pattern the signer identity must match. It must start with `^`, since cosign
-        /// matches a pattern anywhere in the identity.
+        /// A pattern the signer identity must match. It must start with `^`, and the whole
+        /// pattern, with every `|` alternative, matches only from the start of the identity.
         #[arg(long = "certificate-identity-regexp", value_name = "REGEX")]
         certificate_identity_regexp: Option<String>,
         /// The OIDC issuer the certificate must name, e.g.

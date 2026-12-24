@@ -199,13 +199,72 @@ impl CertificateIdentity {
 ///
 /// # Errors
 ///
-/// Fails when no signature matches `identity` and `issuer`, and when cosign is missing, fails for
-/// another reason, or runs past its time limit.
+/// Fails when no signature matches `identity` and `issuer`, when cosign reports no signature among
+/// what it checked, and when cosign is missing, fails for another reason, or runs past its time
+/// limit.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
-    run_tool(
-        Tool::Cosign,
+    let tool = Tool::Cosign;
+    let stdout = run_tool_within(
+        tool.name(),
         &cosign_verify_args(image_ref, identity, issuer),
+        &tool.install_hint(),
         Io::Captured,
+        limit_for(tool),
+    )?;
+    require_signature(&stdout)
+}
+
+// The `critical.type` of an image signature in the output of `cosign verify`. The first is the
+// predicate type of a signature in a Sigstore bundle, the default of cosign 3
+// (`CosignSignPredicateType` in cosign's pkg/types/predicate.go). The second is the older form
+// (`CosignSignatureType` in sigstore's pkg/signature/payload/payload.go).
+const SIGNATURE_TYPES: [&str; 2] = [
+    "https://sigstore.dev/cosign/sign/v1",
+    "cosign container image signature",
+];
+
+// cosign 3 before 3.1.6 lists attestations here too, and exits 0 when it found nothing else. An
+// entry has an empty type when such a cosign could not convert one of the attestations.
+fn require_signature(json: &[u8]) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        critical: Critical,
+    }
+    #[derive(serde::Deserialize)]
+    struct Critical {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    // serde's message can quote the output, so only the place of the error is shown.
+    let entries: Vec<Entry> = serde_json::from_slice(json).map_err(|e| {
+        anyhow!(
+            "cosign exited 0, but its output is not the expected JSON list of signatures (line \
+             {}, column {})",
+            e.line(),
+            e.column()
+        )
+    })?;
+    if entries
+        .iter()
+        .any(|e| SIGNATURE_TYPES.contains(&e.critical.kind.as_str()))
+    {
+        return Ok(());
+    }
+    let Some(first) = entries.first() else {
+        bail!("cosign exited 0, but it reported no signature");
+    };
+    if entries.iter().all(|e| e.critical.kind.is_empty()) {
+        bail!(
+            "cosign did not say whether it found a signature or an attestation. cosign 3 before \
+             3.1.6 can do that for a signed image too, so try cosign 3.1.6 or later"
+        );
+    }
+    let kind: String = first.critical.kind.chars().take(200).collect();
+    bail!(
+        "cosign found no signature from this identity and issuer, only entries of another type, \
+         such as an attestation (type of the first: {}). If the image has a signature made by \
+         cosign 2, sign its digest again with cosign 3",
+        crate::display::quoted(&kind)
     )
 }
 
@@ -1063,6 +1122,103 @@ mod tests {
             ]
             .map(OsString::from)
         );
+    }
+
+    // The output of `cosign verify`, with one entry for each type.
+    fn verify_output(types: &[&str]) -> String {
+        let entries: Vec<_> = types
+            .iter()
+            .map(|kind| {
+                serde_json::json!({
+                    "critical": {
+                        "identity": {"docker-reference": "ghcr.io/you/app@sha256:abc"},
+                        "image": {"docker-manifest-digest": "sha256:abc"},
+                        "type": kind,
+                    },
+                    "optional": null,
+                })
+            })
+            .collect();
+        format!("\n{}\n", serde_json::Value::from(entries))
+    }
+
+    // Written out, not taken from `SIGNATURE_TYPES`, so a change there fails a test.
+    const BUNDLE: &str = "https://sigstore.dev/cosign/sign/v1";
+    const LEGACY: &str = "cosign container image signature";
+    const SBOM_TYPE: &str = "https://cyclonedx.org/bom";
+
+    #[test]
+    fn a_signature_of_either_form_passes() {
+        for types in [
+            &[BUNDLE][..],
+            &[LEGACY],
+            &[LEGACY, LEGACY],
+            &[SBOM_TYPE, BUNDLE],
+            &[LEGACY, SBOM_TYPE],
+        ] {
+            require_signature(verify_output(types).as_bytes()).unwrap();
+        }
+    }
+
+    #[test]
+    fn output_with_no_signature_type_fails() {
+        for types in [
+            &[SBOM_TYPE][..],
+            &[SBOM_TYPE, "https://slsa.dev/provenance/v1"],
+            &["https://sigstore.dev/cosign/sign/v10"],
+        ] {
+            let err = require_signature(verify_output(types).as_bytes()).unwrap_err();
+            let err = err.to_string();
+            assert!(err.contains("cosign found no signature"), "{err}");
+            assert!(err.contains(&format!("{:?}", types[0])), "{err}");
+        }
+    }
+
+    #[test]
+    fn output_with_no_type_fails_and_names_the_cosign_version() {
+        for types in [&[""][..], &["", ""]] {
+            let err = require_signature(verify_output(types).as_bytes()).unwrap_err();
+            let err = err.to_string();
+            assert!(err.contains("try cosign 3.1.6 or later"), "{err}");
+            assert!(!err.contains("cosign found no signature"), "{err}");
+        }
+    }
+
+    #[test]
+    fn empty_or_unreadable_verify_output_fails() {
+        for out in [
+            "",
+            "\n",
+            "{}",
+            "[{}]",
+            "[1]",
+            "error decoding the payload: x",
+        ] {
+            let err = require_signature(out.as_bytes()).unwrap_err().to_string();
+            assert!(err.contains("not the expected JSON list"), "{out}: {err}");
+        }
+        let cut = verify_output(&[BUNDLE]);
+        assert!(require_signature(&cut.as_bytes()[..cut.len() - 3]).is_err());
+        for out in ["[]", "null"] {
+            assert!(require_signature(out.as_bytes()).is_err(), "{out}");
+        }
+    }
+
+    #[test]
+    fn text_from_the_registry_cannot_break_the_verify_error_or_the_parse() {
+        let forged = format!("a\nerror: forged\u{202e}{}", "x".repeat(100_000));
+        let err = require_signature(verify_output(&[&forged]).as_bytes()).unwrap_err();
+        let err = err.to_string();
+        assert!(!err.chars().any(crate::display::breaks_a_line), "{err}");
+        assert!(err.contains(r"a\nerror: forged"), "{err}");
+        assert!(err.len() < 1000, "{}", err.len());
+        // An entry that is a string: serde would quote it.
+        let err = require_signature(br#"["forged"]"#).unwrap_err().to_string();
+        assert!(!err.contains("forged"), "{err}");
+        // `optional` holds the annotations of the signer, at any depth.
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        let signed = verify_output(&[BUNDLE]).replace("null", &deep);
+        require_signature(signed.as_bytes()).unwrap();
     }
 
     #[test]
