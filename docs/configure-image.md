@@ -270,61 +270,108 @@ it. To check the library, run the image on a path that loads it.
 
 ## Add a library loaded with dlopen
 
-A program can open a library at run time with `dlopen`, for example a plugin. scratchsmith sees
-that the binary references `dlopen`, but not which library it opens. So `pack` still succeeds, and
-its report warns:
+Some programs open a library while they run, for example a plugin. The call for that is `dlopen`.
+`pack` sees that the binary references `dlopen`, but not which library it opens. So `pack` still
+succeeds, and its report warns:
 
 ```text
 warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
 ```
 
-Only the packed binary is checked, not a library or an `--add-binary` program. If the image lacks
-the library that a program opens, the program fails at that point. glibc's error is like
-`libplugin.so.1: cannot open shared object file`, and musl's is like
-`Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
-with `graph` first, then pack:
+If your program loads no plugin, you can ignore the warning. It also stays after you add a library,
+because `pack` cannot tell whether the list is complete. `pack` checks only the packed binary for this,
+not a library or an `--add-binary` program.
+
+### Find what the program opens
+
+1. Run the program on the host under `strace`, and use the features that load plugins:
+
+    ```sh
+    strace -f -e trace=%file ./app 2>&1 | grep -v ENOENT
+    ```
+
+    The output shows each file that the program opens or looks at. For a glibc program,
+    `LD_DEBUG=libs ./app` also shows each library that the loader opens.
+
+2. Note each `.so` file that `scratchsmith graph ./app` does not show. Leave out `libnss_files` and
+   `libnss_dns`, which `pack` adds by default.
+3. Note each configuration file and data file that the program needs.
+
+### Add what you found
+
+Name each library by its path with `--include`, and each other file with `--add-file`:
 
 ```sh
-scratchsmith graph --include libplugin.so.1 ./app
-scratchsmith pack --include libplugin.so.1 ./app
+scratchsmith graph --include /opt/app/plugins/liba.so ./app   # check the libraries first
+scratchsmith pack \
+  --include /opt/app/plugins/liba.so \
+  --include /opt/app/plugins/libb.so \
+  --add-file /etc/app.conf \
+  ./app
 ```
 
-`--include` takes a soname or a path, and repeats:
-
-- A value with no `/` is a soname, the name that a library records for itself. It is found by the
-  binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
-  `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
-- A relative path is read from the directory of the binary's real file, not from the current
-  directory. For `pack github`, it is read from `/usr/local/bin`. For `pack go`, it is read from the
-  temporary directory of the build, which is [deprecated](deprecations.md#go-relative-include), so
-  write an absolute path there. The image has the library at the same path. So a program that opens it
-  by a relative path also needs `--workdir` set to that directory. For a glibc program, a path can
-  also start with `$ORIGIN/`, which here always names the directory of the binary (`/usr/local/bin`
-  for `pack go` and `pack github`). Put it in single quotes in a shell.
-- The libraries that the added library needs are staged too.
+- Name each library on its own. `--include` does not take a directory. In `scratchsmith.toml`, the key
+  `include` holds the list.
+- The image has the library at the same path as the host. The libraries that it needs come too.
+- If the program opens the library by a relative path, also set `--workdir` to the directory where that
+  path starts.
+- If the library must have another path in the image, use
+  [`--add-binary`](#add-a-program-with-its-libraries). The pack fails if the library uses `$ORIGIN` and
+  you give it another directory.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
-- The warning stays after you add the library, because scratchsmith cannot tell whether the list
-  is complete.
-- In `scratchsmith.toml`, the key is `include`.
 
-<a id="library-only-an-include-finds"></a>
+Then run the image and use the feature that loads the library. `--smoke` does not replace this test: it
+runs the program once, with its default arguments. If a library is missing, the error is like
+`libplugin.so.1: cannot open shared object file` (glibc) or
+`Error loading shared library libplugin.so.1` (musl).
 
-A program loads all that it needs before it opens an `--include` library, so the loader does not
-search the `RPATH` of that library for the program. If `pack` finds a library only there, it still
-stages it, and `pack` and `graph` warn. If the program needs the library at its start, and nothing
-else, such as `LD_LIBRARY_PATH`, supplies it:
+<details markdown="1">
+<summary markdown="block">
+
+### Names, relative paths and `$ORIGIN` in `--include`
+
+</summary>
+
+- A value with no `/`, such as `--include libplugin.so.1`, is a soname, the name that a library records
+  for itself. It is found by the binary's own search rules. If `graph` marks it `(missing)`, give a path
+  instead.
+- A relative path, such as `--include plugins/libplugin.so.1`, is read from the directory of the binary's
+  real file, not from the current directory. For `pack github`, it is read from `/usr/local/bin`. For
+  `pack go`, it is read from the temporary directory of the build, which is
+  [deprecated](deprecations.md#go-relative-include), so write an absolute path there.
+- For a glibc program, a path can also start with `$ORIGIN/`, which here always names the directory of
+  the binary (`/usr/local/bin` for `pack go` and `pack github`). Put it in single quotes in a shell.
+
+</details>
+
+<details markdown="1" id="library-only-an-include-finds">
+<summary markdown="block">
+
+### A library that only an `--include` library finds
+
+</summary>
+
+An example: you add `liba.so` with `--include`. It needs `libb.so`, and only the `RPATH` of `liba.so`
+leads to `libb.so`. `pack` still stages `libb.so`, and `pack` and `graph` warn.
+
+The warning matters if the program needs `libb.so` too. A program loads all that it needs before it
+opens an `--include` library, so the loader does not search the `RPATH` of `liba.so` for the program. If
+the program needs `libb.so` at its start, and nothing else, such as `LD_LIBRARY_PATH`, supplies it:
 
 - On musl, the program exits `127` at its start.
 - On glibc, the loader can find the copy through the image's `/etc/ld.so.cache`, so the program can
   start in the image and still fail on the host. If `ldconfig` does not cache the library under the
   needed name, such as `x.so`, the program exits `127` in the image too.
 
-If only another `--include` library needs it, and neither that cache nor anything else supplies it, the
-program must first open one that finds it. In either case, if the loader first finds a file that
-Scratchsmith refuses, such as a text file, the warning names that file. The image can also
-hold another copy of a library than the loader's search leads to, and the warning does not always say
-so.
+If only another `--include` library needs `libb.so`, and neither that cache nor anything else supplies
+it, the program must first open a library that finds it.
+
+In either case, if the loader first finds a file that scratchsmith refuses, such as a text file, the
+warning names that file. The image can also hold another copy of a library than the loader's search leads
+to, and the warning does not always say so.
+
+</details>
 
 ## Keep a symlink as a symlink
 
