@@ -90,7 +90,8 @@ pub(super) fn is_marker(path: &Path) -> bool {
 fn charge_path(path: &Path, total: &mut u64) -> Result<()> {
     if path.as_os_str().len() > MAX_IMAGE_PATH {
         bail!(
-            "refusing entry {} in a layer: its path runs past {MAX_IMAGE_PATH} bytes",
+            "refusing entry or PAX global header {} in a layer: its path runs past \
+             {MAX_IMAGE_PATH} bytes",
             shown(path.display(), SHOWN_MAX)
         );
     }
@@ -107,8 +108,8 @@ fn charge_path(path: &Path, total: &mut u64) -> Result<()> {
         .filter(|part| matches!(part, Component::Normal(_)));
     if parts.count() > MAX_DIRS_PER_ENTRY + 1 {
         bail!(
-            "refusing entry {} in a layer: its path names more than {MAX_DIRS_PER_ENTRY} parent \
-             directories",
+            "refusing entry or PAX global header {} in a layer: its path names more than \
+             {MAX_DIRS_PER_ENTRY} parent directories",
             shown(path.display(), SHOWN_MAX)
         );
     }
@@ -283,8 +284,10 @@ impl<'a> LowerAbove<'a> {
 
 // The part of `read_paths_two_ways` for the names of PAX global headers (TASK-862). It refuses one
 // that is a path of the layer (`held`) or of the layers below, since some runtimes delete what is
-// there, and one with a directory above it that is neither in the layers below, and stays, nor an
-// entry of this layer, since they make it. The order of the tar does not matter here.
+// there, and one with a directory above it that might not be there without it, since they make it.
+// The order of the tar does not matter here. A directory counts if this layer holds an entry for it,
+// or beneath it, for which a runtime makes it in the same way, or if a layer below holds it. It does
+// not count over a symlink from a layer below, or if this layer deletes it and has no entry for it.
 fn global_names_two_ways<'a>(
     entries: &HashMap<PathBuf, LayerEntry>,
     globals: &'a BTreeSet<PathBuf>,
@@ -303,12 +306,12 @@ fn global_names_two_ways<'a>(
             let below = lower.at(depth, part);
             let stands = match entries.get(part) {
                 Some(entry) => entry.dir && below != Lower::Link,
-                None => below == Lower::Dir && !deleted,
+                None => !deleted && (below == Lower::Dir || (below == Lower::Other && held(part))),
             };
             if !stands {
                 bail!(
-                    "refusing PAX global header {} in a layer: {} is no directory of the layers \
-                     below or entry of this layer, and some container runtimes make it",
+                    "refusing PAX global header {} in a layer: without it, not every container \
+                     runtime has a directory {}, and some make it for the header",
                     shown(name.display(), SHOWN_MAX),
                     shown(part.display(), SHOWN_MAX)
                 );
@@ -334,7 +337,8 @@ fn global_names_two_ways<'a>(
 //   it, where a runtime that extracts each layer on its own does not. This reads the path's text
 //   only, so an entry that reaches that link through the layer's own link is refused later, by
 //   the walk that makes its parent (TASK-430).
-// - A PAX global header whose name is in use (`global_names_two_ways`).
+// - A PAX global header whose name is in use or lacks a directory above it
+//   (`global_names_two_ways`).
 pub(super) fn read_paths_two_ways(
     dest: &Path,
     LayerScan {

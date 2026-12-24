@@ -2098,6 +2098,8 @@ It also refuses an entry that a container runtime reads another way:
 - a name prefix or mode that Go reads another way
 - in a layer, a PAX global header that is malformed, is over 1 MiB, or has
   [a name that a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on)
+- in a layer,
+  [a hard link that differs from its AUFS file](deprecations.md#a-hard-link-that-differs-from-its-aufs-file)
 
 It refuses these whiteouts:
 
@@ -2146,7 +2148,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
-| Parent directories that one entry makes, or that its path in a layer names | 1,024 |
+| Parent directories that one entry makes, or that the path of an entry or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths and the hard link names that `unpack` records, in all | 64 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
@@ -2280,15 +2282,11 @@ These cases are fine or need care:
   layer. `unpack` finds this case only as it writes the layer. So the whiteouts and earlier
   entries of the layer are already applied when it exits `1`.
 
-`unpack` also refuses [a hard link that differs from its AUFS
-file](deprecations.md#a-hard-link-that-differs-from-its-aufs-file), and finds it only as it writes
-the layer too.
-
-`unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, which
-describes no file, but refuses
-[one whose name a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on).
-It also refuses one between an extension header and the entry that it describes, because some tar
-readers apply the extension header to that entry and Docker drops it.
+`unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header that
+it does not refuse, because it describes no file. It finds a name in use through a link of the same
+layer only as it writes the layer. It also refuses a PAX global header between an extension header
+and the entry that it describes, because some tar readers apply the extension header to that entry
+and Docker drops it.
 
 </details>
 

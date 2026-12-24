@@ -404,7 +404,7 @@ impl Extraction<'_> {
         };
         let kind = e.header().entry_type();
         check_globals(&self.globals, &image, kind.is_dir())?;
-        // Docker matches the name as written, so a leading `/` keeps no file.
+        // Docker's cleaned name keeps a leading `/`, so such a name keeps no file.
         let keep = kind.is_file() && !path.has_root() && in_aufs_links(&rel);
         if let Some(kept) = self.kept.get_mut(&name) {
             kept.replaced |= kept.image == image;

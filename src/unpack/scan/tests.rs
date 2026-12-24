@@ -128,7 +128,7 @@ fn over_a_lower_tree(layer: &[u8]) -> (tempfile::TempDir, Result<usize>) {
 // record gives it.
 #[test]
 fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
-    const DIR: &str = "is no directory of the layers below";
+    const DIR: &str = "not every container runtime has a directory";
     const DOTS: &str = "has a `..` part";
     const MARKER: &str = "is a whiteout marker";
     const ROOT: &str = "is the image root";
@@ -247,6 +247,14 @@ fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
         let mut inside = std::fs::read_dir(tmp.path().join("tmp")).unwrap();
         assert!(inside.next().is_none());
     }
+    // An entry beneath the directory makes it too, whichever comes first.
+    for layer in [
+        vec![global(), raw_name(b"tmp/a", b"")],
+        vec![raw_name(b"tmp/a", b""), global()],
+    ] {
+        let (_tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        assert_eq!(applied.unwrap(), 1);
+    }
     let below = || global_header("d/e/GlobalHead.1");
     for (case, layer) in [
         ("a file", vec![global(), raw_name(b"tmp", b"")]),
@@ -262,6 +270,14 @@ fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
         ("deleted", vec![raw_name(b"d/.wh.e", b""), below()]),
         ("deleted above", vec![raw_name(b".wh.d", b""), below()]),
         ("cleared", vec![raw_name(b"d/.wh..wh..opq", b""), below()]),
+        (
+            "cleared, with an entry beneath it",
+            vec![
+                raw_name(b"d/.wh..wh..opq", b""),
+                raw_name(b"d/e/a", b""),
+                below(),
+            ],
+        ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("d/e")).unwrap();
@@ -270,7 +286,7 @@ fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
         let applied = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
         let err = format!("{:#}", applied.unwrap_err());
         assert!(
-            err.contains("is no directory of the layers below"),
+            err.contains("not every container runtime has a directory \""),
             "{case}: {err}"
         );
         assert!(tmp.path().join("d/e").is_dir(), "{case}");

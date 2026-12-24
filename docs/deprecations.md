@@ -1437,8 +1437,8 @@ entries another way, so the tree it wrote was not the image that runs:
   bit. A blank directory mode, which Go reads as 0, ended the layer midway.
 
 Now `unpack` refuses a layer with any of these but the PAX global header, and exits `1` before
-it writes or deletes any file for that layer. It skips a PAX global header, but not one
-[whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on), or one
+it writes or deletes any file for that layer. It skips a PAX global header, except
+[one whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on) or one
 [between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry).
 The same checks, but not that of the global header's name, apply to the entries of the OCI archive
 itself. Each entry that this list refuses is one that a runtime reads as different files than
@@ -1490,9 +1490,11 @@ From 2.6.0 through 2.7.1, `unpack` did not check the name, so its tree could hol
 container lacks.
 
 Now `unpack` exits `1` if the name is a whiteout marker or the image root, has a `..` part, is in
-use in the image, or lies in a directory that is neither in the layers below nor an entry of this
-layer. It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through
-a link of the same layer is found after the layer's first writes.
+use in the image, or lies in a directory that might not be there without the header. That is one
+that is neither in the layers below nor in this layer, one that this layer deletes and has no entry
+for, or one that is a symlink in a layer below. It also refuses a malformed header or one over 1 MiB,
+as Go does. Only a name in use through a link of the same layer is found after the layer's first
+writes.
 
 The header of `git archive` passes. GNU tar with `--pax-option=KEY=VALUE` names its header
 `$TMPDIR/GlobalHead.1`, in `/tmp` by default, so an image that `docker import` made from such a tar
@@ -1514,9 +1516,10 @@ name and makes each hard link to it a separate file with its content, mode and o
 `unpack` used the mode and owner of the last link, so it could report a program as plain that is
 setuid in the container.
 
-Now `unpack` exits `1` if a hard link gives another mode or owner than such a file, or leads to it
-by another name, or if another entry took its place or the last part of its name. The entries of a
-layer that AUFS wrote agree, so it still unpacks. The layer's earlier writes are already applied.
+Now `unpack` refuses a hard link to such a file, and exits `1`, if the link gives another mode or
+owner, or leads to the file by another name, or if another entry took the file's place or the last
+part of its name. The entries of a layer that AUFS wrote agree, so it still unpacks. The layer's
+whiteouts and earlier entries are already applied when `unpack` exits.
 
 </details>
 
@@ -1530,8 +1533,7 @@ layer that AUFS wrote agree, so it still unpacks. The layer's earlier writes are
 Overlay storage marks a deleted file with a character device 0:0, so Docker hides the lower file at
 the path of such an entry. Through 2.7.1, `unpack` wrote an empty file there and said nothing. Now
 it exits `1` before it writes or deletes any file for that layer. It compares the bits that the
-kernel keeps, 12 of the major and 20 of the minor number. No driver uses 0:0, so no working image
-needs it.
+kernel keeps. No driver uses 0:0, so no working image needs it.
 
 </details>
 
@@ -1645,9 +1647,9 @@ A layer whose entries alone pass the first limit is refused before it changes an
 Through 2.7.0, the limit of 1,024 counted only the directories that `unpack` had to make, after a
 check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
 deep path took more than 1 GiB of memory. Now `unpack` also refuses a layer in which the path of an
-entry or a whiteout names more than 1,024 parent directories, even when they exist already. It
-exits `1` before it writes or deletes any file for that layer. No image that we know of nests
-directories near that deep.
+entry, a whiteout or a PAX global header names more than 1,024 parent directories, even when they
+exist already. It exits `1` before it writes or deletes any file for that layer. No image that we
+know of nests directories near that deep.
 
 Through 2.7.0, nothing bounded the paths of one layer in all, and `unpack` holds them in memory. So
 an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now `unpack` refuses a layer
