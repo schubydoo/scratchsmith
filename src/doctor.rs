@@ -375,7 +375,6 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
     for (i, pipe) in pipes.into_iter().enumerate() {
         let Some(pipe) = pipe else { continue };
         let tx = tx.clone();
-        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
             let _ = tx.send((i, read_head(pipe, crate::proc::STDERR_KEPT)));
         });

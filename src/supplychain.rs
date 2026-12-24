@@ -901,7 +901,6 @@ fn run_to_end(
     };
     // Drain both pipes on their own threads, so a tool that fills one cannot block on it.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut pipe) = pipe {
@@ -914,7 +913,6 @@ fn run_to_end(
     // Only its tail is quoted, so only that is held (TASK-354).
     let traced = temp.map(Path::to_path_buf);
     let stderr = child.stderr.take().map(|pipe| {
-        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
             let kept = crate::proc::STDERR_KEPT;
             let Some(temp) = traced else {

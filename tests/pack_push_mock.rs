@@ -61,7 +61,7 @@ fn received(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) -> usiz
 
 #[test]
 fn a_digest_in_push_warns_and_never_panics_when_the_registry_sends_no_location() {
-    // TASK-241. oci-client 0.18.0 panicked on a push to a digest when the manifest PUT came
+    // TASK-241. oci-client, through 0.20.0, panics on a push to a digest when the manifest PUT comes
     // back with no `Location`. The push still goes to the digest, and it warns.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
@@ -101,6 +101,135 @@ fn a_digest_in_push_warns_and_never_panics_when_the_registry_sends_no_location()
             "/v2/app/manifests/1".to_string()
         ]
     );
+}
+
+// Run `pack --push` of `bin` to `app:1` at `server` with no login. Returns the exit code and stderr.
+fn push_anonymously(server: &wiremock::MockServer, bin: &std::path::Path) -> (Option<i32>, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--push"])
+        .arg(format!("{}/app:1", server.address()))
+        .arg(bin)
+        .env("HOME", tmp.path())
+        .env("DOCKER_CONFIG", tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), stderr)
+}
+
+// Make every upload to `server` need `Bearer <token>`, and name `realm` for it.
+fn need_token(
+    rt: &tokio::runtime::Runtime,
+    server: &wiremock::MockServer,
+    realm: &str,
+    token: &str,
+) {
+    use wiremock::matchers::{header, method};
+    use wiremock::{Mock, ResponseTemplate};
+    let bearer = format!(r#"Bearer realm="{realm}",service="s""#);
+    let challenge = Some(("WWW-Authenticate", bearer.as_str()));
+    mount_get(rt, server, "/v2/", u64::MAX, 401, challenge);
+    rt.block_on(async {
+        Mock::given(method("POST"))
+            .and(header("Authorization", format!("Bearer {token}").as_str()))
+            .respond_with(ResponseTemplate::new(202).insert_header("Location", "/upload"))
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(401).insert_header("WWW-Authenticate", bearer.as_str()),
+            )
+            .with_priority(2)
+            .mount(server)
+            .await;
+    });
+}
+
+#[test]
+fn a_token_that_no_header_can_hold_fails_the_push() {
+    // TASK-834. oci-client 0.18.0 panicked on such a token, so the release build exited 134.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for (login, want) in [
+        (true, "sent a token that no HTTP header can hold"),
+        (false, "failed to parse header value"),
+    ] {
+        let (rt, server) = mock_registry();
+        need_token(&rt, &server, &format!("{}/token", server.uri()), "tok");
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::path("/token"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "token": "to\u{1}ken" })),
+                )
+                .mount(&server),
+        );
+        let (code, stderr) = if login {
+            let target = format!("{}/app:1", server.address());
+            let bin = bin.to_str().unwrap();
+            let args = ["pack", "--packages", "none", "--push", &target, bin];
+            let (code, stderr, _) = run_with_login(&rt, &server, &args);
+            (code, stderr)
+        } else {
+            push_anonymously(&server, bin)
+        };
+        assert_eq!(code, Some(1), "login {login}: {stderr}");
+        assert!(stderr.contains(want), "login {login}: {stderr}");
+    }
+}
+
+#[test]
+fn an_upload_location_that_is_no_url_fails_the_push() {
+    // TASK-834. A 200 to the PATCH makes oci-client start again with one PUT. 0.18.0 panicked on a
+    // `Location` of that second start that is no URL, so the release build exited 134.
+    use wiremock::matchers::{method, path};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    let answer = |status, to| wiremock::ResponseTemplate::new(status).insert_header("Location", to);
+    rt.block_on(async {
+        for (verb, at, status, to, times) in [
+            ("POST", "/v2/app/blobs/uploads/", 202, "/upload", 1),
+            ("POST", "/v2/app/blobs/uploads/", 202, "upload?sess=1", 9),
+            ("PATCH", "/upload", 200, "/upload", 9),
+        ] {
+            wiremock::Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(answer(status, to))
+                .up_to_n_times(times)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+    });
+    let (code, stderr) = push_anonymously(&server, bin);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Error parsing Url relative URL without a base"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_anonymous_push_gets_its_token_from_another_host() {
+    // oci-client 0.20.0 refuses a realm outside the registry's origin, also when it has no login
+    // to protect. GitLab's registry has its token server on another host.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    let tokens = rt.block_on(wiremock::MockServer::start());
+    mount_get(&rt, &tokens, "/token", u64::MAX, 200, None);
+    need_token(&rt, &server, &format!("{}/token", tokens.uri()), "tok");
+    let (code, stderr) = push_anonymously(&server, bin);
+    assert_eq!(code, Some(0), "{stderr}");
 }
 
 // base64("u:s3cret")

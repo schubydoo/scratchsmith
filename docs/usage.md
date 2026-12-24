@@ -2648,9 +2648,6 @@ The compiled-in certificates are as new as the scratchsmith release that carries
 certificate store on the host gets updates from the operating system. The compiled-in set
 changes only with a newer scratchsmith release.
 
-Scratchsmith reads the compiled-in certificates through `/proc`. A container runtime mounts
-`/proc` by default. Without it, the command fails and says so.
-
 If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, scratchsmith never uses the compiled-in
 certificates. If the path that you set gives no certificates, the command fails and names the
 variable.

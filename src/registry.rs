@@ -6,7 +6,11 @@ use crate::image::{self, ImageConfig};
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
-use oci_client::client::{ClientConfig, ClientProtocol, Config as OciConfig, ImageLayer};
+use oci_client::client::{
+    Certificate, CertificateEncoding, ClientConfig, ClientProtocol, Config as OciConfig,
+    ImageLayer, ManifestPushResponse,
+};
+use oci_client::errors::{DigestError, OciDistributionError};
 use oci_client::manifest::{OciDescriptor, OciImageIndex, OciImageManifest, OciManifest};
 use oci_client::secrets::RegistryAuth;
 use oci_client::token_cache::RegistryTokenType;
@@ -100,12 +104,11 @@ pub fn push_to_registry(
                     .with_context(|| format!("pushing to {reference}"))?;
             }
         }
-        let manifest_url = client
+        let answer = client
             .push_manifest(&target, &OciManifest::Image(manifest))
-            .await
-            .map_err(registry_error)
-            .with_context(|| format!("pushing to {reference}"))?;
-        Ok::<_, anyhow::Error>(digest_ref_from(&reference, &manifest_url, &pushed_digest))
+            .await;
+        manifest_answer(&reference, answer, &pushed_digest)
+            .with_context(|| format!("pushing to {reference}"))
     })?;
     Ok(Pushed {
         digest: digest_ref,
@@ -122,25 +125,33 @@ struct BlobCheckFailure {
     denied: bool,
 }
 
-// No URL is shown: reqwest's text ends with the final URL, and a HEAD redirected to blob
-// storage (S3, CloudFront, Azure SAS) carries a signature in its query.
-fn blob_check_failure(err: oci_client::errors::OciDistributionError) -> BlobCheckFailure {
-    use oci_client::errors::OciDistributionError as E;
+// No URL is shown: a HEAD redirected to blob storage (S3, CloudFront, Azure SAS) carries a
+// signature in its query, and oci-client puts the final URL in its errors.
+fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
+    use OciDistributionError as E;
+    // The status alone. `message` and `reason` are the server's own text.
+    let named = |code: u16| {
+        reqwest::StatusCode::from_u16(code).map_or_else(|_| code.to_string(), |s| s.to_string())
+    };
     let (text, status) = match err {
-        E::RequestError(e) => match e.status() {
-            Some(s) => (s.to_string(), Some(s.as_u16())),
-            None => (format!("{:#}", anyhow::Error::new(e.without_url())), None),
-        },
-        E::ServerError { code, message, .. } => (format!("{code}: {message}"), Some(code)),
-        E::UnauthorizedError { .. } => ("not authorized".to_string(), Some(401)),
-        E::RegistryError { .. } => ("a registry error".to_string(), None),
-        // The rest of what blob_exists returns in oci-client 0.18.0: the clone failure's fixed
-        // text, and url::ParseError's fixed text per variant about the registry address. Other
-        // GenericError sites carry dynamic text. Re-read both arms on an oci-client bump.
-        E::GenericError(Some(s)) if s == "could not clone request builder" => {
-            (E::GenericError(Some(s)).to_string(), None)
-        }
-        e @ E::UrlParseError(_) => (e.to_string(), None),
+        E::RequestError(e) => (format!("{:#}", anyhow::Error::new(e.without_url())), None),
+        E::ServerError { code, .. } | E::RegistryError { code, .. } => (named(code), Some(code)),
+        E::UnauthorizedError { .. } => (named(401), Some(401)),
+        E::AuthenticationFailure { status, .. } => (
+            format!("the token server answered {}", named(status)),
+            Some(status),
+        ),
+        // The first names only the registry, which the user typed. The second is url::ParseError's
+        // fixed text per variant about the registry address.
+        e @ (E::UntrustedTokenRealm { .. } | E::UrlParseError(_)) => (e.to_string(), None),
+        E::RegistryTokenDecodeError(_) => (
+            "the answer of the token server holds no token".to_string(),
+            None,
+        ),
+        // http's fixed text for a token that no header can hold. Other GenericError sites carry
+        // dynamic text. These arms are all that blob_exists returns in oci-client 0.20.0: re-read
+        // them on a bump.
+        E::GenericError(Some(s)) if s == "failed to parse header value" => (s, None),
         // A variant that reaches here after a bump may hold a URL or a token.
         _ => (
             "a registry client error that scratchsmith does not show; report it with the \
@@ -485,10 +496,10 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
             .await?;
         let index = build_index(&children)?;
         let pushed_digest = manifest_digest(&OciManifest::ImageIndex(index.clone()))?;
-        let url = client
+        let answer = client
             .push_manifest_list(&manifest_target(&target_ref), &auth, index)
-            .await
-            .map_err(registry_error)
+            .await;
+        let digest_ref = manifest_answer(&target_ref, answer, &pushed_digest)
             .with_context(|| format!("pushing the image index to {target}"))?;
         let entries = children
             .into_iter()
@@ -500,7 +511,7 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
             .collect();
         Ok(IndexOutcome {
             entries,
-            digest_ref: digest_ref_from(&target_ref, &url, &pushed_digest),
+            digest_ref,
         })
     })
 }
@@ -683,8 +694,8 @@ fn digest_push_deprecation(digest: &str) -> String {
 }
 
 // The reference to hand oci-client for the manifest PUT. When a push to a digest gets no
-// `Location` back, oci-client 0.18.0 panics (src/client.rs:1873, "The manifest URL always ends
-// with the image tag suffix"): its fallback strips the tag, not the digest, off the URL. With
+// `Location` back, oci-client 0.20.0 panics (src/client/manifests.rs:527, "The manifest URL always
+// ends with the image tag suffix"): its fallback strips the tag, not the digest, off the URL. With
 // the digest as the tag, the URL is the same (`/v2/<repo>/manifests/<digest>`) and the
 // fallback strips what the URL ends with.
 fn manifest_target(reference: &Reference) -> Reference {
@@ -705,13 +716,35 @@ fn manifest_target(reference: &Reference) -> Reference {
 // names would let the registry pick the image our identity signs. Only `--sign` consults the
 // result, so no answer fails a plain push.
 fn digest_ref_from(reference: &Reference, manifest_url: &str, pushed: &str) -> PushedDigest {
-    let ours = by_digest(reference, pushed);
-    let Some(reported) = manifest_url
+    let reported = manifest_url
         .rsplit("/manifests/")
         .next()
-        .and_then(|tail| tail.split(['?', '#']).next())
-        .filter(|d| d.starts_with("sha256:"))
-    else {
+        .and_then(|tail| tail.split(['?', '#']).next());
+    compare_digest(reference, reported, pushed)
+}
+
+// What the answer to a manifest PUT says about the digest `pushed`. oci-client fails a push whose
+// `Docker-Content-Digest` header is not the digest of the bytes it sent, or is not text. By then
+// the registry has taken the manifest, and a digest never fails a plain push, so that header is
+// read like the one in `Location`.
+fn manifest_answer(
+    reference: &Reference,
+    answer: std::result::Result<ManifestPushResponse, OciDistributionError>,
+    pushed: &str,
+) -> Result<PushedDigest> {
+    match answer {
+        Ok(answer) => Ok(digest_ref_from(reference, &answer.url, pushed)),
+        Err(OciDistributionError::DigestError(DigestError::VerificationError {
+            actual, ..
+        })) => Ok(compare_digest(reference, Some(&actual), pushed)),
+        Err(OciDistributionError::DigestError(_)) => Ok(compare_digest(reference, None, pushed)),
+        Err(e) => Err(registry_error(e)),
+    }
+}
+
+fn compare_digest(reference: &Reference, reported: Option<&str>, pushed: &str) -> PushedDigest {
+    let ours = by_digest(reference, pushed);
+    let Some(reported) = reported.filter(|d| d.starts_with("sha256:")) else {
         return PushedDigest::Unreported(ours);
     };
     // Exact equality with our own `sha256:` + 64 lowercase hex also refuses a malformed digest.
@@ -739,7 +772,7 @@ fn by_digest(reference: &Reference, digest: &str) -> String {
 }
 
 // The digest of the manifest bytes oci-client PUTs: `push_manifest` serializes the
-// `OciManifest` with olpc-cjson's canonical formatter (oci-client 0.18 client.rs:1811-1823),
+// `OciManifest` with olpc-cjson's canonical formatter (oci-client 0.20.0 client/manifests.rs:457-474),
 // so the same value through the same formatter is the same bytes.
 fn manifest_digest(manifest: &OciManifest) -> Result<String> {
     let mut body = Vec::new();
@@ -972,18 +1005,17 @@ async fn login_with_password(
     }
 }
 
-/// Make the auth safe to give to oci-client. Given `RegistryAuth::Basic`, it reads `/v2/` again
-/// before it sends the login, follows redirects there, and asks whatever Bearer realm it finds
-/// for a token, plain http included. So a registry that changes its answer after our probe would
-/// get the login sent to a realm that `token_realm` never saw. A Basic login in its token cache
-/// is used as it is, for requests to the registry itself, and never expires. Only `Client::auth`
-/// can replace it, and with `Anonymous` only by a token that it got without the login. The cache is
-/// keyed by registry, repository and operation, so the session must stay in `reference`'s
-/// repository. A request that misses the cache finds only `Anonymous`, so no login can leave by
-/// that way.
+/// Make the auth safe to give to oci-client. Given `RegistryAuth::Basic`, it answers a Bearer
+/// challenge with the login, at a realm that has the registry's own origin, or Docker Hub's token
+/// server. So a registry that changes its answer after our probe would get the login sent to a
+/// realm that `token_realm` never saw. A Basic login in its token cache is used as it is, for
+/// requests to the registry itself, and never expires. Only a token that oci-client got without the
+/// login can take its place. The cache is keyed by registry and scope, so the session must stay in
+/// `reference`'s repository. A request that misses the cache finds only `Anonymous`, so no login
+/// can leave by that way.
 ///
-/// All this is how oci-client 0.18.0 works inside. On each bump, read `get_auth_token`,
-/// `Client::auth` and `apply_auth` again.
+/// All this is how oci-client 0.20.0 works inside. On each bump, read `answer_challenge`,
+/// `Client::auth` and `apply_auth_for_scopes` again.
 async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) -> RegistryAuth {
     let RegistryAuth::Basic(user, pass) = auth else {
         return auth;
@@ -993,6 +1025,30 @@ async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) 
         client.tokens.insert(reference, op, login).await;
     }
     RegistryAuth::Anonymous
+}
+
+/// The token that a registry with its token server elsewhere, as GitLab has, gives without a login.
+/// oci-client 0.20.0 asks only a realm that has the registry's own origin, or Docker Hub's. That
+/// rule protects a login, and no credential is sent here, so any realm will do. `None` leaves the
+/// token to oci-client: for a realm at the registry, where it also gets a new one when the first
+/// expires, and after a failure, which the request that needs the token then reports.
+async fn anonymous_token(http: &reqwest::Client, endpoint: &str, scope: &str) -> Option<String> {
+    let Ok(Probe::Answer { answer, .. }) = probe_v2(http, endpoint).await else {
+        return None;
+    };
+    let found = bearer_challenges(&answer);
+    let challenge = first_with_realm(&found)?;
+    let mut url = reqwest::Url::parse(&extract_challenge_param(challenge, "realm")?).ok()?;
+    let registry = format!("{}://{endpoint}", registry_scheme(endpoint));
+    if url.origin() == reqwest::Url::parse(&registry).ok()?.origin() {
+        return None;
+    }
+    if let Some(service) = extract_challenge_param(challenge, "service") {
+        url.query_pairs_mut().append_pair("service", &service);
+    }
+    url.query_pairs_mut().append_pair("scope", scope);
+    let res = http.get(url.clone()).send().await.ok()?;
+    read_token(res, &url, "anonymous login").await.ok()
 }
 
 /// What a registry's answer to `/v2/` asks for.
@@ -1046,13 +1102,7 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
     let Some((probe, plain_hop, late)) = answered else {
         return Ok(Challenge::Failed(why));
     };
-    let found: Vec<&str> = probe
-        .headers()
-        .get_all(reqwest::header::WWW_AUTHENTICATE)
-        .iter()
-        .filter_map(|h| h.to_str().ok())
-        .filter_map(bearer_in)
-        .collect();
+    let found = bearer_challenges(&probe);
     let Some(challenge) = first_with_realm(&found) else {
         let asks = probe
             .headers()
@@ -1086,6 +1136,17 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
         service,
         late,
     })
+}
+
+// The Bearer challenge of each `WWW-Authenticate` line that has one.
+fn bearer_challenges(answer: &reqwest::Response) -> Vec<&str> {
+    answer
+        .headers()
+        .get_all(reqwest::header::WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .filter_map(bearer_in)
+        .collect()
 }
 
 // One probe of `/v2/`, after its redirects.
@@ -1528,11 +1589,8 @@ struct Session {
     auth: futures_util::future::LocalBoxFuture<'static, Result<RegistryAuth>>,
 }
 
-/// Open the session for `reference`, with a token asked for `access`. The order is the
-/// rule: the credential lookup first, so a broken helper is the error a user sees, then the
-/// clients, then the runtime. `registry_clients` must run BEFORE the tokio runtime exists,
-/// because its trust-store fallback changes the process environment, and the runtime's
-/// threads would read it through libc. `registry_clients` states the thread rule.
+/// Open the session for `reference`, with a token asked for `access`. The credential lookup comes
+/// first, so a broken helper is the error a user sees.
 fn open_session(reference: &Reference, access: Access) -> Result<Session> {
     // `registry()` is the Docker-config key (e.g. `docker.io`); `resolve_registry()` is the
     // real endpoint we talk HTTP to (e.g. `index.docker.io`). Look creds up by the
@@ -1552,7 +1610,22 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
         .context("tokio runtime for the registry")?;
     let (held, reference) = (client.clone(), reference.clone());
     let auth = futures_util::FutureExt::boxed_local(async move {
-        let auth = resolve_auth(plan, &endpoint, &repository, access, &http).await?;
+        let mut auth = resolve_auth(plan, &endpoint, &repository, access, &http).await?;
+        if matches!(auth, RegistryAuth::Anonymous) {
+            let scope = access.scope(&repository);
+            if let Some(token) = anonymous_token(&http, &endpoint, &scope).await {
+                auth = RegistryAuth::Bearer(token);
+            }
+        }
+        if let RegistryAuth::Bearer(token) = &auth {
+            // oci-client refuses it too, with an error that does not say what is wrong.
+            if reqwest::header::HeaderValue::from_str(token).is_err() {
+                bail!(
+                    "the token server of {endpoint} sent a token that no HTTP header can hold, \
+                     such as one with a control character"
+                );
+            }
+        }
         Ok(hold_basic(&held, &reference, auth).await)
     });
     Ok(Session { client, rt, auth })
@@ -1568,42 +1641,41 @@ struct Clients {
 /// Build both clients for `endpoint`, reporting a failure instead of dying on it.
 ///
 /// NOT `Client::new`. That swallows the builder error, logs it through `log` (which this CLI
-/// installs no subscriber for, so it goes nowhere), and falls back to `Client::default()` —
-/// whose `reqwest::Client::default()` PANICS on the very failure it just caught. On a host with
-/// no CA certificate store, which is most minimal containers and every `FROM scratch` image,
-/// `scratchsmith index` died with SIGSEGV and no message. `try_from` is the same construction
-/// with the error handed back.
+/// installs no subscriber for, so it goes nowhere), and falls back to `Client::default()`, which
+/// PANICS on the very failure it just caught: a host with no CA certificate store, which is most
+/// minimal containers and every `FROM scratch` image. `try_from` hands the error back.
 ///
 /// The system trust store comes first, so a corporate CA and `SSL_CERT_FILE` keep working and
 /// a host that has a store sees no change. Only when that store cannot be used do the clients
 /// fall back to the Mozilla roots compiled into the binary.
-///
-/// Call this BEFORE the tokio runtime starts. The fallback sets `SSL_CERT_FILE` while the
-/// clients build, and `setenv` is sound only while no other thread reads the environment
-/// through libc (`getenv`, `environ`). Rust `std::env` readers take std's env lock, which
-/// `set_var` holds, so they are safe; a libc reader takes no lock. The runtime's blocking pool
-/// runs `getaddrinfo`, which on glibc reads the environment, so the runtime starts after this.
-/// The threads that can be alive here: the two pump threads from `actions::route` under
-/// GitHub Actions, a hook's filter thread from `actions::hook_output` that a process the hook
-/// left running keeps open, and `proc`'s `signals` thread once a child has run. The pipe-drain
-/// threads that a timed-out tool (`supplychain`) leaves behind could join them, and so could
-/// `rpm`'s two `rpmdb --exportdb` readers, from the package records of the pack before this
-/// push, when a process rpmdb left behind holds a pipe open.
-/// They only read pipes, write files, or wait for and pass on a signal. `signals` also starts
-/// each held `proc::AtSignal` command, and that reads `PATH`. Only a smoke run holds one, and no
-/// push runs with it. Any thread added must keep off the environment too.
 fn registry_clients(endpoint: &str) -> Result<Clients> {
-    let build = || -> Result<Clients> {
+    // `roots`: the only roots to trust, or none for the system's store.
+    let build = |roots: &[&[u8]]| -> Result<Clients> {
+        let mut http = token_client(CONNECT_TIMEOUT, TOKEN_READ_TIMEOUT);
+        if !roots.is_empty() {
+            let certs = roots
+                .iter()
+                .map(|der| reqwest::Certificate::from_der(der))
+                .collect::<reqwest::Result<Vec<_>>>()?;
+            http = http.tls_certs_only(certs);
+        }
         Ok(Clients {
             registry: Client::try_from(ClientConfig {
                 protocol: registry_protocol(endpoint),
                 connect_timeout: Some(CONNECT_TIMEOUT),
+                tls_certs_only: roots
+                    .iter()
+                    .map(|der| Certificate {
+                        encoding: CertificateEncoding::Der,
+                        data: der.to_vec(),
+                    })
+                    .collect(),
                 ..Default::default()
             })?,
-            http: token_client(CONNECT_TIMEOUT, TOKEN_READ_TIMEOUT).build()?,
+            http: http.build()?,
         })
     };
-    let system = match build() {
+    let system = match build(&[]) {
         Ok(clients) => return Ok(clients),
         Err(e) => e,
     };
@@ -1621,34 +1693,14 @@ fn registry_clients(endpoint: &str) -> Result<Clients> {
         });
     }
 
-    // WORKAROUND for oci-client 0.18.0, to drop once upstream is fixed (no issue is filed
-    // yet). The direct route is `ClientConfig::tls_certs_only`, and it cannot work: after
-    // `TryFrom<ClientConfig>` builds that client, its `..Default::default()` builds a second,
-    // throwaway `reqwest::Client::default()`, which panics on an empty system store. The one
-    // input that default client obeys is `SSL_CERT_FILE`, so the bundled roots go to a PEM
-    // file and the variable points at it while both clients are built. The roots are read
-    // at build time, so the variable is restored and the file closed right after.
-    //
-    // The file is a memfd, reached through /proc: the host this path exists for is a FROM
-    // scratch container, which has no /tmp and may be read-only.
-    let memfd = rustix::fs::memfd_create("scratchsmith-ca-roots", rustix::fs::MemfdFlags::CLOEXEC)
-        .context("creating an in-memory file for the bundled CA roots")?;
-    let mut pem = std::fs::File::from(memfd);
-    std::io::Write::write_all(&mut pem, bundled_roots_pem().as_bytes())
-        .context("writing the bundled CA roots")?;
-    let pem_path = std::path::PathBuf::from(format!(
-        "/proc/self/fd/{}",
-        std::os::fd::AsRawFd::as_raw_fd(&pem)
-    ));
-    let clients = {
-        let _restore = EnvOverride::set("SSL_CERT_FILE", &pem_path);
-        build()
-    }
-    .with_context(|| {
+    let roots: Vec<&[u8]> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(AsRef::as_ref)
+        .collect();
+    let clients = build(&roots).with_context(|| {
         format!(
             "building the registry client for {endpoint} with the bundled CA roots, after the \
-             system trust store failed ({system:#}). The bundled roots are read through /proc, \
-             so they need it mounted; otherwise install ca-certificates or set SSL_CERT_FILE"
+             system trust store failed ({system:#}). Install ca-certificates or set SSL_CERT_FILE"
         )
     })?;
     // A supply-chain tool must not change whom it trusts in silence.
@@ -1665,48 +1717,6 @@ pub(crate) fn explicit_trust_store(is_set: impl Fn(&str) -> bool) -> Option<&'st
     ["SSL_CERT_FILE", "SSL_CERT_DIR"]
         .into_iter()
         .find(|var| is_set(var))
-}
-
-// Mozilla's root set as one PEM bundle, the format `SSL_CERT_FILE` takes.
-fn bundled_roots_pem() -> String {
-    use base64::Engine;
-    let mut pem = String::new();
-    for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-        pem.push_str("-----BEGIN CERTIFICATE-----\n");
-        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
-        for line in b64.as_bytes().chunks(64) {
-            // Base64 output is ASCII, so each 64-byte chunk is valid UTF-8.
-            pem.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
-            pem.push('\n');
-        }
-        pem.push_str("-----END CERTIFICATE-----\n");
-    }
-    pem
-}
-
-// Sets one environment variable and puts the old state back on drop, whether that was a
-// value or no variable at all. Production code, used by `registry_clients` under the thread
-// rule stated there, so it stays out of the `cfg(test)` `test_support` module.
-struct EnvOverride {
-    key: &'static str,
-    old: Option<std::ffi::OsString>,
-}
-
-impl EnvOverride {
-    fn set(key: &'static str, value: &std::path::Path) -> Self {
-        let old = std::env::var_os(key);
-        std::env::set_var(key, value);
-        EnvOverride { key, old }
-    }
-}
-
-impl Drop for EnvOverride {
-    fn drop(&mut self) {
-        match &self.old {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
 }
 
 // Plain-HTTP for a localhost registry (matching Docker's insecure-localhost default),
@@ -2035,6 +2045,8 @@ mod tests {
         NoLocation,
         // `Location` names the tag, not a digest.
         Tag,
+        // As `Honest`, with this `Docker-Content-Digest` header.
+        Header(&'static [u8]),
     }
 
     // The name of a `PushedDigest` variant, so a table can state the one each case expects.
@@ -2076,8 +2088,15 @@ mod tests {
                 .and(wiremock::matchers::path_regex("^/v2/app/manifests/"))
                 .respond_with(move |req: &wiremock::Request| {
                     let res = ResponseTemplate::new(201);
+                    let res = match answer {
+                        ManifestAnswer::Header(d) => {
+                            let digest = reqwest::header::HeaderValue::from_bytes(d).unwrap();
+                            res.insert_header("Docker-Content-Digest", digest)
+                        }
+                        _ => res,
+                    };
                     let digest = match answer {
-                        ManifestAnswer::Honest => sha256_of(&req.body),
+                        ManifestAnswer::Honest | ManifestAnswer::Header(_) => sha256_of(&req.body),
                         ManifestAnswer::Names(d) => d.to_string(),
                         ManifestAnswer::NoLocation => return res,
                         ManifestAnswer::Tag => {
@@ -2196,8 +2215,8 @@ mod tests {
     }
 
     // TASK-581: an anonymous push at a Bearer registry whose token server refuses a pull-only
-    // scope. oci-client asks for that scope for the HEAD, drops the refusal and sends the HEAD
-    // with no token; the 401 it gets uploads the blob. A login never reaches this: a login
+    // scope. oci-client asks for that scope when the HEAD gets a 401, and fails the check on the
+    // refusal, which uploads the blob. A login never reaches this: a login
     // (password or identity token) gets its own pull,push token, or Basic auth, and the HEAD
     // reuses it, so a push-only login is the 401/403 row of
     // a_blob_the_registry_has_is_not_uploaded_again. This pins the fallback across an
@@ -2216,18 +2235,29 @@ mod tests {
             named: None,
             named_linked: false,
         };
-        let head = Mock::given(method("HEAD"))
-            .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
-            .respond_with(ResponseTemplate::new(401));
-        let server = mock_registry(ManifestAnswer::Honest, vec![head]);
+        let server = mock_registry(ManifestAnswer::Honest, Vec::new());
         block_on(async {
             let realm = format!("{}/token", server.uri());
-            mount_v2(
-                &server,
-                401,
-                &[&format!(r#"Bearer realm="{realm}",service="reg""#)],
-            )
-            .await;
+            let challenge = format!(r#"Bearer realm="{realm}",service="reg""#);
+            mount_v2(&server, 401, &[&challenge]).await;
+            let refused =
+                || ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge.as_str());
+            Mock::given(method("HEAD"))
+                .respond_with(refused())
+                .mount(&server)
+                .await;
+            // An upload starts only with the push token.
+            Mock::given(method("POST"))
+                .and(header("authorization", "Bearer push-token"))
+                .respond_with(ResponseTemplate::new(202).insert_header("Location", "/upload"))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(refused())
+                .with_priority(2)
+                .mount(&server)
+                .await;
             Mock::given(method("GET"))
                 .and(path("/token"))
                 .and(query_param("scope", "repository:app:pull"))
@@ -2285,6 +2315,72 @@ mod tests {
             [push.clone(), push],
             "both blobs went up with the push token"
         );
+    }
+
+    // With the token server on another host, an anonymous push gets one token, for pull and push, and
+    // the HEAD and the upload both carry it. A token server that gives no token does not fail the
+    // push: the registry may not need one.
+    #[test]
+    fn an_anonymous_push_uses_one_token_and_goes_on_without_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("app"), b"app").unwrap();
+        let staged = StagedTree {
+            root,
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+            named: None,
+            named_linked: false,
+        };
+        for (status, want) in [(200, Some("Bearer push-token".to_string())), (401, None)] {
+            let head = Mock::given(method("HEAD"))
+                .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
+                .respond_with(ResponseTemplate::new(401));
+            let server = mock_registry(ManifestAnswer::Honest, vec![head]);
+            let tokens = block_on(async {
+                let tokens = MockServer::start().await;
+                let challenge = format!(r#"Bearer realm="{}/token",service="reg""#, tokens.uri());
+                mount_v2(&server, 401, &[&challenge]).await;
+                Mock::given(method("GET"))
+                    .and(path("/token"))
+                    .and(query_param("scope", "repository:app:pull,push"))
+                    .and(query_param("service", "reg"))
+                    .respond_with(
+                        ResponseTemplate::new(status)
+                            .set_body_json(serde_json::json!({ "token": "push-token" })),
+                    )
+                    .mount(&tokens)
+                    .await;
+                tokens
+            });
+            let host = server.address().to_string();
+            push_to_registry(
+                &staged,
+                &format!("{host}/app:1"),
+                &ImageConfig::default(),
+                false,
+            )
+            .unwrap_or_else(|e| panic!("token {status}: the push succeeds: {e:#}"));
+            let requests = block_on(server.received_requests()).unwrap();
+            let sent = |verb: &str, prefix: &str| -> Vec<Option<String>> {
+                requests
+                    .iter()
+                    .filter(|r| r.method.as_str() == verb && r.url.path().starts_with(prefix))
+                    .map(|r| {
+                        let auth = r.headers.get("authorization");
+                        auth.map(|v| v.to_str().unwrap().to_string())
+                    })
+                    .collect()
+            };
+            let both = [want.clone(), want];
+            assert_eq!(sent("HEAD", "/v2/app/blobs/"), both, "token {status}");
+            assert_eq!(sent("PUT", "/upload"), both, "token {status}");
+            let asked = block_on(tokens.received_requests()).unwrap();
+            assert_eq!(asked.len(), 1, "token {status}");
+            assert!(!asked[0].headers.contains_key("authorization"));
+        }
     }
 
     #[test]
@@ -2394,28 +2490,50 @@ mod tests {
                 E::ServerError {
                     code: 403,
                     url: url.clone(),
-                    message: "denied".into(),
+                    message: format!("denied, see {url}"),
                 },
-                "403: denied",
+                "403 Forbidden",
                 true,
             ),
             (
                 E::UnauthorizedError { url: url.clone() },
-                "not authorized",
+                "401 Unauthorized",
                 true,
             ),
             (
                 E::RegistryError {
+                    code: 405,
                     envelope: OciEnvelope { errors: Vec::new() },
                     url: url.clone(),
                 },
-                "a registry error",
+                "405 Method Not Allowed",
                 false,
             ),
-            // The two that blob_exists can return besides the arms above keep their text.
             (
-                E::GenericError(Some("could not clone request builder".into())),
-                r#"Generic error: Some(\"could not clone request builder\")"#,
+                E::AuthenticationFailure {
+                    status: 401,
+                    reason: format!("token server {url} said SECRETSIG"),
+                },
+                "the token server answered 401 Unauthorized",
+                true,
+            ),
+            (
+                E::UntrustedTokenRealm {
+                    registry: "reg".into(),
+                },
+                "Untrusted token realm for registry reg; check the registry and its trusted token \
+                 origins",
+                false,
+            ),
+            (
+                E::RegistryTokenDecodeError("invalid type: SECRETSIG".into()),
+                "the answer of the token server holds no token",
+                false,
+            ),
+            // The two others that blob_exists can return keep their text.
+            (
+                E::GenericError(Some("failed to parse header value".into())),
+                "failed to parse header value",
                 false,
             ),
             (
@@ -2427,7 +2545,7 @@ mod tests {
             (E::GenericError(Some(url.clone())), UNSHOWN, false),
             (E::ImageManifestNotFoundError(url.clone()), UNSHOWN, false),
             (
-                E::AuthenticationFailure(format!("token server {url} said SECRETSIG")),
+                E::TransportError(format!("no answer from {url}").into()),
                 UNSHOWN,
                 false,
             ),
@@ -2518,18 +2636,26 @@ mod tests {
             (ManifestAnswer::Honest, "Confirmed"),
             (ManifestAnswer::NoLocation, "Confirmed"),
             (ManifestAnswer::Tag, "Unreported"),
+            // oci-client fails on these headers, after the registry took the manifest.
+            (ManifestAnswer::Header(b"sha512:abc"), "Unreported"),
+            (ManifestAnswer::Header(b"sha256:\xff"), "Unreported"),
         ] {
             let (got, host, put) = push(answer);
             assert_eq!(variant(&got), want, "{got:?}");
             assert_eq!(got.for_signing().unwrap(), format!("{host}/app@{put}"));
         }
-        let (got, _, put) = push(ManifestAnswer::Names(EVIL));
-        let msg = format!(
-            "{:#}",
-            got.for_signing()
-                .expect_err("a digest the registry chose is not signed")
-        );
-        assert!(msg.contains(EVIL) && msg.contains(&put), "got: {msg}");
+        for answer in [
+            ManifestAnswer::Names(EVIL),
+            ManifestAnswer::Header(EVIL.as_bytes()),
+        ] {
+            let (got, _, put) = push(answer);
+            let msg = format!(
+                "{:#}",
+                got.for_signing()
+                    .expect_err("a digest the registry chose is not signed")
+            );
+            assert!(msg.contains(EVIL) && msg.contains(&put), "got: {msg}");
+        }
     }
 
     #[test]
@@ -2572,18 +2698,26 @@ mod tests {
             (ManifestAnswer::Honest, "Confirmed"),
             (ManifestAnswer::NoLocation, "Confirmed"),
             (ManifestAnswer::Tag, "Unreported"),
+            // oci-client fails on these headers, after the registry took the manifest.
+            (ManifestAnswer::Header(b"sha512:abc"), "Unreported"),
+            (ManifestAnswer::Header(b"sha256:\xff"), "Unreported"),
         ] {
             let (got, host, put) = push(answer);
             assert_eq!(variant(&got), want, "{got:?}");
             assert_eq!(got.for_signing().unwrap(), format!("{host}/app@{put}"));
         }
-        let (got, _, put) = push(ManifestAnswer::Names(EVIL));
-        let msg = format!(
-            "{:#}",
-            got.for_signing()
-                .expect_err("a digest the registry chose is not signed")
-        );
-        assert!(msg.contains(EVIL) && msg.contains(&put), "got: {msg}");
+        for answer in [
+            ManifestAnswer::Names(EVIL),
+            ManifestAnswer::Header(EVIL.as_bytes()),
+        ] {
+            let (got, _, put) = push(answer);
+            let msg = format!(
+                "{:#}",
+                got.for_signing()
+                    .expect_err("a digest the registry chose is not signed")
+            );
+            assert!(msg.contains(EVIL) && msg.contains(&put), "got: {msg}");
+        }
     }
 
     // Arrival time of each child manifest GET, by architecture.
@@ -2706,6 +2840,16 @@ mod tests {
                 .respond_with(
                     ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": "t"})),
                 )
+                .mount(&server)
+                .await;
+            // oci-client asks for a token only after a 401.
+            Mock::given(method("PUT"))
+                .and(|r: &wiremock::Request| !r.headers.contains_key("authorization"))
+                .respond_with(
+                    ResponseTemplate::new(401)
+                        .insert_header("WWW-Authenticate", challenge.as_str()),
+                )
+                .with_priority(1)
                 .mount(&server)
                 .await;
         });
@@ -3682,41 +3826,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_roots_round_trip_through_pem() {
-        use base64::Engine;
-        // The PEM is what the platform verifier reads back through SSL_CERT_FILE, so every
-        // root must survive the encoding, byte for byte.
-        let pem = bundled_roots_pem();
-        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS;
-        assert!(
-            roots.len() > 50,
-            "a real root set, not a stub: {}",
-            roots.len()
-        );
-        assert_eq!(
-            pem.matches("-----BEGIN CERTIFICATE-----").count(),
-            roots.len()
-        );
-
-        let decoded: Vec<Vec<u8>> = pem
-            .split("-----END CERTIFICATE-----\n")
-            .filter(|block| !block.is_empty())
-            .map(|block| {
-                let body: String = block.lines().filter(|l| !l.starts_with("-----")).collect();
-                assert!(
-                    block.lines().all(|l| l.len() <= 64),
-                    "PEM lines are 64 wide"
-                );
-                base64::engine::general_purpose::STANDARD
-                    .decode(body)
-                    .unwrap()
-            })
-            .collect();
-        let original: Vec<Vec<u8>> = roots.iter().map(|der| der.to_vec()).collect();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
     fn an_explicit_trust_store_is_either_variable() {
         assert_eq!(explicit_trust_store(|_| false), None);
         assert_eq!(
@@ -3728,29 +3837,6 @@ mod tests {
             Some("SSL_CERT_DIR")
         );
         assert_eq!(explicit_trust_store(|_| true), Some("SSL_CERT_FILE"));
-    }
-
-    #[test]
-    fn env_override_puts_back_a_value_and_an_absence() {
-        // Names no other test or library reads, so parallel tests cannot collide.
-        let set = "SCRATCHSMITH_TEST_ENV_OVERRIDE_SET";
-        std::env::set_var(set, "before");
-        {
-            let _o = EnvOverride::set(set, std::path::Path::new("/during"));
-            assert_eq!(std::env::var_os(set).unwrap(), "/during");
-        }
-        assert_eq!(std::env::var_os(set).unwrap(), "before");
-        std::env::remove_var(set);
-
-        let unset = "SCRATCHSMITH_TEST_ENV_OVERRIDE_UNSET";
-        {
-            let _o = EnvOverride::set(unset, std::path::Path::new("/during"));
-            assert!(std::env::var_os(unset).is_some());
-        }
-        assert!(
-            std::env::var_os(unset).is_none(),
-            "an absent variable stays absent"
-        );
     }
 
     #[test]
