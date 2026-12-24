@@ -175,7 +175,7 @@ Put the defaults for `pack` in a `scratchsmith.toml` and load it with `--config`
 The full docs are at <https://schubydoo.github.io/scratchsmith/> (searchable, versioned). The sources also render on GitHub:
 
 - [Installation](docs/installation.md): every install method, uninstall, and shell completions.
-- [Usage](docs/usage.md): pack recipes, daemonless output, and image metadata.
+- [Usage](docs/usage.md): pack recipes, daemonless output, and links to the page for each task.
 - [GitHub Action](docs/github-action.md): pack in a CI workflow with the composite action.
 - [Configuration](docs/configuration.md): the `scratchsmith.toml` reference and profiles.
 - [Deprecations](docs/deprecations.md): what a warning means, what 2.0 removed, and what to write instead.
