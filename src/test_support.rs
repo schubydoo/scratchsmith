@@ -83,7 +83,7 @@ pub fn skip_required(reason: &str) {
 
 /// Report that a test cannot run, for a thing CI does not guarantee. Skips everywhere.
 ///
-/// Four shapes:
+/// Five shapes:
 ///
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
@@ -96,6 +96,8 @@ pub fn skip_required(reason: &str) {
 ///   test proves the failure path, so it runs only where the tool is missing.
 /// - **Not proven for the runner.** `unshare --map-auto`, which gives a test a second user, needs
 ///   `newuidmap` and a range in `/etc/subuid`.
+/// - **Refused in a container.** `AppArmor`, which confines a Docker container, refuses a directory
+///   whose full path is past 8192 bytes. The suite jobs run outside one.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {
