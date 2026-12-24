@@ -7,7 +7,8 @@ use super::{
     from_build, is_bare, is_host, keep_new, leads_with_origin, load_interpreter, loaded_at_start,
     locate, misses, named_path, names_token, open_in, or_as_before, push_unique,
     refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
-    Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
+    Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile,
+    Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -597,7 +598,7 @@ pub(super) fn resolve_musl(
         obj_path: root_path.to_path_buf(),
         found_at: root_path.to_path_buf(),
         obj: root_info.clone(),
-        inherited,
+        inherited: RpathView::default().below(inherited),
         declared: declared_needed,
         loaded: true,
     })?;
@@ -642,8 +643,11 @@ struct MuslWalk<'a> {
     order: Order,
     old_origin: Option<String>,
     // Each with its `musl_origin`.
-    queue: VecDeque<(WalkItem<MuslDirs>, PathBuf)>,
+    queue: VecDeque<(WalkItem<MuslView>, PathBuf)>,
 }
+
+// The search path of an object and of each one above it, which its children inherit as it is.
+type MuslView = RpathView<MuslDirs>;
 
 // One musl object off the walk's queue, with the search path it searches for its names.
 struct MuslObject {
@@ -653,7 +657,7 @@ struct MuslObject {
     loaded: bool,
     obj: ElfInfo,
     // Its own search path, then each one inherited from the objects above it.
-    own: MuslDirs,
+    search: MuslView,
 }
 
 // Where the search found a name.
@@ -670,6 +674,16 @@ impl MuslObject {
         self.obj_path.parent().unwrap_or(Path::new("/"))
     }
 
+    // As `MuslDirs::read`, over the whole search path.
+    fn read(&self) -> impl Iterator<Item = &MuslDir> {
+        self.search.lists().flat_map(|dirs| &dirs.read)
+    }
+
+    // As `MuslDirs::old`, over the whole search path.
+    fn old(&self) -> impl Iterator<Item = &MuslDir> {
+        self.search.lists().flat_map(|dirs| &dirs.old)
+    }
+
     fn log_search(&self) {
         if self.obj.needed.is_empty() {
             return;
@@ -678,10 +692,10 @@ impl MuslObject {
             format!(
                 "{} searches {} before the system dirs",
                 self.obj_path.display(),
-                if self.own.read.is_empty() {
+                if self.read().next().is_none() {
                     "nothing".to_owned()
                 } else {
-                    let dirs: Vec<_> = self.own.read.iter().map(|d| d.path.clone()).collect();
+                    let dirs: Vec<_> = self.read().map(|d| d.path.clone()).collect();
                     dirs_for_display(&dirs)
                 }
             )
@@ -721,7 +735,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // As `GlibcWalk::program`.
-    fn program(&mut self, root: WalkItem<MuslDirs>) -> Result<()> {
+    fn program(&mut self, root: WalkItem<MuslView>) -> Result<()> {
         let origin = start_origin(self.root(), &root.obj_path);
         let object = self.search_list(root, &origin);
         let (declared, includes) = object.obj.needed.split_at(object.declared);
@@ -755,7 +769,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // One object off the queue: its search path, then each name it needs, in order.
-    fn object(&mut self, item: WalkItem<MuslDirs>, origin: &Path) -> Result<()> {
+    fn object(&mut self, item: WalkItem<MuslView>, origin: &Path) -> Result<()> {
         let object = self.search_list(item, origin);
         for (i, name) in object.obj.needed.iter().enumerate() {
             self.name(&object, i, name)?;
@@ -775,7 +789,7 @@ impl<'a> MuslWalk<'a> {
 
     // The search path the object searches before the system dirs: its own, then the one it
     // inherits. A path note of its own goes to the resolution's notes.
-    fn search_list(&mut self, item: WalkItem<MuslDirs>, origin: &Path) -> MuslObject {
+    fn search_list(&mut self, item: WalkItem<MuslView>, origin: &Path) -> MuslObject {
         let WalkItem {
             obj_path,
             found_at,
@@ -787,15 +801,18 @@ impl<'a> MuslWalk<'a> {
         let found_dir = found_at.parent().unwrap_or(Path::new("/"));
         let root = self.sysroot.root.path();
         let notes = &mut self.resolution.notes;
-        let mut own = musl_object_dirs(&obj, &obj_path, found_dir, origin, root, notes);
-        own.read.extend(inherited.read);
-        own.old.extend(inherited.old);
+        let own = musl_object_dirs(&obj, &obj_path, found_dir, origin, root, notes);
+        let search = if own.read.is_empty() && own.old.is_empty() {
+            inherited
+        } else {
+            inherited.below(own)
+        };
         let object = MuslObject {
             obj_path,
             declared,
             loaded,
             obj,
-            own,
+            search,
         };
         object.log_search();
         object
@@ -926,9 +943,9 @@ impl<'a> MuslWalk<'a> {
                 system_dir: Some(image.clone()),
             })
         };
-        let old = || object.own.old.iter().find_map(in_dir);
+        let old = || object.old().find_map(in_dir);
         let system = || self.system.iter().find_map(in_system);
-        let (found, unsearched) = match object.own.read.iter().find_map(in_dir) {
+        let (found, unsearched) = match object.read().find_map(in_dir) {
             Some((found, dir)) => (found, dir.from_cwd.then_some(dir)),
             None => match system() {
                 Some(found) => (found, None),
@@ -1221,7 +1238,7 @@ impl<'a> MuslWalk<'a> {
         child: ElfInfo,
         loaded: bool,
     ) {
-        let item = WalkItem::child_of(hit.real, hit.found, child, object.own.clone(), loaded);
+        let item = WalkItem::child_of(hit.real, hit.found, child, object.search.clone(), loaded);
         self.queue.push_back((item, origin));
     }
 }
