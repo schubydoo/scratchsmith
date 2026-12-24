@@ -298,7 +298,7 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
@@ -439,6 +439,7 @@ release is under each of them, with the part that changed.
     - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
     - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
       a soname that only `ldconfig` of glibc 2.31 or later reads
+    - [A library directory whose name holds a line break](#library-directory-with-a-line-break)
     - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
     - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
     - [A link at the default SBOM path](#link-at-the-default-sbom-path)
@@ -587,6 +588,26 @@ and no build tool writes `..` into one, so no working image depends on it. A son
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.
+
+</details>
+
+<details markdown="1" id="library-directory-with-a-line-break">
+<summary markdown="block">
+
+#### A library directory whose name holds a line break
+
+</summary>
+
+`pack` lists the library directories in the image's `/etc/ld.so.conf`, one per line, for the host's
+`ldconfig`. For a musl image, it lists them in musl's search path file. Through 2.7.1, it wrote each
+name as it was, so a name with a line break added lines of its own. `ldconfig` followed such a line:
+it could run with no end, or fail the pack and, with glibc 2.36 or older, show text from a file of the
+host in the error.
+
+Now `pack` leaves such a directory out of both files, and warns if the loader may then miss a library
+there. So a pack that failed in `ldconfig` on such a name can now succeed, with that warning.
+`ldconfig` also has a limit of 5 minutes, and a run past it fails the pack with exit `1`. Rename the
+directory.
 
 </details>
 

@@ -2367,7 +2367,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
     } else {
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
-        warnings.extend(crate::ldcache::link_sonames(dest, &listed, host)?);
+        crate::ldcache::link_sonames(dest, &listed, host)?;
         run_ldconfig(dest, LDCONFIG_LIMIT)?;
         listed
     };
