@@ -214,10 +214,10 @@ only. With no such `libc.so.6`, the old value is the only one.
   an `--add-binary` library that brings libraries of its own.
 - **Soname links.** For a glibc image, Scratchsmith makes a link named for each library's soname
   next to the library. For a binary of the host's architecture, the host's `ldconfig` runs with `-X`,
-  so it makes no link itself. The links are those that it would make, or at least those on a host
-  other than x86_64, and none for a soname that holds a `/`. Two more kinds are in a subdirectory of
-  `glibc-hwcaps` that holds a staged library, and in a directory whose name `ldconfig` cuts short,
-  such as at a `#`.
+  so it makes no link itself. The links follow the rules of `ldconfig`, but they are not always the
+  same: a soname that holds a `/`, or that is not UTF-8, gets none. A host other than x86_64 can get
+  more links than its `ldconfig` makes. So can a subdirectory of `glibc-hwcaps` that holds a staged
+  library, and a directory whose name `ldconfig` cuts short, such as at a `#`.
 - **Soname check.** Before `ldconfig` runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
   [a `..` part](deprecations.md#soname-with-a-dot-dot-part), or that has

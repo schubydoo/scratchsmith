@@ -62,11 +62,12 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
     encode(&scan(root, conf_dirs, machine)?)
 }
 
-/// Make the soname links that `ldconfig -r root` would make on a `machine` host, or at least those
-/// on a host other than `x86_64`, each in the directory of its library. The names come from the
-/// files, so `ldconfig` itself runs with `-X` and makes no link. A name too long for a file gets no
-/// link, as with `ldconfig`. Nor does a name that holds a `/`, which `ldconfig` links where the
-/// folder exists.
+/// Make the soname links by the rules of `ldconfig -r root` on a `machine` host, each in the
+/// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X` and
+/// makes no link. A name too long for a file gets no link, as with `ldconfig`. `ldconfig` can also
+/// link a name that holds a `/` and a file that goblin cannot parse, such as one whose soname is
+/// not UTF-8; they get no link here. On a host other than `x86_64` there can be more links than
+/// `ldconfig` makes.
 ///
 /// Two kinds of listed directory get links here and none from `ldconfig`: a subdirectory of
 /// `glibc-hwcaps` listed after the directory that holds it (glibc 2.33 or later), and one whose
@@ -86,7 +87,7 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
         conf_dirs,
         triplet,
         signed,
-        // x86's ldconfig takes the three x86 ABIs. The others do not check the machine.
+        // The ldconfig of x86_64 takes the three x86 ABIs. Most others do not check the machine.
         |elf| match elf.header.e_machine {
             _ if machine != EM_X86_64 => true,
             EM_386 => !elf.is_64,
@@ -148,7 +149,7 @@ fn scan_with(
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     // ldconfig's built-in directories, after the configured ones (Debian's multiarch order,
     // which matches the loader's own search on the supported targets). They are enough on any host:
-    // a pack lists each directory that it stages a library in, except one with a line break.
+    // a pack lists the directory of each library that it resolves, except one with a line break.
     let system: Vec<PathBuf> = triplet
         .into_iter()
         .flat_map(|t| [format!("/lib/{t}"), format!("/usr/lib/{t}")])
