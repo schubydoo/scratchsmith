@@ -1264,11 +1264,11 @@ and no later redirect brings it back, also not one that leads back to the regist
 stay at the scheme, host and port of the registry keep it, and signed addresses of a blob store need
 no login, so hosted registries work as before.
 
-One rare setup worked only with the old behavior: a registry name that redirects to the real registry
-at another address, which redirects once more, for example to add a `/`, and then asks for the same
-login. The command now fails there with exit `1` and a `401` or `403` of that address. Name the real
-registry in the image reference, and store the login for it with `docker login`. Or put a proxy at the
-old name that passes the requests on and does not redirect them.
+Two rare setups worked only with the old behavior. In the first, a registry name redirects to the real
+registry at another address, which redirects once more, for example to add a `/`, and then asks for the
+same login. In the second, the other address leads back to the registry, and the registry redirects once
+more. The command now fails there with exit `1` and a `401` or `403`. Name the real registry in the
+image reference, and store the login for it with `docker login`.
 
 </details>
 
@@ -1289,8 +1289,7 @@ Now they check that header too, and exit `1`. The image or index is pushed by th
 error names both digests. Without `--sign`, the push still exits `0`, with a warning that names both.
 
 Only a broken or hostile registry, or a proxy before it that changes the manifest or the header, sends
-another digest there. There is no option to sign anyway: correct the registry or the proxy, and push
-again.
+another digest there. Correct the registry or the proxy, and push again.
 
 </details>
 

@@ -737,6 +737,9 @@ fn an_anonymous_token_redirect_that_leads_nowhere_is_named_without_its_query() {
             307,
             Some(("Location", to)),
         );
+        let nowhere = Some(("Location", "http://["));
+        mount_get(&rt, &tokens, "/stuck", u64::MAX, 307, nowhere);
+        mount_get(&rt, &tokens, "/refused", u64::MAX, 403, None);
         need_token(&rt, &server, &realm, "tok");
         let (code, stderr) = push_anonymously(&server, bin);
         assert_eq!(code, Some(1), "{to}: {stderr}");
@@ -750,10 +753,13 @@ fn an_anonymous_token_redirect_that_leads_nowhere_is_named_without_its_query() {
     let (host, said) = tokens_say("/token?sig=s3cret");
     let many = format!("too many redirects, the last from {host};");
     assert!(said.contains(&many), "{said}");
-    let (_, said) = tokens_say("http://[");
+    let (_, said) = tokens_say("/stuck?sig=s3cret");
     let unread =
         "answered with a redirect (307 Temporary Redirect) that scratchsmith cannot follow";
     assert!(said.contains(unread), "{said}");
+    let (host, said) = tokens_say("/refused?sig=s3cret");
+    let refused = format!("{host}/refused failed (403 Forbidden)");
+    assert!(said.contains(&refused), "{said}");
 }
 
 // A status and one header.
