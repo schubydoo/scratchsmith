@@ -1440,11 +1440,11 @@ Now `unpack` refuses a layer with any of these but the PAX global header, and ex
 it writes or deletes any file for that layer. It skips a PAX global header, but not one
 [whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on), or one
 [between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry).
-The same checks apply to the entries of the OCI archive itself. Each entry that this list refuses
-is one that a runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar
-writers emit none of them, so no working image depends on the old reading. A prefix or mode that
-both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
-not a directory, still unpacks.
+The same checks, but not that of the global header's name, apply to the entries of the OCI archive
+itself. Each entry that this list refuses is one that a runtime reads as different files than
+`unpack` did, and Docker's and BuildKit's tar writers emit none of them, so no working image depends
+on the old reading. A prefix or mode that both readers agree on, such as a GNU header whose times
+parse, or a blank mode on an entry that is not a directory, still unpacks.
 
 Through 2.7.0, `unpack` also kept a zero byte inside a GNU long name, where Go ends the name. So it
 skipped an entry such as `usr/bin/evil`, a zero byte and `/.wh.` as a whiteout, and exited `0`,
@@ -1483,22 +1483,21 @@ Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.
 
 </summary>
 
-A PAX global header describes no file, but it has a name, in its tar header or in a `path` record of
-its own. containerd, and so Docker with the containerd image store, treats that name as an entry's
-before it looks at the type. It makes the parent directory, honors a whiteout marker, and deletes a
-file or directory of that name. Docker's classic image store does the same with the storage drivers
-other than native overlay. From 2.6.0 through 2.7.1, `unpack` skipped each global header, so its tree
-could hold files that the running container does not have.
+containerd, and so Docker with the containerd image store, acts on the name of a PAX global header,
+or on its own `path` record. It makes the directory above, honors a whiteout marker, and deletes a
+file of that name. Docker's classic image store does the same, except with native overlay storage.
+From 2.6.0 through 2.7.1, `unpack` did not check the name, so its tree could hold files that the
+container lacks.
 
-Now `unpack` refuses a layer with a PAX global header if one of its names:
+Now `unpack` exits `1` if the name is a whiteout marker or the image root, has a `..` part, is in
+use in the image, or lies in a directory that is neither in the layers below nor an entry of this
+layer. It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through
+a link of the same layer is found after the layer's first writes.
 
-- is a whiteout marker, or the image root
-- has a parent directory, such as `tmp/GlobalHead.1`
-- is that of a file or directory in the same layer, or already in the target
-
-It also refuses one with a malformed record or over 1 MiB, which Go's tar library refuses. `unpack`
-exits `1` before it writes or deletes any file for that layer. The header that `git archive` writes,
-`pax_global_header`, still passes, so an image from `git archive` and `docker import` still unpacks.
+The header of `git archive` passes. GNU tar with `--pax-option=KEY=VALUE` names its header
+`$TMPDIR/GlobalHead.1`, in `/tmp` by default, so an image that `docker import` made from such a tar
+is refused if it has no `/tmp`. Add `globexthdr.name=pax_global_header` to the options to avoid
+that.
 
 </details>
 
@@ -1509,18 +1508,15 @@ exits `1` before it writes or deletes any file for that layer. The header that `
 
 </summary>
 
-Docker's old AUFS storage kept each file with hard links in a directory `.wh..wh.plnk` at the root of
-a layer. Docker's classic image store, with a storage driver other than native overlay, still reads
-that directory in its own way. It does not extract the file, and makes each hard link to it a file
-with the content, mode and owner of the kept file, which it finds by the last part of the name.
-Through 2.7.1, `unpack` used the mode and owner of the link's own entry, as containerd does. So it
-could report a program as plain that is setuid in such a container.
+Docker's old AUFS storage kept files with hard links in `.wh..wh.plnk` at the root of a layer. The
+classic image store, except with native overlay storage, finds such a file by the last part of its
+name and makes each hard link to it a separate file with its content, mode and owner. Through 2.7.1,
+`unpack` used the mode and owner of the last link, so it could report a program as plain that is
+setuid in the container.
 
-Now `unpack` refuses such a hard link, and exits `1`, if its entry gives another mode or owner than
-the kept file's entry, or if another entry took the place or the name of the kept file. In a layer
-that AUFS wrote, the link and the file are the same file, so their entries agree and the layer still
-unpacks. `unpack` finds this only as it writes the layer. So the whiteouts and earlier entries of the
-layer are already applied to the target when it exits `1`.
+Now `unpack` exits `1` if a hard link gives another mode or owner than such a file, or leads to it
+by another name, or if another entry took its place or the last part of its name. The entries of a
+layer that AUFS wrote agree, so it still unpacks. The layer's earlier writes are already applied.
 
 </details>
 
@@ -1531,15 +1527,11 @@ layer are already applied to the target when it exits `1`.
 
 </summary>
 
-Overlay storage marks a deleted file with a character device whose major and minor number are 0. So
-when a layer holds such a device as an entry of its own, Docker hides the file at that path in the
-layers below. Through 2.7.1, `unpack` wrote an empty file there and said nothing.
-
-Now `unpack` refuses a layer with such a device, and exits `1` before it writes or deletes any file
-for that layer. The kernel keeps 12 bits of the major number and 20 bits of the minor number, so
-`unpack` compares only those bits. Layers delete a file with a `.wh.` marker, and no driver uses the
-number 0:0, so no working image needs this device. For each other device or FIFO in the final image,
-`unpack` still writes an empty file, and now prints a warning that names it.
+Overlay storage marks a deleted file with a character device 0:0, so Docker hides the lower file at
+the path of such an entry. Through 2.7.1, `unpack` wrote an empty file there and said nothing. Now
+it exits `1` before it writes or deletes any file for that layer. It compares the bits that the
+kernel keeps, 12 of the major and 20 of the minor number. No driver uses 0:0, so no working image
+needs it.
 
 </details>
 
@@ -1645,7 +1637,8 @@ Now `unpack` refuses these, and exits `1`:
   the parent directories that each entry's path makes
 - an entry path over 64 KiB, before or after its symlinks resolve
 - an entry whose path makes more than 1,024 parent directories
-- setuid, setgid and restricted directory paths and hard link names over 64 MiB in all
+- setuid, setgid, restricted directory, device, FIFO and AUFS file paths, and hard link names, over
+  64 MiB in all
 
 A layer whose entries alone pass the first limit is refused before it changes anything.
 
@@ -1658,8 +1651,8 @@ directories near that deep.
 
 Through 2.7.0, nothing bounded the paths of one layer in all, and `unpack` holds them in memory. So
 an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now `unpack` refuses a layer
-whose paths, whiteouts included, take more than 256 MiB in all, in the same way. A layer of 2.6
-million files with paths of 100 bytes stays under that limit.
+whose paths, whiteouts and PAX global header names included, take more than 256 MiB in all, in the
+same way. A layer of 2.6 million files with paths of 100 bytes stays under that limit.
 
 </details>
 

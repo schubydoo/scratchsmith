@@ -1252,9 +1252,10 @@ fn an_entry_drops_the_link_record_of_its_inode_number() {
     let id = DirId::of(&rustix::fs::stat(&dir).unwrap());
     let mut applied = Applied::default();
     applied.linked.insert(id, None);
+    applied.aufs_files.insert(id);
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
-    assert!(applied.linked.is_empty());
+    assert!(applied.linked.is_empty() && applied.aufs_files.is_empty());
 }
 
 // An entry of `owned` that holds `body`.
@@ -1283,6 +1284,8 @@ fn dir(name: &str) -> (tar::Header, Vec<u8>) {
 fn a_hard_link_that_differs_from_its_aufs_file_refuses_the_layer() {
     const FILE: &str = ".wh..wh.plnk/1.2";
     let first = || kept(FILE, b"first", 0o4755, 0);
+    let mut rooted = raw_name(b"/.wh..wh.plnk/1.2", b"second");
+    rooted.0.set_mode(0o755);
     let symlink = |name: &str, target: &str| {
         let mut e = owned(name, 0o777, 0, 0);
         e.0.set_entry_type(tar::EntryType::Symlink);
@@ -1325,12 +1328,16 @@ fn a_hard_link_that_differs_from_its_aufs_file_refuses_the_layer() {
             ],
         ),
         (
-            "linked through a link",
+            "a second file of that name before it",
             vec![
+                kept(".wh..wh.plnk/d/1.2", b"longer than first", 0o4755, 0),
                 first(),
-                symlink("z", ".wh..wh.plnk"),
-                link_to("tool", "z/1.2", 0o755, 0),
+                link_to("tool", FILE, 0o4755, 0),
             ],
+        ),
+        (
+            "written again by a rooted name",
+            vec![first(), rooted, link_to("tool", FILE, 0o755, 0)],
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -1342,6 +1349,65 @@ fn a_hard_link_that_differs_from_its_aufs_file_refuses_the_layer() {
             "{case}: {err:#}"
         );
     }
+}
+
+// Each name that such a runtime makes is a file of its own, but here all are one file, and a link to
+// any of them sets the mode of all.
+#[test]
+fn a_hard_link_to_another_name_of_an_aufs_file_is_refused() {
+    const FILE: &str = ".wh..wh.plnk/1.2";
+    let lower = || {
+        vec![
+            kept(FILE, b"x", 0o755, 0),
+            link_to("a", FILE, 0o755, 0),
+            link_to("b", FILE, 0o755, 0),
+        ]
+    };
+    let mut through = owned("z", 0o777, 0, 0);
+    through.0.set_entry_type(tar::EntryType::Symlink);
+    through.0.set_link_name(".wh..wh.plnk").unwrap();
+    let mut one_layer = lower();
+    one_layer.push(link_to("c", "a", 0o4755, 0));
+    for (case, layers) in [
+        ("in one layer", vec![one_layer]),
+        (
+            "in a later layer",
+            vec![lower(), vec![link_to("c", "a", 0o4755, 0)]],
+        ),
+        (
+            "through a link",
+            vec![vec![
+                kept(FILE, b"x", 0o755, 0),
+                through,
+                link_to("c", "z/1.2", 0o755, 0),
+            ]],
+        ),
+        (
+            "by a rooted name",
+            vec![vec![
+                kept(FILE, b"x", 0o755, 0),
+                link_to("c", "/.wh..wh.plnk/1.2", 0o755, 0),
+            ]],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        let mut last = Ok(0);
+        for layer in layers {
+            last = apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied);
+        }
+        let err = format!("{:#}", last.unwrap_err());
+        assert!(
+            err.contains("another name of an AUFS file"),
+            "{case}: {err}"
+        );
+    }
+    // A file that replaced one of the names is not that file.
+    let report = report_of(vec![
+        lower(),
+        vec![owned("a", 0o4755, 0, 0), link_to("c", "a", 0o4755, 0)],
+    ]);
+    assert_eq!(report.stripped_setid, ["/a", "/c"]);
 }
 
 #[test]
@@ -1367,6 +1433,10 @@ fn a_layer_with_honest_aufs_entries_unpacks() {
         report.stripped_setid,
         ["/.wh..wh.plnk/1.2", "/bin/a", "/bin/b"]
     );
+    // Docker keeps no file for a rooted name, so there is none that the link differs from.
+    let rooted = raw_name(b"/.wh..wh.plnk/1.2", b"x");
+    let link = link_to("tool", ".wh..wh.plnk/1.2", 0o4755, 0);
+    assert_eq!(report_of(vec![vec![rooted, link]]).files, 2);
 }
 
 // A device or FIFO entry, with the bytes of its number fields.

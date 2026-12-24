@@ -128,17 +128,20 @@ fn over_a_lower_tree(layer: &[u8]) -> (tempfile::TempDir, Result<usize>) {
 // record gives it.
 #[test]
 fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
-    const DIR: &str = "has a parent directory";
+    const DIR: &str = "is no directory of the layers below";
+    const DOTS: &str = "has a `..` part";
     const MARKER: &str = "is a whiteout marker";
     const ROOT: &str = "is the image root";
     const USED: &str = "has a file or directory of that name";
     for (name, want) in [
-        ("d/f", DIR),
-        ("d/.wh.f", DIR),
-        ("d/.wh..wh..opq", DIR),
         ("tmp/GlobalHead.1", DIR),
-        ("../x", DIR),
-        ("..", DIR),
+        ("d/tmp/GlobalHead.1", DIR),
+        ("low/x", DIR),
+        ("u/x", DIR),
+        ("../x", DOTS),
+        ("..", DOTS),
+        ("d/.wh.f", MARKER),
+        ("d/.wh..wh..opq", MARKER),
         (".wh.low", MARKER),
         (".wh..wh..opq", MARKER),
         ("/.wh.low/", MARKER),
@@ -150,6 +153,7 @@ fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
         ("low", USED),
         ("./low", USED),
         ("/d/", USED),
+        ("d/f", USED),
     ] {
         // `pax` makes the record. A later `path` wins, and an empty one counts as none.
         let record = pax(&[("path", "first"), ("path", name)]).1;
@@ -193,11 +197,11 @@ fn a_pax_global_header_that_a_runtime_cannot_read_refuses_the_layer() {
 }
 
 // `git archive` starts its tar with this header, and `docker import` keeps it in the layer.
-// Python's `tarfile` writes the second name.
+// Python's `tarfile` writes the second name, and GNU tar one in `$TMPDIR`.
 #[test]
 fn a_pax_global_header_with_an_unused_name_unpacks() {
     let body = pax(&[("comment", "0123456789abcdef0123456789abcdef01234567")]).1;
-    for name in ["pax_global_header", "././@PaxHeader"] {
+    for name in ["pax_global_header", "././@PaxHeader", "/d/GlobalHead.1"] {
         let (tmp, applied) = over_a_lower_tree(&global_header_layer(name.as_bytes(), &body));
         assert_eq!(applied.unwrap(), 2, "{name}");
         let mut names: Vec<_> = std::fs::read_dir(tmp.path())
@@ -207,6 +211,115 @@ fn a_pax_global_header_with_an_unused_name_unpacks() {
         names.sort();
         assert_eq!(names, ["d", "low", "u", "v"], "{name}");
     }
+}
+
+fn global_header(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = raw_name(name.as_bytes(), &pax(&[("comment", "a")]).1);
+    e.0.set_entry_type(tar::EntryType::XGlobalHeader);
+    e
+}
+
+fn linked(name: &str, kind: tar::EntryType, target: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = raw_name(name.as_bytes(), b"");
+    e.0.set_entry_type(kind);
+    e.0.set_link_name(target).unwrap();
+    e
+}
+
+fn directory(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = raw_name(name.as_bytes(), b"");
+    e.0.set_entry_type(tar::EntryType::Directory);
+    e
+}
+
+// A runtime makes the directories above the name, so each must be there without it.
+#[test]
+fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
+    use tar::EntryType::Symlink;
+    let global = || global_header("tmp/GlobalHead.1");
+    // The place of the directory in the tar does not matter.
+    for layer in [
+        vec![global(), directory("tmp/")],
+        vec![directory("tmp/"), global()],
+    ] {
+        let (tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        assert_eq!(applied.unwrap(), 1);
+        let mut inside = std::fs::read_dir(tmp.path().join("tmp")).unwrap();
+        assert!(inside.next().is_none());
+    }
+    let below = || global_header("d/e/GlobalHead.1");
+    for (case, layer) in [
+        ("a file", vec![global(), raw_name(b"tmp", b"")]),
+        (
+            "a link, then a directory",
+            vec![linked("tmp", Symlink, "d"), global(), directory("tmp")],
+        ),
+        ("a lower link", vec![global_header("d/l/GlobalHead.1")]),
+        (
+            "a directory over a lower link",
+            vec![global_header("d/l/GlobalHead.1"), directory("d/l")],
+        ),
+        ("deleted", vec![raw_name(b"d/.wh.e", b""), below()]),
+        ("deleted above", vec![raw_name(b".wh.d", b""), below()]),
+        ("cleared", vec![raw_name(b"d/.wh..wh..opq", b""), below()]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("d/e")).unwrap();
+        std::os::unix::fs::symlink("e", tmp.path().join("d/l")).unwrap();
+        let layer = tar_raw(layer);
+        let applied = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(
+            err.contains("is no directory of the layers below"),
+            "{case}: {err}"
+        );
+        assert!(tmp.path().join("d/e").is_dir(), "{case}");
+    }
+}
+
+// The layer's own links lead an entry to another place than its path says.
+#[test]
+fn a_pax_global_header_named_as_the_place_where_an_entry_lands_refuses_the_layer() {
+    use tar::EntryType::{Link, Symlink};
+    let here = || linked("z", Symlink, ".");
+    for (case, layer) in [
+        (
+            "the place",
+            vec![here(), raw_name(b"z/foo", b"F"), global_header("foo")],
+        ),
+        (
+            "beneath it, and the header first",
+            vec![global_header("foo"), here(), raw_name(b"z/foo/a", b"F")],
+        ),
+        (
+            "through a hard link to a link",
+            vec![
+                here(),
+                linked("y", Link, "z"),
+                raw_name(b"y/foo", b"F"),
+                global_header("foo"),
+            ],
+        ),
+        (
+            "a link in place of the directory above it",
+            vec![here(), linked("z/d", Symlink, "v"), global_header("d/G")],
+        ),
+    ] {
+        let (_tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(err.contains("delete by that name"), "{case}: {err}");
+    }
+    // A directory there merges, and another name does not count.
+    let layer = vec![
+        here(),
+        directory("z/d"),
+        raw_name(b"z/fo", b"F"),
+        raw_name(b"z/d/H", b"F"),
+        global_header("d/G"),
+        global_header("foo"),
+    ];
+    let (_tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+    assert_eq!(applied.unwrap(), 4);
 }
 
 // A target where a lower layer made `var/run -> /run`, which holds `old.pid`.

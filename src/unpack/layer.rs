@@ -1,10 +1,11 @@
-//! Apply one layer to the target directory: its whiteouts, then its entries, with the setuid,
-//! setgid and mode records that `unpack` keeps across layers.
+//! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
+//! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
 
 use super::headers::{device_number, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
-    clean_marker_path, entry_rel, hard_link_rel, is_marker, read_paths_two_ways, scan_layer,
+    clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
+    scan_layer,
 };
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
@@ -12,7 +13,7 @@ use super::walk::{
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -106,6 +107,9 @@ pub(super) struct Applied {
     // the setuid or setgid state that the last entry gave each file, by its identity.
     linked_names: std::collections::BTreeSet<PathBuf>,
     linked: HashMap<DirId, Option<SetId>>,
+    // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
+    // layers count too, since they can link to another name of such a file.
+    aufs_files: HashSet<DirId>,
 }
 
 impl Applied {
@@ -254,6 +258,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
         own_links: std::collections::HashSet::new(),
         fast: true,
         kept: HashMap::new(),
+        globals: scan.globals,
     };
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
@@ -286,8 +291,15 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[PathBuf], applied: &mut Applied) -
     Ok(())
 }
 
-// The directory in which AUFS keeps the files that have hard links, as the start of a name, which is
-// how Docker matches it.
+// The identity of what is at `at`, a symlink itself and not its target.
+fn inode_at(at: Place<'_>) -> Result<DirId> {
+    rustix::fs::statat(at.parent, at.name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .map(|stat| DirId::of(&stat))
+        .with_context(|| format!("stat {}", shown(at.image.display(), SHOWN_MAX)))
+}
+
+// The start of the name of the directory in which AUFS keeps the files that have hard links. Docker
+// compares no more than this.
 const AUFS_LINKS: &[u8] = b".wh..wh.plnk";
 
 // Whether a clean path starts in the AUFS link directory.
@@ -306,13 +318,35 @@ fn mode_and_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<ModeAndOwner> {
 
 // A file that the layer stores in the AUFS link directory (TASK-862). Docker's storage drivers
 // without overlay do not extract it. They look a hard link into that directory up by its last part
-// alone, and make a file of its own with the kept file's bytes, mode and owner.
+// alone, and make a file of its own with the kept file's bytes, mode and owner. Here all are one
+// file.
 struct Kept {
     // Where `unpack` wrote it.
     image: PathBuf,
     given: ModeAndOwner,
-    // A later entry wrote to the same place.
+    // Another entry wrote to the same place, or the layer keeps a second file of this name. Docker
+    // writes that one over the first and does not cut it to length.
     replaced: bool,
+}
+
+// Refuse an entry that lands at `image` if a PAX global header names that path or one above it,
+// or if it is no directory and lies above such a name. Pass 1 compared the paths as written, so
+// this finds an entry written through one of the layer's own links.
+fn check_globals(globals: &BTreeSet<PathBuf>, image: &Path, is_dir: bool) -> Result<()> {
+    use std::ops::Bound::{Included, Unbounded};
+    let landed = image.strip_prefix("/").unwrap_or(image);
+    // Sorted by component, a path comes right after the name above it and right before the
+    // names beneath it.
+    let mut to = globals.range::<Path, _>((Unbounded, Included(landed)));
+    let mut from = globals.range::<Path, _>((Included(landed), Unbounded));
+    let name = to
+        .next_back()
+        .filter(|name| landed.starts_with(name))
+        .or_else(|| {
+            from.next()
+                .filter(|name| !is_dir && name.starts_with(landed))
+        });
+    name.map_or(Ok(()), |name| Err(global_in_use(name)))
 }
 
 // The second pass over one layer, which writes its entries.
@@ -329,6 +363,9 @@ struct Extraction<'a> {
     fast: bool,
     // The files in the AUFS link directory, by the last part of their name.
     kept: HashMap<OsString, Kept>,
+    // The names of the layer's PAX global headers. None lies beneath another, since pass 1 refused
+    // a name that is a directory of the image.
+    globals: BTreeSet<PathBuf>,
 }
 
 impl Extraction<'_> {
@@ -366,6 +403,9 @@ impl Extraction<'_> {
             image: &image,
         };
         let kind = e.header().entry_type();
+        check_globals(&self.globals, &image, kind.is_dir())?;
+        // Docker matches the name as written, so a leading `/` keeps no file.
+        let keep = kind.is_file() && !path.has_root() && in_aufs_links(&rel);
         if let Some(kept) = self.kept.get_mut(&name) {
             kept.replaced |= kept.image == image;
         }
@@ -380,7 +420,7 @@ impl Extraction<'_> {
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
             let target = hard_link_in_root(root, e, path, at)?;
-            self.check_aufs_link(e, path, &target)?;
+            self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
             link_mode(e, at, &target, setid, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else {
@@ -395,20 +435,7 @@ impl Extraction<'_> {
                     shown(image.display(), SHOWN_MAX)
                 )
             })?;
-            // A new file can take the inode number of a linked file that is gone.
-            if !applied.linked.is_empty() {
-                if let Ok(stat) =
-                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-                {
-                    applied.linked.remove(&DirId::of(&stat));
-                }
-            }
-            if kind.is_symlink() {
-                let stat =
-                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-                        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
-                self.own_links.insert(DirId::of(&stat));
-            }
+            self.note_inode(at, kind.is_symlink(), keep, applied)?;
         }
         if kind.is_dir() {
             hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
@@ -416,40 +443,76 @@ impl Extraction<'_> {
         if !kind.is_hard_link() {
             applied.mark_node(&image, Node::of(e.header()))?;
         }
-        if kind.is_file() && in_aufs_links(&rel) {
+        if keep {
             applied.record(&image)?;
             let kept = Kept {
                 image,
                 given: mode_and_owner(e)?,
-                replaced: false,
+                replaced: self.kept.contains_key(&name),
             };
             self.kept.insert(name, kept);
         }
         Ok(())
     }
 
-    // Refuse the hard link `e`, made to the file at `target` in the image, where a runtime makes
-    // another file of it (see `Kept`). An honest AUFS layer passes: the link and the kept file are
-    // one inode there, so their entries agree. Without a kept file such a runtime fails, so no
-    // image runs that differs from this tree.
+    // Bring the records of files by identity up to date with the entry just written at `at`, which is
+    // no hard link.
+    fn note_inode(
+        &mut self,
+        at: Place<'_>,
+        symlink: bool,
+        keep: bool,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        if !symlink && !keep && applied.linked.is_empty() && applied.aufs_files.is_empty() {
+            return Ok(());
+        }
+        let id = inode_at(at)?;
+        // A new file can take the inode number of a linked file that is gone.
+        applied.linked.remove(&id);
+        applied.aufs_files.remove(&id);
+        if symlink {
+            self.own_links.insert(id);
+        } else if keep {
+            applied.aufs_files.insert(id);
+        }
+        Ok(())
+    }
+
+    // Refuse the hard link `e`, made at `at` to the file at `target` in the image, where a runtime
+    // makes another file of it (see `Kept`). An honest AUFS layer passes: the link and the kept file
+    // are one inode there, so their entries agree, and each link names the kept file itself. Without
+    // a kept file such a runtime fails, so no image runs that differs from this tree.
     fn check_aufs_link<R: Read>(
         &self,
         e: &mut tar::Entry<'_, R>,
         path: &Path,
+        at: Place<'_>,
         target: &Path,
+        aufs_files: &HashSet<DirId>,
     ) -> Result<()> {
         let (src, parent, name) = hard_link_rel(e, path)?;
+        if src.has_root() || !in_aufs_links(&parent) {
+            if aufs_files.is_empty() {
+                return Ok(());
+            }
+            if aufs_files.contains(&inode_at(at)?) {
+                bail!(
+                    "refusing hard link {} to {}: that is another name of an AUFS file, and some \
+                     container runtimes make a file of its own for each name",
+                    shown(path.display(), SHOWN_MAX),
+                    shown(src.display(), SHOWN_MAX)
+                );
+            }
+            return Ok(());
+        }
         let Some(kept) = self.kept.get(&name) else {
             return Ok(());
         };
-        let same_file = kept.image == target;
-        if !same_file && !in_aufs_links(&parent) {
-            return Ok(());
-        }
-        if !same_file || kept.replaced || kept.given != mode_and_owner(e)? {
+        if kept.image != target || kept.replaced || kept.given != mode_and_owner(e)? {
             bail!(
                 "refusing hard link {} to {}: some container runtimes give it the content, mode \
-                 and owner of the AUFS file {}, which differ from the link's",
+                 and owner of the AUFS file {}, which can differ from the link's",
                 shown(path.display(), SHOWN_MAX),
                 shown(src.display(), SHOWN_MAX),
                 shown(kept.image.display(), SHOWN_MAX)

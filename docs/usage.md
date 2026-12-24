@@ -2047,14 +2047,16 @@ bits, with the mode and the owner that the image gives it. The `privileged_paths
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
-`unpack` makes no device or FIFO. It writes an empty file in its place, and prints one warning line on
-standard error for each device or FIFO in the final image, with its path and type.
+`unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
+error for each one in the final image, with its path and type.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
 names what it refused. Docker, BuildKit, skopeo and `pack --oci-archive` write none of them, so treat
 a refused image as crafted and do not run it until you know who built it. If a tool you trust wrote
-it, report the error as a scratchsmith bug.
+it, report the error as a scratchsmith bug. One known exception is
+[a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
+`--pax-option`.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -2094,8 +2096,8 @@ It also refuses an entry that a container runtime reads another way:
 - an empty GNU long name or link
 - in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
-- in a layer, a PAX global header that has a malformed record or is over 1 MiB, or whose name is a
-  whiteout, has a parent directory, or is in use in the image
+- in a layer, a PAX global header that is malformed, is over 1 MiB, or has
+  [a name that a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on)
 
 It refuses these whiteouts:
 
@@ -2143,9 +2145,9 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
-| The paths of one layer's entries and whiteouts, in all | 256 MiB |
+| The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that its path in a layer names | 1,024 |
-| The setuid, setgid and restricted directory paths, the paths of devices and FIFOs, the hard link names, and the paths of the files in `.wh..wh.plnk` that `unpack` records, in all | 64 MiB |
+| The setuid, setgid, restricted directory, device, FIFO and AUFS file paths and the hard link names that `unpack` records, in all | 64 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
@@ -2278,18 +2280,15 @@ These cases are fine or need care:
   layer. `unpack` finds this case only as it writes the layer. So the whiteouts and earlier
   entries of the layer are already applied when it exits `1`.
 
-Some old layers from Docker's AUFS storage hold a directory `.wh..wh.plnk` with the files that have
-hard links. `unpack` extracts it as any other directory. It refuses a hard link to a file there when
-the link's entry gives another mode or owner than the file's own entry, or when another entry took
-the place or the name of that file. Docker's storage drivers without overlay then make another file
-than `unpack` does. `unpack` finds this case too only as it writes the layer.
+`unpack` also refuses [a hard link that differs from its AUFS
+file](deprecations.md#a-hard-link-that-differs-from-its-aufs-file), and finds it only as it writes
+the layer too.
 
-`unpack` reads every gzip member of a layer, as Docker does. A PAX global header describes no file, so
-`unpack` writes none for it. containerd, and so Docker with the containerd image store, still acts on
-its name: it makes the parent directory, honors a whiteout, and deletes a file of that name. So `unpack` skips the header only if its name does nothing there, as in a tar from
-`git archive`, and refuses the layer if not. It also refuses a global header between an extension
-header and the entry that it describes, because some tar readers apply the extension header to that
-entry and Docker drops it.
+`unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, which
+describes no file, but refuses
+[one whose name a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on).
+It also refuses one between an extension header and the entry that it describes, because some tar
+readers apply the extension header to that entry and Docker drops it.
 
 </details>
 
