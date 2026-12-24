@@ -227,7 +227,10 @@ is always a major change.** A notice can come first, but the change still waits 
 **Security exceptions:** a minor or patch can change behavior without a deprecation cycle to close a
 security hole, in these four ways only:
 
-1. **Refuse input that is the attack itself** and that no working image depends on.
+1. **Refuse input that is the attack itself**, that scratchsmith cannot tell from the attack, or that
+   goes past a limit on size, count or time that stops the attack. If this can also refuse valid
+   input, that input must be rare, and the entry in Deprecations names it, with a way around it if
+   there is one.
 2. **Fail a gate that would pass what it did not check**, such as a `--scan-fail-on` gate when grype
    could not read a file.
 3. **Stop using a file that the user did not name** and that the project under test can supply, such
