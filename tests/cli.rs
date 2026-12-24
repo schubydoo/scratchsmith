@@ -1149,9 +1149,19 @@ fn graph_reads_an_included_fifo_once() {
         skip_required("no id binary to inspect");
         return;
     };
-    let lib = std::fs::read(env!("CARGO_BIN_EXE_scratchsmith")).unwrap();
+    let Some(lib) = [
+        "/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib/aarch64-linux-gnu/libc.so.6",
+        "/lib64/libc.so.6",
+        "/usr/lib64/libc.so.6",
+    ]
+    .iter()
+    .find_map(|path| std::fs::read(path).ok()) else {
+        skip_required("no libc.so.6 to pipe");
+        return;
+    };
     let damaged = lib[..100].to_vec();
-    for (bytes, code, shown) in [(lib, 0, "libc.so"), (damaged, 1, "cannot be parsed")] {
+    for (bytes, code) in [(lib, 0), (damaged, 1)] {
         let tmp = tempfile::tempdir().unwrap();
         let fifo = tmp.path().join("plugin");
         assert!(Command::new("mkfifo")
@@ -1159,16 +1169,25 @@ fn graph_reads_an_included_fifo_once() {
             .status()
             .unwrap()
             .success());
-        let args = ["graph", "--include", fifo.to_str().unwrap(), bin];
+        let fifo = fifo.canonicalize().unwrap();
+        let id = fifo.to_str().unwrap();
+        let args = ["graph", "--format", "json", "--include", id, bin];
         let mut graph = Command::new("timeout");
         graph.args(["60", env!("CARGO_BIN_EXE_scratchsmith")]);
         let writer = fifo.clone();
         std::thread::spawn(move || std::fs::write(writer, bytes));
         let out = graph.args(args).output().unwrap();
-        let text = [out.stdout, out.stderr].concat();
-        let text = String::from_utf8_lossy(&text);
-        assert_eq!(out.status.code(), Some(code), "{text}");
-        assert!(text.contains(shown), "{text}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{err}");
+        if code == 1 {
+            assert!(err.contains("cannot be parsed"), "{err}");
+            continue;
+        }
+        // libc needs the loader, so a FIFO read as a data file has no `needs`.
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut nodes = v["nodes"].as_array().unwrap().iter();
+        let node = nodes.find(|node| node["id"] == id).expect("the FIFO");
+        assert!(!node["needs"].as_array().unwrap().is_empty(), "{v}");
     }
 }
 
