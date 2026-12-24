@@ -30,7 +30,7 @@ pack:
   rules:
     - if: $CI_COMMIT_TAG
   variables:
-    SCRATCHSMITH_VERSION: v<ver>
+    SCRATCHSMITH_VERSION: v<ver>              # a release tag, such as v2.2.0
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make
@@ -93,22 +93,65 @@ from another repository or a child pipeline. On your own GitLab server, push wit
 
 ### Jenkins and others
 
-Use the same steps with the variables of your system, and push without `--sign`.
+This script does all steps in a shell on Linux. It signs with your own key, because `--sign` needs an
+identity token that many systems do not give to a job:
+
+```sh
+set -eu
+set +x    # Jenkins prints each command, and one of them holds the login
+# Set these in the job:
+#   SCRATCHSMITH_VERSION=v<ver>           a release tag, such as v2.2.0
+#   REGISTRY=registry.example.com
+#   IMAGE=registry.example.com/you/app    with no tag
+#   TAG=v1.0.0
+# Take these from the credentials store:
+#   REGISTRY_USER, REGISTRY_PASSWORD, SIGNING_KEY (the path of the key file), COSIGN_PASSWORD
+
+curl -fsSLO "https://raw.githubusercontent.com/schubydoo/scratchsmith/$SCRATCHSMITH_VERSION/install.sh"
+VERSION="$SCRATCHSMITH_VERSION" BIN_DIR="$PWD/bin" bash install.sh
+export PATH="$PWD/bin:$PATH"
+
+make                                      # build ./app here
+
+export DOCKER_CONFIG="$(mktemp -d)"
+trap 'rm -rf "${DOCKER_CONFIG:?}"' EXIT
+AUTH="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n')"
+printf '{"auths":{"%s":{"auth":"%s"}}}' "$REGISTRY" "$AUTH" > "$DOCKER_CONFIG/config.json"
+
+scratchsmith pack --push "$IMAGE" --push-untagged --format json ./app > report.json
+image=$(jq -r .pushed report.json)
+cosign sign --yes --key "$SIGNING_KEY" "$image"
+crane tag "$image" "$TAG"
+```
+
+- Besides the tools of the GitLab job, the job needs `jq`, `cosign` and `crane`.
+- In Jenkins, `withCredentials` gives the job the user, the password and the key file.
+- Do not name the key variable `COSIGN_KEY`. cosign reads that variable as its option `--key`, and the
+  signature check in `install.sh` then fails.
+- For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
+  crane look for the login under that key.
+- To push with no signature, replace the last four lines with
+  `scratchsmith pack --push "$IMAGE:$TAG" ./app`.
+
+The script was tested in a `debian:trixie` container with a test registry, and with no entry in
+Sigstore's public log. The values for Docker Hub were tested with a local registry in its place. No
+Jenkins job and no push to Docker Hub was tested.
 
 ### Sign with your own key
 
-Install `cosign` and `jq` in the job, and give it your key file. Push with no tag, and sign the digest
-that the report names:
+Install `cosign`, `jq` and `crane` in the job, and give it your key file. Push with no tag, sign the digest
+that the report names, and then add the tag:
 
 ```sh
 scratchsmith pack --push registry.example.com/you/app --push-untagged --format json ./app > report.json
 image=$(jq -r .pushed report.json)
 cosign sign --yes --key cosign.key "$image"
+crane tag "$image" v1.0.0
 ```
 
 cosign reads the password of the key from `COSIGN_PASSWORD`. By default, it also records the
-signature in Sigstore's public log. After you sign, add a tag as
-[Push without a tag](usage.md#push-without-a-tag) explains.
+signature in Sigstore's public log. [Push without a tag](usage.md#push-without-a-tag) says what the push
+and the signature add to the repository.
 
 Check this signature with `cosign verify --key cosign.pub`. `scratchsmith verify` does not take a key.
 It checks only a signature that carries an identity.
