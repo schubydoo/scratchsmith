@@ -288,8 +288,8 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, in three cases a gate passed what it never checked, and in one
-case the result itself was the hazard. The
+Some input was the attack itself, in three cases a gate passed what it never checked, in one case a
+gate would now pass such a file, and in one case the result itself was the hazard. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
 in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
 no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
@@ -300,7 +300,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or that `pack` cannot give it beside a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -446,6 +446,7 @@ release is under each of them, with the part that changed.
     - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
     - [A character device with the number 0:0](#a-character-device-with-the-number-00)
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
+    - [`--scan-fail-on` with a kept link and a file that `pack` cannot give to grype](#scan-with-a-kept-link)
 
 </details>
 
@@ -828,9 +829,10 @@ The lookup also fails if neither `$TMPDIR` nor
 ### Other flags of `pack`
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
-could not unpack, copy or read, about a configuration of syft or grype in the directory where `pack` runs,
-about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output`
-directory of `--no-build` and the files in it.
+could not unpack, copy or read, or that `pack` cannot give it beside a kept link, about a
+configuration of syft or grype in the directory where `pack` runs, about a link at the default SBOM
+path, about `--oci-archive` to a stream, and about the `--output` directory of `--no-build` and the
+files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -913,6 +915,27 @@ not change.
 
 If `pack` cannot make the file readable, a pack with `--scan-fail-on` exits `1`. Without that gate,
 the report has a warning. Give the owner of the source file read access, or leave the file out.
+
+</details>
+
+<details markdown="1" id="scan-with-a-kept-link">
+<summary markdown="block">
+
+#### `--scan-fail-on` with a kept link and a file that `pack` cannot give to grype
+
+</summary>
+
+An `--add-file` link that `--symlinks` keeps has a value that counts from the root of the image.
+Through 2.7.1, syft and grype could follow it to files of the host, so the SBOM and the scan could name
+packages that are not in the image. Now they read
+[a second tree of the same files](usage.md#links-in-the-sbom-and-the-scan), in which the links lead
+where they lead in the image.
+
+If that tree cannot hold a file, or if `pack` cannot make the tree, a pack with `--scan-fail-on` exits
+`1`. Without that gate, the report has a warning. This can happen when `pack` stages in the `--output`
+directory itself and the path of the file is almost 4,096 bytes long, or when `pack` has to copy the
+files and there is no room. Give the file a shorter path in the image, or set `TMPDIR` to a writable
+directory with room for a copy of the rootfs.
 
 </details>
 

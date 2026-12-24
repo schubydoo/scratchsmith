@@ -762,7 +762,8 @@ Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where
 place of an old one or a link.
 
 For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
-the image reads it, so it never leads to a file of the host.
+the image reads it, so it does not lead to a file of the host. See
+[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 Other sections hold the related rules:
 
@@ -829,6 +830,19 @@ killed while a tool runs, the file keeps the added read access.
 If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
 fails with exit code 1. Without that gate, the report has a warning that names the first such file and
 counts the others.
+
+#### Links in the SBOM and the scan
+
+If `--symlinks` keeps an `--add-file` link, syft and grype read a second tree of the staged files. Its
+files are hard links, or copies where the file system has none, and each of its links leads where the
+image's own link leads. The image and the `--output` directory do not get this tree.
+[Temporary directories](#temporary-directories) says where it is.
+
+If the tree cannot hold a file, because its path is too long or there is no room for a copy, a pack
+with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning that names
+the first such file and counts the others. If `pack` cannot make the tree at all, the gate fails too.
+Without the gate, the tools read the staged files as they are, and the report warns that the SBOM and
+the scan can list files that the image does not hold.
 
 An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.
@@ -3066,6 +3080,13 @@ cannot take the copy of the package database, that copy goes to
 [another place](#packages-from-the-database-of-the-root). The program of
 `pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
 there, or the pack exits `1`.
+
+With a kept link, [the tree that syft and grype read](#links-in-the-sbom-and-the-scan) is a `.tmp*`
+directory in the private folder of the stage. If the pack stages in the output directory itself, it is
+`DIR/.tmp*`, or in `/var/tmp` or `/tmp` if other users can write to `DIR`. If a place cannot hold each
+file, `pack` tries the next one: `$TMPDIR`, `/var/tmp`, then `/tmp`. The tree is gone when the two
+tools end, but it can stay behind if a signal ends scratchsmith while one of them runs. You can remove
+it.
 
 `pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
 so both must fit at once.
