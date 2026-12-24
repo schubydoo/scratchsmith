@@ -9,6 +9,7 @@ mod package_lookup;
 mod readable;
 mod tag;
 mod target;
+mod view;
 
 use self::add_binary::{add_binary_libs, loadable_dsts};
 use self::glibc::symbol_version_warnings;
@@ -18,6 +19,7 @@ use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, repor
 use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
+use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
@@ -36,9 +38,10 @@ const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
 // write. A rootfs that goes to `output` has an SBOM that names that directory, not the private
-// folder.
+// folder. syft reads `view` if there is one.
 fn maybe_sbom(
     rootfs: &Path,
+    view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
     goes: Goes,
@@ -48,11 +51,11 @@ fn maybe_sbom(
     };
     let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
     let loss = match goes {
-        Goes::To(output) => output.sbom(rootfs, req, named)?,
+        Goes::To(output) => output.sbom(rootfs, view, req, named)?,
         Goes::Stays { within, .. } if req.default_path => {
-            output::default_sbom(rootfs, req, named, within.is_some())?
+            output::default_sbom(rootfs, view, req, named, within.is_some())?
         }
-        Goes::Stays { .. } => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
+        Goes::Stays { .. } => view::generate_sbom(rootfs, view, req.format, &req.path, named)?,
     };
     Ok((Some(req.path.clone()), loss))
 }
@@ -1192,13 +1195,18 @@ fn finish_staging(
         }
         warnings.push(why);
     }
+    // Last, so it has the records and files that can be read.
+    let view = View::for_tools(dest, opts, goes)?;
+    let seen = view.as_ref();
     let ((sbom, loss), ms) =
-        timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
+        timed(|| maybe_sbom(dest, seen, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let ((scan, warning), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
+    let ((scan, warning), ms) =
+        timed(|| maybe_scan(seen.map_or(dest, View::root), opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(warning);
+    view.map_or(Ok(()), View::close)?;
     readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {
         extras,
@@ -3415,7 +3423,7 @@ mod tests {
     }
 
     // Copy the host's loader and libraries for `bin` to the same paths in `root`.
-    fn mirror_libraries(bin: &Path, root: &Path) {
+    pub(super) fn mirror_libraries(bin: &Path, root: &Path) {
         let mirror = |path: &Path| {
             let at = root.join(path.strip_prefix("/").unwrap());
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();

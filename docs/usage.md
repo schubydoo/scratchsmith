@@ -761,6 +761,9 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where you run `pack`, in
 place of an old one or a link.
 
+For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
+the image reads it, so it never leads to a file of the host.
+
 Other sections hold the related rules:
 
 - [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
