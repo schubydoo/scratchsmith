@@ -414,7 +414,7 @@ fn a_pax_global_header_beneath_a_link_a_file_or_a_deleted_directory_refuses_the_
     }
     let below = || global_header("d/e/GlobalHead.1");
     for (case, layer) in [
-        ("a file", vec![global(), raw_name(b"tmp", b"")]),
+        ("a file", vec![raw_name(b"tmp", b""), global()]),
         (
             "a link, then a directory",
             vec![linked("tmp", Symlink, "d"), global(), directory("tmp")],
@@ -469,6 +469,103 @@ fn a_pax_global_header_beneath_a_link_a_file_or_a_deleted_directory_refuses_the_
     }
 }
 
+// A runtime acts on a header before every entry when it has written nothing of the layer yet.
+#[test]
+fn a_leading_pax_global_header_is_not_checked_against_what_its_layer_adds() {
+    use tar::EntryType::Symlink;
+    const DIR: &str = "some container runtimes make the directory";
+    const USED: &str = "has a file or directory of that name";
+    let tmp_header = || global_header("tmp/GlobalHead.1");
+    for (case, layer) in [
+        (
+            "git archive of a tree that has a file of that name",
+            vec![
+                global_header("pax_global_header"),
+                raw_name(b"a.txt", b"a"),
+                raw_name(b"pax_global_header", b"mine"),
+            ],
+        ),
+        (
+            "GNU tar of a tree where /tmp is a link",
+            vec![tmp_header(), linked("tmp", Symlink, "d")],
+        ),
+        ("a file above", vec![tmp_header(), raw_name(b"tmp", b"")]),
+        (
+            "a link over the lower directory above",
+            vec![global_header("d/G"), linked("d", Symlink, "low")],
+        ),
+        (
+            "an entry that lands there through a link",
+            vec![
+                global_header("foo"),
+                linked("z", Symlink, "."),
+                raw_name(b"z/foo", b"F"),
+            ],
+        ),
+        (
+            "two headers",
+            vec![global_header("g"), global_header("h"), raw_name(b"h", b"")],
+        ),
+    ] {
+        let entries = layer.len();
+        let (tmp, warnings) = warnings_over_a_lower_tree(layer);
+        assert_eq!(warnings, Vec::<String>::new(), "{case}");
+        assert!(tmp.path().join("low").is_file() && entries > 1, "{case}");
+    }
+    let (_tmp, warnings) =
+        warnings_over_a_lower_tree(vec![global_header("tmp/a/G"), directory("tmp")]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("the directory \"tmp/a\" for"));
+
+    let foo = || vec![global_header("foo"), raw_name(b"foo", b"")];
+    let after = |first| [vec![first], foo()].concat();
+    for (case, layer, want) in [
+        ("in use below", vec![global_header("d/f")], USED),
+        (
+            "a lower file above, which the layer replaces with a link",
+            vec![global_header("low/G"), linked("low", Symlink, "d")],
+            DIR,
+        ),
+        (
+            "a directory that a whiteout covers",
+            vec![global_header("tmp/G"), raw_name(b".wh.tmp", b"")],
+            DIR,
+        ),
+        (
+            "a file that an opaque whiteout covers",
+            vec![
+                global_header("d/x/G"),
+                raw_name(b"d/.wh..wh..opq", b""),
+                raw_name(b"d/x", b""),
+            ],
+            DIR,
+        ),
+        (
+            "another header names the directory, which the layer adds too",
+            vec![
+                global_header("p"),
+                global_header("p/G"),
+                raw_name(b"p/x", b""),
+            ],
+            DIR,
+        ),
+        (
+            "a later header has the name too",
+            [foo(), vec![global_header("foo")]].concat(),
+            USED,
+        ),
+        ("after a file", after(raw_name(b"u", b"")), USED),
+        ("after the root", after(directory("./")), USED),
+        ("after a whiteout", after(raw_name(b".wh.q", b"")), USED),
+    ] {
+        let (tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(err.contains(want), "{case}: {err}");
+        assert!(tmp.path().join("low").is_file(), "{case}");
+        assert!(!tmp.path().join("foo").exists(), "{case}");
+    }
+}
+
 // The layer's own links lead an entry to another place than its path says.
 #[test]
 fn a_pax_global_header_named_as_the_place_where_an_entry_lands_refuses_the_layer() {
@@ -480,8 +577,8 @@ fn a_pax_global_header_named_as_the_place_where_an_entry_lands_refuses_the_layer
             vec![here(), raw_name(b"z/foo", b"F"), global_header("foo")],
         ),
         (
-            "beneath it, and the header first",
-            vec![global_header("foo"), here(), raw_name(b"z/foo/a", b"F")],
+            "beneath it, and the header before it",
+            vec![here(), global_header("foo"), raw_name(b"z/foo/a", b"F")],
         ),
         (
             "through a hard link to a link",
@@ -629,6 +726,7 @@ fn a_marker_naming_no_file_conflicts_with_no_entry() {
         markers: Vec::new(),
         entries,
         globals: BTreeSet::new(),
+        leading: BTreeSet::new(),
     };
     for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
         read_paths_two_ways(tmp.path(), &scan, &[PathBuf::from(marker)])

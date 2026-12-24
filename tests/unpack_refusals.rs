@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use tar::EntryType::{Regular, Symlink};
+use tar::EntryType::{Regular, Symlink, XGlobalHeader};
 
 mod common;
 use common::sha256_hex;
@@ -95,7 +95,10 @@ impl Image {
     }
 
     fn with_config(config: &Value, media: &str, layers: Vec<Vec<u8>>) -> Self {
-        let config = serde_json::to_vec(config).unwrap();
+        Image::with_config_bytes(serde_json::to_vec(config).unwrap(), media, layers)
+    }
+
+    fn with_config_bytes(config: Vec<u8>, media: &str, layers: Vec<Vec<u8>>) -> Self {
         let descriptors: Vec<_> = layers
             .iter()
             .map(|layer| json!({ "mediaType": media, "digest": digest_of(layer) }))
@@ -264,6 +267,25 @@ fn a_layer_that_runtimes_place_another_way_is_refused_on_every_route() {
             }
             assert!(!dest.join("run/app.pid").exists(), "{case}");
         }
+    }
+}
+
+// TASK-911: GNU tar writes its global header first, in `/tmp`, which can be a link in the same tar. A
+// runtime acts on the header before it writes the link.
+#[test]
+fn a_leading_global_header_over_a_link_of_its_layer_unpacks_on_every_route() {
+    let upper = tar_of(&[
+        entry("tmp/GlobalHead.1", XGlobalHeader, "13 comment=a\n"),
+        entry("tmp", Symlink, "var"),
+        file("var/f", "f"),
+    ]);
+    for (route, source, archive) in layer_routes(&[tar_of(&[file("keep", "")]), upper]) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let out = unpack(&archive, source, &dest, &[]);
+        assert_eq!(out.status.code(), Some(0), "{route}: {out:?}");
+        assert!(out.stderr.is_empty(), "{route}: {out:?}");
+        assert_eq!(std::fs::read(dest.join("tmp/f")).unwrap(), b"f", "{route}");
     }
 }
 
@@ -499,7 +521,6 @@ fn a_layer_that_the_image_config_does_not_name_is_refused() {
     let upper = id_a.to_uppercase().replace("SHA256", "sha256");
     let rootfs = |ids: Value| json!({ "rootfs": { "type": "layers", "diff_ids": ids } });
     let count = "Each layer needs one";
-    let absent = "has no rootfs.diff_ids";
     let list = "is not a list of strings";
     // The config, the refusal, and whether `unpack` applied the first layer before it.
     let cases = [
@@ -535,15 +556,6 @@ fn a_layer_that_the_image_config_does_not_name_is_refused() {
             Some(count),
             false,
         ),
-        ("empty", rootfs(json!([])), Some(count), false),
-        ("null", rootfs(Value::Null), Some(absent), false),
-        (
-            "no diff_ids",
-            json!({ "rootfs": { "type": "layers" } }),
-            Some(absent),
-            false,
-        ),
-        ("no rootfs", json!({}), Some(absent), false),
         ("not a list", rootfs(json!(id_a)), Some(list), false),
         ("not strings", rootfs(json!([id_a, 1])), Some(list), false),
         (
@@ -578,6 +590,48 @@ fn a_layer_that_the_image_config_does_not_name_is_refused() {
                 }
                 assert_eq!(dest.join("a").exists(), *first, "{case}");
                 assert_eq!(dest.join("b").exists(), want.is_none(), "{case}");
+            }
+        }
+    }
+}
+
+// TASK-911: an artifact that is no image, such as a Helm chart, has a config that names no layers. No
+// runtime has another layer to run for it.
+#[test]
+fn an_image_whose_config_names_no_layers_unpacks_with_a_warning() {
+    let layer = tar_of(&[file("a", "a")]);
+    for (config, broken) in [
+        (r#"{"rootfs":{"type":"layers","diff_ids":[]}}"#, false),
+        (r#"{"rootfs":{"type":"layers","diff_ids":null}}"#, false),
+        (r#"{"rootfs":{"type":"layers"}}"#, false),
+        (r#"{"name":"chart","version":"1.0.0"}"#, false),
+        (" [1]", false),
+        ("name: chart", false),
+        ("", false),
+        ("{name: chart}", true),
+        (" \r\n\t{\"name\":", true),
+    ] {
+        for (media, layer) in [(TAR, layer.clone()), (GZIP, gzip_of(&layer))] {
+            let image = Image::with_config_bytes(config.into(), media, vec![layer]);
+            let archive = layout(&index_of(&[&image]), None, &[&image]);
+            for source in [File, Pipe] {
+                let tmp = tempfile::tempdir().unwrap();
+                let dest = tmp.path().join("out");
+                let out = unpack(&archive, source, &dest, &[]);
+                let case = format!("{config:?} ({source:?}, {media})");
+                if broken {
+                    assert_refused(&out, &["parsing image config"], &case);
+                    assert!(!dest.exists(), "{case}");
+                    continue;
+                }
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "{case}: {stderr}");
+                assert_eq!(stderr.lines().count(), 1, "{case}: {stderr}");
+                assert!(
+                    stderr.starts_with("warning: the image config names no layers"),
+                    "{case}: {stderr}"
+                );
+                assert_eq!(std::fs::read(dest.join("a")).unwrap(), b"a", "{case}");
             }
         }
     }
@@ -625,5 +679,6 @@ fn an_image_with_no_layers_needs_no_diff_ids() {
         let archive = layout(&index_of(&[&image]), None, &[&image]);
         let out = unpack(&archive, File, &tmp.path().join("out"), &[]);
         assert!(out.status.success(), "{rootfs}: {out:?}");
+        assert!(out.stderr.is_empty(), "{rootfs}: {out:?}");
     }
 }
