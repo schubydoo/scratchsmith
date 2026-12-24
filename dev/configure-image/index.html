@@ -1781,9 +1781,8 @@ looks for a library by that name.</p>
 <p>Preserving a link never pulls its target into the image. You add the target yourself, with
 <code>--add-file</code>, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so list the target of a link before the link. If the target comes later,
-<code>copy-unsafe</code> and <code>skip-unsafe</code> treat it as outside the image. <code>preserve</code> keeps the link, which then
-works, but the pack still warns that it will dangle.</p>
+the order you list them, <code>--add-binary</code> files last. With <code>copy-unsafe</code> or <code>skip-unsafe</code>, a target
+that comes after its link counts as outside the image. With <code>preserve</code>, it can come later.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
