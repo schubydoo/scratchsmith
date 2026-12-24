@@ -284,10 +284,13 @@ impl<'a> LowerAbove<'a> {
 
 // The part of `read_paths_two_ways` for the names of PAX global headers (TASK-862). It refuses one
 // that is a path of the layer (`held`) or of the layers below, since some runtimes delete what is
-// there, and one with a directory above it that might not be there without it, since they make it.
-// The order of the tar does not matter here. A directory counts if this layer holds an entry for it,
-// or beneath it, for which a runtime makes it in the same way, or if a layer below holds it. It does
-// not count over a symlink from a layer below, or if this layer deletes it and has no entry for it.
+// there. Some also make each directory above it, so it refuses one with a directory above it that is
+// - neither in the layers below nor in this layer, where an entry beneath it counts, since a runtime
+//   makes the directory for that entry in the same way,
+// - covered by a whiteout of this layer, with no entry of its own,
+// - a symlink in a layer below, or
+// - also a file or link of this layer.
+// The order of the tar does not matter here.
 fn global_names_two_ways<'a>(
     entries: &HashMap<PathBuf, LayerEntry>,
     globals: &'a BTreeSet<PathBuf>,
@@ -310,8 +313,9 @@ fn global_names_two_ways<'a>(
             };
             if !stands {
                 bail!(
-                    "refusing PAX global header {} in a layer: without it, not every container \
-                     runtime has a directory {}, and some make it for the header",
+                    "refusing PAX global header {} in a layer: some container runtimes make the \
+                     directory {} for it, or follow a link there, and unpack cannot tell that this \
+                     changes nothing",
                     shown(name.display(), SHOWN_MAX),
                     shown(part.display(), SHOWN_MAX)
                 );

@@ -128,7 +128,7 @@ fn over_a_lower_tree(layer: &[u8]) -> (tempfile::TempDir, Result<usize>) {
 // record gives it.
 #[test]
 fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
-    const DIR: &str = "not every container runtime has a directory";
+    const DIR: &str = "some container runtimes make the directory";
     const DOTS: &str = "has a `..` part";
     const MARKER: &str = "is a whiteout marker";
     const ROOT: &str = "is the image root";
@@ -286,7 +286,7 @@ fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
         let applied = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
         let err = format!("{:#}", applied.unwrap_err());
         assert!(
-            err.contains("not every container runtime has a directory \""),
+            err.contains("some container runtimes make the directory \""),
             "{case}: {err}"
         );
         assert!(tmp.path().join("d/e").is_dir(), "{case}");

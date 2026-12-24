@@ -1490,9 +1490,9 @@ From 2.6.0 through 2.7.1, `unpack` did not check the name, so its tree could hol
 container lacks.
 
 Now `unpack` exits `1` if the name is a whiteout marker or the image root, has a `..` part, is in
-use in the image, or lies in a directory that might not be there without the header. That is one
-that is neither in the layers below nor in this layer, one that this layer deletes and has no entry
-for, or one that is a symlink in a layer below. It also refuses a malformed header or one over 1 MiB,
+use in the image, or lies in a directory that is neither in the layers below nor in this layer, that a
+whiteout of this layer covers and that has no entry of its own, that is a symlink in a layer below,
+or that this layer also adds as a file or link. It also refuses a malformed header or one over 1 MiB,
 as Go does. Only a name in use through a link of the same layer is found after the layer's first
 writes.
 
