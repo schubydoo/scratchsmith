@@ -13,12 +13,12 @@ This page has four lists, one for each kind of change:
 
 - [Deprecated input shapes](#deprecated-input-shapes): these warn now, and the next major version
   refuses them or changes their result. When a run prints a deprecation warning, look here.
-- [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
-  now.
+- [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is
+  listed now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
-  patch release refuses, or makes safe, under the security exception. When a command fails, or
-  gives another result, after an upgrade to a minor or patch release, look here first. Such a release can also
-  turn a wrong exit `0` into exit `1`. The exit code history in
+  patch release refuses, stops using or makes safe under the security exception. When a command
+  fails, or gives another result, after an upgrade to a minor or patch release, look here first. Such
+  a release can also turn a wrong exit `0` into exit `1`. The exit code history in
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
 - [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
@@ -284,16 +284,16 @@ cannot use in full, so the result can be an image with a part absent. The next m
 reports it as an error. Until then, each tolerance prints one warning line to standard error, and
 the exit code stays the same.
 
-No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
+No tolerance is listed now. Version 2.0.0 ended the 1.x tolerances, and the list
 [Removed in 2.0.0](#removed-in-200) names each one.
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, in four cases a gate passed what it never checked, and in one
-case the result itself was the hazard. The
+Some changes close a security hole, so they do not wait for a major version. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
-no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
+in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, fail a gate
+that would pass what it did not check, stop using a file that the user did not name, or make a result
+safe that is itself the hazard. Each case below says what the old versions did, and what scratchsmith does
 now. The cases are in
 seven groups, by what the case is about:
 
@@ -589,8 +589,9 @@ such a soname, but it did not see each one that `ldconfig` of glibc 2.31 or late
 crafted file.
 
 Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before
-that, `pack` reads the soname of every ELF in the image as each version of `ldconfig` does, refuses
-one with a `..` part, and exits `1`. The loader matches a soname against the names that other files need,
+that, `pack` reads the soname of every ELF staged so far as each version of `ldconfig` does, refuses
+one with a `..` part, and exits `1`. A file that `--add-file` or `--add-binary` names comes later, so
+it gets no check, no link and no entry in the loader's cache. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
@@ -918,8 +919,8 @@ from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a p
 grype leaves out an archive that it cannot unpack
 [in `$TMPDIR`](usage.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
-2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now the pack exits
-`1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
+2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it, in a file that the
+gate never checked. Now the pack exits `1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
 when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
 another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
 more room.
@@ -996,7 +997,8 @@ with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With su
 your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can make the pack exit `1`:
 
 - A relative path inside a configuration file in your home directory or an XDG directory starts at the
-  private folder. Write an absolute path there, or name that file in the variable.
+  private folder. If the tool can still write there, the pack exits `0`, but a file such as a log is
+  gone after the run, with no message. Write an absolute path there, or name that file in the variable.
 - A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
   the variable, or put the real program first in `PATH`.
 - Another script in place of syft or grype starts there too, so it

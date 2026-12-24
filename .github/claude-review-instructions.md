@@ -38,9 +38,9 @@ if tests pass — flag it Important:
    outcome. No swallowed errors. A documented tolerance, or one announced by a warning, is not a
    swallowed error. Two exceptions in `COMPATIBILITY.md` are no contract break in a minor or patch:
    the [fix of a wrong exit `0`](../COMPATIBILITY.md#the-fix-of-a-wrong-exit-0) to exit `1`, and the
-   [security exception](../COMPATIBILITY.md#the-security-exception). When a change makes a run fail
-   or refuses input, read the full rule there, and check the changeset and the entry that it asks
-   for. If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Flag
+   [security exception](../COMPATIBILITY.md#the-security-exception). When a change makes a run fail,
+   refuses input, stops using a file or makes a result safe, read the full rule there, and check the
+   changeset and the entry that it asks for. If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Flag
    an edit that changes what a rule allows as Important, because it needs the maintainer's approval.
    A History entry, or the rule line that a fix adds, is no such edit.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader

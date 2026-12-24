@@ -682,8 +682,9 @@ looks for a library by that name.
 Preserving a link never pulls its target into the image. You add the target yourself, with
 `--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so a link can point at an earlier `--add-file` but not at a later
-one.
+the order you list them, so list the target of a link before the link. If the target comes later,
+`copy-unsafe` and `skip-unsafe` treat it as outside the image. `preserve` keeps the link, which then
+works, but the pack still warns that it will dangle.
 
 ### Stage a locale
 
@@ -771,7 +772,7 @@ Other sections hold the related rules:
 - [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
   as a signed attestation.
 - [The tools that scratchsmith runs](#the-tools-that-scratchsmith-runs) has the time limits of
-  syft, grype and cosign, what a signal does to a running tool, and how an error quotes their
+  syft, grype, cosign and `ldconfig`, what a signal does to a running tool, and how an error quotes their
   messages.
 - [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   has the escapes in errors and warnings.
@@ -880,7 +881,9 @@ it counts instead. In YAML, write the key once, on a line of its own at the top 
 `fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
 It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
 file of the image that grype could not read, or could miss
-[behind a kept link](#links-in-the-sbom-and-the-scan).
+[behind a kept link](#links-in-the-sbom-and-the-scan). A limit from `GRYPE_FAIL_ON_SEVERITY`, from a file
+named in `GRYPE_CONFIG` or from your own `~/.grype.yaml` is a gate of grype itself, so for such a file the pack only warns. Pass
+`--scan-fail-on` to fail on it too.
 
 A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
 tools start in the private folder, some other things change:
@@ -2164,7 +2167,7 @@ names what it refused. Two of them can hit honest input:
 - an archive that somebody compressed. Decompress it first.
 - [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
-  `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in a layer below.
+  `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2231,6 +2234,8 @@ It refuses these too:
   than the manifest lists, because Docker can take a layer that it already stores by that digest, on
   the same lower layers
 - an image whose manifest names no config, or whose config the archive lacks
+- a config that starts with `{` but is not valid JSON, or whose `diff_ids` is there, not `null`, and not a list of
+  strings
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
@@ -2265,7 +2270,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | All layers together, once decompressed | 16 GiB |
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
-| The path of one entry, before or after its symlinks resolve | 64 KiB |
+| The path of one entry or PAX global header, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
@@ -3107,7 +3112,8 @@ fails.
 ### Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the rpm database for `--packages`, the copy of the package
+rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
+directory and it can), the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack

@@ -224,27 +224,19 @@ is always a major change.** A notice can come first, but the change still waits 
 
 ### The security exception
 
-**Security exceptions:** some input is the attack itself, such as an ELF that names a host
-secret as a library to copy into the image. A minor/patch can refuse that input without a
-deprecation cycle. The changelog lists each one under **Security**, and
-[Deprecations](docs/deprecations.md) names what changed. We use this only for input that no
-working image depends on. An example is an ELF with more than 65536 `DT_SONAME` entries to
-check. Such a file is refused, so the soname check keeps a fixed amount of memory. Another is a
-library that `pack go --cgo` finds through the temporary directory of its build, such as in
-`/tmp/lib`: every local user can put one there, and the build never does. The same
-holds for a flag combination whose gate passes what it never checked, such as `--upx` with
-`--scan-fail-on` on a Go program: no working gate depends on it. It also holds for a
-`--scan-fail-on` gate when grype's own log shows that it could not unpack an archive, or copy
-another file of the image, in `$TMPDIR`, or when `pack` cannot make a staged file readable for
-grype: the gate never checked that file. And it holds for a
-configuration file of syft or grype in the directory where `pack` runs, except `.grype.*` and
-`.syft.*` in your home directory: with it, the project under test decided what its own gate counts.
-The same goes for a link named `sbom.json` there, which led the default SBOM to a file that the user
-did not name. The same rule lets a
-minor or patch make a result safe in place of a refusal, with a warning and the same exit code,
-where the result itself is the hazard: `pack --no-build` clears the setuid, setgid and sticky bits
-of the files it stages, because each staged file belongs to the user who packs. A deployed tree that
-needs such a bit must set it again.
+**Security exceptions:** a minor or patch can change behavior without a deprecation cycle to close a
+security hole, in these four ways only:
+
+1. **Refuse input that is the attack itself** and that no working image depends on.
+2. **Fail a gate that would pass what it did not check**, such as a `--scan-fail-on` gate when grype
+   could not read a file.
+3. **Stop using a file that the user did not name** and that the project under test can supply, such
+   as a configuration file of syft or grype, or a link at the default `sbom.json`.
+4. **Make a result safe** that is itself the hazard, such as the setuid bits in a `--no-build` tree.
+
+Ways 3 and 4 can reach a working setup, so `pack` warns and names the way back or the fix. Every use
+needs the maintainer's approval, a `security` changeset that names any new exit code, and an entry in
+[Deprecations](docs/deprecations.md#refused-without-a-deprecation-cycle), which lists all cases.
 
 ## How this is enforced
 
