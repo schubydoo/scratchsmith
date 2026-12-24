@@ -52,7 +52,9 @@ jobs:
     steps:
       # Detect a pending changeset FIRST, credential-less, so a routine push with
       # no fragment is a clean no-op that never touches the App. A dispatch with
-      # override_version also proceeds (an intentional cut).
+      # override_version also proceeds (an intentional cut). Full history + tags so
+      # knope can find the last release tag. The checkout keeps no token: only the step
+      # that runs knope gives git one.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -111,15 +113,6 @@ jobs:
         run: |
           echo "::error::scratchsmith-ci App token mint produced an empty token; check SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY and the App installation."
           exit 1
-      # Re-checkout with the App token persisted so knope's push of the release
-      # branch and the PR it opens run as the App identity. Full history + tags so
-      # knope can find the last release tag.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ steps.changesets.outputs.has == 'true' }}
-        with:
-          fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: true
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         if: ${{ steps.changesets.outputs.has == 'true' }}
         with:
@@ -131,15 +124,9 @@ jobs:
         run: |
           git config user.name "scratchsmith-ci[bot]"
           git config user.email "scratchsmith-ci[bot]@users.noreply.github.com"
-      - name: Install knope
+      - name: Install knope (sha256 pinned)
         if: ${{ steps.changesets.outputs.has == 'true' }}
-        uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
-        with:
-          # renovate: datasource=github-releases depName=knope-dev/knope extractVersion=^knope/v(?<version>.+)$
-          version: 0.24.0
-          # The App token, not the default github.token: the shared GITHUB_TOKEN rate
-          # limit ran out after a merge and the download failed as "release not found".
-          github-token: ${{ steps.app-token.outputs.token }}
+        uses: $/.github/actions/install-knope
       - name: Open or refresh the release PR
         if: ${{ steps.changesets.outputs.has == 'true' }}
         env:
@@ -147,6 +134,9 @@ jobs:
           OVERRIDE: ${{ github.event.inputs.override_version }}
         run: |
           set -euo pipefail
+          # knope runs `git push`. git asks gh for the token, and gh reads GITHUB_TOKEN from this
+          # step's environment, so the push runs as the App and no git config holds the token.
+          gh auth setup-git --hostname github.com
           if [ -n "$OVERRIDE" ]; then
             knope prepare-release --verbose --override-version "$OVERRIDE"
             # Pin the release PR so a later push to main can't downgrade it (the v0.1.4
