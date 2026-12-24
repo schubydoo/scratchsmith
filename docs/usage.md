@@ -758,6 +758,10 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`, as a new
+file that takes the place of an old one, also of a link. So `pack` must be able to create files there.
+With `--sbom-file`, `pack` writes to the path that you name, also through a link or into a pipe.
+
 Other sections hold the related rules:
 
 - [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM

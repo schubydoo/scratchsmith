@@ -535,14 +535,16 @@ impl<'a> Output<'a> {
         let name = self.path.to_string_lossy();
         let source = source.or(Some((&name, None)));
         let image_path = self.image_path(&req.path);
-        let meta = std::fs::metadata(&req.path);
+        // What the default path leads to does not count, as the SBOM replaces it.
+        let named = (!req.default_path).then_some(&req.path);
+        let meta = named.and_then(|path| std::fs::metadata(path).ok());
         // `/dev/stdout` is another stream for syft, whose output scratchsmith captures.
-        if meta.as_ref().is_ok_and(is_own_stream) {
+        if meta.as_ref().is_some_and(is_own_stream) {
             return supplychain::generate_sbom(rootfs, req.format, &req.path, source);
         }
         // What a pipe gets cannot be changed after it.
-        let private = image_path.is_some() || meta.is_ok_and(|m| !m.is_file());
-        let file = if private {
+        let private = image_path.is_some() || meta.is_some_and(|m| !m.is_file());
+        let file = if private || req.default_path {
             rootfs.with_file_name("sbom.json")
         } else {
             req.path.clone()
@@ -554,6 +556,10 @@ impl<'a> Output<'a> {
         let Some(image) = image_path else {
             if private {
                 self.pending.replace(Some((req.path.clone(), sbom)));
+                return Ok(loss);
+            }
+            if req.default_path {
+                replace(&req.path, &file, sbom.as_bytes()).with_context(writing)?;
                 return Ok(loss);
             }
             std::fs::write(&req.path, sbom).with_context(writing)?;
@@ -602,6 +608,58 @@ impl<'a> Output<'a> {
         }
         Ok(said)
     }
+}
+
+/// Write the SBOM of `rootfs` to the default path, in place of what is there. Returns what
+/// `generate_sbom` does. syft follows a link at the path that it gets, so it writes in a private
+/// directory: the one that holds `rootfs`, or with `in_place`, where `rootfs` is the output
+/// directory, a new one.
+pub(super) fn default_sbom(
+    rootfs: &Path,
+    req: &SbomRequest,
+    source: Option<(&str, Option<&str>)>,
+    in_place: bool,
+) -> Result<Option<supplychain::Loss>> {
+    let writing = || SbomFile(printable(&req.path));
+    // Beside the SBOM, as `$TMPDIR` may be why the pack is in place. Not where another user could
+    // put a directory of their own in its place.
+    let new = in_place.then(|| {
+        let me = rustix::process::geteuid().as_raw();
+        let beside = std::fs::canonicalize(folder(&req.path))?;
+        if beside.ancestors().any(|dir| others_rename_in(dir, me)) {
+            let temp = crate::tempdir::private_tempdir(".tmp");
+            return spare_dirs(None).iter().fold(temp, |made, dir| {
+                made.or_else(|_| crate::tempdir::private_tempdir_in(dir, ".tmp"))
+            });
+        }
+        crate::tempdir::private_tempdir_in(&beside, ".tmp")
+    });
+    let new = new.transpose().with_context(writing)?;
+    let file = match &new {
+        Some(dir) => dir.path().join("sbom.json"),
+        None => rootfs.with_file_name("sbom.json"),
+    };
+    let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+    let sbom = std::fs::read(&file).with_context(writing)?;
+    replace(&req.path, &file, &sbom).with_context(writing)?;
+    Ok(loss)
+}
+
+// Put a new file with `text` at `path`, in place of what is there. A rename follows no link. The
+// file gets the mode of `like`, which syft made with the umask.
+fn replace(path: &Path, like: &Path, text: &[u8]) -> std::io::Result<()> {
+    let mut new = tempfile::NamedTempFile::new_in(folder(path))?;
+    new.write_all(text)?;
+    new.as_file()
+        .set_permissions(std::fs::metadata(like)?.permissions())?;
+    new.persist(path)?;
+    Ok(())
+}
+
+// The directory of the file `path`.
+fn folder(path: &Path) -> &Path {
+    let up = path.parent().filter(|up| !up.as_os_str().is_empty());
+    up.unwrap_or(Path::new("."))
 }
 
 /// Where a private directory can go when `$TMPDIR` cannot take it, the first choice first: the

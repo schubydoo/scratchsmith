@@ -298,7 +298,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where `pack` runs, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -425,6 +425,7 @@ release is under each of them, with the part that changed.
       a Bearer challenge that the first answer of `/v2/` does not name
 - Through 2.7.1:
     - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
+    - [A link at the default SBOM path](#link-at-the-default-sbom-path)
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
@@ -787,7 +788,7 @@ The lookup also fails if neither `$TMPDIR` nor
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
 could not unpack or copy, about a configuration of syft or grype in the directory where `pack` runs,
-about `--oci-archive` to a stream, and about the `--output` directory of `--no-build`.
+about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output` directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -878,6 +879,26 @@ directory.
 
 A script in place of syft or grype starts in the private folder too. If it passes its working directory
 on, such as with `docker run -v "$PWD:$PWD"`, name the directories by their paths instead.
+
+</details>
+
+<details markdown="1" id="link-at-the-default-sbom-path">
+<summary markdown="block">
+
+#### A link at the default SBOM path
+
+</summary>
+
+`--sbom` without `--sbom-file` (or the `sbom-file` key) writes `sbom.json` in the directory where you
+run `pack`. Through 2.7.1, it followed a link of that name, so a link that came with a project led the
+SBOM to another file, which it overwrote or created. Now the SBOM is a new file that takes the place of
+the link, and what the link leads to stays as it is. The same goes for a hard link, a pipe or a device
+of that name.
+
+If you placed the link or the pipe yourself, name it: `--sbom-file sbom.json` writes through it as
+before. Do the same if `pack` cannot create files in that directory, or if `sbom.json` is a mount of
+its own, such as a file that you gave to a container. The pack then fails with exit `1` without
+`--sbom-file`.
 
 </details>
 

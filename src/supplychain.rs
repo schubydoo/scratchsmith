@@ -29,6 +29,9 @@ pub enum SbomFormat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SbomRequest {
     pub path: PathBuf,
+    /// The user named no path. What is at `path` can then come with the project, so the SBOM takes
+    /// its place and follows no link.
+    pub default_path: bool,
     pub format: SbomFormat,
 }
 

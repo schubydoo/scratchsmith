@@ -4293,6 +4293,103 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     );
 }
 
+// TASK-858: a project can hold a link named `sbom.json`. The user did not name that path, so the SBOM
+// takes the place of the link. A path that the user names is followed.
+#[test]
+fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let tools = fake_tools(base, &[("syft", FAKE_SYFT)]);
+    for (sink, deliver, tmpdir) in [
+        ("rootfs", &["-n", "-o", "out"][..], "."),
+        ("archive", &["--oci-archive", "out.tar"], "."),
+        ("in-place", &["-n", "-o", "out"], "missing"),
+        // The default path is in the output directory then.
+        ("inside", &["-n", "-o", "."], ".."),
+    ] {
+        for kind in ["live", "dangling", "hard", "pipe"] {
+            let dir = base.join(format!("{sink}-{kind}"));
+            let mut kinds = vec![("default", &[][..], false)];
+            if kind != "hard" {
+                kinds.push(("named", &["--sbom-file", "sbom.json"], true));
+            }
+            if sink == "inside" {
+                // The directory must be empty, so there is nothing to replace.
+                kinds.truncate(1);
+            }
+            for (case, flags, follows) in kinds {
+                let case = format!("{sink}, {kind}, {case}");
+                let work = dir.join(if follows { "named" } else { "default" });
+                std::fs::create_dir_all(&work).unwrap();
+                // In place, syft writes beside the SBOM only where no other user can rename.
+                let mode = if kind == "live" { 0o777 } else { 0o755 };
+                for dir in [&dir, &work] {
+                    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+                    std::fs::set_permissions(dir, mode).unwrap();
+                }
+                let (sbom, target) = (work.join("sbom.json"), dir.join("target"));
+                let _ = std::fs::remove_file(&target);
+                if kind != "dangling" {
+                    std::fs::write(&target, "mine").unwrap();
+                }
+                let mut reader = None;
+                match kind {
+                    _ if sink == "inside" => {}
+                    "hard" => std::fs::hard_link(&target, &sbom).unwrap(),
+                    "pipe" => {
+                        let fifo = Command::new("mkfifo").arg(&sbom).status();
+                        assert!(fifo.unwrap().success());
+                        let pipe = sbom.clone();
+                        let read = move || std::fs::read_to_string(pipe).unwrap();
+                        reader = follows.then(|| std::thread::spawn(read));
+                    }
+                    _ => std::os::unix::fs::symlink("../target", &sbom).unwrap(),
+                }
+                let out = Command::new("sh")
+                    .args(["-c", r#"umask 027; exec "$0" "$@""#])
+                    .args([env!("CARGO_BIN_EXE_scratchsmith"), "pack", "--sbom"])
+                    .args(["--packages", "none"])
+                    .args(deliver)
+                    .args(flags)
+                    .arg(bin)
+                    .current_dir(&work)
+                    .env("PATH", &tools)
+                    .env("TMPDIR", work.join(tmpdir))
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(0), "{case}: {said}");
+                let hidden = |at: &std::path::Path| {
+                    let mut names = std::fs::read_dir(at).unwrap().flatten();
+                    names.any(|e| e.file_name().as_encoded_bytes().starts_with(b"."))
+                };
+                assert!(!hidden(&work), "{case}: a temporary file is left");
+                if follows {
+                    let got = match reader {
+                        Some(reader) => reader.join().unwrap(),
+                        None => std::fs::read_to_string(&target).unwrap(),
+                    };
+                    assert_eq!(got, "{}\n", "{case}");
+                    assert!(!sbom.symlink_metadata().unwrap().is_file(), "{case}");
+                    continue;
+                }
+                let target = std::fs::read_to_string(&target).ok();
+                let kept = (kind != "dangling").then_some("mine");
+                assert_eq!(target.as_deref(), kept, "{case}");
+                let meta = sbom.symlink_metadata().unwrap();
+                assert!(meta.is_file(), "{case}");
+                let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+                assert_eq!(mode & 0o777, 0o640, "{case}");
+                assert_eq!(std::fs::read_to_string(&sbom).unwrap(), "{}\n", "{case}");
+            }
+        }
+    }
+}
+
 // TASK-396: an SBOM that the user puts in the rootfs, by any spelling, lands beside the staged files.
 #[test]
 fn an_sbom_can_go_into_a_directory_of_the_rootfs() {
