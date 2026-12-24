@@ -188,7 +188,8 @@ A change that breaks one of these is wrong, even with every test green:
   [security exception](COMPATIBILITY.md#the-security-exception) and the
   [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The entry in Deprecations
   that the security exception asks for has two parts: one line under "All cases" in
-  `docs/deprecations.md`, and the full case in `docs/security-changes.md`.
+  `docs/deprecations.md`, and the full case in `docs/security-changes.md`. If the case can stop a
+  normal job, the PR also adds a row to the table under "Upgrade within 2.x" in `docs/deprecations.md`.
 
 ## Making a change
 

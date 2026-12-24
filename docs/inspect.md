@@ -1,5 +1,7 @@
 # Inspect and compare
 
+These commands show what a binary needs and what an image holds: `graph`, `diff` and `unpack`.
+
 Some sections are closed at first. Select the title of a section to open it.
 
 ## Inspect the dependency graph
@@ -99,6 +101,9 @@ scratchsmith pack --no-build --output new ./app-v2
 scratchsmith diff old new              # files added, removed, changed, mode changes, size delta
 scratchsmith diff --exit-code old new  # exit non-zero on any difference (a CI gate)
 ```
+
+With `--exit-code`, `diff` exits `1` if the trees differ. It also exits `1` if it cannot read a
+directory. The report is on standard output only in the first case.
 
 `diff` marks an added file with `+`, a removed file with `-`, and a changed file with `~`.
 It also compares permission bits: a regular file or directory in both trees whose mode differs

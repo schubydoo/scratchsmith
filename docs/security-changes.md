@@ -14,12 +14,13 @@ To find a case by its version, open the list below.
 
 </summary>
 
-Each case names the last version with the old behavior, as in "Through 2.5.0". The release after
-that version has the new behavior. If you skip releases, read each entry from the version that you
-leave up to the last one before the version that you install. A case that changed in more than one
-release is under each of them, with the part that changed.
+Each group names the release that brought the new behavior, as in "Changed in 2.6.0". Read each group
+that is newer than the version you use now, up to the version that you install. A case that changed in
+more than one release is under each of them, with the part that changed.
 
-- Through 1.7.2:
+The text of a case names the last version with the old behavior, as in "Through 2.5.0".
+
+- Changed in 1.8.0:
     - [A library or an NSS module that is not a regular file](#a-library-or-an-nss-module-that-is-not-a-regular-file):
       a library
     - [A file that is not an ELF, named by the binary, a library or an NSS module](#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module):
@@ -28,21 +29,21 @@ release is under each of them, with the part that changed.
       a file that the binary or a library names
     - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
       the limits for an entry and for a pipe
-- Through 2.0.0:
+- Changed in 2.0.1:
     - [A gzip layer of more than one member](#a-gzip-layer-of-more-than-one-member)
     - [A layer with data after its end, or cut short](#a-layer-with-data-after-its-end-or-cut-short)
     - [A sparse entry in a layer](#a-sparse-entry-in-a-layer)
     - [A malformed, repeated or empty PAX record in a layer](#a-malformed-repeated-or-empty-pax-record-in-a-layer):
       a malformed record
-- Through 2.0.1:
+- Changed in 2.0.2:
     - [An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](#an-image-whose-layers-decompress-past-16-gib-in-all):
       the 16 GiB limit
-- Through 2.0.2:
+- Changed in 2.0.3:
     - [An identity token sent to an `http` realm, or across a redirect](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
     - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
       two entries named `index.json`, or `index.json` and `./index.json`
     - [A whiteout that climbs above the image root](#a-whiteout-that-climbs-above-the-image-root)
-- Through 2.5.0:
+- Changed in 2.6.0:
     - [A library or an NSS module that is not a regular file](#a-library-or-an-nss-module-that-is-not-a-regular-file):
       an NSS module
     - [A file that is not an ELF, named by the binary, a library or an NSS module](#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module):
@@ -77,33 +78,33 @@ release is under each of them, with the part that changed.
       what each listing of a layer counts, and the limit of 500 layers
     - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
       the limits in its list
-- Through 2.6.0:
+- Changed in 2.6.1:
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a link swapped in after the walk
     - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
       a Bearer challenge on one header line with a Basic one
     - [An OCI archive with two images for one platform under two names](#an-oci-archive-with-two-images-for-one-platform-under-two-names)
-- Through 2.6.1:
+- Changed in 2.6.2:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the checks that read each library again
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       the walk without `openat2`, and a kept link
     - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
       the blobs that `unpack` held in memory
-- Through 2.6.2:
+- Changed in 2.6.3:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       a file written in place
     - [A registry login challenge with a hidden or repeated realm](#a-registry-login-challenge-with-a-hidden-or-repeated-realm)
     - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib)
     - [An archive file that changes while `unpack` runs](#an-archive-file-that-changes-while-unpack-runs)
-- Through 2.6.3:
+- Changed in 2.6.4:
     - [An ELF with more than 65536 `DT_SONAME` entries to check](#an-elf-with-more-than-65536-dt_soname-entries-to-check)
-- Through 2.6.4:
+- Changed in 2.6.5:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the binary and each `--add-binary` file
     - [An OCI archive with a workflow command, written to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions):
-      from 2.6.0 only
-- Through 2.6.5:
+      the old behavior started in 2.6.0
+- Changed in 2.7.0:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
@@ -112,7 +113,7 @@ release is under each of them, with the part that changed.
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
-- Through 2.7.0:
+- Changed in 2.7.1:
     - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
       an entry beneath a link, links that take more than 64 MiB of memory, and a `repositories` file
       without a `manifest.json`
@@ -128,7 +129,7 @@ release is under each of them, with the part that changed.
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
-- Through 2.7.1:
+- Changed in 2.7.2:
     - [A setuid, setgid or sticky file in a `--no-build` rootfs](#setuid-file-in-a-no-build-rootfs)
     - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image):
       an applied image whose config names another platform than `index.json` does, and one name for
@@ -154,7 +155,7 @@ release is under each of them, with the part that changed.
       the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
-- Through 2.7.2:
+- Changed in 2.7.3 (not released yet):
     - [`--sbom --sign` with a cosign that cannot read the private folder](#sign-with-a-private-sbom)
     - [A login at an address behind a second redirect](#login-after-a-second-redirect)
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
