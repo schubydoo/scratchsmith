@@ -1180,7 +1180,7 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
     let setid = tar_with_modes(&[("bin", tar::EntryType::Regular, 0o4755)]);
     let err = apply_layer(Cursor::new(&setid), &dest, &mut near(3)).unwrap_err();
     assert!(
-        format!("{err:#}").contains(&format!("run past {MAX_RECORD_BYTES} bytes")),
+        format!("{err:#}").contains(&format!("take more than {MAX_RECORD_BYTES} bytes")),
         "{err:#}"
     );
     apply_layer(Cursor::new(&setid), &dest, &mut near(4)).unwrap();
@@ -1212,14 +1212,14 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
 
 // The tree is read before the image's modes can close a directory of it.
 #[test]
-fn a_closed_directory_does_not_bring_a_header_warning_back() {
+fn a_closed_directory_does_not_hide_a_header_warning() {
     let mut header = raw_name(b"q/a/g", &pax(&[("comment", "a")]).1);
     header.0.set_entry_type(tar::EntryType::XGlobalHeader);
     let mut closed = owned("q", 0, 0, 0);
     closed.0.set_entry_type(tar::EntryType::Directory);
-    let report = report_of(vec![vec![header.clone()], vec![closed, dir("q/a")]]);
-    assert_eq!(report.warnings, Vec::<String>::new());
-    assert_eq!(report_of(vec![vec![header]]).warnings.len(), 1);
+    let report = report_of(vec![vec![header], vec![closed]]);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("the directory \"q/a\" for"));
 }
 
 // TASK-514: a whiteout's errors name the directory as the user gave it, not its canonical path.

@@ -1600,7 +1600,7 @@ of the same layer is found after the layer's first writes.
 
 If the directory is only absent, `unpack` still exits `0`. It prints a warning that names the header
 and the directory, because some container runtimes make that directory and `unpack` does not. It
-prints none if the final tree has the directory.
+prints none if the final tree has the directory, or something else in its place.
 
 The header of `git archive` passes. GNU tar with `--pax-option=KEY=VALUE` names its header
 `$TMPDIR/GlobalHead.1`, in `/tmp` by default. So an image that `docker import` made from such a tar

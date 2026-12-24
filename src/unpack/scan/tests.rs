@@ -219,7 +219,7 @@ fn warnings_over_a_lower_tree(
     assert_eq!(applied.unwrap(), 0);
     let mut applied = Applied::default();
     apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
-    let warnings = applied.warnings(tmp.path()).collect();
+    let warnings = applied.warnings(tmp.path()).unwrap().collect();
     (tmp, warnings)
 }
 
@@ -259,12 +259,26 @@ fn a_pax_global_header_in_an_absent_directory_gets_a_warning() {
     }
 }
 
-// The warning is about the final tree, so it goes once that holds the directory, or once a runtime's
-// own directory is replaced or deleted.
+// The warning is about the final tree, so it goes once that holds the directory, or once the directory
+// is replaced, or a directory above it is deleted.
 #[test]
 fn a_directory_that_a_later_write_makes_or_removes_gets_no_warning() {
     use tar::EntryType::Symlink;
     let global = || vec![global_header("tmp/a/GlobalHead.1")];
+    let deep = format!("{}/", "d".repeat(200)).repeat(25);
+    let long = "x".repeat(300);
+    let in_record = |name: &str| {
+        let mut e = raw_name(b"g", &pax(&[("path", name)]).1);
+        e.0.set_entry_type(tar::EntryType::XGlobalHeader);
+        vec![e]
+    };
+    let mut deep_dir = directory("d");
+    deep_dir.0.set_size(0);
+    let deep_layer = {
+        let (mut x, body) = pax(&[("path", &*deep)]);
+        x.set_mode(0o644);
+        vec![(x, body), deep_dir]
+    };
     let through_a_link = vec![
         global_header("tmp/GlobalHead.1"),
         linked("z", Symlink, "."),
@@ -279,6 +293,17 @@ fn a_directory_that_a_later_write_makes_or_removes_gets_no_warning() {
             Some("tmp/a"),
         ),
         ("made through a link", vec![through_a_link], None),
+        (
+            "made past PATH_MAX",
+            vec![in_record(&format!("{deep}g")), deep_layer],
+            None,
+        ),
+        // Not known to be absent.
+        (
+            "a name that cannot be opened",
+            vec![in_record(&format!("tmp/{long}/g")), vec![directory("tmp")]],
+            None,
+        ),
         ("a file", vec![global(), vec![raw_name(b"tmp", b"")]], None),
         (
             "a link",
@@ -299,7 +324,7 @@ fn a_directory_that_a_later_write_makes_or_removes_gets_no_warning() {
         for layer in layers {
             apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
         }
-        let warnings: Vec<_> = applied.warnings(tmp.path()).collect();
+        let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
         assert_eq!(
             warnings.len(),
             usize::from(want.is_some()),

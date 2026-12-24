@@ -48,8 +48,9 @@ pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
 // filesystem's inodes or directory blocks (TASK-352).
 pub(super) const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
 
-// The most bytes of image paths that the setuid/setgid, held directory-mode and hard link name
-// records may take in all (TASK-351). The links of the archive itself are held to it too, on their
+// The most bytes of image paths that the setuid/setgid, held directory-mode, device and FIFO, hard
+// link name, AUFS file and PAX global header records may take in all, with a fixed charge for each
+// such header (TASK-351, TASK-862). The links of the archive itself are held to it too, on their
 // own (TASK-852).
 pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 

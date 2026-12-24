@@ -8,6 +8,7 @@ use super::headers::{
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
 };
+use super::walk::{open_dir_handle, open_root};
 use anyhow::{anyhow, bail, Context, Result};
 use rustix::fs::FileType;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -298,32 +299,40 @@ pub(super) struct HeaderDir<'a> {
     pub(super) dir: &'a Path,
 }
 
-// Of `headers`, each PAX global header with the directory that its layer lacked, those that the final
-// tree at `dest` still differs for, each with the first directory that is absent there. A later
-// layer, or an entry written through a link, can have made that directory, put something else in its
-// place, or deleted a directory above it, and a runtime's directory is then the same or gone too.
+// Of `headers`, each PAX global header with the directory that its layer lacked, those whose directory
+// the final tree at `dest` lacks, each with the first directory that is absent there. That can be too
+// many: a header can stay although a later layer removed or replaced that directory, or one above it,
+// in a runtime's tree too. It opens each part from the one before it, since the host path of a
+// directory can pass PATH_MAX, and follows no link.
 pub(super) fn still_absent<'a>(
-    dest: &'a Path,
+    dest: &Path,
     headers: &'a BTreeMap<PathBuf, PathBuf>,
-) -> Vec<HeaderDir<'a>> {
-    let mut tree = LowerAbove {
-        dest,
-        chain: Vec::new(),
-    };
+) -> Result<Vec<HeaderDir<'a>>> {
     let mut absent = Vec::new();
+    if headers.is_empty() {
+        return Ok(absent);
+    }
+    let root =
+        open_root(dest).with_context(|| format!("opening {}", shown(dest.display(), SHOWN_MAX)))?;
     for (name, dir) in headers {
-        for (depth, part) in above(name).into_iter().enumerate() {
-            match tree.at(depth, part) {
-                Lower::Dir => continue,
-                Lower::Absent | Lower::Failed(_) if part.starts_with(dir) => {
-                    absent.push(HeaderDir { name, dir: part });
+        let mut deepest = None;
+        for part in above(name) {
+            let last = part.file_name().unwrap_or_default();
+            match open_dir_handle(deepest.as_ref().unwrap_or(&root), last) {
+                Ok(fd) => deepest = Some(fd),
+                Err(rustix::io::Errno::NOENT) => {
+                    if part.starts_with(dir) {
+                        absent.push(HeaderDir { name, dir: part });
+                    }
+                    break;
                 }
-                _ => {}
+                // A file or link is in its place, or it cannot be opened and so is not known to be
+                // absent. Neither gets a warning.
+                Err(_) => break,
             }
-            break;
         }
     }
-    absent
+    Ok(absent)
 }
 
 // The part of `read_paths_two_ways` for the names of PAX global headers (TASK-862). It refuses one

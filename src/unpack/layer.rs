@@ -164,13 +164,13 @@ impl Applied {
     // Record a PAX global header that `read_paths_two_ways` lets pass with a warning.
     fn mark_header(&mut self, header: &HeaderDir<'_>) -> Result<()> {
         let HeaderDir { name, dir } = *header;
-        // A later directory for the same name is no longer than the name, so it needs no new charge.
+        // A later directory for the same name is bounded by the name already charged.
         if self
             .header_dirs
             .insert(name.to_path_buf(), dir.to_path_buf())
             .is_none()
         {
-            // Nothing else limits how many headers an image has.
+            // No other limit keeps their number small.
             self.recorded += HEADER_COST;
             self.record(name)?;
             self.record(dir)?;
@@ -179,17 +179,17 @@ impl Applied {
     }
 
     // The warnings for what the image holds and its final tree at `dest` does not.
-    pub(super) fn warnings<'a>(&'a self, dest: &'a Path) -> impl Iterator<Item = String> + 'a {
+    pub(super) fn warnings(&self, dest: &Path) -> Result<impl Iterator<Item = String> + '_> {
         let nodes = self.nodes.iter().map(|(path, node)| node.warning(path));
-        let headers = still_absent(dest, &self.header_dirs).into_iter();
-        nodes.chain(headers.map(|HeaderDir { name, dir }| {
+        let headers = still_absent(dest, &self.header_dirs)?.into_iter();
+        Ok(nodes.chain(headers.map(|HeaderDir { name, dir }| {
             format!(
                 "some container runtimes make the directory {} for PAX global header {} in a \
                  layer; unpack does not",
                 shown(dir.display(), SHOWN_MAX),
                 shown(name.display(), SHOWN_MAX)
             )
-        }))
+        })))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -198,9 +198,9 @@ impl Applied {
         self.recorded += image.as_os_str().len() as u64;
         if self.recorded > MAX_RECORD_BYTES {
             bail!(
-                "the image's setuid, setgid, restricted directory, device, FIFO, hard link and AUFS \
-                 file paths and PAX global header names run past {MAX_RECORD_BYTES} bytes in all; \
-                 refusing"
+                "the records of the image's setuid, setgid, restricted directory, device, FIFO, hard \
+                 link and AUFS file paths and PAX global header names take more than \
+                 {MAX_RECORD_BYTES} bytes in all; refusing"
             );
         }
         Ok(())
@@ -223,10 +223,10 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from the `setid`, `dir_modes` and `nodes` records, and `path` itself unless `keep_self`: a
-// whiteout removed them. `Path` orders by component, so the descendants sit right after
-// `path`, and a range walk touches only them. A `retain` over the whole record per whiteout
-// would let a hostile layer make this quadratic.
+// Drop everything under `path` from the `setid`, `dir_modes` and `nodes` records, and `path` itself
+// unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
+// right after `path`, and a range walk touches only them. A `retain` over the whole record per
+// whiteout would let a hostile layer make this quadratic.
 fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     fn drop_under<V>(
         record: &mut std::collections::BTreeMap<PathBuf, V>,
