@@ -2,7 +2,7 @@
 
 Scratchsmith keeps its contract in
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
-Only a major version can change it, except for the security refusals that
+Only a major version can change it, except for the security exceptions that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
 a wrong exit `0` that COMPATIBILITY.md's
 [rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
@@ -16,8 +16,8 @@ This page has four lists, one for each kind of change:
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
-  patch release refuses, or makes safe, under the security exception. When a command fails, or gives another
-  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  patch release refuses, or makes safe, under the security exception. When a command fails, or
+  gives another result, after an upgrade to a minor or patch release, look here first. Such a release can also
   turn a wrong exit `0` into exit `1`. The exit code history in
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
@@ -288,10 +288,12 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and in two cases a gate passed what it never checked. The
+Some input was the attack itself, in two cases a gate passed what it never checked, and in one
+case the result itself was the hazard. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with no
-deprecation cycle. Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
+no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
+now. The cases are in
 seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
