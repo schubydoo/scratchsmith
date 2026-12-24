@@ -160,7 +160,7 @@ fn manifest_for(blobs: &Blobs, index: &serde_json::Value, platform: &Platform) -
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join("/");
-            // No OS reads as an empty one, which Docker reads as linux, as `ConfigPlatform` does.
+            // No OS reads as an empty one, which Docker reads as linux, as `HostPlatform` does.
             let image = arch.as_deref().map(|arch| {
                 crate::platform::normalized(
                     os.as_deref().unwrap_or_default(),
@@ -319,10 +319,11 @@ fn several_match(platform: &Platform, found: &[Match]) -> String {
 }
 
 // `docker load` can read a manifest.json in place of index.json: always with the classic image
-// store, and with the containerd one when the archive has no `oci-layout`. Refuse one that lists an
-// image index.json does not, or another image for the platform `unpack` applies, because Docker then
-// runs that one without a word. `docker save` of a multi-platform image lists only the one for its
-// host, so an image for another platform is fine, with the warning that this returns.
+// store, and with the containerd one unless the archive has an `oci-layout` that gives a version.
+// Refuse one that lists an image index.json does not, or another image for the platform `unpack`
+// applies, because Docker then runs that one without a word. `docker save` of a multi-platform image
+// lists only the one for its host, so an image for another platform is fine, with the warning that
+// this returns.
 pub(super) fn docker_manifest_agrees(
     blobs: &Blobs,
     index: &serde_json::Value,

@@ -631,9 +631,14 @@ fn docker_save_on(
     let index = serde_json::to_vec(&serde_json::json!({
         "manifests": indexed
             .iter()
-            .map(|(i, platform)| {
+            .enumerate()
+            .map(|(n, (i, platform))| {
                 let mut descriptor = serde_json::json!({
                     "digest": digest_of(&i.manifest),
+                    "annotations": {
+                        "io.containerd.image.name": format!("docker.io/library/app:{n}"),
+                        "org.opencontainers.image.ref.name": n.to_string(),
+                    },
                 });
                 if let Some((os, arch)) = platform.and_then(|p| p.split_once('/')) {
                     descriptor["platform"] =

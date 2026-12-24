@@ -2228,33 +2228,29 @@ new directory such as `out`.
 
 </summary>
 
-`unpack` applies one image of `index.json`. `docker load` loads every image that it finds, and it can
-read another file. With the classic image store, it reads `manifest.json`. With the containerd image
-store, it reads `index.json` when the archive has an `oci-layout` file, and `manifest.json` when it
-has none.
+`unpack` applies one image of `index.json`. `docker load` loads every image that it finds. With the
+classic image store, it reads `manifest.json`. With the containerd image store, it reads `index.json`
+when the archive has an `oci-layout` file that gives a version, and `manifest.json` otherwise.
 
-`unpack` refuses the archive, and exits `1`, in these cases:
+`unpack` refuses the archive in these cases:
 
 - `manifest.json` names an image that `index.json` does not name.
 - `manifest.json` names a second image for the same platform as the applied image.
-- `index.json` gives one name to two images. `docker load` keeps only the last one under that name.
+- `index.json` gives one name to two images, of which `docker load` keeps only the last one.
 
 For the second case, `unpack` reads the platform from the config of each image, as Docker does. For
 the applied image, the platform in `index.json` counts too. `x86_64` is `amd64`. An amd64 host runs a
 386 image, and an arm64 host runs an arm one, so each of these pairs counts as one platform.
 
-When `manifest.json` names an image for another platform, `unpack` applies its own image and prints a
-warning with the config digest of the other one. It does so with `--platform` too. `docker save` of a
-multi-platform image writes such an archive: its `manifest.json` names only one platform.
+`docker load` can still load another image than the one that you unpacked:
 
-So `docker load` can still load other images than the one that you unpacked:
+- An image for another platform in `manifest.json`, as `docker save` of a multi-platform image writes.
+  `unpack` warns with its config digest, also with `--platform`. `docker run` can still start such an
+  image, and prints only a warning about the platform.
+- Another image of `index.json`, under its own name or none, or for another platform. `unpack` warns
+  when `index.json` lists more than one entry, but not with `--platform`.
 
-- The image in the warning. If the host has another platform, `docker run` can still start it, and
-  prints only a warning about the platform.
-- Another image of `index.json`, under its own name or for another platform. Without `--platform`,
-  `unpack` warns when `index.json` lists more than one entry. With `--platform`, it does not.
-
-To audit what you run, load an archive that holds one image.
+This is safest with an archive that holds one image.
 
 </details>
 

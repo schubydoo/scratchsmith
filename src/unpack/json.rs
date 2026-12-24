@@ -24,7 +24,9 @@ const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
 // Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
 // a key it reads in another case. Go's encoding/json, which Docker, containerd and skopeo use,
 // matches a field name in any case, so `{"layers":[a],"Layers":[b]}` names layer b to them and
-// layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys.
+// layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys. So may
+// `annotations`, which it does read: Go puts them in a map, which matches case exactly and keeps the
+// last of a repeated key, as serde_json does.
 pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> {
     let raw: RawJson = serde_json::from_slice(bytes)?;
     let descriptors = |obj: &[(String, RawJson)]| -> Result<()> {
