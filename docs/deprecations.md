@@ -300,7 +300,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
@@ -426,6 +426,8 @@ release is under each of them, with the part that changed.
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
+- Through 2.7.1:
+    - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
 
 </details>
 
@@ -1045,7 +1047,8 @@ nothing, because it checked the realm it used.
 ### The archive that `unpack` reads
 
 These cases are about the archive itself: the image that its `index.json` and `manifest.json`
-name, its JSON files, its tar headers, its size, and a change to it while `unpack` runs.
+name, its JSON files, its tar headers, its first bytes, its size, and a change to it while `unpack`
+runs.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1146,6 +1149,25 @@ archives now exit `1` before `unpack` writes any file:
 
 No OCI layout writer that we know of stores any of these, so no working image depends on the old
 reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An archive whose first bytes are compressed data
+
+</summary>
+
+`docker load` decompresses an archive whose first bytes are gzip, zstd, bzip2 or xz data. Through
+2.7.1, `unpack` read every archive as a plain tar. So a tar that starts with such bytes could show
+`unpack` one image and `docker load` another.
+
+Now `unpack` refuses an archive that starts with those bytes, from a file or a pipe, and exits `1`
+before it writes any file. The first bytes of a plain archive are the name of its first entry, and
+no image tool that we know of writes a name like that, so no working image depends on the old
+reading. `unpack` never read a compressed archive, and still does not. Decompress it first, such as
+with `gunzip app.oci.tar.gz`.
 
 </details>
 

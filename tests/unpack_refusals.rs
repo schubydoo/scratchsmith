@@ -148,7 +148,10 @@ enum Source {
 use Source::{File, Pipe};
 
 fn unpack(archive: &[Entry], source: Source, dest: &Path, args: &[&str]) -> Output {
-    let archive = tar_of(archive);
+    unpack_bytes(&tar_of(archive), source, dest, args)
+}
+
+fn unpack_bytes(archive: &[u8], source: Source, dest: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
     cmd.arg("unpack").args(args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -162,7 +165,7 @@ fn unpack(archive: &[Entry], source: Source, dest: &Path, args: &[&str]) -> Outp
             cmd.arg("/dev/stdin").arg(dest).stdin(Stdio::piped());
             let mut child = cmd.spawn().unwrap();
             // A refusal can come before the end of the archive, and closes the pipe.
-            let _ = child.stdin.take().unwrap().write_all(&archive);
+            let _ = child.stdin.take().unwrap().write_all(archive);
             child.wait_with_output().unwrap()
         }
     }
@@ -410,6 +413,59 @@ fn an_archive_that_image_tools_read_as_another_image_is_refused() {
             let tmp = tempfile::tempdir().unwrap();
             let out = unpack(&archive, source, &tmp.path().join("out"), &[]);
             assert_refused(&out, &[want], &format!("{want} ({source:?})"));
+        }
+    }
+}
+
+// TASK-860: `docker load` decompresses the whole archive by its first bytes, which in a tar are the
+// name of its first entry.
+#[test]
+fn an_archive_whose_first_bytes_are_compressed_data_is_refused() {
+    let shown = Image::amd64("shown");
+    let docker = json!([shown.docker_item()]);
+    let docker_save = layout(&index_of(&[&shown]), Some(&docker), &[&shown]);
+    let behind = |name: &[u8]| {
+        let mut entries = vec![file(name, "")];
+        entries.extend_from_slice(&docker_save);
+        tar_of(&entries)
+    };
+    // A zstd skippable frame that holds the whole tar, with other data after it. Its length is the
+    // rest of the first entry's name.
+    let len = u32::try_from(behind(b"").len() - 8).unwrap();
+    let mut skippable = behind(&[&[0x50, 0x2a, 0x4d, 0x18], &len.to_le_bytes()[..]].concat());
+    skippable.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0]);
+
+    for (archive, format) in [
+        (skippable, "zstd"),
+        (behind(&[0x5f, 0x2a, 0x4d, 0x18]), "zstd"),
+        (behind(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd"),
+        (behind(&[0x1f, 0x8b, 0x08]), "gzip"),
+        (behind(b"BZh"), "bzip2"),
+        (behind(&[0xfd, b'7', b'z', b'X', b'Z', 0]), "xz"),
+        // An honest archive that somebody compressed.
+        (gzip_of(&tar_of(&docker_save)), "gzip"),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let out = unpack_bytes(&archive, source, &dest, &[]);
+            let want = format!("refusing the OCI archive: its bytes start as {format} data");
+            assert_refused(&out, &[&want], &format!("{format} ({source:?})"));
+            assert!(!dest.exists(), "{format} ({source:?})");
+        }
+    }
+    // A plain archive unpacks, also one whose first name only comes near those bytes.
+    for archive in [
+        tar_of(&docker_save),
+        behind(b"BZ"),
+        behind(&[0x60, 0x2a, 0x4d, 0x18]),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let out = unpack_bytes(&archive, source, &dest, &[]);
+            assert!(out.status.success(), "{source:?}: {out:?}");
+            assert_eq!(std::fs::read(dest.join("who")).unwrap(), b"shown");
         }
     }
 }

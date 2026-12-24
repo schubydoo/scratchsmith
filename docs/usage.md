@@ -1974,7 +1974,8 @@ export, or a `docker save` archive from Docker 25 or later. `unpack` applies eac
 A whiteout is a layer entry that deletes a file from a lower layer, and `unpack` honors it.
 
 `unpack` reads layers that are gzip-compressed or not compressed. A layer of another type, such
-as zstd, stops the unpack with exit code `1`, and the message names the media type.
+as zstd, stops the unpack with exit code `1`, and the message names the media type. The archive
+itself must not be compressed, so decompress an `app.oci.tar.gz` first.
 
 `unpack` creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
@@ -2109,6 +2110,7 @@ It refuses these too:
 `unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
 tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
 
+- first bytes that are gzip, zstd, bzip2 or xz data, because `docker load` decompresses such an archive
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob

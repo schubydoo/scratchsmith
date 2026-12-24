@@ -236,8 +236,8 @@ impl StoredLayers<'_> {
     }
 }
 
-// The compression a runtime finds in a layer's first bytes, as Docker's `DetectCompression`
-// reads them, or `None` for a plain tar.
+// The compression that a runtime or `docker load` finds in the first bytes of a layer or of the whole
+// archive, as Docker's `DetectCompression` reads them, or `None` for a plain tar.
 fn compression_of(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x1f, 0x8b, 0x08]) {
         Some("gzip")
