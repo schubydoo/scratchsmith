@@ -15,7 +15,7 @@
 # release` runs. With `assets` set (below), that step creates the GitHub Release as
 # a DRAFT, uploads every asset, then un-drafts (publishes) — the git tag is created
 # only at publish, so the release locks IMMUTABLE with its assets already attached.
-# The pushed tag then triggers release.yml (the signed multi-arch GHCR image).
+# The published release then triggers release.yml (the signed multi-arch GHCR image).
 #
 # To pin a release to an exact version instead of the changeset-computed bump, dispatch
 # prepare-release with override_version; see the override guard in knope-prepare.yml.

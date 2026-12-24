@@ -1,14 +1,16 @@
 name: Release
 
-# On a `v*` tag: build and push a signed multi-arch FROM scratch image to GHCR.
+# When a GitHub release is published: build and push a signed multi-arch FROM scratch image to GHCR.
 # The static binaries it packs come from the release that knope-release.yml just
 # published — the image contains the exact signed, immutable release artifacts,
 # not a fresh rebuild.
 #
 # The release tarballs + checksums + cosign signature + SLSA provenance are built,
 # signed, staged, and PUBLISHED by knope-release.yml (which runs BEFORE the tag
-# exists, so the GitHub Release locks immutable with its assets). knope creates the
-# tag at publish as the scratchsmith-ci App; that tag push triggers this workflow.
+# exists, so the GitHub Release locks immutable with its assets). knope publishes the
+# release, which creates the tag, as the scratchsmith-ci App; that `release` event triggers this
+# workflow. The event has the ref of the release's tag, and GitHub takes this file from the
+# tagged commit.
 #
 # Verifying the GHCR image (identity is THIS workflow on the image's own tag ref, vX.Y.Z or a
 # pre-release such as v2.6.0-rc.1; the guard steps below refuse any other ref):
@@ -17,16 +19,16 @@ name: Release
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 # Verifying a downloaded release TARBALL is documented in knope-release.yml.
 #
-# crates.io publishing is handled by crates-io.yml (also `v*`-tag-triggered).
+# crates.io publishing is handled by crates-io.yml (triggered by the push of the `v*` tag).
 # A second job publishes the FUNCTIONAL `:toolbox` image (Wolfi base + the pack toolchain,
 # so `pack` runs inside it) — same identity, distinct `-toolbox` tags.
 # After both, the docker-hub job copies the two images by digest to
 # docker.io/scratchsmith/scratchsmith and signs them there with the same identity (TASK-390).
 # No job or workflow waits for it. If it fails, GHCR is complete: re-run only the failed job.
 #
-# workflow_dispatch is a manual fallback to (re)build the image for an existing
-# release — dispatch it FROM THE TAG (the "Use workflow from" picker lists tags),
-# so github.ref_name is the tag whose assets are downloaded.
+# There is no manual start. To recover a failed release, re-run its failed jobs: GitHub allows
+# that for 30 days after the run started, with the same tag and the same version of this file.
+# After that, or if this file itself needs the fix, publish a new release.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard Pinned-Dependencies), and the images that build the release images (BuildKit,
@@ -34,9 +36,8 @@ name: Release
 # this artifact-publishing workflow (cache-poisoning vector; zizmor).
 
 on:
-  push:
-    tags: ["v*"]
-  workflow_dispatch:
+  release:
+    types: [published] # also fires for a pre-release
 
 permissions:
   contents: read
@@ -54,13 +55,8 @@ concurrency:
 jobs:
   image:
     name: Signed multi-arch image → GHCR
-    # Run on a tag push, or a workflow_dispatch — but a dispatch from a branch has
-    # no release to source binaries from, so the guard step below fails it loud
-    # (skipping the job would report a misleading green "success").
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     # The signing job runs only where the environment's rule allows: v* tags (TASK-406). The
-    # cosign identity stays this workflow at the tag; the environment does not change it. A
-    # branch dispatch can stop here first, with the environment's own error, not the guard's.
+    # cosign identity stays this workflow at the tag; the environment does not change it.
     environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -72,24 +68,16 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
-      # Fail loud on a branch dispatch (the default in the "Run workflow" picker):
-      # this job sources binaries from a published release, which only exists for a
-      # tag. Silently skipping would look green while doing nothing — the opposite of
-      # this project's "fail loud, never silently" invariant.
+      # A release can have any tag name, so check it. Fail loud: a skipped job would look green.
       - name: Require a release tag
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
         run: |
-          if [ "$REF_TYPE" != tag ]; then
-            echo "::error::Dispatch Release FROM A TAG — the 'Use workflow from' picker lists tags. Running it from a branch has no published release to pack into the image."
-            exit 1
-          fi
           # Verifiers accept this workflow's signature only at the image's own v tag, a vX.Y.Z
           # release or a pre-release such as v2.6.0-rc.1 (TASK-381 F85, TASK-407), so an image
           # signed from any other tag would fail every documented check.
-          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::Release runs only from a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF_NAME'."
+          if ! [[ "$REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Release runs only for a release with a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF'."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,9 +159,7 @@ jobs:
     # published release binary, same signing identity, distinct `-toolbox` tags. It has a RUN
     # (apk add), so the arm64 leg needs QEMU emulation (hence the longer timeout).
     name: Signed :toolbox image → GHCR
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    # Same v* tag rule as the image job (TASK-406). A branch dispatch can stop here first,
-    # with the environment's own error, not the guard's.
+    # Same v* tag rule as the image job (TASK-406).
     environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 25 # the arm64 `apk add` runs under QEMU emulation
@@ -187,18 +173,13 @@ jobs:
     steps:
       - name: Require a release tag
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
         run: |
-          if [ "$REF_TYPE" != tag ]; then
-            echo "::error::Dispatch Release FROM A TAG — the :toolbox image packs the published release binary."
-            exit 1
-          fi
           # Verifiers accept this workflow's signature only at the image's own v tag, a vX.Y.Z
           # release or a pre-release such as v2.6.0-rc.1 (TASK-381 F85, TASK-407), so an image
           # signed from any other tag would fail every documented check.
-          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::Release runs only from a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF_NAME'."
+          if ! [[ "$REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Release runs only for a release with a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF'."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
