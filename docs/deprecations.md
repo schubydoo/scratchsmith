@@ -288,7 +288,7 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, in two cases a gate passed what it never checked, and in one
+Some input was the attack itself, in three cases a gate passed what it never checked, and in one
 case the result itself was the hazard. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
 in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
@@ -300,7 +300,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -442,6 +442,7 @@ release is under each of them, with the part that changed.
     - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
     - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
     - [A link at the default SBOM path](#link-at-the-default-sbom-path)
+    - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
 
 </details>
 
@@ -890,6 +891,25 @@ it cannot copy there, such as the package database of an RPM system. It still ex
 when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
 another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
 more room.
+
+</details>
+
+<details markdown="1" id="scan-file-without-owner-read">
+<summary markdown="block">
+
+#### `--sbom` or `--scan` with a file that its owner cannot read
+
+</summary>
+
+A staged file keeps the read, write and execute bits of its source, which can give the owner no read
+access, as in mode `0055`. Through 2.7.1, syft and grype left such a file out with no message, so the
+SBOM did not list it and `--scan-fail-on` passed without a check of it. Now `pack` gives the owner
+read access [while the two tools run](usage.md#files-without-owner-read-access), and then sets the
+mode back. The gate can then fail on a finding in such a file. The mode of the delivered file does
+not change.
+
+If `pack` cannot make the file readable, a pack with `--scan-fail-on` exits `1`. Without that gate,
+the report has a warning. Give the owner of the source file read access, or leave the file out.
 
 </details>
 

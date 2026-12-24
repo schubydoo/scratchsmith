@@ -814,6 +814,18 @@ The pack cannot see a loss in these cases:
   does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
   standard error, before the scan, tells you.
 
+#### Files without owner read access
+
+A staged file keeps the read, write and execute bits of its source. If they give the owner no read
+access, as in mode `0055`, syft and grype would leave the file out. So `pack` gives the owner that
+access while the two tools run, and then sets the mode back. A pack
+changes the mode in the `--output` directory only if it
+[stages in that directory itself](#stage-a-rootfs-directory-and-build-no-image). If such a pack is
+killed while a tool runs, the file keeps the added read access.
+
+If `pack` cannot make a file readable, a pack with `--scan-fail-on` fails with exit code 1. Without
+that gate, the report has a warning that names the file.
+
 #### The configuration of syft and grype
 
 syft and grype start in a private folder in `$TMPDIR` (or in `/`, if there can be none), so they do not

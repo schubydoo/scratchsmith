@@ -6,6 +6,7 @@ mod glibc;
 mod locales;
 mod output;
 mod package_lookup;
+mod readable;
 mod tag;
 mod target;
 
@@ -14,6 +15,7 @@ use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
+use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
 use crate::display;
@@ -1177,6 +1179,19 @@ fn finish_staging(
         }
         _ => None,
     };
+    // After the copy into the output directory and before the image layer, so both have the own
+    // mode of each file. Only a pack in the output directory itself changes a delivered file.
+    let readable = reads_tree.then(|| Readable::make(dest)).transpose()?;
+    let unread = readable
+        .as_ref()
+        .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
+    if let Some(why) = unread {
+        // As in `maybe_scan`: a gate must not pass what grype did not see.
+        if opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
+            bail!("--scan-fail-on cannot pass this pack: {why}");
+        }
+        warnings.push(why);
+    }
     let ((sbom, loss), ms) =
         timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
@@ -1184,6 +1199,7 @@ fn finish_staging(
     let ((scan, warning), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(warning);
+    readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {
         extras,
         owners: found,

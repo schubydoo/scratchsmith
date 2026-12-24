@@ -54,9 +54,9 @@ type Inode = (u64, u64);
 /// filter can hide it. So a new entry in that tick, or with no birth time, passes as the old one if
 /// its owner is this user, or shows as this user.
 #[derive(Clone, Copy, Debug)]
-struct FileId {
+pub(super) struct FileId {
     inode: Inode,
-    kind: FileType,
+    pub(super) kind: FileType,
     owner: u32,
     /// Neither chmod, a hard link nor a write changes it, unlike the change time.
     born: Option<(i64, u32)>,
@@ -64,7 +64,7 @@ struct FileId {
 
 impl FileId {
     /// The entry `name` in `dir`, or `dir` itself when `name` is empty. Follows no link.
-    fn of(
+    pub(super) fn of(
         dir: impl std::os::fd::AsFd,
         name: impl rustix::path::Arg + Copy,
     ) -> rustix::io::Result<Self> {
@@ -91,7 +91,7 @@ impl FileId {
         })
     }
 
-    fn is(&self, other: &Self) -> bool {
+    pub(super) fn is(&self, other: &Self) -> bool {
         let born = self.born.zip(other.born);
         (self.inode, self.kind, self.owner) == (other.inode, other.kind, other.owner)
             && born.is_none_or(|(mine, theirs)| mine == theirs)
@@ -1043,7 +1043,7 @@ fn inode(stat: &rustix::fs::Stat) -> Inode {
     (stat.st_dev, stat.st_ino)
 }
 
-fn open_dir(
+pub(super) fn open_dir(
     at: impl std::os::fd::AsFd,
     name: impl rustix::path::Arg,
     more: OFlags,
@@ -1143,7 +1143,7 @@ fn maps_every_user() -> bool {
 }
 
 // The names in `dir`, sorted.
-fn names_in(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
+pub(super) fn names_in(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
