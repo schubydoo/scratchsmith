@@ -1139,8 +1139,17 @@ pub(crate) mod tests {
             assert!(out.status.success(), "{out:?}");
         }
         assert_eq!(links(ours.path()), links(theirs.path()));
-        let cache = |root: &Path| parse(&fs::read(root.join("etc/ld.so.cache")).unwrap()).unwrap();
-        assert_eq!(shown(&cache(ours.path())), shown(&cache(theirs.path())));
+        // For two ABIs with one soname, a plain run can record the type of the library that the link
+        // does not lead to. That depends on the order of the directory.
+        let cache = |root: &Path| {
+            let bytes = fs::read(root.join("etc/ld.so.cache")).unwrap();
+            let mut entries = shown(&parse(&bytes).unwrap());
+            let all = entries.len();
+            entries.retain(|entry| !entry.starts_with("libboth.so.1 "));
+            assert_eq!(entries.len(), all - 1);
+            entries
+        };
+        assert_eq!(cache(ours.path()), cache(theirs.path()));
     }
 
     // ldconfig checks the machine only on x86. The links need no cache format, so a host without one
