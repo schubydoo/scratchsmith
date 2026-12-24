@@ -2187,8 +2187,8 @@ names what it refused. These can hit honest input:
 - in rare cases, [a valid archive](deprecations.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
-Docker, BuildKit, skopeo and `pack --oci-archive` write no such content in an image. So do not run a
-refused image until you know who built it, or that the cause of the refusal is harmless.
+Apart from that archive, Docker, BuildKit, skopeo and `pack --oci-archive` write no such content. So do
+not run a refused image until you know who built it, or that the cause of the refusal is harmless.
 
 `unpack` also refuses these, with exit `1`:
 
