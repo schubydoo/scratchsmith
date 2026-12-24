@@ -240,30 +240,6 @@ fn a_header_that_is_neither_ustar_nor_gnu_refuses_the_layer() {
     }
 }
 
-#[test]
-fn a_pax_global_header_is_skipped_as_runtimes_skip_it() {
-    // TASK-312 (F3). The global header was handed to replace_existing, which deleted the
-    // existing path it names, though Docker and containerd ignore the entry.
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("keep"), b"k").unwrap();
-    let mut h = tar::Header::new_ustar();
-    h.set_path("keep").unwrap();
-    h.set_entry_type(tar::EntryType::XGlobalHeader);
-    let body = b"20 comment=a commit\n";
-    h.set_size(body.len() as u64);
-    h.set_mode(0o644);
-    let mut applied = Applied::default();
-    let count = apply_layer(
-        Cursor::new(&raw_layer(vec![(h, body.to_vec())])),
-        tmp.path(),
-        &mut applied,
-    )
-    .unwrap();
-    assert_eq!(count, 1, "only `after` counts");
-    assert_eq!(std::fs::read(tmp.path().join("keep")).unwrap(), b"k");
-    assert!(tmp.path().join("after").is_file());
-}
-
 // TASK-753: Go drops an extension header that a PAX global header follows, and GNU tar applies it
 // to the entry after both. tar refuses the pair, so the scan fails before `first` is written.
 #[test]

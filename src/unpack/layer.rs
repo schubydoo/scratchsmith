@@ -1,10 +1,11 @@
-//! Apply one layer to the target directory: its whiteouts, then its entries, with the setuid,
-//! setgid and mode records that `unpack` keeps across layers.
+//! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
+//! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
 
-use super::headers::go_owner;
+use super::headers::{device_number, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
-    clean_marker_path, entry_rel, hard_link_rel, is_marker, read_paths_two_ways, scan_layer,
+    clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
+    scan_layer, still_absent, HeaderDir,
 };
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
@@ -12,8 +13,8 @@ use super::walk::{
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -48,6 +49,44 @@ impl SetId {
     }
 }
 
+// A device or FIFO of the image, for which `unpack` writes an empty file.
+#[derive(Clone, Copy)]
+pub(super) struct Node {
+    kind: &'static str,
+    number: Option<(u32, u32)>,
+}
+
+impl Node {
+    fn of(header: &tar::Header) -> Option<Self> {
+        let kind = header.entry_type();
+        let (kind, number) = if kind.is_character_special() {
+            ("character device", device_number(header))
+        } else if kind.is_block_special() {
+            ("block device", device_number(header))
+        } else if kind.is_fifo() {
+            ("FIFO", None)
+        } else {
+            return None;
+        };
+        Some(Self { kind, number })
+    }
+
+    // The warning for the node at `image`.
+    pub(super) fn warning(self, image: &Path) -> String {
+        let number = self
+            .number
+            .map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
+        format!(
+            "wrote an empty file at {}, which is a {}{number} in the image",
+            shown(image.display(), SHOWN_MAX),
+            self.kind
+        )
+    }
+}
+
+// About what a header takes in `Applied::header_dirs` beside its name and directory.
+const HEADER_COST: u64 = 160;
+
 // What extraction remembers across layers, keyed by image path.
 #[derive(Default)]
 pub(super) struct Applied {
@@ -58,10 +97,15 @@ pub(super) struct Applied {
     // Directory modes without owner rwx, held back until the last layer so that a user who is
     // not root can still write into the directory. The setuid and setgid bits are masked.
     pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
+    // The devices and FIFOs of the final image.
+    nodes: std::collections::BTreeMap<PathBuf, Node>,
+    // The PAX global headers for which some runtimes make a directory that a layer lacks, each with
+    // that directory.
+    header_dirs: std::collections::BTreeMap<PathBuf, PathBuf>,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
-    // The path bytes ever added to the two records above and to `linked_names`, against
-    // MAX_RECORD_BYTES.
+    // The path bytes ever added to the four records above, to `linked_names` and to the `kept` files
+    // of a layer, and `HEADER_COST` for each header, against MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
@@ -69,6 +113,9 @@ pub(super) struct Applied {
     // the setuid or setgid state that the last entry gave each file, by its identity.
     linked_names: std::collections::BTreeSet<PathBuf>,
     linked: HashMap<DirId, Option<SetId>>,
+    // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
+    // layers count too, since they can link to another name of such a file.
+    aufs_files: HashSet<DirId>,
 }
 
 impl Applied {
@@ -102,12 +149,57 @@ impl Applied {
         Ok(())
     }
 
-    // Charge a path newly added to the setid, dir_modes or linked_names record.
+    // Record whether `image` is a device or FIFO.
+    fn mark_node(&mut self, image: &Path, node: Option<Node>) -> Result<()> {
+        let Some(node) = node else {
+            self.nodes.remove(image);
+            return Ok(());
+        };
+        if self.nodes.insert(image.to_path_buf(), node).is_none() {
+            self.record(image)?;
+        }
+        Ok(())
+    }
+
+    // Record a PAX global header that `read_paths_two_ways` lets pass with a warning.
+    fn mark_header(&mut self, header: &HeaderDir<'_>) -> Result<()> {
+        let HeaderDir { name, dir } = *header;
+        // A later directory for the same name is bounded by the name already charged.
+        if self
+            .header_dirs
+            .insert(name.to_path_buf(), dir.to_path_buf())
+            .is_none()
+        {
+            // No other limit keeps their number small.
+            self.recorded += HEADER_COST;
+            self.record(name)?;
+            self.record(dir)?;
+        }
+        Ok(())
+    }
+
+    // The warnings for what the image holds and its final tree at `dest` does not.
+    pub(super) fn warnings(&self, dest: &Path) -> Result<impl Iterator<Item = String> + '_> {
+        let nodes = self.nodes.iter().map(|(path, node)| node.warning(path));
+        let headers = still_absent(dest, &self.header_dirs)?.into_iter();
+        Ok(nodes.chain(headers.map(|HeaderDir { name, dir }| {
+            format!(
+                "some container runtimes make the directory {} for PAX global header {} in a \
+                 layer; unpack does not",
+                shown(dir.display(), SHOWN_MAX),
+                shown(name.display(), SHOWN_MAX)
+            )
+        })))
+    }
+
+    // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
+    // or to `kept`.
     fn record(&mut self, image: &Path) -> Result<()> {
         self.recorded += image.as_os_str().len() as u64;
         if self.recorded > MAX_RECORD_BYTES {
             bail!(
-                "the image's setuid, setgid, restricted directory and hard link paths run past \
+                "the records of the image's setuid, setgid, restricted directory, device, FIFO, hard \
+                 link and AUFS file paths and PAX global header names take more than \
                  {MAX_RECORD_BYTES} bytes in all; refusing"
             );
         }
@@ -131,35 +223,30 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from both records, and `path` itself unless `keep_self`: a
-// whiteout removed them. `Path` orders by component, so the descendants sit right after
-// `path`, and a range walk touches only them. A `retain` over the whole record per whiteout
-// would let a hostile layer make this quadratic.
+// Drop everything under `path` from the `setid`, `dir_modes` and `nodes` records, and `path` itself
+// unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
+// right after `path`, and a range walk touches only them. A `retain` over the whole record per
+// whiteout would let a hostile layer make this quadratic.
 fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
-    let under = |p: &&PathBuf| p.starts_with(path);
-    let gone_too = |p: &&PathBuf| !(keep_self && p.as_path() == path);
-    let gone: Vec<PathBuf> = applied
-        .setid
-        .range(path.to_path_buf()..)
-        .map(|(p, _)| p)
-        .take_while(under)
-        .filter(gone_too)
-        .cloned()
-        .collect();
-    for p in gone {
-        applied.setid.remove(&p);
+    fn drop_under<V>(
+        record: &mut std::collections::BTreeMap<PathBuf, V>,
+        path: &Path,
+        keep_self: bool,
+    ) {
+        let gone: Vec<PathBuf> = record
+            .range(path.to_path_buf()..)
+            .map(|(p, _)| p)
+            .take_while(|p| p.starts_with(path))
+            .filter(|p| !(keep_self && p.as_path() == path))
+            .cloned()
+            .collect();
+        for p in gone {
+            record.remove(&p);
+        }
     }
-    let gone: Vec<PathBuf> = applied
-        .dir_modes
-        .range(path.to_path_buf()..)
-        .map(|(p, _)| p)
-        .take_while(under)
-        .filter(gone_too)
-        .cloned()
-        .collect();
-    for p in gone {
-        applied.dir_modes.remove(&p);
-    }
+    drop_under(&mut applied.setid, path, keep_self);
+    drop_under(&mut applied.dir_modes, path, keep_self);
+    drop_under(&mut applied.nodes, path, keep_self);
 }
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
@@ -190,7 +277,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .iter()
         .map(|p| clean_marker_path(p))
         .collect::<Result<Vec<_>>>()?;
-    read_paths_two_ways(dest.canon, &scan.entries, &markers)?;
+    for header in read_paths_two_ways(dest.canon, &scan, &markers)? {
+        applied.mark_header(&header)?;
+    }
     apply_whiteouts(dest, &markers, applied)?;
 
     // Pass 2: real files (skip the whiteout markers themselves).
@@ -208,6 +297,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
         root: None,
         own_links: std::collections::HashSet::new(),
         fast: true,
+        kept: HashMap::new(),
+        globals: scan.globals,
     };
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
@@ -240,6 +331,64 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[PathBuf], applied: &mut Applied) -
     Ok(())
 }
 
+// The identity of what is at `at`, a symlink itself and not its target.
+fn inode_at(at: Place<'_>) -> Result<DirId> {
+    rustix::fs::statat(at.parent, at.name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .map(|stat| DirId::of(&stat))
+        .with_context(|| format!("stat {}", shown(at.image.display(), SHOWN_MAX)))
+}
+
+// The start of the name of the directory in which AUFS keeps the files that have hard links. Docker
+// compares no more than this.
+const AUFS_LINKS: &[u8] = b".wh..wh.plnk";
+
+// Whether a clean path starts in the AUFS link directory.
+fn in_aufs_links(rel: &Path) -> bool {
+    let first = rel.components().next();
+    first.is_some_and(|part| part.as_os_str().as_bytes().starts_with(AUFS_LINKS))
+}
+
+// The mode, user ID and group ID that an entry gives.
+type ModeAndOwner = (u32, Option<u32>, Option<u32>);
+
+fn mode_and_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<ModeAndOwner> {
+    let (uid, gid) = go_owner(e)?;
+    Ok((e.header().mode().unwrap_or(0) & 0o7777, uid, gid))
+}
+
+// A file that the layer stores in the AUFS link directory (TASK-862). Docker's storage drivers
+// without overlay do not extract it. They look a hard link into that directory up by its last part
+// alone, and make a file of its own with the kept file's bytes, mode and owner. Here all are one
+// file.
+struct Kept {
+    // Where `unpack` wrote it.
+    image: PathBuf,
+    given: ModeAndOwner,
+    // Another entry wrote to the same place, or the layer keeps a second file of this name. Docker
+    // writes that one over the first and does not cut it to length.
+    replaced: bool,
+}
+
+// Refuse an entry that lands at `image` if a PAX global header names that path or one above it,
+// or if it is no directory and lies above such a name. Pass 1 compared the paths as written, so
+// this finds an entry written through one of the layer's own links.
+fn check_globals(globals: &BTreeSet<PathBuf>, image: &Path, is_dir: bool) -> Result<()> {
+    use std::ops::Bound::{Included, Unbounded};
+    let landed = image.strip_prefix("/").unwrap_or(image);
+    // Sorted by component, a path comes right after the name above it and right before the
+    // names beneath it.
+    let mut to = globals.range::<Path, _>((Unbounded, Included(landed)));
+    let mut from = globals.range::<Path, _>((Included(landed), Unbounded));
+    let name = to
+        .next_back()
+        .filter(|name| landed.starts_with(name))
+        .or_else(|| {
+            from.next()
+                .filter(|name| !is_dir && name.starts_with(landed))
+        });
+    name.map_or(Ok(()), |name| Err(global_in_use(name)))
+}
+
 // The second pass over one layer, which writes its entries.
 struct Extraction<'a> {
     dest: Dest<'a>,
@@ -252,6 +401,10 @@ struct Extraction<'a> {
     own_links: std::collections::HashSet<DirId>,
     // Whether `make_dir_in_root` still tries openat2.
     fast: bool,
+    // The files in the AUFS link directory, by the last part of their name.
+    kept: HashMap<OsString, Kept>,
+    // The names of the layer's PAX global headers. None lies beneath another: pass 1 refused that.
+    globals: BTreeSet<PathBuf>,
 }
 
 impl Extraction<'_> {
@@ -289,6 +442,12 @@ impl Extraction<'_> {
             image: &image,
         };
         let kind = e.header().entry_type();
+        check_globals(&self.globals, &image, kind.is_dir())?;
+        // Docker's cleaned name keeps a leading `/`, so such a name keeps no file.
+        let keep = kind.is_file() && !path.has_root() && in_aufs_links(&rel);
+        if let Some(kept) = self.kept.get_mut(&name) {
+            kept.replaced |= kept.image == image;
+        }
         replace_existing(
             at,
             &self.dest.given.join(parent_rel),
@@ -300,7 +459,9 @@ impl Extraction<'_> {
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
             let target = hard_link_in_root(root, e, path, at)?;
+            self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
             link_mode(e, at, &target, setid, applied)?;
+            applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else {
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
             // kernel starts from that directory. The path stays short however deep the entry is
@@ -313,23 +474,88 @@ impl Extraction<'_> {
                     shown(image.display(), SHOWN_MAX)
                 )
             })?;
-            // A new file can take the inode number of a linked file that is gone.
-            if !applied.linked.is_empty() {
-                if let Ok(stat) =
-                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-                {
-                    applied.linked.remove(&DirId::of(&stat));
-                }
-            }
-            if kind.is_symlink() {
-                let stat =
-                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-                        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
-                self.own_links.insert(DirId::of(&stat));
-            }
+            self.note_inode(at, kind.is_symlink(), keep, applied)?;
         }
         if kind.is_dir() {
             hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
+        }
+        if !kind.is_hard_link() {
+            applied.mark_node(&image, Node::of(e.header()))?;
+        }
+        if keep {
+            applied.record(&image)?;
+            let kept = Kept {
+                image,
+                given: mode_and_owner(e)?,
+                replaced: self.kept.contains_key(&name),
+            };
+            self.kept.insert(name, kept);
+        }
+        Ok(())
+    }
+
+    // Bring the records of files by identity up to date with the entry just written at `at`, which is
+    // no hard link.
+    fn note_inode(
+        &mut self,
+        at: Place<'_>,
+        symlink: bool,
+        keep: bool,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        if !symlink && !keep && applied.linked.is_empty() && applied.aufs_files.is_empty() {
+            return Ok(());
+        }
+        let id = inode_at(at)?;
+        // A new file can take the inode number of a linked file that is gone.
+        applied.linked.remove(&id);
+        applied.aufs_files.remove(&id);
+        if symlink {
+            self.own_links.insert(id);
+        } else if keep {
+            applied.aufs_files.insert(id);
+        }
+        Ok(())
+    }
+
+    // Refuse the hard link `e`, made at `at` to the file at `target` in the image, where a runtime
+    // makes another file of it (see `Kept`). An honest AUFS layer passes: the link and the kept file
+    // are one inode there, so their entries agree, and each link names the kept file itself. Without
+    // a kept file such a runtime fails, so no image runs that differs from this tree.
+    fn check_aufs_link<R: Read>(
+        &self,
+        e: &mut tar::Entry<'_, R>,
+        path: &Path,
+        at: Place<'_>,
+        target: &Path,
+        aufs_files: &HashSet<DirId>,
+    ) -> Result<()> {
+        let (src, parent, name) = hard_link_rel(e, path)?;
+        if src.has_root() || !in_aufs_links(&parent) {
+            if aufs_files.is_empty() {
+                return Ok(());
+            }
+            if aufs_files.contains(&inode_at(at)?) {
+                bail!(
+                    "refusing hard link {} to {}: that is another name of an AUFS file, and some \
+                     container runtimes make a file of its own for each name",
+                    shown(path.display(), SHOWN_MAX),
+                    shown(src.display(), SHOWN_MAX)
+                );
+            }
+            return Ok(());
+        }
+        let Some(kept) = self.kept.get(&name) else {
+            return Ok(());
+        };
+        if kept.image != target || kept.replaced || kept.given != mode_and_owner(e)? {
+            bail!(
+                "refusing hard link {} to {}: some container runtimes give it the content, mode \
+                 and owner of the AUFS file {}, which can differ from the link's",
+                shown(path.display(), SHOWN_MAX),
+                shown(src.display(), SHOWN_MAX),
+                shown(kept.image.display(), SHOWN_MAX)
+            );
         }
         Ok(())
     }

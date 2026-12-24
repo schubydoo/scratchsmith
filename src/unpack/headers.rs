@@ -1,15 +1,19 @@
 //! Refuse a tar entry whose header a Go-based container runtime reads another way than the tar
 //! crate does, and read an entry's owner as that runtime does.
 
-use super::limits::{escape_tar_err, shown, SHOWN_MAX};
+use super::limits::{escape_tar_err, shown, META_MAX, SHOWN_MAX};
 use super::tar_guard::Described;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use std::ffi::OsStr;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 // Refuse an entry that a Go-based runtime reads another way than tar does here, before anything
-// is written. `Ok(true)` is a PAX global header, which carries no file: Docker and containerd
-// skip it, so the caller skips it too (TASK-312). tar itself refuses one between an extension
-// header and its entry (TASK-753).
+// is written. `Ok(true)` is a PAX global header, which carries no file, so the caller extracts none
+// (TASK-312). Some runtimes still act on its name, which a layer's scan checks with
+// `global_header_names`. tar itself refuses one between an extension header and its entry
+// (TASK-753).
 // - A header that is neither ustar 00 nor GNU (TASK-328). tar folds `L`, `K` and `x` headers into
 //   the next entry only under those two formats, so under another one they become entries of
 //   their own. No layer writer that Docker or BuildKit uses emits one.
@@ -71,6 +75,50 @@ pub(super) fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> 
     let shown_name = name();
     pax_read_two_ways(e).with_context(|| format!("refusing entry {shown_name} in {place}"))?;
     Ok(false)
+}
+
+// The names that a runtime may give the PAX global header `e` of a layer. Go hands one out as an entry
+// named by its header, or by the last `path` of its own records. It drops an error in another record
+// there and reads the records in no fixed order, so either name can stand: both are returned.
+pub(super) fn global_header_names<R: Read>(
+    e: &mut tar::Entry<'_, R>,
+    place: &str,
+) -> Result<Vec<PathBuf>> {
+    let header_name = e.header().path_bytes().into_owned();
+    let refusing = || {
+        let name = shown(String::from_utf8_lossy(&header_name), SHOWN_MAX);
+        format!("refusing PAX global header {name} in {place}")
+    };
+    prefix_read_two_ways(e.header().as_bytes()).with_context(refusing)?;
+    let mut body = Vec::new();
+    e.take(META_MAX + 1)
+        .read_to_end(&mut body)
+        .map_err(escape_tar_err)
+        .with_context(refusing)?;
+    if body.len() as u64 > META_MAX {
+        return Err(anyhow!("it is longer than {META_MAX} bytes")).with_context(refusing);
+    }
+    let records = pax_records(&body)
+        .context("it holds a malformed record, which container runtimes refuse")
+        .with_context(refusing)?;
+    let path = records.iter().rev().find(|(key, _)| *key == b"path");
+    let mut names = vec![PathBuf::from(OsStr::from_bytes(&header_name))];
+    if let Some((_, path)) = path.filter(|(_, path)| !path.is_empty()) {
+        names.push(PathBuf::from(OsStr::from_bytes(path)));
+    }
+    Ok(names)
+}
+
+// The major and minor number of the device that a runtime makes from a device entry, cut to the 12 and
+// 20 bits that the kernel's mknod takes, so 4096:0 is 0:0. `None` where Go cannot read a field and
+// fails.
+pub(super) fn device_number(header: &tar::Header) -> Option<(u32, u32)> {
+    let block = header.as_bytes();
+    let part = |field: &[u8], mask: i64| u32::try_from(go_numeric(field)? & mask).ok();
+    Some((
+        part(&block[329..337], 0xfff)?,
+        part(&block[337..345], 0xf_ffff)?,
+    ))
 }
 
 // An entry that Go reads no data for, whatever its size says.
