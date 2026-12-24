@@ -71,7 +71,7 @@ fn maybe_scan(
         return Ok((None, None));
     };
     let (summary, loss) = supplychain::run_grype(rootfs)?;
-    if let Some(threshold) = req.fail_on {
+    if let Some(threshold) = req.gate() {
         let n = summary.at_or_above(threshold);
         if n > 0 {
             bail!(
@@ -85,7 +85,7 @@ fn maybe_scan(
             );
         }
     }
-    let gated = req.fail_on.is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
+    let gated = req.gate().is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
     let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
     if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
@@ -694,8 +694,8 @@ pub(crate) const GO_UPX_SCAN_GATE: &str = "--upx (or `upx = true`) cannot go wit
 fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
     (opts.upx && (opts.sbom.is_some() || opts.scan.is_some())).then_some(
         "--upx with --sbom or --scan is deprecated, and 3.0 will refuse it: syft and grype read \
-         the compressed program, and may not list what it was built from. Write the SBOM and \
-         scan without --upx",
+         the compressed program, and may not list what it was built from, so a severity \
+         limit can miss it. Write the SBOM and scan without --upx",
     )
 }
 
@@ -959,7 +959,11 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     }
     let (mut warnings, gate) =
         supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some())?;
-    let opts = &with_gate(opts, gate);
+    let mut opts = opts.clone();
+    if let Some(scan) = &mut opts.scan {
+        scan.project_fail_on = gate;
+    }
+    let opts = &opts;
     let default = opts.sbom.as_ref().filter(|req| req.default_path);
     let link = default.filter(|req| req.path.is_symlink());
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
@@ -990,15 +994,6 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
         &opts.sysroot,
         opts.source.as_ref(),
     ))
-}
-
-// `opts` with the scan gate `gate` of a project. The stricter of the two wins.
-fn with_gate(opts: &PackOptions, gate: Option<supplychain::Severity>) -> PackOptions {
-    let mut opts = opts.clone();
-    if let Some(scan) = &mut opts.scan {
-        scan.fail_on = scan.fail_on.into_iter().chain(gate).min();
-    }
-    opts
 }
 
 /// What a sink delivered, with only the fields that sink sets. The report's four delivery
@@ -1215,7 +1210,7 @@ fn finish_staging(
         .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
     if let Some(why) = unread {
         // As in `maybe_scan`: a gate must not pass what grype did not see.
-        if opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
+        if opts.scan.is_some_and(|scan| scan.gate().is_some()) {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
         warnings.push(why);
@@ -2603,6 +2598,7 @@ mod tests {
         let go = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
         let gate = Some(crate::supplychain::ScanRequest {
             fail_on: Some(crate::supplychain::Severity::High),
+            project_fail_on: None,
         });
         let upx_only = PackOptions {
             upx: true,
@@ -2619,6 +2615,17 @@ mod tests {
         };
         refuse_upx_scan_gate_on_go(&go, &upx_only).unwrap();
         refuse_upx_scan_gate_on_go(&go, &gate_only).unwrap();
+        // The gate of a project's grype configuration packed with --upx through 2.7.1.
+        let project = PackOptions {
+            upx: true,
+            scan: Some(crate::supplychain::ScanRequest {
+                fail_on: None,
+                project_fail_on: Some(crate::supplychain::Severity::Low),
+            }),
+            ..PackOptions::default()
+        };
+        refuse_upx_scan_gate_on_go(&go, &project).unwrap();
+        assert!(upx_supplychain_deprecation(&project).is_some());
         let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
         assert!(err.to_string().contains("for a Go program"), "{err}");
     }
@@ -3423,7 +3430,7 @@ mod tests {
                 format: crate::supplychain::SbomFormat::CyclonedxJson,
             })
         };
-        let scan = || Some(crate::supplychain::ScanRequest { fail_on: None });
+        let scan = || Some(crate::supplychain::ScanRequest::default());
         for (upx, sbom, scan, warned) in [
             (true, sbom(), None, true),
             (true, None, scan(), true),

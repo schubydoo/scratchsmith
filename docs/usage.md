@@ -869,7 +869,9 @@ off, the warning also tells you to check the packed image with `--smoke`.
 
 Some flags do not go with `--upx`.
 
-Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`.
+Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`. A `fail-on-severity` in the grype file
+of a project does not count here: with `--upx --scan`, it still gates what grype finds, with the warning
+below.
 
 - UPX compresses the program, and syft and grype cannot read the Go modules inside it. So the gate
   can pass vulnerabilities that it never counted.

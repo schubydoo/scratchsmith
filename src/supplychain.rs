@@ -280,9 +280,20 @@ pub enum Severity {
 
 /// A request to vulnerability-scan during a pack. `fail_on` (when set) gates the pack:
 /// a finding at or above that severity aborts before delivery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScanRequest {
     pub fail_on: Option<Severity>,
+    /// The `fail-on-severity` of a project's grype configuration, which `pack` reads itself. It gates
+    /// the findings too, but it does not refuse `--upx`, so such a pack works as when grype read it.
+    pub project_fail_on: Option<Severity>,
+}
+
+impl ScanRequest {
+    /// The severity that gates the pack: the stricter of the two.
+    #[must_use]
+    pub fn gate(&self) -> Option<Severity> {
+        self.fail_on.into_iter().chain(self.project_fail_on).min()
+    }
 }
 
 /// Vulnerability counts by severity from a grype scan. Serialized into the pack report.

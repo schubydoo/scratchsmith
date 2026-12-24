@@ -1212,7 +1212,10 @@ fn scan_request(
     on: bool,
     fail_on: Option<crate::supplychain::Severity>,
 ) -> Option<crate::supplychain::ScanRequest> {
-    (on || fail_on.is_some()).then_some(crate::supplychain::ScanRequest { fail_on })
+    (on || fail_on.is_some()).then_some(crate::supplychain::ScanRequest {
+        fail_on,
+        project_fail_on: None,
+    })
 }
 
 // The `--add-file` or `--add-binary` specs, parsed. A bad one is a usage refusal.
