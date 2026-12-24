@@ -969,6 +969,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-sbom-sign-with-a-cosign-that-cannot-read-the-private-folder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --sbom --sign with a cosign that cannot read the private folder
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2127,6 +2138,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-sbom-sign-with-a-cosign-that-cannot-read-the-private-folder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --sbom --sign with a cosign that cannot read the private folder
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2951,7 +2973,7 @@ around the refusal if there is one. The cases are in seven groups, by what the c
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, the names that <code>--deny</code> and <code>--require</code> match, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
+<td><code>--smoke</code>, the names that <code>--deny</code> and <code>--require</code> match, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--sign</code> with a cosign that cannot read the private folder, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -3144,6 +3166,10 @@ release is under each of them, with the part that changed.</p>
   the 64 MiB of records</li>
 <li><a href="#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
 <li><a href="#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
+</ul>
+</li>
+<li>Through 2.7.2:<ul>
+<li><a href="#sign-with-a-private-sbom"><code>--sbom --sign</code> with a cosign that cannot read the private folder</a></li>
 </ul>
 </li>
 </ul>
@@ -3452,10 +3478,11 @@ left out of the copy and not refused.</p>
 <code>TMPDIR</code> to a writable directory with room for it.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
-<p>These cases are about <code>--smoke</code>, about <code>--deny</code> and <code>--require</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
-could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
-grype in the directory where <code>pack</code> runs, about a link at the default SBOM path, about <code>--oci-archive</code>
-to a stream, and about the <code>--output</code> directory of <code>--no-build</code> and the files in it.</p>
+<p>These cases are about <code>--smoke</code>, about <code>--deny</code> and <code>--require</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or
+with a file that grype could not unpack, copy or read, or could miss behind a kept link, about a
+configuration of syft or grype in the directory where <code>pack</code> runs, about a link at the default SBOM
+path, about <code>--sign</code> with a cosign that cannot read the private folder, about <code>--oci-archive</code> to a
+stream, and about the <code>--output</code> directory of <code>--no-build</code> and the files in it.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
 <summary>
 <h4 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h4>
@@ -3597,6 +3624,25 @@ because the directory takes no new file.</p>
 <li>A pipe or a device gets the text of the SBOM.</li>
 </ul>
 <p>If you placed the link yourself, name it: <code>--sbom-file sbom.json</code> writes through it as before.</p>
+</details>
+<details id="sign-with-a-private-sbom">
+<summary>
+<h4 id="-sbom-sign-with-a-cosign-that-cannot-read-the-private-folder"><code>--sbom --sign</code> with a cosign that cannot read the private folder<a class="headerlink" href="#-sbom-sign-with-a-cosign-that-cannot-read-the-private-folder" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Through 2.7.2, <code>pack --push --sbom --sign</code> gave cosign the file at the SBOM path after the push, so
+whatever changed that file in the meantime also changed the signed attestation. Now cosign gets the
+SBOM that <code>pack</code> made, from a <a href="../usage/#temporary-directories">private folder</a> in <code>$TMPDIR</code> (or <code>/tmp</code>)
+that only your user can open. The file at the SBOM path is written as before.</p>
+<p>A cosign that runs on the host as your user needs no change. A script in place of cosign that starts a
+container may not see that folder. Such a pack exited <code>0</code>, and now exits <code>1</code> after the push: the image
+is pushed and signed, but its SBOM is not attested. The error names the folder that <code>$TMPDIR</code> stands
+for. To fix it, do one of these:</p>
+<ul>
+<li>Mount <code>$TMPDIR</code> in the container of cosign, at the same path.</li>
+<li>Set <code>TMPDIR</code> to an existing folder that the container sees at the same path, such as one in the
+  directory where you run <code>pack</code>.</li>
+</ul>
+<p>With both, cosign must run in the container as your user or as a root that can read your files.</p>
 </details>
 <details>
 <summary>

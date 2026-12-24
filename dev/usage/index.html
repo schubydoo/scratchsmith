@@ -3366,6 +3366,9 @@ the SBOM as a signed attestation:</p>
 <li>If the registry reports a different digest, <code>--sign</code> refuses to sign. Without <code>--sign</code>, a
   different digest does not fail the push. The report gets a warning that names both digests.</li>
 <li>If signing fails after the push, the error says that the image was pushed but is not signed.</li>
+<li>cosign attests a private copy of the SBOM that <code>pack</code> made, so a later change to the file at the
+  SBOM path does not change the attestation. The copy is in a
+  <a href="#temporary-directories">private folder</a> in <code>$TMPDIR</code>, which cosign must be able to read.</li>
 </ul>
 <p><code>index --sign</code> works the same way. Give <code>index --sign</code> its sources by digest: a tag source warns,
 as <a href="#multi-arch-images">Multi-arch images</a> explains.</p>
@@ -5968,7 +5971,7 @@ fails.</p>
 <h3 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
 rootfs, the archive it hands the engine, the default <code>sbom.json</code> until it is whole (beside <code>sbom.json</code>, if the pack stages in the output
-directory and it can), the rpm database for <code>--packages</code>, the copy of the package
+directory and it can), the SBOM that <code>--sign</code> attests, the rpm database for <code>--packages</code>, the copy of the package
 database under <code>--sysroot</code>, what syft and grype unpack or copy, and the program of <code>pack go</code> or
 <code>pack github</code>. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a <code>--no-build</code> pack
