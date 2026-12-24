@@ -526,10 +526,10 @@ impl AddFile {
 ///
 /// `mode` decides what a symlinked SOURCE becomes. The default (`CopyAll`) follows it and
 /// copies the content, which is what every release before this one did. Returns the
-/// warnings a preserved-but-dangling or skipped entry produced.
+/// warnings of skipped entries. `dangling_links` gives those of the kept links.
 ///
 /// Entries are processed in order, and "is the target in the image" is asked at that moment,
-/// so an `--add-file` link can point at an earlier `--add-file` but not at a later one.
+/// so `CopyUnsafe` and `SkipUnsafe` see an earlier `--add-file` as a target but not a later one.
 ///
 /// # Errors
 ///
@@ -635,14 +635,6 @@ fn stage_added_files_with(
             let safe = link_target_in_image(dest, &file.dst, &value);
             match mode {
                 SymlinkMode::Preserve => {
-                    if !safe {
-                        warnings.push(format!(
-                            "{flag}: {} is a symlink to {}, which is not in the image, so it \
-                             will dangle",
-                            printable(&file.dst),
-                            printable(&value)
-                        ));
-                    }
                     place_symlink(dest, &file.dst, &value)?;
                     continue;
                 }
@@ -713,6 +705,30 @@ fn stage_added_files_with(
         })?;
     }
     Ok(warnings)
+}
+
+/// The warnings for the `--add-file` links in the tree that lead to nothing there. Ask once all
+/// files are staged, because any of them can be a link's target.
+pub(crate) fn dangling_links(dest: &Path, files: &[AddFile]) -> Vec<String> {
+    let warning = |file: &AddFile| {
+        let value = std::fs::read_link(staged_path(dest, &file.dst, false).ok()?).ok()?;
+        if end_of_links(dest, &file.dst).is_some_and(|end| end.symlink_metadata().is_ok()) {
+            return None;
+        }
+        let dir = file.dst.parent().unwrap_or(Path::new("/"));
+        // The target can be a link that dangles itself.
+        let why = if is_staged(dest, &dir.join(&value)) {
+            "leads to nothing in the image"
+        } else {
+            "is not in the image"
+        };
+        Some(format!(
+            "--add-file: {} is a symlink to {}, which {why}, so it will dangle",
+            printable(&file.dst),
+            printable(&value)
+        ))
+    };
+    files.iter().filter_map(warning).collect()
 }
 
 /// Copy each `--add-binary` file into the staged rootfs from the file `pack` held open when it
@@ -2419,14 +2435,18 @@ fn is_staged(dest: &Path, image: &Path) -> bool {
 
 /// Whether the image opens a regular file at `image`, each staged link read inside the image.
 pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
+    end_of_links(dest, image).is_some_and(|end| end.is_file())
+}
+
+// The host path of what `image` leads to, each staged link read inside the image. It is no link, and
+// there can be nothing at it. `None` for a loop, or if a directory on the way is not there.
+fn end_of_links(dest: &Path, image: &Path) -> Option<PathBuf> {
     let mut at = image.to_path_buf();
     // The kernel's own limit before ELOOP.
     for _ in 0..40 {
-        let Ok(host) = staged_path(dest, &at, false) else {
-            return false;
-        };
+        let host = staged_path(dest, &at, false).ok()?;
         let Ok(value) = std::fs::read_link(&host) else {
-            return host.is_file();
+            return Some(host);
         };
         // A relative value starts at the link's own directory, which `staged_path` resolved.
         let dir = host.strip_prefix(dest).ok().and_then(Path::parent);
@@ -2434,7 +2454,7 @@ pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
             .join(dir.unwrap_or(Path::new("")))
             .join(value);
     }
-    false
+    None
 }
 
 // Write a generated file at an image path, replacing whatever is there by a rename, as
