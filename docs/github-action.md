@@ -1,17 +1,35 @@
 # GitHub Action
 
-Pack in CI with no shell glue. The composite action downloads the signed release binary for the
-runner, verifies it against the release checksums, and runs `pack`. The action runs only on a Linux x86_64
-or arm64 runner. It needs `curl`, `sha256sum` and `jq`, and Docker for the default image load.
-GitHub-hosted Ubuntu runners have all of them.
+The action packs a program that an earlier step of your job built. It downloads a scratchsmith release,
+checks the cosign signature of the release checksums and then the checksum of the download, and runs
+`pack`. It runs only on a Linux x86_64 or arm64 runner. It needs `curl`, `sha256sum` and `jq`, and
+Docker for the default image load. GitHub-hosted Ubuntu runners have all of them.
 
 ```yaml
 - uses: schubydoo/scratchsmith@v<ver>   # pin to a release tag
   with:
     binary: ./dist/app         # your prebuilt dynamic glibc or musl binary
-    sbom: true                 # needs syft on the runner
     strip: true
     smoke: true                # fail the job if the packed image can't start
+```
+
+**Pin the action** to a release tag or a commit SHA. **If you pin a commit SHA, also set `version`**
+to the matching release, for example `version: v2.2.0`. Without it, the action downloads the latest
+release. A branch does the same. The action reads a version only from a tag that starts `vX.Y.Z`,
+such as `v2.2.0` or the pre-release `v2.2.0-rc.1`. With such a tag, `version` overrides which release
+the action runs.
+
+To push the image to a registry, see [Push to GHCR and sign](#push-to-ghcr-and-sign). To fail the job
+on a vulnerability, a library or a size, see [Check the image](check-image.md).
+
+`sbom: true` needs syft, which a GitHub-hosted runner does not have. Install it in an earlier step:
+
+```yaml
+- uses: anchore/sbom-action/download-syft@<sha>    # pin it, as with every action
+- uses: schubydoo/scratchsmith@v<ver>
+  with:
+    binary: ./dist/app
+    sbom: true                 # writes sbom.json
 ```
 
 A musl binary (x86_64 only) packs the same way, but `pack` reads its libraries from the runner,
@@ -35,20 +53,6 @@ With `smoke`, the runner also needs an emulator for that architecture, which
 `docker/setup-qemu-action` registers. See
 [Pack for another architecture](platforms.md#pack-for-another-architecture).
 `sysroot` needs scratchsmith v2.4.0 or later.
-
-To publish the built image, log in first and set `push`:
-
-```yaml
-- uses: docker/login-action@v4
-  with:
-    registry: ghcr.io
-    username: ${{ github.actor }}
-    password: ${{ secrets.GITHUB_TOKEN }}   # the job needs `permissions: packages: write`
-- uses: schubydoo/scratchsmith@v<ver>   # pin to a release tag
-  with:
-    binary: ./dist/app
-    push: ghcr.io/${{ github.repository }}:latest   # must be lowercase: spell it out if the name has capitals
-```
 
 Ten inputs take **one value per line**: `cmd`, `env`, `label`, `healthcheck`, `add-file`,
 `add-binary`, `locale`, `include`, `deny`, and `require`. Set image metadata, gate on vulnerabilities, or cap
@@ -109,12 +113,66 @@ v2.7.0, `--cgo-confine`, which needs `--cgo`, limits what the build can read, an
 The script comes from that release's tag too, not `main`, so a later change to it cannot
 change what the job runs.
 
-Pin `@v<ver>` to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
-tool itself practices. `version:` overrides which scratchsmith release the action runs (defaults to
-the pinned tag, else `latest`). The action reads a version only from a tag ref that starts `vX.Y.Z`, such as `v2.2.0` or the
-pre-release `v2.2.0-rc.1`. So if you
-pin a commit SHA, also set `version:` to the matching release (for example `version: v2.2.0`).
-Otherwise a SHA pin, or a branch, downloads the latest release.
+## Push to GHCR and sign
+
+This workflow packs, pushes and signs an image for each version tag:
+
+```yaml
+name: release
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write     # push to GHCR
+      id-token: write     # sign with cosign, with no key
+    steps:
+      - uses: actions/checkout@v7
+      - run: make                             # build ./dist/app here
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: schubydoo/scratchsmith@v<ver>
+        id: pack
+        with:
+          binary: ./dist/app
+          # Your image, with no capital letters.
+          args: --push ghcr.io/you/app:${{ github.ref_name }} --sign
+      - name: Show the signed digest
+        env:
+          REPORT: ${{ steps.pack.outputs.report }}
+        run: jq -r .signed <<< "$REPORT"
+```
+
+- The action installs cosign for you.
+- Read the image with its digest from the field `signed` in the output `report`. The output `image`
+  is empty with `--push`.
+- `smoke` does not work with `--push`. To test the image first, run the action once with
+  `smoke: true` in an earlier step.
+- To check the signature, see
+  [Verifying an image you signed with `pack`](verifying.md#verifying-an-image-you-signed-with-pack).
+
+### Push with no signature
+
+To push with no signature, log in first and set the `push` input:
+
+```yaml
+- uses: docker/login-action@v4
+  with:
+    registry: ghcr.io
+    username: ${{ github.actor }}
+    password: ${{ secrets.GITHUB_TOKEN }}   # the job needs `permissions: packages: write`
+- uses: schubydoo/scratchsmith@v<ver>   # pin to a release tag
+  with:
+    binary: ./dist/app
+    push: ghcr.io/${{ github.repository }}:latest   # must be lowercase: spell it out if the name has capitals
+```
 
 ## Inputs
 
@@ -128,9 +186,9 @@ action-specific:
 
 - `version` picks which release to download.
 - `output` maps to `--no-build --output`.
-- <a id="args"></a>`args` is the escape hatch for any flag without a dedicated input. For example, use
-  `--oci-archive out.tar`, or `--push <ref> --sign` for a daemonless, cosign-signed push (that job
-  needs `permissions: id-token: write`). The action handles `args` this way:
+- <a id="args"></a>`args` is the escape hatch for any flag without a dedicated input, such as
+  `--oci-archive out.tar`, or `--push <ref> --sign` as in
+  [Push to GHCR and sign](#push-to-ghcr-and-sign). The action handles `args` this way:
     - It splits the value on whitespace and appends the parts to the command.
     - Quotes are not honoured, so a value cannot hold a space.
     - An unquoted `*` or `?` expands against the workspace.
@@ -144,7 +202,7 @@ image. With an empty `image`, the `push` input fails.
 
 <a id="push"></a>
 
-Note that `push` publishes with `docker tag`/`docker push`, **not** pack's daemonless,
+The `push` input publishes with `docker tag`/`docker push`, **not** pack's daemonless,
 cosign-signable `--push`. So with `push` set, the action packs with `--runtime docker`, which
 overrides a `--config` file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args`
 fails the step before the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>`
@@ -156,24 +214,11 @@ to the job log. Point it only at a file you trust: a workflow that runs on pull 
 forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks and `--no-hooks`
 need scratchsmith v2.5.0 or later.
 
-A workflow command is a line, such as `::error::`, that the runner acts on. scratchsmith (v2.6.0
-or later) rewrites the runner's [workflow
-commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) in
-its own output and in hook output. So a line such as `::error::` or `::group::`, which can hold
-names from the packed binary, does nothing. From v2.6.5, an OCI archive on standard output or
-standard error is the exception, as
-[An archive on a stream in GitHub Actions](ci.md#an-archive-on-a-stream-in-github-actions)
-explains.
-
-In hook output it keeps a line that starts with `::add-mask::`, in lowercase and after any
-leading whitespace. So a hook that masks a secret still keeps it out of the job log.
-scratchsmith's own output, and that of the tools it runs, keeps no mask. So a name in it cannot
-blank the outputs of the action. File commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
-`$GITHUB_STEP_SUMMARY` still work.
-
-The action does this through scratchsmith alone, so a `version` input older than v2.6.0 rewrites
-nothing. A `run:` step gets the same rewrite. A container that `docker run` starts needs
-`-e GITHUB_ACTIONS` for it (see [CI and automation](ci.md#in-ci)).
+scratchsmith v2.6.0 or later rewrites the runner's workflow commands, such as `::error::`, in its
+output and in hook output. So such a line, which can hold a name from the packed binary, does nothing.
+An OCI archive [on a stream](ci.md#an-archive-on-a-stream-in-github-actions) is the exception from
+v2.6.5. With a `version` older than v2.6.0, nothing is rewritten. [In CI](ci.md#in-ci) has the rules,
+and what a hook can still do.
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set
@@ -193,7 +238,7 @@ the `packages` input to `none`.
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `strip` | `false` | Strip symbols from the binary and libraries. |
 | `upx` | `false` | Compress the binary with UPX (needs `upx` on the runner). With `scan-fail-on`, `sbom` or `scan`, it is [refused or deprecated](configure-image.md#compress-with-upx). |
-| `smoke` | `false` | Run the built image once, and fail the job if the binary cannot start. Not with `output`, which builds no image. See [Check the image](check-image.md#smoke-run-the-image). |
+| `smoke` | `false` | Run the built image once, and fail the job if the binary cannot start. Not with `output`, with `--push`, `--oci-archive` or `--no-build` in `args`, or with a `--config` file that sets `push`. See [Check the image](check-image.md#smoke-run-the-image). |
 | `sbom` | `false` | Generate an SBOM of the packed rootfs (needs `syft` on the runner). |
 | `sbom-file` | `sbom.json` | SBOM output path. Requires `sbom`, and is ignored on its own. |
 | `sbom-format` | `cyclonedx-json` | SBOM format: `cyclonedx-json` or `spdx-json`. |
