@@ -1,6 +1,125 @@
 # Automate the pack
 
+- On GitHub, start with the [GitHub Action](github-action.md).
+- For GitLab CI, Jenkins and others, see [Other CI systems](#other-ci-systems-gitlab-ci-jenkins).
+- To fail a job on a vulnerability, a library or a size, see [Check the image](check-image.md).
+- For a pack after each build on your own machine, see
+  [Pack again on every change](#pack-again-on-every-change).
+
 Some sections are closed at first. Select the title of a section to open it.
+
+## Other CI systems (GitLab CI, Jenkins)
+
+Scratchsmith is one program, so it can run in a CI job on Linux (amd64 or arm64). The steps are the
+same in each system:
+
+1. Pack in the image that built the program, because scratchsmith copies the libraries from there.
+2. Install a fixed version of scratchsmith.
+3. Write the registry login to a Docker configuration file.
+4. Run `pack --push`. It needs no Docker daemon.
+
+### GitLab CI
+
+This job builds a program in a Debian image, packs it, and pushes it to the container registry of
+the project. It runs for each tag:
+
+```yaml
+pack:
+  image: debian:trixie
+  rules:
+    - if: $CI_COMMIT_TAG
+  variables:
+    SCRATCHSMITH_VERSION: v<ver>
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make
+    - curl -fsSLO "https://raw.githubusercontent.com/schubydoo/scratchsmith/$SCRATCHSMITH_VERSION/install.sh"
+    - VERSION="$SCRATCHSMITH_VERSION" BIN_DIR=/usr/local/bin bash install.sh
+  script:
+    - make                                      # build ./app here
+    - export DOCKER_CONFIG="$(mktemp -d)"
+    - AUTH="$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')"
+    - printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$AUTH" > "$DOCKER_CONFIG/config.json"
+    - scratchsmith pack --push "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --format json ./app > report.json
+  artifacts:
+    paths: [report.json]
+```
+
+GitLab sets the `CI_` variables. The `CI_REGISTRY` ones are there only if the container registry is
+on. The commands of this job were tested in a `debian:trixie` container with a test registry, not on
+a GitLab runner.
+
+- To use your own job image, it needs `bash`, `curl`, `tar`, `sha256sum`, `base64` and
+  `ldconfig`, and the libraries of your program. GitLab itself needs a shell and `grep` in it.
+- `--sbom` needs `syft` in the job image, and `--scan` needs `grype`.
+- If the login file is missing or is not valid JSON, `pack` goes on with no login and no warning. A
+  registry that needs a login then refuses the push with the code `401`.
+
+#### Sign the image on gitlab.com
+
+cosign can sign with a token that GitLab gives to the job, so you need no key. Make three changes
+to the job:
+
+1. Add `cosign` to the `apt-get install` line. `install.sh` then also checks the signature of the
+   scratchsmith release. Without cosign, it checks only the SHA-256.
+2. Add the token:
+
+    ```yaml
+      id_tokens:
+        SIGSTORE_ID_TOKEN:
+          aud: sigstore
+    ```
+
+3. Add `--sign` to the `pack` command. The field `signed` in `report.json` then holds the image with
+   its digest.
+
+To check the signature, name the project, the CI file and the tag:
+
+```sh
+scratchsmith verify registry.gitlab.com/you/app@sha256:... \
+  --certificate-identity 'https://gitlab.com/you/app//.gitlab-ci.yml@refs/tags/v1.0.0' \
+  --certificate-oidc-issuer https://gitlab.com
+```
+
+The two slashes before `.gitlab-ci.yml` are correct.
+
+The signed job was not tested. The token and the identity come from [GitLab's page on
+Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. On your
+own GitLab server, push without `--sign`, or [sign with your own key](#sign-with-your-own-key).
+
+### Jenkins and others
+
+Use the same steps with the variables of your system, and push without `--sign`.
+
+### Sign with your own key
+
+Push with no tag, and sign the digest that the report names:
+
+```sh
+scratchsmith pack --push registry.example.com/you/app --push-untagged --format json ./app > report.json
+image=$(jq -r .pushed report.json)
+cosign sign --yes --key cosign.key "$image"
+```
+
+cosign reads the password of the key from `COSIGN_PASSWORD`. By default, it also records the
+signature in Sigstore's public log. After you sign, add a tag as
+[Push without a tag](usage.md#push-without-a-tag) explains.
+
+Check this signature with `cosign verify --key cosign.pub`. `scratchsmith verify` does not take a key.
+It checks only a signature that carries an identity.
+
+### The toolbox image as the job image
+
+The [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) has the tools that `pack` uses,
+but not the libraries of your program. So use it for a static program, for one whose libraries the
+toolbox also has, or with `--sysroot`. Its entrypoint is `scratchsmith`, and a CI job runs a shell. So clear the entrypoint first. In
+GitLab:
+
+```yaml
+image:
+  name: ghcr.io/schubydoo/scratchsmith:<ver>-toolbox
+  entrypoint: [""]
+```
 
 ## Pack again on every change
 
@@ -81,13 +200,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
     the archive, the signature and the smoke run.
 
 - **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
-  environment and one more variable, two for `post-pack`. `SCRATCHSMITH_BINARY` is the
-  absolute path of the binary to pack, for both hooks. `SCRATCHSMITH_REPORT` is a file in
-  `$TMPDIR` that holds the pack report as `--format json` prints it, for `post-pack` only.
-  With the text report, the `packages` field of that file is `null` unless `--packages` or the
-  `packages` key names `report`, because the text report leaves `report` out unless you name
-  it. The file is removed when the `post-pack` hooks finish, so copy it to keep it. If
-  scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
+  environment and the variables in the [table below](#the-variables-that-a-hook-gets).
 - **Output.** A hook reads no input. Its output goes to standard error, so standard output stays
   the report, and `--format json` stays one JSON value. Scratchsmith prints each command on
   standard error before it runs. In GitHub Actions, a workflow command in hook output does
@@ -115,6 +228,18 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit
   code `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
   `enabled = false`.
+
+### The variables that a hook gets
+
+| Variable | Set for | Value |
+|---|---|---|
+| `SCRATCHSMITH_BINARY` | `pre-pack` and `post-pack` | The absolute path of the binary to pack. |
+| `SCRATCHSMITH_REPORT` | `post-pack` only | The path of a file in `$TMPDIR` that holds the pack report, as `--format json` prints it. |
+
+- The report file is removed when the `post-pack` hooks finish, so copy it to keep it. If
+  scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
+- With the text report, the `packages` field of that file is `null`, unless `--packages` or the
+  `packages` key names `report`. The text report leaves `report` out unless you name it.
 
 ## In CI
 

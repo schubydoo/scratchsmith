@@ -1,52 +1,80 @@
 # Verifying releases
 
-Release artifacts are keyless-signed (cosign). They carry a SLSA build-provenance attestation, at
-Build Level 3 from v2.2.0 on.
-Each release from v1.0.0 on also ships a CycloneDX SBOM of Scratchsmith's own dependency graph. That file is
-`scratchsmith-v<ver>.cdx.json`, and it is listed in `checksums.txt`, so the signature and
-provenance cover it too. It reflects the `Cargo.lock` graph of the `scratchsmith` package, so it
-includes build- and dev-dependencies, not only the crates that link into the shipped binary. It
-leaves out the fuzz harness, which shares the lockfile but does not ship.
+These commands check a release of scratchsmith. Put the version without its `v` in place of `<ver>`.
+To check an image that you made, see
+[Verifying an image you signed with `pack`](#verifying-an-image-you-signed-with-pack).
 
-The release also carries `scratchsmith.intoto.jsonl`, the SLSA provenance bundle. You do not need
-to download it, because `gh attestation verify` reads the attestation from GitHub. That needs `gh`
-signed in (`gh auth login`). To check against the bundle instead, see
-[Verifying from the bundle](#verifying-from-the-bundle).
-
-Replace `<ver>` with the bare version you downloaded, no leading `v` (the tarball adds the
-`v` prefix, but the image tag does not).
-
-The provenance is Build Level 3 because the binaries are built and attested inside a reusable
-workflow, `release-binaries.yml`, which signs the provenance with its own identity. The release
-workflow that calls it can't add steps to its jobs. `--signer-workflow` checks for that identity, so
-a provenance signed by any other workflow in the repository fails the check. v2.2.0 is the first
-release built this way. v2.1.0 and older carry Build Level 2 provenance, signed by
-`knope-release.yml`. For those, leave out `--signer-workflow`. `--source-ref` accepts only a run on
-the `main` branch, where every release is built, so keep it for every version. It needs `gh` 2.68.0
-or newer.
-
-The Build Level 3 provenance covers the tarballs and the SBOM, not the container image. The image packs
-the same release binaries. It carries its own cosign signature, which the `cosign verify` command
-below checks, and BuildKit provenance and SBOM attestations in the registry, which are not Level 3.
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), and `gh` 2.68.0 or
+newer, signed in (`gh auth login`).
 
 ```sh
-# SLSA Build L3 provenance, from the release workflow on main
-gh attestation verify scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith \
-  --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
-  --source-ref refs/heads/main
+# The archive (or linux-arm64), the checksums and their signature
+gh release download v<ver> --repo schubydoo/scratchsmith \
+  --pattern scratchsmith-v<ver>-linux-amd64.tar.gz \
+  --pattern checksums.txt --pattern checksums.txt.sigstore.json
 
-# Checksums signature (one cosign signature covers every tarball through its hash)
+# 1. The signature on the checksums
 cosign verify-blob checksums.txt \
   --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-sha256sum -c --ignore-missing checksums.txt   # then check the hashes of the files you downloaded
 
-# The signed GHCR image
+# 2. The checksum of each file that you downloaded
+sha256sum -c --ignore-missing checksums.txt
+
+# 3. The provenance: which workflow built the archive (for v2.1.0 and older, see below)
+gh attestation verify scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith \
+  --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
+  --source-ref refs/heads/main
+```
+
+To check the container image, you download no file:
+
+```sh
 cosign verify ghcr.io/schubydoo/scratchsmith:<ver> \
   --certificate-identity 'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v<ver>' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+**Each command exits `0` if its check passed.** If one fails, do not use the file or the image.
+
+Each signature comes from a workflow of the scratchsmith repository:
+
+| What | Signed by the workflow | At |
+|---|---|---|
+| `checksums.txt`, which covers each archive and the SBOM | `knope-release.yml` | the `main` branch |
+| The provenance of the archives and the SBOM, from v2.2.0 on | `release-binaries.yml` | the `main` branch |
+| The container image | `release.yml` | the tag `v<ver>` |
+
+### The provenance and its level
+
+The archives and the SBOM carry a SLSA build-provenance attestation, at Build Level 3 from v2.2.0 on.
+The binaries are built and attested inside a reusable workflow, `release-binaries.yml`, which signs
+the provenance with its own identity. The release workflow that calls it can't add steps to its jobs.
+`--signer-workflow` checks for that identity, so a provenance signed by any other workflow in the
+repository fails the check.
+
+v2.1.0 and older carry Build Level 2 provenance, signed by `knope-release.yml`. For those, leave out
+`--signer-workflow`. `--source-ref` accepts only a run on the `main` branch, where every release is
+built, so keep it for every version.
+
+The container image has no Build Level 3 provenance. It packs the same release binaries. It carries
+its own cosign signature, and BuildKit provenance and SBOM attestations in the registry, which are
+not Level 3.
+
+`gh attestation verify` reads the attestation from GitHub. The release also carries it as
+`scratchsmith.intoto.jsonl`. To check against that file, see
+[Verifying from the bundle](#verifying-from-the-bundle).
+
+### The SBOM of scratchsmith
+
+Each release from v1.0.0 on also ships a CycloneDX SBOM of Scratchsmith's own dependency graph. That
+file is `scratchsmith-v<ver>.cdx.json`, and it is listed in `checksums.txt`, so the signature and
+provenance cover it too. It reflects the `Cargo.lock` graph of the `scratchsmith` package, so it
+includes build- and dev-dependencies, not only the crates that link into the shipped binary. It
+leaves out the fuzz harness, which shares the lockfile but does not ship.
+
+### Docker Hub, floating tags and pre-releases
 
 From v2.7.0 on, `docker.io/scratchsmith/scratchsmith` holds the same images with the same digests.
 The release workflow signs them there too, under the same identity, and the copy includes the
@@ -127,6 +155,7 @@ OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of th
 | Where `--sign` ran | `--certificate-identity` | `--certificate-oidc-issuer` |
 |---|---|---|
 | GitHub Actions (`id-token: write`) | `https://github.com/<owner>/<repo>/.github/workflows/<file>@<ref>` | `https://token.actions.githubusercontent.com` |
+| GitLab CI on gitlab.com ([`id_tokens`](ci.md#sign-the-image-on-gitlabcom) with `aud: sigstore`) | `https://gitlab.com/<group>/<project>//.gitlab-ci.yml@<ref>` | `https://gitlab.com` |
 | Your terminal, signed in with Google | your email address | `https://accounts.google.com` |
 
 For a terminal login with another provider, the identity is still your email, and the issuer is
