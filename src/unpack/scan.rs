@@ -302,7 +302,8 @@ pub(super) struct HeaderDir<'a> {
 // Of `headers`, each PAX global header with the directory that its layer lacked, those whose directory
 // the final tree at `dest` lacks, each with the first directory that is absent there. That can be too
 // many: a header can stay although a later layer removed or replaced that directory, or one above it,
-// in a runtime's tree too. It opens each part from the one before it, since the host path of a
+// in a runtime's tree too. A header is left out if a directory above the one that its layer lacked is
+// gone, since a runtime's directory then went with it. It opens each part from the one before it, since the host path of a
 // directory can pass PATH_MAX, and follows no link.
 pub(super) fn still_absent<'a>(
     dest: &Path,
