@@ -769,6 +769,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#files-without-owner-read-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files without owner read access
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-configuration-of-syft-and-grype" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2174,6 +2185,17 @@
     <span class="md-ellipsis">
       
         Files that syft and grype copy to $TMPDIR
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-without-owner-read-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files without owner read access
       
     </span>
   </a>
@@ -3708,6 +3730,18 @@ module that syft downloads for its license.</p>
   does not show it, so the gate passes without the Nix packages. Only the warning about <code>$TMPDIR</code> on
   standard error, before the scan, tells you.</li>
 </ul>
+<h4 id="files-without-owner-read-access">Files without owner read access<a class="headerlink" href="#files-without-owner-read-access" title="Permanent link">&para;</a></h4>
+<p>A staged file keeps the read, write and execute bits of its source. If they give the owner no read
+access, as in mode <code>0055</code>, syft and grype would leave the file out. So <code>pack</code> gives the owner that
+access while the two tools run, and then sets the mode back. A pack changes the mode in the
+<code>--output</code> directory only if it
+<a href="#stage-a-rootfs-directory-and-build-no-image">stages in that directory itself</a>. If such a pack is
+killed while a tool runs, the file keeps the added read access.</p>
+<p>If <code>pack</code> cannot make a file readable, as without a mounted <code>/proc</code>, a pack with <code>--scan-fail-on</code>
+fails with exit code 1. Without that gate, the report has a warning that names the first such file and
+counts the others.</p>
+<p>An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
+such a file when it builds the layer, so give the owner of the source file read access.</p>
 <h4 id="the-configuration-of-syft-and-grype">The configuration of syft and grype<a class="headerlink" href="#the-configuration-of-syft-and-grype" title="Permanent link">&para;</a></h4>
 <p>syft and grype start in a private folder in <code>$TMPDIR</code> (or in <code>/</code>, if there can be none), so they do not
 read a <code>.grype.yaml</code>, a <code>.syft/config.yaml</code> or a similar file in the directory where you run <code>pack</code>. In

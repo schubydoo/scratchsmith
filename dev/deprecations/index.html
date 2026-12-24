@@ -903,6 +903,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --sbom or --scan with a file that its owner cannot read
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2017,6 +2028,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --sbom or --scan with a file that its owner cannot read
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2832,7 +2854,7 @@ the exit code stays the same.</p>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
-<p>Some input was the attack itself, in two cases a gate passed what it never checked, and in one
+<p>Some input was the attack itself, in three cases a gate passed what it never checked, and in one
 case the result itself was the hazard. The
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
 in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
@@ -2861,7 +2883,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
+<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -3044,6 +3066,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on</a></li>
 <li><a href="#a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file</a></li>
 <li><a href="#a-character-device-with-the-number-00">A character device with the number 0:0</a></li>
+<li><a href="#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
 </ul>
 </li>
 </ul>
@@ -3331,7 +3354,7 @@ left out of the copy and not refused.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
 <p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
-could not unpack or copy, about a configuration of syft or grype in the directory where <code>pack</code> runs,
+could not unpack, copy or read, about a configuration of syft or grype in the directory where <code>pack</code> runs,
 about a link at the default SBOM path, about <code>--oci-archive</code> to a stream, and about the <code>--output</code>
 directory of <code>--no-build</code> and the files in it.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
@@ -3380,6 +3403,19 @@ it cannot copy there, such as the package database of an RPM system. It still ex
 when <code>$TMPDIR</code> has too little room, when it is missing or read-only with <code>--no-build</code>, or when
 another error stops the write, such as a file size limit. Set <code>TMPDIR</code> to a writable directory with
 more room.</p>
+</details>
+<details id="scan-file-without-owner-read">
+<summary>
+<h4 id="-sbom-or-scan-with-a-file-that-its-owner-cannot-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read<a class="headerlink" href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" title="Permanent link">&para;</a></h4>
+</summary>
+<p>A staged file keeps the read, write and execute bits of its source, which can give the owner no read
+access, as in mode <code>0055</code>. Through 2.7.1, syft and grype left such a file out with no message, so the
+SBOM did not list it and <code>--scan-fail-on</code> passed without a check of it. Now <code>pack</code> gives the owner
+read access <a href="../usage/#files-without-owner-read-access">while the two tools run</a>, and then sets the
+mode back. The gate can then fail on a finding in such a file. The mode of the delivered file does
+not change.</p>
+<p>If <code>pack</code> cannot make the file readable, a pack with <code>--scan-fail-on</code> exits <code>1</code>. Without that gate,
+the report has a warning. Give the owner of the source file read access, or leave the file out.</p>
 </details>
 <details id="scanner-configuration-in-the-working-directory">
 <summary>
