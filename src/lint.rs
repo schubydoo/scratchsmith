@@ -113,7 +113,11 @@ fn loads_by_another_layout(declared: (bool, bool), bytes: &[u8]) -> bool {
 /// can hold the 32-bit `e_phentsize` and `e_phnum`. A known limit: a genuine little-endian
 /// 64-bit file is refused if bits 16 to 31 of `e_shoff` are 0x20 and that table reaches a counted
 /// entry. That takes an `e_shoff` of about 12 GiB if `PT_INTERP` is the first program header, and
-/// about 40 GiB in the usual order.
+/// about 40 GiB in the usual order. A big-endian one can meet it from about 128 GiB, if bits 32 to
+/// 47 are 0x20.
+///
+/// A table with neither entry still starts a process, but with none of the file's bytes in memory.
+/// It can run only code from its arguments or environment, so lint does not count it.
 fn loads_as((is_64, little_endian): (bool, bool), bytes: &[u8]) -> Option<bool> {
     let int = |at: usize, len: usize| {
         let raw = bytes.get(at..at.checked_add(len)?)?;
@@ -561,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_that_cannot_start_a_program_does_not_count() {
+    fn a_layout_that_maps_nothing_of_the_file_does_not_count() {
         // Declared 64-bit, with 32-bit headers that each fail one condition.
         for (what, at, value) in [
             ("e_type", 16, 1),
@@ -577,20 +581,23 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_that_can_start_a_program_counts() {
-        // Declared 64-bit, with 32-bit headers: p_type is at 52, p_filesz at 68, p_memsz at 72.
-        let interp: &[(usize, u8)] = &[(52, 3)];
-        let no_size: &[(usize, u8)] = &[(68, 0), (72, 0)];
-        for (what, vaddr, bytes) in [
-            ("PT_INTERP and no PT_LOAD", 0, interp),
-            ("PT_LOAD with only an address", 0x1000, no_size),
-        ] {
-            let mut b = loadable((false, true), vaddr);
-            for &(at, value) in bytes {
-                b[at] = value;
-            }
-            assert!(loads_by_another_layout((true, true), &b), "{what}");
+    fn an_interpreter_counts_in_each_layout() {
+        for (is_64, little) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut b = loadable((is_64, little), 0);
+            // The low byte of p_type, in the first program header.
+            b[if is_64 { 64 } else { 52 } + if little { 0 } else { 3 }] = 3;
+            assert!(
+                loads_by_another_layout((!is_64, little), &b),
+                "{is_64} {little}"
+            );
         }
+    }
+
+    #[test]
+    fn a_load_with_only_an_address_counts() {
+        let mut b = loadable((false, true), 0x1000);
+        b[68..76].fill(0); // p_filesz and p_memsz
+        assert!(loads_by_another_layout((true, true), &b));
     }
 
     #[test]

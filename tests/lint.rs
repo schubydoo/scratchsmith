@@ -331,10 +331,10 @@ fn a_file_that_loads_by_another_layout_fails_each_gate() {
         // file's stack permission.
         let mut interp = both.clone();
         let entry = if little { 0x2000 } else { 0x2_0000 } + 56;
-        let path = b"/lib64/ld-linux-x86-64.so.2\0";
-        interp[0x900..0x900 + path.len()].copy_from_slice(path);
+        let interp_path = b"/lib64/ld-linux-x86-64.so.2\0";
+        interp[0x900..0x900 + interp_path.len()].copy_from_slice(interp_path);
         interp[entry..entry + 8].copy_from_slice(&[3, 0, 0, 0, 4, 0, 0, 0]);
-        let len = path.len() as u64;
+        let len = interp_path.len() as u64;
         for (i, v) in [0x900, 0, 0, len, len, 1].into_iter().enumerate() {
             let at = entry + 8 + i * 8;
             interp[at..at + 8].copy_from_slice(&v.to_le_bytes());
