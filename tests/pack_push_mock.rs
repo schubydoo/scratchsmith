@@ -425,10 +425,12 @@ fn run_with_login(
         ),
     )
     .unwrap();
+    // `verify` needs a signature in cosign's answer.
+    let found = r#"echo '[{"critical":{"type":"https://sigstore.dev/cosign/sign/v1"}}]'"#;
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(args)
         .env("HOME", tmp.path())
-        .env("PATH", fake_tools(tmp.path(), &[("cosign", "exit 0")]))
+        .env("PATH", fake_tools(tmp.path(), &[("cosign", found)]))
         .env("DOCKER_CONFIG", tmp.path())
         .output()
         .unwrap();
@@ -1211,7 +1213,7 @@ fn what_cosign_prints_stays_behind_the_bar() {
     };
     let bin = bin.to_str().unwrap();
     let (rt, server) = mock_registry();
-    mount_index_source(&rt, &server);
+    let source = rt.block_on(mount_index_source(&server));
     let host = server.address().to_string();
     let tmp = tempfile::tempdir().unwrap();
     let sbom = tmp.path().join("sbom.json");
@@ -1225,7 +1227,7 @@ fn what_cosign_prints_stays_behind_the_bar() {
         exit 1"#;
     let tools = fake_tools(tmp.path(), &[("cosign", says), ("syft", FAKE_SYFT)]);
     let target = format!("{host}/app:1");
-    let source = format!("{host}/app:amd64");
+    let source = format!("{host}/app@{source}");
     let pack = ["pack", "--packages", "none", "--push", &target, "--sign"];
     let with_sbom = ["--sbom", "--sbom-file", sbom.to_str().unwrap(), bin];
     for (fails, args) in [
@@ -1308,39 +1310,6 @@ fn a_long_line_of_cosign_stays_behind_the_bar() {
             }
             assert!(said.ends_with("error: forged by the registry"), "{actions}");
         }
-    }
-}
-
-// The one source of an `index`: a manifest and its config, at the tag `amd64`.
-fn mount_index_source(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, ResponseTemplate};
-    let config =
-        r#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
-    let digest = format!("sha256:{}", common::sha256_hex(config.as_bytes()));
-    let kind = "application/vnd.oci.image.manifest.v1+json";
-    let manifest = serde_json::json!({
-        "schemaVersion": 2,
-        "mediaType": kind,
-        "config": {
-            "mediaType": "application/vnd.oci.image.config.v1+json",
-            "digest": &digest,
-            "size": config.len(),
-        },
-        "layers": [],
-    })
-    .to_string();
-    for (at, body, kind) in [
-        ("manifests/amd64".to_string(), manifest, kind),
-        (
-            format!("blobs/{digest}"),
-            config.to_string(),
-            "application/octet-stream",
-        ),
-    ] {
-        let answer = ResponseTemplate::new(200).set_body_raw(body, kind);
-        let mock = Mock::given(method("GET")).and(path(format!("/v2/app/{at}")));
-        rt.block_on(mock.respond_with(answer).mount(server));
     }
 }
 

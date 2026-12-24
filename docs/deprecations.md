@@ -1311,6 +1311,53 @@ If the login fails at your own registry, configure it to send one well-formed Be
 
 </details>
 
+<details markdown="1" id="login-after-a-second-redirect">
+<summary markdown="block">
+
+#### A login at an address behind a second redirect
+
+</summary>
+
+A registry can redirect a request of `--push`, `index` or `verify` to another address, such as a blob
+store. Through 2.7.2, the login (the Basic login, or the token that scratchsmith got for a login) did
+not go along with that redirect. But if that address redirected the request once more to itself, the
+second request there had the login.
+
+Now the first redirect to another scheme, host or port drops the login for the rest of that request,
+and no later redirect brings it back, also not one that leads back to the registry. Redirects that
+stay at the scheme, host and port of the registry keep it, and signed addresses of a blob store need
+no login, so hosted registries work as before.
+
+Two rare setups worked only with the old behavior. In the first, a registry name redirects to the real
+registry at another address, which redirects once more, for example to add a `/`, and then asks for the
+same login. In the second, the other address leads back to the registry, and the registry redirects once
+more. The command now fails there with exit `1` and a `401` or `403`. For the first, name the real
+registry in the image reference, and store the login for it with `docker login`. For the second, change
+one of the redirects at the registry.
+
+</details>
+
+<details markdown="1" id="sign-with-another-digest-in-the-header">
+<summary markdown="block">
+
+#### `--sign` when the registry's header names another digest
+
+</summary>
+
+A registry can name the digest of a pushed manifest in two headers of its answer: `Location` and
+`Docker-Content-Digest`. `pack --push --sign` and `index --sign` refuse to sign if the registry names
+another digest than the manifest that scratchsmith sent. Through 2.7.2, they read only the `Location`.
+If just the `Docker-Content-Digest` header named another `sha256:` digest, they signed the digest that
+scratchsmith sent and exited `0`.
+
+Now they check that header too, and exit `1`. The image or index is pushed by then, but not signed. The
+error names both digests. Without `--sign`, the push still exits `0`, with a warning that names both.
+
+Only a broken or hostile registry, or a proxy before it that changes the manifest or the header, sends
+another digest there. Correct the registry or the proxy, and push again.
+
+</details>
+
 ### The checks of `verify`
 
 These cases are about what `verify` accepts as a signature by the signer that you name.
@@ -1365,52 +1412,6 @@ end stays open, as before. To close it, give each alternative its own `$`, or wr
 If you want an alternative to match further in, say so in the pattern. For example, write
 `^https://github\.com/you/|^.*@example\.com$` in place of
 `^https://github\.com/you/|@example\.com$`.
-
-</details>
-
-<details markdown="1" id="login-after-a-second-redirect">
-<summary markdown="block">
-
-#### A login at an address behind a second redirect
-
-</summary>
-
-A registry can redirect a request of `--push`, `index` or `verify` to another address, such as a blob
-store. Through 2.7.2, the login (the Basic login, or the token that scratchsmith got for a login) did
-not go along with that redirect. But if that address redirected the request once more to itself, the
-second request there had the login.
-
-Now the first redirect to another scheme, host or port drops the login for the rest of that request,
-and no later redirect brings it back, also not one that leads back to the registry. Redirects that
-stay at the scheme, host and port of the registry keep it, and signed addresses of a blob store need
-no login, so hosted registries work as before.
-
-Two rare setups worked only with the old behavior. In the first, a registry name redirects to the real
-registry at another address, which redirects once more, for example to add a `/`, and then asks for the
-same login. In the second, the other address leads back to the registry, and the registry redirects once
-more. The command now fails there with exit `1` and a `401` or `403`. Name the real registry in the
-image reference, and store the login for it with `docker login`.
-
-</details>
-
-<details markdown="1" id="sign-with-another-digest-in-the-header">
-<summary markdown="block">
-
-#### `--sign` when the registry's header names another digest
-
-</summary>
-
-A registry can name the digest of a pushed manifest in two headers of its answer: `Location` and
-`Docker-Content-Digest`. `pack --push --sign` and `index --sign` refuse to sign if the registry names
-another digest than the manifest that scratchsmith sent. Through 2.7.2, they read only the `Location`.
-If just the `Docker-Content-Digest` header named another `sha256:` digest, they signed the digest that
-scratchsmith sent and exited `0`.
-
-Now they check that header too, and exit `1`. The image or index is pushed by then, but not signed. The
-error names both digests. Without `--sign`, the push still exits `0`, with a warning that names both.
-
-Only a broken or hostile registry, or a proxy before it that changes the manifest or the header, sends
-another digest there. Correct the registry or the proxy, and push again.
 
 </details>
 
