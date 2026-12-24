@@ -255,6 +255,9 @@ In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-arch
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
 push target, and the pack exits `2`.
 
+[Registry connections](reference.md#registry-connections) has the time limits, the token rules and the
+certificate rules of `--push`, `index` and `verify`.
+
 #### A registry on your own machine
 
 A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
@@ -265,9 +268,6 @@ only, another local user can answer on `[::1]` at the same port, and then gets t
 `localhost`. Run `docker login` with the new address too, such as `127.0.0.1:5000`: scratchsmith does
 not use a login stored for `localhost:5000` there. If the registry names a token server on your
 machine, give that server a `127.0.0.1` address as well.
-
-[Registry connections](reference.md#registry-connections) has the time limits, the token rules and the
-certificate rules of `--push`, `index` and `verify`.
 
 <details markdown="1">
 <summary markdown="block">
