@@ -400,11 +400,15 @@ jobs:
           done
           cp "$RELEASE/${url##*/}" "$out" 2>/dev/null || exit 22
           EOF
-          # Accepts only a bundle that reads `good`, with GitHub's issuer and an identity pattern
-          # that matches the release workflow on main and none of the other identities below.
+          # Accepts only a bundle that reads `good` plus the value of COSIGN_TRUSTED_ROOT, with
+          # GitHub's issuer and an identity pattern that matches the release workflow on main and
+          # none of the other identities below.
           cat > "$work/tools/cosign" <<'EOF'
           #!/bin/sh
           [ "$1 $2" = "verify-blob checksums.txt" ] || exit 1
+          # cosign takes options from these, so no other one may reach the check.
+          ! env | grep -E '^(COSIGN|SIGSTORE)_' \
+            | grep -qvE '^COSIGN_(TRUSTED_ROOT=|NEW_BUNDLE_FORMAT=true$)' || exit 1
           shift 2
           while [ "$#" -gt 0 ]; do
             case "$1" in
@@ -416,7 +420,7 @@ jobs:
           done
           trusts() { echo "$1" | grep -qE -- "$identity"; }
           repo=https://github.com/schubydoo/scratchsmith/.github/workflows
-          [ "$(cat "$bundle")" = good ] || exit 1
+          [ "$(cat "$bundle")" = "good$COSIGN_TRUSTED_ROOT" ] || exit 1
           [ "$issuer" = https://token.actions.githubusercontent.com ] || exit 1
           trusts "$repo/knope-release.yml@refs/heads/main" || exit 1
           for other in "$repo/ci.yml@refs/heads/main" "$repo/knope-prepare.yml@refs/heads/main" \
@@ -446,6 +450,11 @@ jobs:
           opt_out=INSECURE_ALLOW_MISSING_SIGNATURE=1
           echo good > "$bundle"
           check "a good bundle" installs "cosign signature verified"
+          for var in COSIGN_KEY SIGSTORE_ROOT_FILE; do
+            check "a good bundle and $var" installs "cosign signature verified" "$var=x"
+          done
+          echo good-root > "$bundle"
+          check "COSIGN_TRUSTED_ROOT" installs "cosign signature verified" COSIGN_TRUSTED_ROOT=-root
           echo bad > "$bundle"
           check "a bad bundle" stops "cosign signature verification FAILED"
           check "a bad bundle and the opt-out" stops "cosign signature verification FAILED" "$opt_out"
