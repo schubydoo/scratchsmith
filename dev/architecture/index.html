@@ -1606,7 +1606,7 @@ stable contract. A breaking change to any of them requires a new major version:<
   defaults of the inputs, and what the outputs hold.</li>
 <li><strong>Exit codes</strong>: <code>0</code> on success, <code>2</code> on a usage error and <code>1</code> on any other failure.
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
-  full rule, with its exceptions and history.</li>
+  full rule, and <a href="../reference/#exit-codes">Reference</a> has the special cases and the history.</li>
 </ul>
 <p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
 exceptions, the
@@ -1619,7 +1619,9 @@ image. The crate's <code>pub</code> items exist for its own tests, not as a supp
 reproducible for identical inputs, but that is a property, not a frozen API.</p>
 <p><strong><a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a></strong> covers
 how the contract changes over time. It describes the deprecation cycle (keep it working, warn on
-stderr, remove only in the next major), and how a test guards each surface.</p>
+stderr, remove only in the next major).
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md#what-guards-the-contract">What guards the contract</a>
+in CONTRIBUTING.md names the tests and CI jobs for each surface, and their gaps.</p>
 
 
 

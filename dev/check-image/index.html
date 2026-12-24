@@ -1883,11 +1883,42 @@ another architecture runs under an emulator, as
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>./app<span class="w">   </span><span class="c1"># hardening gate for CI</span>
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--fail-on<span class="w"> </span>no-fortify<span class="w"> </span>./app<span class="w">     </span><span class="c1"># the same report as JSON</span>
 </code></pre></div>
-<p><code>lint --format json</code> prints one object: <code>binary</code> (the path as given), <code>hardening</code> (<code>pie</code>, <code>nx</code>,
-<code>canary</code> and <code>fortify</code> as booleans, <code>relro</code> as <code>"full"</code>, <code>"partial"</code> or <code>"none"</code>), <code>fail_on</code>
-(the gates asked for) and <code>violations</code> (the gates this binary fails). Gates use the <code>--fail-on</code>
-spelling, each listed once in the order given, so a CI script can feed a violation back to the
-flag. The report prints in full before a failing gate exits <code>1</code>. The six gates are:</p>
+<p><code>lint --format json</code> prints one object:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>binary</code></td>
+<td>The path as given</td>
+</tr>
+<tr>
+<td><code>hardening</code></td>
+<td><code>pie</code>, <code>nx</code>, <code>canary</code> and <code>fortify</code> as booleans, and <code>relro</code> as <code>"full"</code>, <code>"partial"</code> or <code>"none"</code></td>
+</tr>
+<tr>
+<td><code>libc</code></td>
+<td><code>"glibc"</code>, <code>"musl"</code>, or null for a binary with no loader. <strong><a href="../reference/#for-scripts">Open to new values</a></strong></td>
+</tr>
+<tr>
+<td><code>fortify_detectable</code></td>
+<td><code>false</code> for a musl binary, where <code>fortify</code> cannot be checked</td>
+</tr>
+<tr>
+<td><code>fail_on</code></td>
+<td>The gates asked for, each once, in the order given and in the spelling of <code>--fail-on</code></td>
+</tr>
+<tr>
+<td><code>violations</code></td>
+<td>The gates in <code>fail_on</code> that this binary fails, in the same spelling and order. So a CI script can feed one back to the flag</td>
+</tr>
+</tbody>
+</table>
+<p>The report prints in full before a failing gate exits <code>1</code>. The six gates are:</p>
 <table>
 <thead>
 <tr>
@@ -1927,10 +1958,8 @@ reads <code>false</code>.</p>
 <p><code>lint</code> refuses a binary that a kernel can load by <a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">another layout than the binary
 declares</a>: it prints no
 report and exits <code>1</code>.</p>
-<p>The report also carries <code>libc</code> (<code>"glibc"</code>, <code>"musl"</code>, or null for a binary with no loader) and
-<code>fortify_detectable</code>. musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol,
-so for a musl binary the text report shows <code>Fortify: unknown (musl's fortify-headers leave no
-symbol)</code>, <code>fortify</code> is <code>false</code> and <code>fortify_detectable</code> is <code>false</code>. <code>--fail-on no-fortify</code> cannot
+<p>musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol, so for a musl binary the
+text report shows <code>Fortify: unknown (musl's fortify-headers leave no symbol)</code>, <code>fortify</code> is <code>false</code> and <code>fortify_detectable</code> is <code>false</code>. <code>--fail-on no-fortify</code> cannot
 be checked there, so it fails every musl binary: <code>lint</code> warns on standard error that the gate
 cannot be checked, prints the report and exits <code>1</code>. The other gates work for musl as for glibc.</p>
 <h2 id="gate-on-libraries">Gate on libraries<a class="headerlink" href="#gate-on-libraries" title="Permanent link">&para;</a></h2>

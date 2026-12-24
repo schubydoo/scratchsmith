@@ -935,6 +935,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A needed library in a directory whose name holds a colon
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1423,6 +1434,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A needed library in a directory whose name holds a colon
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1484,7 +1506,7 @@ version can break that promise, with two exceptions: a
 </tr>
 <tr>
 <td>A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause</td>
-<td><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>, and the <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes">history of the exit codes</a> for a wrong exit <code>0</code> that became <code>1</code></td>
+<td><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>, and the <a href="../reference/#history-of-the-exit-codes">history of the exit codes</a> for a wrong exit <code>0</code> that became <code>1</code></td>
 </tr>
 <tr>
 <td>An upgrade from 1.x</td>
@@ -1980,7 +2002,7 @@ row of the library that cannot be parsed.</p>
 </tr>
 <tr>
 <td><code>--packages</code> (the <code>packages</code> key) with no value</td>
-<td>1.9.0</td>
+<td>1.9.0, only when <code>--sbom</code> or <code>--scan</code> ran on a host with a dpkg or rpm database</td>
 <td>The default is <code>report,sbom</code>, so <code>--sbom</code> and <code>--scan</code> see the packages and a <code>--scan-fail-on</code> gate can find more</td>
 <td><code>--packages report</code> (or <code>packages = ["report"]</code>) for the 1.x result</td>
 </tr>
@@ -2027,7 +2049,7 @@ row of the library that cannot be parsed.</p>
 <td>Write the directory name in the path</td>
 </tr>
 <tr>
-<td>A <code>DT_NEEDED</code> library only in a directory whose name holds <code>:</code>, which <code>ldconfig</code> does not cache</td>
+<td>A <code>DT_NEEDED</code> library only in a directory whose name holds <code>:</code>, which <a href="#a-needed-library-in-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> does not cache</a></td>
 <td>Not warned</td>
 <td>Missing. <code>pack</code> and <code>graph</code> exit <code>1</code>, and a <code>note:</code> line names the directory. 1.x exited 0, and the image exited 127 at start. An <code>--include</code> file there still stages</td>
 <td>Move the library to a directory with no <code>:</code> in its name</td>
@@ -2035,12 +2057,12 @@ row of the library that cannot be parsed.</p>
 <tr>
 <td>The program or an <code>--include</code> library at a package record path on the host. This applies to an explicit <code>image</code> in <code>--packages</code>, or an explicit <code>sbom</code> with <code>--sbom</code> or <code>--scan</code></td>
 <td>Not warned</td>
-<td>An error. <code>pack</code> exits <code>1</code> and names the path. 1.x exited 0, and the record replaced the file</td>
+<td>An error. <code>pack</code> exits <code>1</code> and names the path. 1.x exited 0, and the record replaced the file. With <code>sbom</code>, the pack then also deleted it</td>
 <td>Remove <code>sbom</code> and <code>image</code> from <code>--packages</code>, or move the file on the host</td>
 </tr>
 </tbody>
 </table>
-<p>Four rows have a section below with more detail.</p>
+<p>Five rows have a section below with more detail.</p>
 <details>
 <summary>
 <h3 id="a-command-line-refused-after-the-parse-exits-2">A command line refused after the parse exits 2<a class="headerlink" href="#a-command-line-refused-after-the-parse-exits-2" title="Permanent link">&para;</a></h3>
@@ -2091,6 +2113,16 @@ example an <code>RPATH</code> in a file that also has <code>RUNPATH</code>. When
 directory name in the search path and do not use the token:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="gp">$ </span>cc<span class="w"> </span>-Wl,-rpath,/opt/app/lib/riscv64<span class="w"> </span>-o<span class="w"> </span>myapp<span class="w"> </span>main.c
 </code></pre></div>
+</details>
+<details>
+<summary>
+<h3 id="a-needed-library-in-a-directory-whose-name-holds-a-colon">A needed library in a directory whose name holds a colon<a class="headerlink" href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A library that the program or a library needs (<code>DT_NEEDED</code>) can sit only in a directory whose name
+holds <code>:</code>, such as <code>x:y</code> from <code>RUNPATH</code> <code>$ORIGIN/x:y</code>. If <code>ldconfig</code> does not cache it under the needed
+name, it is missing.</p>
+<p><code>ldconfig</code> caches a name that starts with <code>lib</code> or <code>ld-</code> and holds <code>.so</code>. It also caches a name that
+starts with <code>ld.so.</code> or <code>ld64.so.</code>. The library's soname must be that name, or absent.</p>
 </details>
 <h2 id="all-cases">All cases<a class="headerlink" href="#all-cases" title="Permanent link">&para;</a></h2>
 <p>This list has one line for each group and each case of

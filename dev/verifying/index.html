@@ -1361,8 +1361,8 @@ cosign's names for the identity and issuer flags:</p>
 <p>It exits <code>0</code> when every check passed, <code>1</code> when a check failed or could not run (for example the
 image is not found), and <code>2</code> when the command line is refused. <code>--format json</code> prints <code>requested</code>
 (the reference as given), <code>image</code> (the digest reference that cosign checked), <code>kind</code> (<code>image</code> or
-<code>index</code>), <code>identity</code>, <code>identity_is_regexp</code>, <code>issuer</code>, <code>signature</code> and <code>attestation</code> (the type
-checked, or null). A failure prints no report.</p>
+<code>index</code>, <strong><a href="../reference/#for-scripts">open to new values</a></strong>), <code>identity</code>, <code>identity_is_regexp</code>,
+<code>issuer</code>, <code>signature</code> and <code>attestation</code> (the type checked, or null). A failure prints no report.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
