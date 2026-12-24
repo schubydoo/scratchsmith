@@ -174,7 +174,10 @@ elif ! download "${base}/checksums.txt.sigstore.json" "${tmp}/checksums.txt.sigs
   warn "could not fetch the cosign signature bundle (checksums.txt.sigstore.json) — INSECURE_ALLOW_MISSING_SIGNATURE=1 is set, so verified the SHA-256 only."
 # cosign reads each option that is not on its command line from COSIGN_<OPTION>, and trust roots
 # from SIGSTORE_*. A job sets those for its own signing. Here they would break or weaken the check.
-elif ( cd "$tmp" && unset "${!COSIGN_@}" "${!SIGSTORE_@}" && cosign verify-blob checksums.txt \
+# COSIGN_TRUSTED_ROOT stays: a host that cannot reach Sigstore's TUF server needs it.
+elif ( cd "$tmp" && for v in "${!COSIGN_@}" "${!SIGSTORE_@}"; do
+          [ "$v" = COSIGN_TRUSTED_ROOT ] || unset "$v"
+        done && cosign verify-blob checksums.txt \
         --bundle checksums.txt.sigstore.json \
         --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1 ); then
