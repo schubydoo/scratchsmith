@@ -4,14 +4,22 @@
 
 ## Docs
 
-- [Home](https://schubydoo.github.io/scratchsmith/latest/): Why not just static-link + FROM scratch?; What works today; Next
+- [Home](https://schubydoo.github.io/scratchsmith/latest/): What works today; All pages
 - [Installation](https://schubydoo.github.io/scratchsmith/latest/installation/): One-line install; Homebrew; Cargo; Release binary; Container image; Build from source; Shell completions
-- [Usage](https://schubydoo.github.io/scratchsmith/latest/usage/): Quick start; Choose where the image goes; Configure the image; Check the image: SBOM, scan, smoke run and gates; Other programs and platforms; Inspect and compare; Automate the pack; Troubleshooting; Reference
-- [GitHub Action](https://schubydoo.github.io/scratchsmith/latest/github-action/): Inputs; Outputs
-- [Configuration](https://schubydoo.github.io/scratchsmith/latest/configuration/): The [fetch] table; Profiles; Hooks
-- [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/): Deprecated input shapes; Tolerances; Refused without a deprecation cycle; Removed in 2.0.0
-- [Verifying releases](https://schubydoo.github.io/scratchsmith/latest/verifying/): The toolbox image; Check that a file belongs to the release; Verifying from the bundle; Rebuilding a release binary; Verifying an image you signed with pack
-- [Comparison & limitations](https://schubydoo.github.io/scratchsmith/latest/comparison/): Why not just static-link + FROM scratch?; How Scratchsmith compares; Limitations
+- [Usage](https://schubydoo.github.io/scratchsmith/latest/usage/): Quick start; Choose where the image goes; Troubleshooting; Moved sections
+- [Configure the image](https://schubydoo.github.io/scratchsmith/latest/configure-image/): Image metadata and entrypoint; Add CA certificates or the time zone; Add a writable /tmp; Add an init; Add a host file; Add a program with its libraries; Add a library loaded with dlopen; Keep a symlink as a symlink; Stage a locale; Trim the NSS modules; Make the image smaller; Limit the size of the image
+- [Check the image](https://schubydoo.github.io/scratchsmith/latest/check-image/): Write an SBOM; Security gates in CI; Scan for vulnerabilities; Name the packages behind the bundled files; Smoke-run the image; Check the hardening of a binary; Gate on libraries
+- [Go and GitHub sources](https://schubydoo.github.io/scratchsmith/latest/pack-go/): Pack your own Go code; Fetch and pack a Go module; Fetch and pack a GitHub release file
+- [Platforms](https://schubydoo.github.io/scratchsmith/latest/platforms/): Pack a musl binary; Pack against a sysroot; Pack for another architecture; Multi-arch images
+- [Inspect and compare](https://schubydoo.github.io/scratchsmith/latest/inspect/): Inspect the dependency graph; See each decision with the verbose flag; Diff two builds; Unpack an image
+- [CI and automation](https://schubydoo.github.io/scratchsmith/latest/ci/): Other CI systems (GitLab CI, Jenkins); Pack again on every change; Run your own steps before and after a pack; In CI; Run pack in a container: the :toolbox image
+- [GitHub Action](https://schubydoo.github.io/scratchsmith/latest/github-action/): Push to GHCR and sign; Inputs; Outputs
+- [Configuration](https://schubydoo.github.io/scratchsmith/latest/configuration/): The [fetch] table; Pack a service; Profiles; Hooks
+- [Reference](https://schubydoo.github.io/scratchsmith/latest/reference/): For scripts; The pack JSON report; Exit codes; History of the exit codes; How scratchsmith escapes a path in its messages; Tools that some flags need; The tools that scratchsmith runs; Registry connections; Temporary directories
+- [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/): Upgrade within 2.x; Deprecated input shapes; Tolerances; Refused without a deprecation cycle; Removed in 2.0.0; All cases
+- [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/): The cases by version; The binary, its libraries and the NSS modules; A sysroot; Other flags of pack; A registry login; The checks of verify; The archive that unpack reads; The layers that unpack applies; A scratchsmith release
+- [Verifying releases](https://schubydoo.github.io/scratchsmith/latest/verifying/): The provenance and its level; The SBOM of scratchsmith; Docker Hub, floating tags and pre-releases; The toolbox image; Check that a file belongs to the release; Verifying from the bundle; Rebuilding a release binary; Verifying an image you signed with pack
+- [Comparison & limitations](https://schubydoo.github.io/scratchsmith/latest/comparison/): Why not just static-link + FROM scratch?; Where the libraries come from; How Scratchsmith compares; Limitations
 - [Architecture](https://schubydoo.github.io/scratchsmith/latest/architecture/): How it works; The musl backend; Stability
 
 ## Optional
