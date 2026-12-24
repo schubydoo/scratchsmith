@@ -1041,7 +1041,7 @@ checked, or null). A failure prints no report.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
-<p>Use cosign 3.1.6 or later here: older versions of cosign 3 also exit <code>0</code> for an image that has only an
+<p>If you use cosign 3, use 3.1.6 or later: older versions of it also exit <code>0</code> for an image that has only an
 attestation.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nv">IMAGE</span><span class="o">=</span>ghcr.io/you/app:latest<span class="w">   </span><span class="c1"># or the @sha256:... reference that the pack printed</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
