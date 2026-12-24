@@ -476,7 +476,41 @@ link to a host file that is not a library, refuses the pack with exit `1`. To pa
 that module out with `--nss`. For the reason, see
 [Refused without a deprecation cycle](security-changes.md#the-binary-its-libraries-and-the-nss-modules).
 
-## Compress with UPX
+## Make the image smaller
+
+Try these in order, and test the image after each step:
+
+1. **Build a static program**, if you can. The image then has no libraries.
+    - Go: `CGO_ENABLED=0 go build`
+    - Rust: `cargo build --release --target x86_64-unknown-linux-musl`, after
+      `rustup target add x86_64-unknown-linux-musl`
+
+    A static program that uses TLS can still need [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
+
+2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
+   show less.
+3. **`--nss`** leaves out [modules for name lookups](#trim-the-nss-modules). `--nss files` leaves out DNS.
+   Use it if the program looks up no host names. `--nss none` also leaves out the user files. Use it
+   only if the program looks up no users either.
+4. **`--upx`** compresses the program, but not its libraries. The program starts more slowly and can
+   break, so check the image with `--smoke`. A scan cannot see all that is in the compressed program, so
+   [some flags do not go with it](#compress-with-upx).
+
+Four small programs, as the bytes that `pack` reports. Each column adds one flag to the ones before it:
+
+| Program | No flag | `--strip` | `--nss files` | `--nss none` | `--upx` |
+|---|---|---|---|---|---|
+| Rust, dynamic | 2,938,600 | 2,829,720 | 2,755,544 | 2,741,208 | 2,567,988 |
+| Rust, static (musl) | 549,800 | 439,048 | | | 206,308 |
+| Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 7,884,216 | 7,869,880 | 4,506,468 |
+| The same Go program, static | 8,266,220 | 5,597,976 | | | 2,266,088 |
+
+These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. A static program has no NSS
+modules, so `--nss` saves nothing there. In the small dynamic Rust program, most of what is left is glibc.
+
+To stop an image from growing, [limit its size](#limit-the-size-of-the-image).
+
+### Compress with UPX
 
 Every pack with `--upx` adds a warning to the report. It says that UPX can break a program that
 loads a library by path with `dlopen`, or a program that changes its own code. If `--smoke` is
@@ -505,7 +539,13 @@ Deprecated: `--upx` with `--sbom` or `--scan`, for every program, and `--upx` wi
 
 ## Limit the size of the image
 
-If the packed image exceeds the `--max-size` limit, the pack fails:
+With `--max-size`, the pack fails if the image is too large, before it delivers the image:
+
+```sh
+scratchsmith pack --max-size 5M ./app
+```
+
+The error is like `packed image is 22.9 MB, over the --max-size limit of 5.0 MB`.
 
 - The limit counts every file in the image, before the layer is compressed: the program, its
   libraries, the NSS modules, the files that other flags add, and the `--packages image` records.
