@@ -47,8 +47,9 @@ jobs:
     # this environment too (see the bootstrap note above), so that an OIDC token minted outside
     # it is refused.
     # An unapproved run waits, and GitHub cancels it after 30 days without a red run, so the
-    # release ships everywhere but crates.io. Recover by starting this workflow from the tag: the
-    # version check below makes that a no-op once the version is live.
+    # release ships everywhere but crates.io. Recover by starting this workflow from the tag, with
+    # the Actions policy off if it covers this file (see the header of release.yml): the version
+    # check below makes that a no-op once the version is live.
     environment: crates-io
     permissions:
       contents: read # checkout
