@@ -210,13 +210,25 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   does, under the same rules (see [Reference](reference.md#registry-connections)).
 
 It exits `0` when every check passed, `1` when a check failed or could not run (for example the
-image is not found), and `2` when the command line is refused. `--format json` prints `requested`
-(the reference as given), `image` (the digest reference that cosign checked), `kind` (`image` or
-`index`, **[open to new values](reference.md#for-scripts)**), `identity`, `identity_is_regexp`,
-`issuer`, `signature` and `attestation` (the type checked, or null). A failure prints no report.
+image is not found), and `2` when the command line is refused.
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.
+
+#### The `verify` JSON report
+
+`scratchsmith verify --format json` prints one object if every check passed. A failure prints no report.
+
+| Field | Meaning |
+|---|---|
+| `requested` | the reference as given |
+| `image` | the digest reference that cosign checked |
+| `kind` | `"image"` or `"index"`, **[open to new values](reference.md#for-scripts)** |
+| `identity` | the identity or the pattern that you gave |
+| `identity_is_regexp` | `true` if `identity` is a pattern, otherwise `false` |
+| `issuer` | the issuer that you gave |
+| `signature` | `true`: the signature check passed |
+| `attestation` | the type of the attestation that `--sbom` checked, such as `"cyclonedx"`, or null without `--sbom` |
 
 ### With cosign directly
 

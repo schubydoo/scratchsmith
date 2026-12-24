@@ -17,7 +17,7 @@ report. With exit `1`, it depends on the command:
 | [`lint`](check-image.md#check-the-hardening-of-a-binary) | The binary fails a `--fail-on` gate, or `lint` could not read it or refused it | Yes if a gate failed. No if the file could not be read or was refused |
 | [`graph`](inspect.md#the-graph-json-report) | A library is missing, or `graph` could not read the binary or refused it | Yes if a library is missing. No if the file could not be read or was refused |
 | [`diff`](inspect.md#the-diff-json-report) | With `--exit-code`, the directories differ. Or `diff` could not run | Yes if they differ. No if `diff` could not run |
-| [`verify`](verifying.md#with-scratchsmith-verify) | A check failed or could not run | No |
+| [`verify`](verifying.md#the-verify-json-report) | A check failed or could not run | No |
 | [`unpack`](inspect.md#the-unpack-json-report) | The archive could not be unpacked or was refused | No |
 | [`index`](platforms.md#the-index-json-report) | The index could not be made, pushed or signed | No |
 
@@ -37,8 +37,14 @@ report. With exit `1`, it depends on the command:
 
 This section describes what the commands do now.
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) says what stays
-the same between releases. Three of its rules matter for a parser:
+the same between releases. Four of its rules matter for a script:
 
+- A minor or patch release can make a run fail that exited `0` before. It does so to
+  [fix a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
+  (the run then exits `1`) or to
+  [close a security hole](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
+  (`1` or `2`). `pack go --cgo-confine` can also stop more in a minor release.
+  [Upgrade within 2.x](deprecations.md#upgrade-within-2x) lists the likely cases.
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
@@ -48,22 +54,7 @@ the same between releases. Three of its rules matter for a parser:
 
 ## The `pack` JSON report
 
-This section lists the fields of the report that `pack --format json` prints.
-
-The report names the loader the image carries, because the binary's `PT_INTERP` (the ELF entry
-that names its loader) chooses that path and not scratchsmith. `--format json` carries it as
-`interpreter`, so a job can assert it without unpacking the image. An ELF that carries no
-`PT_INTERP` reports null, which is the case for a static binary.
-
-```sh
-scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-x86-64.so.2"'
-```
-
-`libc` names the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader. This field
-is **[open to new values](#for-scripts)**. `sysroot` names the directory the libraries were read under, which is `/` unless
-[`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
-
-The other fields of the pack report:
+`pack --format json` prints one object with these fields:
 
 - `tag`, `archive`, `pushed`, `staged_dir`: where the image went. The one for the sink you used
   is set and the others are null: the loaded image tag, the `--oci-archive` path, the `--push`
@@ -71,6 +62,12 @@ The other fields of the pack report:
 - `entrypoint`: the packed binary's real path in the image, after symlinks
   (`/usr/local/bin/<name>` for a program from a source). It does not change with `--entrypoint` or
   `--init`.
+- `interpreter`: the path of the loader in the image, such as `/lib64/ld-linux-x86-64.so.2`. The binary's
+  `PT_INTERP` entry names it. It is null for a binary with no such entry, such as a static one.
+- `libc`: the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader. This field is
+  **[open to new values](#for-scripts)**.
+- `sysroot`: the directory that the libraries were read under. It is `/` unless
+  [`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
 - `size`: `entries` (each with `path`, `before` and `after` in bytes), `total_before`,
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. An `--add-binary` program's libraries are
@@ -95,10 +92,14 @@ The other fields of the pack report:
   Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
   `["go-sumdb"]` when the Go checksum database checked the module you named, else empty,
   **[open to new values](#for-scripts)**).
+- `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
+  pack in CI, or to turn the phases into the spans of a build trace.
 
-`--format json` also carries `timings`: the time that each phase of the pack took, in
-milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
-of a build trace.
+To check a field in a job, use `jq`. This command fails if the image has another loader:
+
+```sh
+scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-x86-64.so.2"'
+```
 
 <details markdown="1">
 <summary markdown="block">
@@ -175,7 +176,8 @@ These cases differ:
   each round whose report it could not write, and goes on. Under GitHub Actions, it does not print the
   line while it watches. A watch ended by Ctrl-C [ends by that signal](#a-run-ended-by-a-signal).
 - **A usage error** still exits `2`.
-- **clap's own text** (`--help`, `--version` and a parse error) is not covered and keeps its own exit code.
+- **The text of `--help`, `--version` and a parse error** is not covered. If it cannot be written, the exit
+  code is still `0` for `--help` and `--version`, and `2` for a parse error.
 - **A message to standard error** that scratchsmith cannot write is lost, and the exit code does not
   change, under GitHub Actions or not.
 
