@@ -139,7 +139,9 @@ staged. Remove the directory before you run the pack again.
 
 Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
-only some folders, set `TMPDIR` to one of them, or the pack runs twice.
+only some folders, set `TMPDIR` to one of them, or the pack runs twice. They
+[start in a private folder](#the-configuration-of-syft-and-grype), so a script that starts the
+container must name such a folder by its path, not by `$PWD`.
 
 If something else changes the output directory while the pack runs, the pack
 [can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
@@ -792,7 +794,8 @@ tree and 16 MiB.
 It also looks in their log for a file that they could not unpack or copy there, because of the room
 or for another reason, such as a missing or read-only `$TMPDIR`. If grype left out a file, a pack
 with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
-For syft it is always a warning, because only grype decides the gate.
+For syft it is always a warning, because only grype decides the gate. The gate also fails if `pack`
+cannot make a private folder for grype in `$TMPDIR`.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
@@ -808,6 +811,30 @@ The pack cannot see a loss in these cases:
 - syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
   does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
   standard error, before the scan, tells you.
+
+#### The configuration of syft and grype
+
+syft and grype start in a private folder in `$TMPDIR`, not in the directory where you run `pack`. So
+a `.grype.yaml`, a `.syft/config.yaml` or another configuration file in that directory changes neither
+the scan nor the SBOM. These still apply:
+
+- a configuration file in your home directory or in an XDG configuration directory
+- the files that `GRYPE_CONFIG` and `SYFT_CONFIG` name. The tool then reads only those files.
+- the other environment variables of the tools, such as `GRYPE_DB_CACHE_DIR`
+
+To use the configuration of a project that you trust, name it:
+
+```sh
+GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
+```
+
+A relative path in `GRYPE_CONFIG`, `SYFT_CONFIG` or another variable that names a file or directory for
+the scan or the SBOM starts at the directory where you run `pack`. A relative path inside a configuration file,
+such as `log.file`, starts at the private folder, which is gone after the run. Write an absolute path
+there.
+
+If `$TMPDIR` can hold no private folder, a `--no-build` pack without `--scan-fail-on` starts the tools
+in `/`.
 
 ### Compress with UPX
 
@@ -2783,7 +2810,8 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
-can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
+can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir). They also
+[start in that folder](#the-configuration-of-syft-and-grype).
 
 If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
 of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such

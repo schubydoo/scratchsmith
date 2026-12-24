@@ -7,9 +7,9 @@
 
 use crate::error::tool_failed;
 use anyhow::{anyhow, bail, Context, Result};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -64,8 +64,11 @@ pub fn generate_sbom(
     out: &Path,
     source: Option<(&str, Option<&str>)>,
 ) -> Result<Option<Loss>> {
-    let args = syft_args(rootfs, format, out, source);
-    run_cataloger(Tool::Syft, &args).map(|(_, loss)| loss)
+    // syft names the subject after the path that it gets, so a relative one keeps its name.
+    let given = rootfs.to_string_lossy();
+    let source = source.or_else(|| rootfs.is_relative().then_some((&*given, None)));
+    let args = syft_args(&absolute(rootfs), format, &from_here(out), source);
+    run_cataloger(Tool::Syft, &args, false).map(|(_, loss)| loss)
 }
 
 fn syft_args(
@@ -328,8 +331,9 @@ impl ScanSummary {
 /// # Errors
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
-pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
-    let (out, loss) = run_cataloger(Tool::Grype, &grype_args(rootfs))?;
+/// With `gated`, also when `$TMPDIR` can hold no private folder for it.
+pub fn run_grype(rootfs: &Path, gated: bool) -> Result<(ScanSummary, Option<Loss>)> {
+    let (out, loss) = run_cataloger(Tool::Grype, &grype_args(&absolute(rootfs)), gated)?;
     Ok((parse_grype(&out)?, loss))
 }
 
@@ -466,24 +470,97 @@ const UNUSABLE: [(&str, &str); 3] = [
     ("not a directory", WRITABLE),
 ];
 
+// The variables that name a path for syft or grype, each with what separates the paths in it. The
+// tools run in another directory than scratchsmith, so a relative path here must not be theirs to
+// resolve. No `XDG_*`: the tools ignore a relative one.
+const PATH_VARIABLES: [(&str, Option<u8>); 18] = [
+    ("PATH", Some(b':')),
+    ("HOME", None),
+    ("GRYPE_CONFIG", Some(b',')),
+    ("SYFT_CONFIG", Some(b',')),
+    ("GRYPE_LOG_FILE", None),
+    ("SYFT_LOG_FILE", None),
+    ("GRYPE_DB_CACHE_DIR", None),
+    ("GRYPE_DB_CA_CERT", None),
+    ("GRYPE_VEX_DOCUMENTS", Some(b',')),
+    ("SYFT_CACHE_DIR", None),
+    ("SYFT_GOLANG_LOCAL_MOD_CACHE_DIR", None),
+    ("SYFT_GOLANG_LOCAL_VENDOR_DIR", None),
+    ("SYFT_JAVA_MAVEN_LOCAL_REPOSITORY_DIR", None),
+    ("SYFT_SOURCE_BASE_PATH", None),
+    ("VCPKG_ROOT", None),
+    ("GOPATH", Some(b':')),
+    ("SSL_CERT_FILE", None),
+    ("SSL_CERT_DIR", Some(b':')),
+];
+
+// `path` from the root. Without a working directory it stays as it is.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+// As `absolute`, but the tools read a leading `~` as the home directory.
+fn from_here(path: &Path) -> PathBuf {
+    if path.starts_with("~") {
+        return path.to_path_buf();
+    }
+    absolute(path)
+}
+
+// `value` of the variable `name` with each relative path in it made absolute.
+fn paths_from_here(name: &str, value: &OsStr, separator: Option<u8>) -> OsString {
+    let parts = value.as_bytes().split(|b| Some(*b) == separator);
+    let parts = parts.map(|part| {
+        let part = match separator {
+            // The tools drop the spaces around a comma.
+            Some(b',') => part.trim_ascii(),
+            _ => part,
+        };
+        // An empty entry of `PATH` is the current directory. Elsewhere it is no path.
+        let part = if part.is_empty() && name == "PATH" {
+            &b"."[..]
+        } else {
+            part
+        };
+        let path = from_here(Path::new(OsStr::from_bytes(part)));
+        path.into_os_string().into_vec()
+    });
+    let parts: Vec<_> = parts.collect();
+    OsString::from_vec(parts.join(&separator.unwrap_or_default()))
+}
+
 // Run syft or grype. Returns its stdout, and what it could not write.
-fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>)> {
-    run_traced(tool.name(), args, &tool.install_hint(), limit_for(tool))
+fn run_cataloger(tool: Tool, args: &[OsString], gated: bool) -> Result<(Vec<u8>, Option<Loss>)> {
+    let limit = limit_for(tool);
+    run_traced(tool.name(), args, &tool.install_hint(), limit, gated)
 }
 
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
 // the image there. Only their trace log (`-vvv`) tells it, and not for a Nix database (TASK-781,
 // TASK-790). That log also shows their configuration, so an error quotes only its warnings, its
 // errors and a crash.
+//
+// Both tools also take a configuration from their working directory, which can be a project of
+// someone else, so they run in an empty private one (TASK-857). `args` hold no relative path.
 fn run_traced(
     tool: &str,
     args: &[OsString],
     hint: &str,
     limit: Duration,
+    gated: bool,
 ) -> Result<(Vec<u8>, Option<Loss>)> {
     // A directory of its own has a name that no file in the image can hold. Without one, a file
     // name can at most fail a gate: it cannot hide a loss.
-    let own = crate::tempdir::private_tempdir(".tmp").ok();
+    let own = match crate::tempdir::private_tempdir(".tmp") {
+        Ok(own) => Some(own),
+        Err(e) if gated => bail!(
+            "--scan-fail-on needs a private directory for {tool} in {}, and none can be made \
+             there ({}). Set TMPDIR to a writable directory",
+            crate::display::printable(&absolute(&std::env::temp_dir().join("."))),
+            e.kind()
+        ),
+        Err(_) => None,
+    };
     // The `.` keeps an empty `$TMPDIR`, which is the current directory, a path.
     let temp = own.as_ref().map_or_else(
         || std::env::temp_dir().join("."),
@@ -491,9 +568,18 @@ fn run_traced(
     );
     // The log can leave out a `.` or a doubled `/` of `TMPDIR`, so the tool gets the path without
     // them, also when it does not resolve.
-    let temp = std::fs::canonicalize(&temp).unwrap_or_else(|_| temp.components().collect());
+    let temp =
+        std::fs::canonicalize(&temp).unwrap_or_else(|_| absolute(&temp).components().collect());
     let mut command = Command::new(tool);
-    command.args(args).arg("-vvv").env("TMPDIR", &temp);
+    command.args(args).arg("-vvv");
+    for (name, separator) in PATH_VARIABLES {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, paths_from_here(name, &value, separator));
+        }
+    }
+    command.env("TMPDIR", &temp);
+    // Without a private folder, only root can put a configuration in `/`.
+    command.current_dir(own.as_ref().map_or(Path::new("/"), |dir| dir.path()));
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
     run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp))
@@ -1267,9 +1353,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_relative_path_for_a_tool_starts_at_the_directory_of_the_pack() {
+        let here = std::env::current_dir().unwrap();
+        let here = here.display();
+        for (name, value, separator, want) in [
+            ("HOME", "h", None, format!("{here}/h")),
+            ("HOME", "", None, String::new()),
+            ("SYFT_CACHE_DIR", "~/c", None, "~/c".into()),
+            ("GRYPE_LOG_FILE", "a,b:c", None, format!("{here}/a,b:c")),
+            (
+                "GRYPE_CONFIG",
+                "a, /b,",
+                Some(b','),
+                format!("{here}/a,/b,"),
+            ),
+            ("GOPATH", "/a:b:", Some(b':'), format!("/a:{here}/b:")),
+            ("PATH", ":/a:b", Some(b':'), format!("{here}:/a:{here}/b")),
+        ] {
+            let got = paths_from_here(name, OsStr::new(value), separator);
+            assert_eq!(got, OsString::from(want), "{name}={value}");
+        }
+    }
+
     fn traced(script: &str, limit: u64) -> Result<(Vec<u8>, Option<Loss>)> {
         let args = ["-c", script, "sh"].map(OsString::from);
-        run_traced("sh", &args, "hint", Duration::from_secs(limit))
+        run_traced("sh", &args, "hint", Duration::from_secs(limit), false)
     }
 
     // TASK-781: an early message counts too, although the trace after it is longer than what

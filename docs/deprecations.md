@@ -298,7 +298,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where `pack` runs, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -423,6 +423,8 @@ release is under each of them, with the part that changed.
       a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
     - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
       a Bearer challenge that the first answer of `/v2/` does not name
+- Through 2.7.1:
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
@@ -784,8 +786,8 @@ The lookup also fails if neither `$TMPDIR` nor
 ### Other flags of `pack`
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
-could not unpack or copy, about `--oci-archive` to a stream, and about the `--output` directory of
-`--no-build`.
+could not unpack or copy, about a configuration of syft or grype in the directory where `pack` runs,
+about `--oci-archive` to a stream, and about the `--output` directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -849,6 +851,33 @@ it cannot copy there, such as the package database of an RPM system. It still ex
 when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
 another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
 more room.
+
+</details>
+
+<details markdown="1" id="scanner-configuration-in-the-working-directory">
+<summary markdown="block">
+
+#### A configuration of syft or grype in the directory where `pack` runs
+
+</summary>
+
+syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`, from the
+directory where they start. Through 2.7.1, that was the directory where you run `pack`. So whoever
+wrote a project could change what `--scan-fail-on` and `--sbom` report on it, and where the tools
+write their files. Now the tools start in a private folder, and a configuration file in the directory
+where you run `pack` has no effect. The gate can then fail on a finding that such a file left out.
+
+A configuration in your home directory, in an XDG configuration directory or in the environment
+applies as before. To use the file of a project that you trust, name it in `GRYPE_CONFIG` or
+`SYFT_CONFIG`. [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype)
+has an example, and says where a relative path starts now.
+
+`--scan-fail-on` now also exits `1` if `$TMPDIR` can hold no private folder for grype. Through 2.7.1,
+a `--no-build` pack then passed if grype had no archive to unpack. Set `TMPDIR` to a writable
+directory.
+
+A script in place of syft or grype starts in the private folder too. If it passes its working directory
+on, such as with `docker run -v "$PWD:$PWD"`, name the directories by their paths instead.
 
 </details>
 
