@@ -52,6 +52,8 @@ jobs:
       - name: Pack the same binary → rootfs only (no daemon)
         id: rootfs
         uses: $/
+        env:
+          COSIGN_KEY: no-such.key # must not reach the action's check of the release
         with:
           binary: /usr/bin/id
           output: ./staged
