@@ -6,10 +6,12 @@ use super::{Severity, Tool};
 use crate::display::printable;
 use anyhow::{bail, Result};
 use clap::ValueEnum as _;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::Read as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const KEY: &str = "fail-on-severity";
 // A configuration is small, and this one can come from someone else.
@@ -48,6 +50,36 @@ fn unread_configuration(tool: &str) -> Vec<String> {
     });
     let there = |name: &String| std::fs::metadata(name).is_ok_and(|m| !m.is_dir());
     names.filter(there).collect()
+}
+
+/// Why `tool` must not start in `dir`, the working directory, if there is a reason: an entry there that
+/// it could read as its configuration, or open in place of the tree that its argument `tree` names.
+/// That takes in more than the warning does, because a wrong guess only moves the start.
+pub(super) fn keeps_out(tool: &str, tree: &OsStr, dir: &Path) -> Option<String> {
+    // grype also opens `dir:/tree` as a path, so in a directory `dir:`.
+    let first = match Path::new(tree).components().next() {
+        Some(Component::Normal(first)) => first,
+        _ => OsStr::new(""),
+    };
+    let starts = |name: &OsStr, with: &[u8]| {
+        let start = name.as_bytes().get(..with.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(with))
+    };
+    let counts = |name: &OsString| {
+        let own = starts(name, b".syft") || starts(name, b".grype");
+        own || name.eq_ignore_ascii_case(first)
+    };
+    let names = std::fs::read_dir(dir).and_then(|all| {
+        let names = all.map(|entry| Ok(entry?.file_name()));
+        names.collect::<std::io::Result<Vec<_>>>()
+    });
+    let Ok(names) = names else {
+        return Some("it cannot be listed".into());
+    };
+    let found = names.into_iter().filter(counts).min();
+    // Some file systems find a file by more spellings than the ones above.
+    let found = found.or_else(|| Some(unread_configuration(tool).into_iter().next()?.into()));
+    found.map(|name| format!("it holds {}", printable(Path::new(&name))))
 }
 
 /// A warning for each tool that runs and has a configuration in the working directory, and the
@@ -348,6 +380,42 @@ mod tests {
         ] {
             assert_eq!(yaml_threshold(text), want, "{text:?}");
         }
+    }
+
+    #[test]
+    fn only_an_entry_that_a_tool_could_open_keeps_it_out() {
+        let tree = OsStr::new("dir:/tmp/rootfs");
+        let out = |dir: &Path| keeps_out("syft", tree, dir);
+        for (name, counts) in [
+            (".syft.yaml", true),
+            (".SYFT.Toml", true),
+            (".Grype.json", true),
+            (".grype-old", true),
+            (".syft/", true),
+            (".grype/", true),
+            ("dir:", true),
+            ("DIR:/", true),
+            (".tool-versions", false),
+            (".config/", false),
+            ("syft.yaml", false),
+            ("a.grype.yaml", false),
+            ("dir", false),
+            ("dir:x", false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bare = name.trim_end_matches('/');
+            let at = tmp.path().join(bare);
+            if bare == name {
+                // Of any type, so also a link that leads nowhere.
+                std::os::unix::fs::symlink("nowhere", at).unwrap();
+            } else {
+                std::fs::create_dir(at).unwrap();
+            }
+            let want = counts.then(|| format!("it holds {bare}"));
+            assert_eq!(out(tmp.path()), want, "{name}");
+        }
+        let missing = Path::new("/no/such/directory");
+        assert_eq!(out(missing).unwrap(), "it cannot be listed");
     }
 
     #[test]

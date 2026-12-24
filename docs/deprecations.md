@@ -976,8 +976,7 @@ a link with no `..` in its value.
 
 Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
 from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
-report on it, and where the tools write their files. Now the tools start in another directory, and do
-not read such a file. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
+report on it, and where the tools write their files. Now the tools do not read such a file. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
 gate can then fail on a finding that the file left out. A warning names the file.
 
 One value still counts: `pack` applies the `fail-on-severity` of a grype file as if you passed it to
@@ -990,13 +989,19 @@ To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_
 starts in the directory where you run `pack`, as before. A relative path inside that file starts there
 too, in the project, also when you set the variable for every project.
 
-A relative path inside a configuration file in your home directory or an XDG directory now starts at a
-private folder. Write an absolute path there, or name that file in the variable.
-[The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
-applies, and where a relative path starts now.
+The tools start in the directory where you run `pack`, as before, if it has no entry whose name starts
+with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With such an entry, or if
+`pack` cannot list the directory, they start in a private folder. Then these can make the pack exit `1`:
 
-A script in place of syft or grype starts in the other directory too, so it
-[must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+- A relative path inside a configuration file in your home directory or an XDG directory starts at the
+  private folder. Write an absolute path there, or name that file in the variable.
+- A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
+  the variable, or put the real program first in `PATH`.
+- Another script in place of syft or grype starts there too, so it
+  [must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+
+[The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
+applies.
 
 </details>
 
@@ -1010,7 +1015,13 @@ A script in place of syft or grype starts in the other directory too, so it
 `--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
 followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
 takes the place of the link, and a warning says so. The pack exits `1` if it cannot replace the link,
-because the directory takes no new file. Anything else at that path gets the SBOM in place, as before.
+because the directory takes no new file.
+
+Anything else at that path gets the SBOM in place, as before:
+
+- A file, also one that is a mount, keeps its mode and its place.
+- A hard link stays one, so each other name of the file shows the SBOM too.
+- A pipe or a device gets the text of the SBOM.
 
 If you placed the link yourself, name it: `--sbom-file sbom.json` writes through it as before.
 

@@ -5315,6 +5315,110 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
     }
 }
 
+// A shim of a version manager looks for the version from its working directory upward.
+#[test]
+fn a_shim_of_syft_or_grype_starts_in_the_directory_of_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let shim = |tool: &str| {
+        let version = "[ -e .tool-versions ] || { echo no version is set >&2; exit 126; }";
+        format!("{version}\n{tool}")
+    };
+    let (syft, grype) = (shim(FAKE_SYFT), shim(r#"echo '{"matches":[]}'"#));
+    let tools = fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
+    for (name, plant, named, code) in [
+        ("plain", None, false, 0),
+        ("syft", Some(".syft.yaml"), false, 1),
+        ("grype", Some(".grype/"), false, 1),
+        ("dir", Some("dir:/"), false, 1),
+        ("named", Some(".syft.yaml"), true, 0),
+    ] {
+        for deliver in [&["-n", "-o", "out"][..], &["--oci-archive", "a.tar"]] {
+            let dir = base.join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join(".tool-versions"), "").unwrap();
+            match plant {
+                Some(entry) if entry.ends_with('/') => std::fs::create_dir(dir.join(entry)),
+                Some(entry) => std::fs::write(dir.join(entry), ""),
+                None => Ok(()),
+            }
+            .unwrap();
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "--packages", "none", "--sbom", "--scan"])
+                .args(deliver)
+                .arg(bin)
+                .current_dir(&dir)
+                .env("PATH", &tools);
+            for var in ["SYFT_CONFIG", "GRYPE_CONFIG"] {
+                pack.env_remove(var);
+                if named {
+                    pack.env(var, ".syft.yaml");
+                }
+            }
+            let out = pack.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(code), "{name}: {said}");
+            assert_eq!(said.contains("no version is set"), code == 1, "{said}");
+            if let (Some(entry), 1) = (plant, code) {
+                let entry = entry.trim_end_matches('/');
+                let why = format!(
+                    "\nsyft did not start in {}, because it holds {entry}. If it needs that directory, \
+                     set SYFT_CONFIG to",
+                    dir.display()
+                );
+                assert!(said.contains(&why), "{name}: {said}");
+                assert!(said.contains("put the real syft first in PATH"), "{said}");
+            }
+        }
+    }
+}
+
+// A relative path in the configuration of the user starts in the directory of the pack, as in 2.7.1.
+#[test]
+fn a_relative_path_in_a_home_configuration_starts_in_the_directory_of_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !common::syft_available() {
+        skip_required("no syft to generate the SBOM");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    for dir in ["home", "project/logs"] {
+        std::fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    let log = "log: {file: logs/syft.log}\n";
+    std::fs::write(base.join("home/.syft.yaml"), log).unwrap();
+    let pack = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--sbom"])
+            .args(["--oci-archive", "a.tar", bin])
+            .current_dir(base.join("project"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("SYFT_CONFIG")
+            .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
+            .env("HOME", base.join("home"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), said)
+    };
+    let (code, said) = pack();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(base.join("project/logs/syft.log").is_file(), "{said}");
+    std::fs::write(base.join("project/.syft.yaml"), "").unwrap();
+    let (code, said) = pack();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("because it holds .syft.yaml. If"), "{said}");
+}
+
 // With no view, grype can miss a file behind a `..` in a kept link. The gate of the project must not pass
 // that either.
 #[test]

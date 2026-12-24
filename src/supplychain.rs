@@ -5,7 +5,7 @@
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
 //! SBOM runs against the staged rootfs and is usable on its own.
 
-use crate::error::{tool_failed, ToolMissing};
+use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -487,8 +487,8 @@ const UNUSABLE: [(&str, &str); 3] = [
 ];
 
 // The variables that name a path for syft or grype, each with what separates the paths in it. The
-// tools run in another directory than scratchsmith, so a relative path here must not be theirs to
-// resolve. No `XDG_*`: the tools ignore a relative one. No `*_CONFIG`: a tool with a named
+// tools can run in another directory than scratchsmith, and then a relative path here must not be theirs
+// to resolve. No `XDG_*`: the tools ignore a relative one. No `*_CONFIG`: a tool with a named
 // configuration runs where scratchsmith does.
 const PATH_VARIABLES: [(&str, Option<u8>); 16] = [
     ("PATH", Some(b':')),
@@ -578,9 +578,10 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
 // errors and a crash.
 //
 // Both tools also take a configuration from their working directory, which can be a project of
-// someone else, so they run in a private one (TASK-857). With a configuration that the user named,
-// they search for no other. They then run in the directory of the pack, where a relative path in that
-// file starts. `args` hold no relative path.
+// someone else, so with one there they run in a private directory (TASK-857). Without one they run in
+// the directory of the pack: a shim of a version manager looks there for the version, and a relative
+// path in the user's own configuration starts there. So they do with a configuration that the user
+// named, as they then search for no other. `args` hold no relative path.
 fn run_traced(
     tool: &str,
     args: &[OsString],
@@ -602,7 +603,13 @@ fn run_traced(
     let mut command = Command::new(tool);
     command.args(args).arg("-vvv");
     command.env("TMPDIR", &temp);
-    if !project::names_configuration(tool) {
+    // Now, and not earlier in the pack, so that a file that came meanwhile counts.
+    let kept_out = if project::names_configuration(tool) {
+        None
+    } else {
+        project::keeps_out(tool, &args[0], Path::new("."))
+    };
+    if kept_out.is_some() {
         for (name, separator) in PATH_VARIABLES {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, paths_from_here(name, &value, separator));
@@ -622,7 +629,21 @@ fn run_traced(
     }
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
-    run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp))
+    let ran = run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp));
+    ran.map_err(|e| match (kept_out, e.downcast::<ToolFailed>()) {
+        (Some(why), Ok(failed)) => {
+            let here = crate::display::printable(&absolute(Path::new(".")));
+            let var = tool.to_ascii_uppercase();
+            let said = anyhow!(
+                "{failed:#}\n{tool} did not start in {here}, because {why}. If it needs that directory, \
+                 set {var}_CONFIG to a configuration file that you trust. If it is a shim of a \
+                 version manager, you can also put the real {tool} first in PATH"
+            );
+            tool_failed(failed.retry.as_deref(), said)
+        }
+        (_, Ok(failed)) => failed.into(),
+        (_, Err(e)) => e,
+    })
 }
 
 // The trace log of syft or grype on its way through. It finds a loss in `temp`, and lets only the
