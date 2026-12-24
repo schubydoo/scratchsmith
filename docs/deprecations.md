@@ -301,7 +301,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--sign` with a cosign that cannot read the private folder, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -455,6 +455,8 @@ release is under each of them, with the part that changed.
       the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
+- Through 2.7.2:
+    - [`--sbom --sign` with a cosign that cannot read the private folder](#sign-with-a-private-sbom)
 
 </details>
 
@@ -859,8 +861,8 @@ The lookup also fails if neither `$TMPDIR` nor
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
 could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
-grype in the directory where `pack` runs, about a link at the default SBOM path, about `--oci-archive`
-to a stream, and about the `--output` directory of `--no-build` and the files in it.
+grype in the directory where `pack` runs, about a link at the default SBOM path, about `--sign` with a
+cosign that cannot read the private folder, about `--oci-archive` to a stream, and about the `--output` directory of `--no-build` and the files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -1028,6 +1030,30 @@ Anything else at that path gets the SBOM in place, as before:
 - A pipe or a device gets the text of the SBOM.
 
 If you placed the link yourself, name it: `--sbom-file sbom.json` writes through it as before.
+
+</details>
+
+<details markdown="1" id="sign-with-a-private-sbom">
+<summary markdown="block">
+
+#### `--sbom --sign` with a cosign that cannot read the private folder
+
+</summary>
+
+Through 2.7.2, `pack --push --sbom --sign` gave cosign the file at the SBOM path after the push, so
+whatever changed that file in the meantime also changed the signed attestation. Now cosign gets the
+SBOM that `pack` made, from a [private folder](usage.md#temporary-directories) in `$TMPDIR` (or `/tmp`)
+that only your user can open. The file at the SBOM path is written as before.
+
+A cosign that runs on the host as your user needs no change. A script in place of cosign that starts a
+container may not see that folder. Such a pack exited `0`, and now exits `1` after the push: the image
+is pushed and signed, but its SBOM is not attested. To fix it, do one of these:
+
+- Mount `$TMPDIR` in the container of cosign, at the same path.
+- Set `TMPDIR` to an existing folder that the container sees at the same path, such as one in the
+  directory where you run `pack`.
+
+With both, cosign must run in the container as your user or as a root that can read your files.
 
 </details>
 

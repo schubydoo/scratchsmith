@@ -1166,8 +1166,8 @@ pub(super) fn open_dir(
 // How long a pipe can take the SBOM, as long as syft may run.
 pub(super) const SBOM_LIMIT: Duration = Duration::from_mins(15);
 
-// Write the SBOM `text` to `path`, which can be a pipe. One that does not fit in the pipe waits for a reader, so
-// a thread does it, which ends with the process.
+// Write the SBOM `text` to `path`, which can be a pipe. One that does not fit in the pipe waits for a
+// reader, so a thread does it, which ends with the process.
 pub(super) fn write_within(
     path: PathBuf,
     text: Vec<u8>,
