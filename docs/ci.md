@@ -81,13 +81,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
     the archive, the signature and the smoke run.
 
 - **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
-  environment and one more variable, two for `post-pack`. `SCRATCHSMITH_BINARY` is the
-  absolute path of the binary to pack, for both hooks. `SCRATCHSMITH_REPORT` is a file in
-  `$TMPDIR` that holds the pack report as `--format json` prints it, for `post-pack` only.
-  With the text report, the `packages` field of that file is `null` unless `--packages` or the
-  `packages` key names `report`, because the text report leaves `report` out unless you name
-  it. The file is removed when the `post-pack` hooks finish, so copy it to keep it. If
-  scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
+  environment and the variables in the [table below](#the-variables-that-a-hook-gets).
 - **Output.** A hook reads no input. Its output goes to standard error, so standard output stays
   the report, and `--format json` stays one JSON value. Scratchsmith prints each command on
   standard error before it runs. In GitHub Actions, a workflow command in hook output does
@@ -115,6 +109,18 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit
   code `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
   `enabled = false`.
+
+### The variables that a hook gets
+
+| Variable | Set for | Value |
+|---|---|---|
+| `SCRATCHSMITH_BINARY` | `pre-pack` and `post-pack` | The absolute path of the binary to pack. |
+| `SCRATCHSMITH_REPORT` | `post-pack` only | The path of a file in `$TMPDIR` that holds the pack report, as `--format json` prints it. |
+
+- The report file is removed when the `post-pack` hooks finish, so copy it to keep it. If
+  scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
+- With the text report, the `packages` field of that file is `null`, unless `--packages` or the
+  `packages` key names `report`. The text report leaves `report` out unless you name it.
 
 ## In CI
 
