@@ -46,7 +46,7 @@ if tests pass — flag it Important:
    For the fix of a wrong exit `0`, it is an entry under "History of the exit codes" in
    `docs/reference.md`. The special cases under "Exit codes" there are part of the contract too.
    If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Every
-   edit of that file needs the maintainer's approval, so flag it as Important unless the PR has the
+   edit of that file needs the maintainer's approval, so flag it as Important if the PR lacks the
    label `contract-change`. Only the maintainer sets that label: an agent never does.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader
    (glibc's `ld.so`, or musl's), never scrape host `ldd` / `ld.so.cache` /

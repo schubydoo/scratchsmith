@@ -384,8 +384,9 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   log. It is not a gate, because the library is out of contract.
 - **The rules themselves**: a PR that changes `COMPATIBILITY.md` fails the `usage diff (CLI contract)` CI
   job until it has the label `contract-change`. Only the maintainer sets that label, after approving
-  the exact text, and then runs the job again. GitHub lets everyone with triage rights set a label, so
-  the check cannot prove who set it. A PR can also change the check itself, so review a change of that
+  the exact text, and then runs the job again. The label stays after a later push, so before the merge
+  the maintainer checks that the file still has the approved text. GitHub lets everyone with triage
+  rights set a label, so the check cannot prove who set it. A PR can also change the check itself, so review a change of that
   job by hand. The check does not see the special cases of the exit codes in `docs/reference.md`, which
   are part of the contract too, so review an edit there with the same care.
 

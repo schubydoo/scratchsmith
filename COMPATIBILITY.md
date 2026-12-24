@@ -15,8 +15,9 @@ A breaking change to any of these requires a new **major** version. No other sur
 - **CLI surface**: the names and meaning of all subcommands, flags and positionals, apart from clap's
   own `help`, `--help` and `--version`. The contract also covers their short aliases, their defaults,
   whether they take a value or are repeatable, and the accepted values of a flag or positional that
-  takes a fixed set. What `pack go --cgo-confine` stops can grow in a minor release, so a build that
-  needs more than the documented access can stop working.
+  takes a fixed set, and the ecosystem words of `pack <ecosystem> <source>`. What
+  `pack go --cgo-confine` stops can grow in a minor release, so a build that needs more than the
+  documented access can stop working.
 - **`scratchsmith.toml`**: the config keys and their types, and the accepted values of a key that takes
   a fixed set.
 - **`--format json`**: the field names and types of every report. A new field joins the contract when
@@ -62,8 +63,9 @@ The exceptions:
 - A closed standard output (`>&-`) does not count as a failed write. The output is dropped, and the
   exit code stays the same.
 - A failed write of a message to standard error does not change the exit code.
-- An ecosystem word with no source, such as `pack go`, exits `1` if no file has that name and nothing
-  else on the command line is refused, because a file of that name can be packed.
+- An ecosystem word with no source, such as `pack go`, exits `1` if no file has that name. A file of
+  that name can be packed, so this counts as a missing file. A refusal that comes before that check
+  still exits `2`, such as a parse error or `--cgo` with no source.
 
 [Exit codes](docs/reference.md#exit-codes) in the reference, with its subsections, lists the special
 cases, and <a id="history-of-the-exit-codes"></a>[History of the exit codes](docs/reference.md#history-of-the-exit-codes)
