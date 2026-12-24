@@ -174,7 +174,7 @@ fn analyze_elf(elf: &Elf) -> Hardening {
         .program_headers
         .iter()
         .rfind(|ph| ph.p_type == program_header::PT_GNU_RELRO)
-        .is_some_and(|ph| protects_a_page(ph.p_vaddr, ph.p_memsz));
+        .is_some_and(|ph| protects_a_page(elf.is_64, ph.p_vaddr, ph.p_memsz));
     let bind_now = flags & dynamic::DF_BIND_NOW != 0 || flags_1 & dynamic::DF_1_NOW != 0;
     let relro = match (has_relro, bind_now) {
         (true, true) => Relro::Full,
@@ -211,11 +211,13 @@ fn analyze_elf(elf: &Elf) -> Hardening {
 /// to a page and skip an empty range. 4 KiB is the smallest page of the kernels that run these
 /// files: a range that is empty with it is empty with any larger page. The reverse does not hold,
 /// so an arm64 file linked for 4 KiB pages counts, though a kernel with 64 KiB pages may protect
-/// none of it. An end that wraps around does not count: `mprotect` then fails, and the program does
-/// not start.
-fn protects_a_page(vaddr: u64, memsz: u64) -> bool {
+/// none of it. The end wraps around at the word size of the file's class, as in the loaders. In the
+/// page of the start, it leaves an empty range. Below that page, `mprotect` fails and the program
+/// does not start.
+fn protects_a_page(is_64: bool, vaddr: u64, memsz: u64) -> bool {
     const PAGE: u64 = 4096;
-    vaddr / PAGE < vaddr.wrapping_add(memsz) / PAGE
+    let word = if is_64 { u64::MAX } else { u32::MAX.into() };
+    vaddr / PAGE < (vaddr.wrapping_add(memsz) & word) / PAGE
 }
 
 impl Hardening {
@@ -574,8 +576,9 @@ mod tests {
             (&[(0x3dd0, 0)], Relro::None),
             (&[(0x3000, 0xfff)], Relro::None),
             (&[(0x3010, 0x40)], Relro::None),
-            // An end that wraps around.
+            // An end that wraps around, to an earlier page and to the page of the start.
             (&[(0x3000, u64::MAX - 0x1000)], Relro::None),
+            (&[(0x3010, u64::MAX - 0xf)], Relro::None),
             // The last entry counts, in both orders.
             (&[page, empty], Relro::None),
             (&[empty, page], Relro::Partial),
@@ -586,6 +589,15 @@ mod tests {
         for layout in [(true, false), (false, true), (false, false)] {
             assert_eq!(relro(layout, &[page]), Relro::Partial, "{layout:?}");
             assert_eq!(relro(layout, &[empty]), Relro::None, "{layout:?}");
+        }
+        // A 32-bit end wraps around at 32 bits. The same range is a real one in a 64-bit file.
+        let wraps = (0x3010, 0xffff_fff0);
+        for (layout, want) in [
+            ((false, true), Relro::None),
+            ((false, false), Relro::None),
+            ((true, true), Relro::Partial),
+        ] {
+            assert_eq!(relro(layout, &[wraps]), want, "{layout:?}");
         }
     }
 
