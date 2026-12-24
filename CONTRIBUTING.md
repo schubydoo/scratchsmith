@@ -109,8 +109,8 @@ musl runs, `graph` must also resolve exactly the files that `ld-musl-x86_64.so.1
 The nightly workflow sweeps it too, and the same two variables repeat a case.
 
 The three `a_root_from_a_distro_image` tests in `tests/pack.rs` follow the distro-image recipes in
-`docs/usage.md`. They need `skopeo` and the network, and one needs `gcc-aarch64-linux-gnu`, so they
-are ignored in the PR suite. `distro-image.yml` runs them weekly and on a PR that changes
+`docs/platforms.md`. They need `skopeo` and the network, and one needs `gcc-aarch64-linux-gnu`, so
+they are ignored in the PR suite. `distro-image.yml` runs them weekly and on a PR that changes
 `tests/pack.rs` or the workflow itself. Run them by hand with
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
@@ -146,7 +146,9 @@ A change that breaks one of these is wrong, even with every test green:
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
   exceptions need no deprecation cycle in a minor or patch: the
   [security exception](COMPATIBILITY.md#the-security-exception) and the
-  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
+  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The entry in Deprecations
+  that the security exception asks for has two parts: one line under "All cases" in
+  `docs/deprecations.md`, and the full case in `docs/security-changes.md`.
 
 ## Making a change
 
@@ -213,7 +215,7 @@ CI runs all the checks of step 2, and also these:
 - `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
   map in `AGENTS.md`
 - `scripts/check_markdown_links.py`: checks the links in the Markdown files that lead to a file or
-  heading of this repository
+  heading of this repository, and that no old anchor in `scripts/docs_anchors.txt` is lost
 - `scripts/check_changesets.py`: checks the changesets
 
 Where one of the scripts cannot be sure, it only warns. Any other fault fails the `lint` job.

@@ -13,46 +13,46 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `scratchsmith.toml` key | CLI flag | What it does |
 |---|---|---|
 | `binary` | *(positional arg)* | The ELF binary to pack. |
-| `fetch.ecosystem` | *(first of two positional args)* | Where to get the program instead of packing a file: [`go`](usage.md#fetch-and-pack-a-go-module) or [`github`](usage.md#fetch-and-pack-a-github-release-file). Needs `fetch.source`, and does not go with `binary`. See [The `[fetch]` table](#the-fetch-table). |
-| `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](usage.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](usage.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
-| `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Usage](usage.md#build-with-cgo). |
-| `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the `fetch.cgo` build with Landlock. See [Usage](usage.md#build-with-cgo). |
-| `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Usage](usage.md#fetch-and-pack-a-github-release-file). |
-| `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. See [Usage](usage.md#fetch-and-pack-a-github-release-file). |
-| `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. See [Usage](usage.md#fetch-and-pack-a-github-release-file). |
-| `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Usage](usage.md#image-metadata-and-entrypoint). |
+| `fetch.ecosystem` | *(first of two positional args)* | Where to get the program instead of packing a file: [`go`](pack-go.md#fetch-and-pack-a-go-module) or [`github`](pack-go.md#fetch-and-pack-a-github-release-file). Needs `fetch.source`, and does not go with `binary`. See [The `[fetch]` table](#the-fetch-table). |
+| `fetch.source` | *(second positional arg)* | The exact source: [`<package>@<version>`](pack-go.md#fetch-and-pack-a-go-module) for `go`, or [`<owner>/<repo>@<tag>`](pack-go.md#fetch-and-pack-a-github-release-file) for `github`. Needs `fetch.ecosystem`. For `go`, name only a module you trust, with cgo on or off. |
+| `fetch.cgo` | `--cgo` | For `go`: build the program with cgo on. Set it only for code you trust. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
+| `fetch.cgo-confine` | `--cgo-confine` | For `go`: confine the `fetch.cgo` build with Landlock. See [Go and GitHub sources](pack-go.md#build-with-cgo). |
+| `fetch.asset` | `--asset` | For `github`: the release file's exact name. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
+| `fetch.asset-member` | `--asset-member` | For `github`: the program's path in the archive. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
+| `fetch.sha256` | `--sha256` | For `github`: the file's SHA-256, 64 hex digits, with or without `sha256:` in front. Required. See [Go and GitHub sources](pack-go.md#fetch-and-pack-a-github-release-file). |
+| `entrypoint` | `--entrypoint` | Image `ENTRYPOINT`. Default: the packed binary's real path, after symlinks. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
-| `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Usage](usage.md#image-metadata-and-entrypoint). |
+| `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
-| `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. A root user prints a warning. See [Usage](usage.md#image-metadata-and-entrypoint). |
-| `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). A program from a source also gets [two labels](usage.md#fetch-and-pack-a-go-module) that name it. See [Usage](usage.md#image-metadata-and-entrypoint). |
-| `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See [Usage](usage.md#image-metadata-and-entrypoint). |
+| `user` | `--user` | Image user `UID[:GID]`. Default: the non-root `65532:65532`. A root user prints a warning. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
+| `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). A program from a source also gets [two labels](pack-go.md#fetch-and-pack-a-go-module) that name it. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
+| `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See [Configure the image](configure-image.md#image-metadata-and-entrypoint). |
 | `strip` | `--strip` | Strip symbols from the binary and libraries. A non-ELF `--include` file ships unchanged. |
-| `upx` | `--upx` | Compress the packed binary with UPX (it self-decompresses at runtime). With `scan-fail-on`, `sbom` or `scan`, it is [refused or deprecated](usage.md#compress-with-upx). |
-| `smoke` | `--smoke` | Run the built image once, and fail the pack if the binary cannot start. Not with `push`, `--oci-archive` or `--no-build`. See [Usage](usage.md#smoke-run-the-image). |
+| `upx` | `--upx` | Compress the packed binary with UPX (it self-decompresses at runtime). With `scan-fail-on`, `sbom` or `scan`, it is [refused or deprecated](configure-image.md#compress-with-upx). |
+| `smoke` | `--smoke` | Run the built image once, and fail the pack if the binary cannot start. Not with `push`, `--oci-archive` or `--no-build`. See [Check the image](check-image.md#smoke-run-the-image). |
 | `sbom` | `--sbom` | Write an SBOM of the packed rootfs (requires `syft`). |
 | `sbom-file` | `--sbom-file` | SBOM output path (default: `sbom.json`). Without `sbom` it is ignored, and the report warns. |
 | `sbom-format` | `--sbom-format` | SBOM format: `cyclonedx-json` (default) or `spdx-json`. Without `sbom` it is ignored, and the report warns. |
-| `scan` | `--scan` | Vulnerability-scan the packed rootfs with grype. See [Usage](usage.md#scan-for-vulnerabilities). |
-| `scan-fail-on` | `--scan-fail-on` | Fail the pack on a grype finding at or above this severity: `negligible`, `low`, `medium`, `high` or `critical`. Implies `scan`. See [Usage](usage.md#scan-for-vulnerabilities). |
-| `ca-certs` | `--ca-certs` | Add the TLS CA bundle (`/etc/ssl/certs/ca-certificates.crt`). See [Usage](usage.md#add-ca-certificates-or-the-time-zone). |
-| `tz` | `--tz` | Add the resolved local timezone (`/etc/localtime`). See [Usage](usage.md#add-ca-certificates-or-the-time-zone). |
-| `tmp` | `--tmp` | Add an empty `/tmp`, mode `1777`, so the non-root user can write there. See [Usage](usage.md#add-a-writable-tmp). |
-| `init` | `--init` | Add a minimal init (`tini`) as pid 1 wrapping the entrypoint. See [Usage](usage.md#add-an-init). |
-| `add-file` | `--add-file` | Copy a host file into the image (list): `SRC:DST`, or a bare absolute `SRC` to keep the host path. Do not add a secret this way. See [Usage](usage.md#add-a-host-file). |
-| `add-binary` | `--add-binary` | Copy a host ELF into the image with the shared libraries it needs (list, same form as `add-file`). See [Usage](usage.md#add-a-program-with-its-libraries). |
-| `locale` | `--locale` | Stage a compiled glibc locale under `/usr/lib/locale` (list), such as `en_US.UTF-8`. glibc only. See [Usage](usage.md#stage-a-locale). |
-| `symlinks` | `--symlinks` | What a symlink you name becomes in the image: `copy-all` (default), `preserve`, `copy-unsafe`, or `skip-unsafe`. See [Usage](usage.md#keep-a-symlink-as-a-symlink). |
-| `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). See [Usage](usage.md#add-a-library-loaded-with-dlopen). |
-| `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`. Not with [`fetch.cgo`](usage.md#build-with-cgo). See [Usage](usage.md#pack-against-a-sysroot). |
-| `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups (list): `files`, `dns`, or `none`. Default: `files` and `dns`. glibc only. See [Usage](usage.md#trim-the-nss-modules). |
-| `packages` | `--packages` | Where to record the distribution packages that own the bundled files (list): `report`, `sbom`, `image`, or `none`. Default: `report,sbom`. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). |
-| `deny` | `--deny` | If this library ships, the pack fails (list). See [Usage](usage.md#gate-on-libraries). |
+| `scan` | `--scan` | Vulnerability-scan the packed rootfs with grype. See [Check the image](check-image.md#scan-for-vulnerabilities). |
+| `scan-fail-on` | `--scan-fail-on` | Fail the pack on a grype finding at or above this severity: `negligible`, `low`, `medium`, `high` or `critical`. Implies `scan`. See [Check the image](check-image.md#scan-for-vulnerabilities). |
+| `ca-certs` | `--ca-certs` | Add the TLS CA bundle (`/etc/ssl/certs/ca-certificates.crt`). See [Configure the image](configure-image.md#add-ca-certificates-or-the-time-zone). |
+| `tz` | `--tz` | Add the resolved local timezone (`/etc/localtime`). See [Configure the image](configure-image.md#add-ca-certificates-or-the-time-zone). |
+| `tmp` | `--tmp` | Add an empty `/tmp`, mode `1777`, so the non-root user can write there. See [Configure the image](configure-image.md#add-a-writable-tmp). |
+| `init` | `--init` | Add a minimal init (`tini`) as pid 1 wrapping the entrypoint. See [Configure the image](configure-image.md#add-an-init). |
+| `add-file` | `--add-file` | Copy a host file into the image (list): `SRC:DST`, or a bare absolute `SRC` to keep the host path. Do not add a secret this way. See [Configure the image](configure-image.md#add-a-host-file). |
+| `add-binary` | `--add-binary` | Copy a host ELF into the image with the shared libraries it needs (list, same form as `add-file`). See [Configure the image](configure-image.md#add-a-program-with-its-libraries). |
+| `locale` | `--locale` | Stage a compiled glibc locale under `/usr/lib/locale` (list), such as `en_US.UTF-8`. glibc only. See [Configure the image](configure-image.md#stage-a-locale). |
+| `symlinks` | `--symlinks` | What a symlink you name becomes in the image: `copy-all` (default), `preserve`, `copy-unsafe`, or `skip-unsafe`. See [Configure the image](configure-image.md#keep-a-symlink-as-a-symlink). |
+| `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). See [Configure the image](configure-image.md#add-a-library-loaded-with-dlopen). |
+| `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`. Not with [`fetch.cgo`](pack-go.md#build-with-cgo). See [Platforms](platforms.md#pack-against-a-sysroot). |
+| `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups (list): `files`, `dns`, or `none`. Default: `files` and `dns`. glibc only. See [Configure the image](configure-image.md#trim-the-nss-modules). |
+| `packages` | `--packages` | Where to record the distribution packages that own the bundled files (list): `report`, `sbom`, `image`, or `none`. Default: `report,sbom`. See [Check the image](check-image.md#name-the-packages-behind-the-bundled-files). |
+| `deny` | `--deny` | If this library ships, the pack fails (list). See [Check the image](check-image.md#gate-on-libraries). |
 | `require` | `--require` | If this library does not ship, the pack fails (list). Same scope as `deny`. |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, with no image tag. Needs a push target that names just the repository. See [Usage](usage.md#push-without-a-tag). |
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line replaces this key. See [Usage](usage.md#push-to-a-registry). |
-| `max-size` | `--max-size` | If the packed image exceeds this size, such as `12MB` or `512KiB`, the pack fails. See [Usage](usage.md#limit-the-size-of-the-image). |
+| `max-size` | `--max-size` | If the packed image exceeds this size, such as `12MB` or `512KiB`, the pack fails. See [Configure the image](configure-image.md#limit-the-size-of-the-image). |
 | `runtime` | `--runtime` | Container engine for the default load and the `--smoke` run: `docker` (default), `podman`, or `nerdctl`. The other sinks ignore it. See [Usage](usage.md#load-the-image-into-a-container-engine). |
 | `hooks.pre-pack` | *(none; `--no-hooks` skips the hooks)* | Commands to run in order before the pack reads the binary (a list of lists). See [Hooks](#hooks). |
 | `hooks.post-pack` | *(none; `--no-hooks` skips the hooks)* | Commands to run in order after the image is delivered, when the pack succeeded. Same form as `hooks.pre-pack`. See [Hooks](#hooks). |
@@ -121,7 +121,7 @@ config keys.
 ## The `[fetch]` table
 
 To build a Go program from its module, or to download a
-[GitHub release file](usage.md#fetch-and-pack-a-github-release-file), set the `[fetch]` table in
+[GitHub release file](pack-go.md#fetch-and-pack-a-github-release-file), set the `[fetch]` table in
 place of `binary`. A file that sets both fails the pack with exit code 2. A path or a source on the
 command line replaces whichever of the two the file sets:
 
@@ -204,11 +204,11 @@ scratchsmith, not from the directory of the file. A bare name, such as `go`, is 
 `PATH`. In GitHub Actions, a workflow command such as `::group::` in a hook's output (standard
 output or standard error) does nothing. A line that starts with `::add-mask::`, in lowercase and
 after any leading whitespace, still masks its value, and file commands such as `$GITHUB_OUTPUT`
-still work (see [Usage](usage.md#in-ci)). A config file with hooks makes this host run its
+still work (see [CI and automation](ci.md#in-ci)). A config file with hooks makes this host run its
 commands, so pass `--config` only for a file you trust. An empty command, as in `pre-pack = [[]]`,
 or `timeout-secs = 0` fails the pack with exit code 2, even with the hooks off.
 
 In this release, hooks cannot run with a program from a source or `--watch`. If `[hooks]` lists a
 command, those packs exit with code 2. For those packs, pass `--no-hooks` or set `enabled = false`.
-[Usage](usage.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
+[CI and automation](ci.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
 is given, and what a failure does.

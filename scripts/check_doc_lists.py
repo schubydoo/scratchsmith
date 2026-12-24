@@ -2,7 +2,7 @@
 """Compare lists in the docs with the code.
 
 Two comparisons fail: the ``src/*.rs`` files with the architecture map of AGENTS.md, and the limits
-table of docs/usage.md with ``src/unpack/limits.rs``. The rest only prints notes: a limit that the
+table of docs/inspect.md with ``src/unpack/limits.rs``. The rest only prints notes: a limit that the
 script cannot compare, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not
 name.
 Exit codes: ``0`` no difference found in the first two; ``1`` a difference, and each one is printed.
@@ -87,15 +87,15 @@ def limits() -> list[str]:
             except (ArithmeticError, NameError, SyntaxError, TypeError, ValueError):
                 pass
     first = f"| {next(iter(LIMITS))} |"
-    table = next((text for text in read("docs/usage.md").split("\n\n") if first in text), "")
+    table = next((text for text in read("docs/inspect.md").split("\n\n") if first in text), "")
     rows = re.findall(r"^\| (.+?) \| (.+?) \|$", table, re.M)[1:]  # without the header
     found = []
     for text, _ in rows:
         if not text.startswith(tuple(LIMITS)):
-            note(f'scripts/check_doc_lists.py does not compare the limit "{text}" of docs/usage.md')
+            note(f'scripts/check_doc_lists.py does not compare the limit "{text}" of docs/inspect.md')
     for name in re.findall(r"\bconst (MAX_\w+):", code):
         if name not in LIMITS.values():
-            note(f"scripts/check_doc_lists.py does not compare {name}: is it in docs/usage.md?")
+            note(f"scripts/check_doc_lists.py does not compare {name}: is it in docs/inspect.md?")
     for label, name in LIMITS.items():
         cells = [cell.replace(",", "") for text, cell in rows if text.startswith(label)]
         cell = CELL.fullmatch(cells[0]) if len(cells) == 1 else None
@@ -103,9 +103,9 @@ def limits() -> list[str]:
         texts = filter(None, cell.groups() if cell else ())
         amounts = [int(text) if text.isdecimal() else size(text) for text in texts]
         if name not in values or not amounts:
-            note(f"cannot compare {name} with docs/usage.md: update scripts/check_doc_lists.py")
+            note(f"cannot compare {name} with docs/inspect.md: update scripts/check_doc_lists.py")
         elif set(amounts) != {values[name]}:
-            found.append(f'docs/usage.md gives "{cells[0]}" for {name}, which is {values[name]}')
+            found.append(f'docs/inspect.md gives "{cells[0]}" for {name}, which is {values[name]}')
     return found
 
 

@@ -47,7 +47,7 @@ cannot hold such a program.
 
 - **glibc and musl, with limits on architecture.** A dynamic glibc binary resolves by
   `ld.so`'s rules, against the host's libraries or, with
-  [`--sysroot`](usage.md#pack-against-a-sysroot), a root of its own. From such a root an
+  [`--sysroot`](platforms.md#pack-against-a-sysroot), a root of its own. From such a root an
   x86_64 or aarch64 glibc binary packs on a host of the other architecture. A dynamic musl
   binary resolves by musl's own loader rules, on x86_64 only and from the host's libraries. A
   musl binary for another arch is **rejected with a clear error** before anything is staged, so

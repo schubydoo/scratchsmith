@@ -2433,7 +2433,7 @@ mod tests {
         assert_eq!(registry_error(err).to_string(), NO_TOKEN);
     }
 
-    // TASK-815. docs/usage.md promises that an error shows at most 1 KiB of a registry's text.
+    // TASK-815. docs/reference.md promises that an error shows at most 1 KiB of a registry's text.
     #[test]
     fn each_error_cuts_long_registry_text() {
         let long = "x".repeat(900_000);
@@ -3646,7 +3646,7 @@ mod tests {
         assert_eq!(extract_challenge_param(c, "missing"), None);
         // A malformed parameter hides a realm= joined to it, a longer key that ends in realm is
         // another key, and realm= inside a quoted value is no key, so the login fails closed
-        // (deprecations.md). 2.6.2's text search read https://r from each.
+        // (security-changes.md). 2.6.2's text search read https://r from each.
         for challenge in [
             r#"Bearer a=b/realm="https://r""#,
             r#"Bearer xrealm="https://r""#,

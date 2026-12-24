@@ -1,0 +1,297 @@
+# Go modules and GitHub release files
+
+This page shows how `pack` gets a program from its source: a Go module or a file of a GitHub
+release.
+Some sections are closed at first. Select the title of a section to open it.
+
+## Fetch and pack a Go module
+
+`pack go` builds a Go program from its module with your Go toolchain, then packs it like any
+other binary. Name the package to build and an exact version:
+
+```sh
+scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2
+scratchsmith pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
+```
+
+You need `go` on your PATH (`scratchsmith doctor` shows whether it is there). The first word
+after `pack` is the ecosystem and the second is the source. With one word, `pack` reads it as a
+file path as before, so `pack go` alone packs a file named `go`. When there is no such file, it
+exits `1` and says how to build a Go program instead. The other ecosystem is
+[`github`](#fetch-and-pack-a-github-release-file). Another word before a source exits
+`2`. To pack a file, pass only its path.
+
+- **Exact versions only.** The version is a full semver tag (`v1.4.2`, `v2.0.0-rc.1`) or a Go
+  pseudo-version (`v0.0.0-20250915201037-7f05d217867b`), with no build metadata other than
+  Go's `+incompatible`, so the same command builds the same code each time. These exit `2`:
+    - `latest`
+    - a branch
+    - a partial version, such as `v1.4`
+    - a query, such as `<v2`
+    - a commit hash
+    - a package pattern with `...`
+    - a relative path
+    - a path whose first element has no dot
+
+    The message shows the command that prints the exact version (`go list -m <module>@<query>`).
+
+- **A static program.** With cgo off, which is the default, the program is static. The image gets
+  no loader, no libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works
+  on Alpine too. With an `--include` library, or an `--add-binary` library that brings libraries of
+  its own, the image still gets the cache, so that pack still needs `ldconfig`. With neither, the
+  pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
+  That warning is expected. The image still gets `/etc/passwd` and `/etc/group`.
+- **Code you trust.** Every `pack go` build runs the Go tools as you on files that the authors of
+  the module and its dependencies wrote, and only [`--cgo --cgo-confine`](#build-with-cgo) limits
+  what they can read. So with cgo off too, an assembly file in a module can `#include` any text file
+  that you can read. The build log can then show parts of that file, such as the first word of a line.
+  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
+  the program, and so in the image, with no message.
+- **The checksum database.** Go checks each module against a public checksum database, which
+  records the hash of each module version. `GOSUMDB` names that database, and the default is
+  `sum.golang.org`. Go skips the check in these cases:
+    - `GOSUMDB=off`
+    - `GONOSUMDB`, a list of module path patterns, matches the module
+    - `GONOSUMDB` is unset, and `GOPRIVATE`, a list of private module patterns, matches the module
+
+    When the module you named was not checked, the report carries a warning, and
+    `source.verified` is empty. A dependency that `GONOSUMDB` or `GOPRIVATE` matches gets a
+    warning too, and leaves `source.verified` as it is, since that field is about the module you
+    named.
+
+- **Where the program goes.** The program sits at `/usr/local/bin/<name>` in the image, where
+  `<name>` is the name `go install` gives it (the last path element, or the one before a
+  major-version suffix such as `/v2`). `--entrypoint` still overrides the entrypoint. The
+  default image name is `scratchsmith/<name>:packed`, with `<name>` lowercased as in
+  [Quick start](usage.md#quick-start).
+- **What the image and report record.** The image gets the labels
+  `org.opencontainers.image.source=https://<module>` (without a major-version suffix such as
+  `/v2`, so every major version points at the same path) and
+  `org.opencontainers.image.version=<version>`, unless you set those keys with `--label` or
+  the `label` key. With `--sbom`, the SBOM names the module and version as its subject. The
+  text report names the module, the version and the Go that built it. The JSON report gains a
+  `source` object, and `timings.fetch_ms` counts the build.
+- **Not with `--watch`.** A program from a source has no file to watch, so `--watch`
+  with `pack go` or `[fetch]` exits `2`.
+- **Not with hooks yet.** A [hook](ci.md#run-your-own-steps-before-and-after-a-pack) could change
+  the program after its source was checked, so a `[hooks]` table that lists a command exits
+  `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
+
+The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
+`source`, `cgo` and `cgo-confine` (see [Configuration](configuration.md)). A path, `pack go`
+or `pack github` on the command line replaces it. `pack go` builds for Linux on the host's
+architecture only. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
+
+<details markdown="1">
+<summary markdown="block">
+
+### How `pack go` builds: environment, time limit and signals
+
+</summary>
+
+- **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary directory,
+  so your `GOBIN` is not used. It sets these variables:
+    - `GOOS=linux`
+    - `GOARCH` set to the architecture of this host
+    - `CGO_ENABLED=0` (`1` with `--cgo`)
+    - `GOFLAGS=-trimpath -mod=readonly`
+    - `GOTOOLCHAIN=local`
+- **Settings it ignores.** These settings are ignored with a warning in the report:
+    - from your environment or from `go env -w`: a `GOOS` or `GOARCH` that differs from these,
+      and any `GOFLAGS`
+    - from your environment only: a `GOTOOLCHAIN` other than `local`, and a `CGO_ENABLED` that
+      differs from what `--cgo` sets
+
+    If you set `GOTOOLCHAIN` or `CGO_ENABLED` with `go env -w`, scratchsmith overrides them with
+    no warning.
+    Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
+
+- **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
+  gets only [a part of it](#build-with-cgo) after the download. So `GOPROXY`, `GOPRIVATE`,
+  `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
+  `go install`. Go's own output goes to standard error, so `--format json` stays clean on
+  standard output.
+- **Time limit.** If a build runs longer than 30 minutes, it is killed with every process in its
+  process group, and the pack exits `1`. With `--cgo-confine`, the download before the build has
+  its own 30 minutes.
+- **If scratchsmith ends early.** A signal to scratchsmith acts on the build as on
+  [any running tool](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). The temporary
+  directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an
+  end, during the build or the pack after it.
+
+</details>
+
+### Build with cgo
+
+A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
+the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
+program an image for static programs cannot run, and the one scratchsmith is built for.
+`--cgo` builds it with cgo on. The pack then stages the loader and the libraries it needs, and
+on a glibc host the NSS modules, as for any dynamic binary.
+
+Try it on a glibc host with `outyet`, a small web server from the Go project's examples. It looks
+up `go.googlesource.com` and asks it over TLS whether a Go version is out:
+
+```sh
+scratchsmith pack go golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b --cgo --ca-certs
+docker run --rm -p 127.0.0.1:8080:8080 -e GODEBUG=netdns=cgo+2 scratchsmith/outyet:packed -http :8080
+```
+
+The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
+with Go 1.24.4):
+
+```text
+payload size:
+    12569476  /usr/local/bin/outyet
+      225672  /lib64/ld-linux-x86-64.so.2
+     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
+       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
+       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
+       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
+  total 14878876 bytes
+```
+
+Even with cgo on, Go uses its own DNS resolver for most lookups. `GODEBUG=netdns=cgo` selects
+glibc's, and `+2` prints the choice. The container prints:
+
+```text
+2026/12/22 09:56:26 serving http://:8080
+go package net: confVal.netCgo = true  netGo = false
+go package net: GODEBUG setting forcing use of the cgo resolver
+go package net: hostLookupOrder(go.googlesource.com) = cgo
+```
+
+`http://localhost:8080` then answers `YES!`. Without `--cgo`, the program still answers, but
+through Go's own resolver.
+
+- **A C compiler.** cgo runs the C compiler that Go uses, `gcc` unless `CC` names another, on
+  every part of the build that uses cgo: the standard library's `net` and `os/user` packages,
+  and any C code in the module or its dependencies. `scratchsmith doctor` shows whether `gcc`
+  is there (it does not check a compiler that `CC` names). A program that links no cgo code
+  comes out static even with `--cgo`.
+- **Code you trust.** Without `--cgo-confine`, the C code that cgo compiles can copy any file you
+  can read into the program, for example with the assembler's `.incbin`, and so into the image.
+  That includes registry credentials, SSH keys and cloud keys, and nothing in the report, the
+  lint or the SBOM shows it. So use `--cgo` only for a module whose code and dependencies you
+  would run as you, or run the pack in an account or container that holds no secrets. There,
+  write the image with `--oci-archive` and push it from where your registry login lives. A build
+  with cgo off compiles no C code, but [it is not confined either](#fetch-and-pack-a-go-module).
+- **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
+    - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
+      the Go root, the module cache, Go's checksum database files and its own temporary
+      directory.
+    - It writes only `/dev/null` and that directory. It compiles everything again, without your
+      build cache.
+    - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
+      nothing, downloads the modules with your logins.
+    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`:
+        - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
+        - the Go settings that a build uses, such as `CC` and `CGO_CFLAGS`, also from `go env -w`
+        - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
+        - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+          `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
+          `LD_LIBRARY_PATH`, `LD_RUN_PATH` and `SOURCE_DATE_EPOCH`
+        - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
+          `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
+          `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
+    - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
+      `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
+      `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
+    - If your compiler runs through ccache, ccache is off.
+
+    With `--verbose`, the pack names each variable of yours that the build does not get, or gets
+    with another value.
+
+    It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
+    cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
+    conda, fails the build.
+
+- **What the confinement does not stop.** The C code can still copy what the build reads, such
+  as a private module in your module cache. If code gets past the compiler flags that Go allows
+  and runs, it can, among other things:
+    - read the environment variables that the build gets, and see that a file exists
+    - change a file's metadata, such as its permissions and times
+    - send signals to your other processes
+    - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
+    - use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
+      such as Docker's
+
+    A later minor release can stop more of these (see
+    [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)). The
+    packed program is not confined.
+
+- **The host's libc.** The program links against this host's libc, and the image gets the
+  same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
+  stages another root's libraries: the pair exits `2`.
+- **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's
+  place in the image, not from the temporary directory of the build. So `$ORIGIN/../lib` is
+  `/usr/local/lib` on this host.
+- **musl hosts.** On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
+  program, which packs by musl's rules. On a host of another architecture whose C compiler
+  targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
+  so `--cgo` is refused before the build, with exit code `1`.
+- **Only for a Go source.** `--cgo` or `--cgo-confine` with a path to a file or with `pack github`
+  exits `2`, since there is nothing to build.
+
+## Fetch and pack a GitHub release file
+
+`pack github` downloads one file of a GitHub release, by its exact tag, and packs it:
+
+```sh
+scratchsmith pack github cli/cli@v2.80.0 \
+  --asset gh_2.80.0_linux_amd64.tar.gz \
+  --asset-member gh_2.80.0_linux_amd64/bin/gh \
+  --sha256 e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
+```
+
+- `--asset` is the exact file name: the program itself, or a `.tar.gz` or `.tgz` archive.
+- `--asset-member` is the program's path in the archive, needed when there is more than one file.
+  Only the program is taken from the archive. Its libraries come from this host or the `--sysroot`
+  root. Its `$ORIGIN` is `/usr/local/bin` there. So a library that the archive has in `../lib` is
+  looked for in `/usr/local/lib` and then in the default library directories, and a copy found there
+  ships in place of the archive's own. To ship the archive's own, or if the library is in none of
+  them, unpack the archive yourself and pack the program by its path.
+- `--sha256` is required, with or without `sha256:` in front. GitHub shows the hash beside each file
+  on the release page. For an older file with no hash, download it, check it, and run `sha256sum`.
+  A wrong hash exits `1` before scratchsmith opens the file. The hash proves that you got that
+  file, not who made it.
+
+The program sits at `/usr/local/bin/<name>` in the image, and that is the default entrypoint.
+`<name>` is the program's file name in the archive. For a file that is the program itself, it is the
+`--asset` name, such as `tool-linux-amd64`. `--entrypoint` sets another entrypoint, but it does not
+move the program.
+
+The labels and the image name work as with `pack go`, with the repository and tag as source and
+version. `latest` exits `2`, because it names no exact release. `--watch`, and a `[hooks]` table that
+lists a command, are refused in the same way.
+
+Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
+If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
+scratchsmith does not use the token and prints a warning.
+The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
+sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
+seconds.
+
+The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
+each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
+`[fetch]` table replaces the base one whole, so each has every key:
+
+```toml
+[profile.amd64.fetch]
+ecosystem = "github"
+source = "cli/cli@v2.80.0"
+asset = "gh_2.80.0_linux_amd64.tar.gz"
+asset-member = "gh_2.80.0_linux_amd64/bin/gh"
+sha256 = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"
+
+[profile.arm64.fetch]
+ecosystem = "github"
+source = "cli/cli@v2.80.0"
+asset = "gh_2.80.0_linux_arm64.tar.gz"
+asset-member = "gh_2.80.0_linux_arm64/bin/gh"
+sha256 = "785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"
+```
+
+```sh
+scratchsmith pack --config scratchsmith.toml --profile arm64
+```

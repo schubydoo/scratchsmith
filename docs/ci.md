@@ -1,0 +1,333 @@
+# Automate the pack
+
+Some sections are closed at first. Select the title of a section to open it.
+
+## Pack again on every change
+
+While you develop the program that you pack, `--watch` packs it again after each build. It
+packs one time, and then packs again each time the binary changes:
+
+```sh
+scratchsmith pack --watch ./target/release/app
+```
+
+Scratchsmith looks at the binary two times each second. After a change, it waits until the file
+is the same on two looks in a row. That keeps most half-written binaries out. If the linker
+stalls for longer, the pack of the half-written file fails, and the finished file packs next.
+If the binary is gone for five seconds, scratchsmith says so one time and continues to watch.
+
+Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith passes the interrupt to a
+running tool or hook, then ends by it. So the exit status is the one your shell gives a process
+that Ctrl-C ended.
+
+Only the binary is watched. A change to a library or to an `--add-file` source does not start a
+pack. The next pack that the binary starts picks it up. A change to the configuration file is
+not picked up at all, because scratchsmith reads that file one time. Stop the watch and start it
+again.
+
+If the first pack fails, the command exits with an error, the same as a pack with no `--watch`.
+If a later pack fails, scratchsmith prints the error and continues to watch. A build that fails
+halfway does not end the watch.
+
+If standard output does not take a report, as with a full disk, scratchsmith prints `error: writing
+stdout failed:` with the reason on standard error and continues to watch. The next pack tries to
+print its report again. Under GitHub Actions, scratchsmith does not print that line while it watches,
+and it drops the reports after the first failed write.
+
+`--watch` works with the default load and with `--oci-archive`. It refuses five things:
+
+- `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
+  registry is not the place for an image from every save.
+- `--no-build`. That sink writes into one directory, and a second pack into the same directory
+  is an error, because the directory is no longer empty.
+- `--format json`. Each pack prints a text report.
+- A program from a source (`pack go`, `pack github` or `[fetch]`). It has no file on the host to
+  watch.
+- [Hooks](#run-your-own-steps-before-and-after-a-pack) from the configuration file, when
+  `[hooks]` lists a command to run. A hook that writes the binary would start the next pack.
+  Pass `--no-hooks`, or set `enabled = false` in `[hooks]`.
+
+`--watch` is a command-line flag only. It has no key in the configuration file and no input on
+the GitHub Action.
+
+## Run your own steps before and after a pack
+
+The `[hooks]` table of the [configuration file](configuration.md#hooks) runs your own
+commands around `pack`: `pre-pack` before it, such as a build, and `post-pack` after it, such
+as a notice or an upload. Each command is a list that starts with the program, run with no
+shell, in the order the list gives:
+
+```toml
+binary = "./app"
+
+[hooks]
+pre-pack = [["go", "build", "-o", "app", "."]]
+post-pack = [["./scripts/notify.sh"]]
+```
+
+A config file with hooks makes this host run its commands. Pass `--config` only for a file you
+trust. In CI, do not pass it a file from a pull request you have not read.
+
+- **When.** `pre-pack` runs after every check of the flags and the configuration file, before
+  the pack reads the binary, so a hook can write the binary. A pack refused for its flags or
+  its configuration file runs no hook. Some checks run after `pre-pack`:
+    - the checks that read the binary or the `--sysroot` root, such as a musl binary with
+      `--nss`, or `--upx --scan-fail-on` on a Go program
+    - the check that the `-o` directory is empty
+
+    So `pre-pack` has already run when one of them refuses the pack. The check that the
+    `--sysroot` directory exists comes before `pre-pack`, so a hook cannot create the root.
+    `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
+    the archive, the signature and the smoke run.
+
+- **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
+  environment and one more variable, two for `post-pack`. `SCRATCHSMITH_BINARY` is the
+  absolute path of the binary to pack, for both hooks. `SCRATCHSMITH_REPORT` is a file in
+  `$TMPDIR` that holds the pack report as `--format json` prints it, for `post-pack` only.
+  With the text report, the `packages` field of that file is `null` unless `--packages` or the
+  `packages` key names `report`, because the text report leaves `report` out unless you name
+  it. The file is removed when the `post-pack` hooks finish, so copy it to keep it. If
+  scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
+- **Output.** A hook reads no input. Its output goes to standard error, so standard output stays
+  the report, and `--format json` stays one JSON value. Scratchsmith prints each command on
+  standard error before it runs. In GitHub Actions, a workflow command in hook output does
+  nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)). Pass a secret to
+  a hook in an environment variable, not in its command, since scratchsmith prints the command
+  before the hook can mask anything. In GitHub Actions, scratchsmith writes out its own earlier
+  lines on standard error before it starts a hook, and `timeout-secs` does not count that wait.
+  It also writes out the whole output of a hook before it goes on, however slow the reader is. A
+  process that the hook leaves running can keep that output open. It then delays the pack by 5
+  seconds after the hook, or by up to 10 if it writes in that time. If it writes later, it can
+  delay the pack once more, at the end or before an archive on the same stream. To avoid this,
+  send that process's output to a file.
+- **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past its
+  limit is killed with every process in its process group. A process that left the group, as with
+  `setsid`, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on
+  [any running tool](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
+- **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
+  after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.
+  After a failed `post-pack` hook the image is already delivered (or, with `--no-build`,
+  staged): the report still prints, and the error says where the image went.
+- **Turning them off.** `--no-hooks` skips the hooks for one pack. `enabled = false` in
+  `[hooks]` turns them off in the file, and in a profile it turns off the base's. The values
+  are still checked: `timeout-secs = 0` or an empty command exits `2` even with the hooks off.
+- **Not yet.** Hooks run only for `pack`, and in this version not with a program from a
+  source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit
+  code `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
+  `enabled = false`.
+
+## In CI
+
+To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
+see [GitHub Action](github-action.md).
+
+A workflow command is a line, such as `::error::`, that the GitHub Actions runner acts on. When
+`GITHUB_ACTIONS` is `true`, as on every GitHub Actions runner, scratchsmith rewrites the
+runner's [workflow
+commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) in
+its output. It also rewrites them in the output of every program it runs, hooks included. Its
+output can hold names from the packed binary and its libraries. Without the rewrite, a line such
+as `::error::` there acts on the job.
+
+A `::` at the start of a line, after any leading whitespace, becomes `:\u003a`. `##[` anywhere
+becomes `#\u0023[`. In `--format json` the change is inside a string, where it reads back as the
+same text. So a JSON parser sees the same values. An OCI archive at `/dev/stdout` or
+`/dev/stderr` is the exception: it goes past the filter, as
+[An archive on a stream in GitHub Actions](#an-archive-on-a-stream-in-github-actions) explains.
+
+In a hook's output, on standard output or standard error, a line that starts with
+`::add-mask::` (in lowercase), after any leading whitespace, passes through unchanged. So a hook
+that masks a secret still keeps it out of the job log. Every other workflow command, such as
+`::group::` and `::notice::`, is rewritten. So a hook that folds its log or annotates the job no
+longer does.
+
+scratchsmith's own output, and that of the other programs it runs, keeps no command,
+`::add-mask::` included. A mask hides its value inside any text. Without this rule, a name that
+printed `::add-mask::sha256:` blanks every job output that holds a digest.
+
+Each line goes out whole, so a hook's line and scratchsmith's never join into one line. A line
+longer than 64 KiB is ended there. The other programs that scratchsmith runs can share its standard
+error, so a message there over 4096 bytes can mix with their output.
+
+File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
+`$GITHUB_STEP_SUMMARY`.
+
+A failed write to standard output fails the step, as [When output cannot be
+written](reference.md#when-output-cannot-be-written) explains. With `| head` or `| grep -q`, the step fails only
+where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and no
+`defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
+`pipefail`.
+
+A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
+image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass
+`-e GITHUB_ACTIONS` to it. A job-level `container:` or a `uses: docker://` step gets the variable
+from the runner.
+
+At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
+as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
+reads holds the run until the step's timeout.
+
+<details markdown="1">
+<summary markdown="block">
+
+### The wait at the end of a run, and a lost last line
+
+</summary>
+
+A process that scratchsmith started can outlive the run and keep the stream open. Then the wait
+ends after 5 seconds with no progress, or at once when the filter can tell that it gets text from
+that process. If the process stayed silent since an earlier wait, such as the one after its hook,
+there is no second wait.
+
+If the filter then holds the start of a last line with no line break, that text is lost. When the
+wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
+and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
+the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
+the held line is.
+
+A hook's output is the exception. All of it counts as the hook's, so a lost last line there gets
+the warning in this case too. If the last line of standard output is also lost, scratchsmith prints
+only that error.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An archive on a stream in GitHub Actions
+
+</summary>
+
+In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
+commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
+through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
+`/dev/stderr` and `/dev/fd/1`.
+
+Another path can lead to the real stream too, such as `/dev/fd/3` after `3>&1`. An archive there
+skips the check and the wait below. When the stream goes to a file, the archive replaces what the
+file held, with `>>` too, and later text on that stream comes after the archive. So with
+`--oci-archive /dev/fd/3 > image.tar 3>&1`, the file holds the archive and then the text report.
+When the stream goes anywhere but to a file or `/dev/null`, such a path is deprecated (see
+[Deprecations](deprecations.md#oci-archive-other-path)), and the pack prints a warning on standard
+error after the archive.
+
+When the step sends standard output or standard error to a file, as with `> image.tar`, or to
+`/dev/null`, it gets the exact archive. When the stream goes anywhere else, such as a pipe,
+scratchsmith checks each part of the archive before it writes it. The runner's log is a pipe too,
+and the runner acts on a workflow command there. So scratchsmith stops before the write that holds
+the first text that the filter changes. The pack then fails with exit 1 and the error
+`error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete.
+
+The compressed layer is random-looking data, so it can hold `##[` or a line that starts with `::` by
+chance. For such data, that comes to about one hit in each 5 to 6 MiB of archive. So in GitHub
+Actions, an archive on a pipe suits only a very small image. A label that holds `##[` is one more
+cause. The dependable choice is a file path for `--oci-archive`. A stream sent to a file also gets
+the exact archive, but the wait below still applies to it. A stream sent to `/dev/null` needs no
+wait.
+
+Before the archive, scratchsmith waits for the filter to write out the text that scratchsmith wrote
+before it. While the filter gets that text, the pack waits. It also waits while the reader of the
+stream has not taken the text yet, as any write to the stream does.
+
+A process that scratchsmith started can still hold the stream open. Text that comes after the
+filter's pipe was empty, or more text than scratchsmith can have left there, is that process's
+text. When the filter gets such text, or it gets no text and writes none for 5 seconds,
+scratchsmith prints a warning on standard error. The warning starts with
+`warning: before the archive, the output filter`. Then scratchsmith writes the archive. With the
+archive at `/dev/stderr`, that warning comes before the archive on the same stream.
+
+If that process writes to the stream between two parts of the archive, the archive is broken, and
+the pack fails with exit 1. The pack also fails when the filter held the start of a line, which can
+be scratchsmith's own text, and writes it out at that time. With `2>&1`, both streams are one, so a
+process that holds either of them can do this. A redirect to a file does not avoid it, so name a
+file path for `--oci-archive`.
+
+</details>
+
+## Run `pack` in a container: the `:toolbox` image
+
+The `FROM scratch` release image carries the binary and nothing else: no shell, no tools, and no
+certificate store. It runs every subcommand that needs no external tool. That is `lint`,
+`doctor`, `graph`, `diff`, `unpack`, and `index` without `--sign`, plus the `--version` and
+`--completions` flags.
+`doctor` is the one that looks like an exception: it probes for each external tool and reports
+every one as missing, which is the right answer on an image that carries none.
+
+Two subcommands do not run there. `pack` needs ldconfig for a dynamic glibc binary, plus a
+container engine for the default sink and strip, syft or grype for the options that use them.
+`verify` needs cosign. The `:toolbox` image below runs both.
+
+<details markdown="1">
+<summary markdown="block">
+
+### Registry certificates in the `FROM scratch` release image
+
+</summary>
+
+`index` reaches a registry over HTTPS, which needs a list of trusted certificate authorities.
+On a host with a certificate store, scratchsmith uses that store. This image has none, so
+scratchsmith uses the Mozilla root certificates that are compiled into the binary. It prints one
+warning to standard error to say so. To use your own certificates, mount a PEM file and set
+`SSL_CERT_FILE` to its path. A registry behind a proxy that inspects TLS needs that.
+
+The compiled-in certificates are as new as the scratchsmith release that carries them. A
+certificate store on the host gets updates from the operating system. The compiled-in set
+changes only with a newer scratchsmith release.
+
+If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, scratchsmith never uses the compiled-in
+certificates. If the path that you set gives no certificates, the command fails and names the
+variable.
+
+</details>
+
+The `:toolbox` image bundles the `pack` toolchain (ldconfig, strip, syft, grype, cosign,
+upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.
+Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
+image has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field
+is `null`. An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output
+that you set fails too. The default stays quiet. The toolbox has no Go either, so `pack go`
+exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
+path, or run `pack go` on that host.
+
+The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
+and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.
+
+```sh
+# Daemonless — no socket needed; write an OCI archive or push straight to a registry.
+docker run --rm -v "$PWD:/w" -w /w ghcr.io/schubydoo/scratchsmith:toolbox \
+  pack --oci-archive app.oci.tar ./app
+docker run --rm -v "$PWD:/w" -w /w \
+  -v "$HOME/.docker:/docker:ro" -e DOCKER_CONFIG=/docker \
+  ghcr.io/schubydoo/scratchsmith:toolbox pack --push ghcr.io/you/app:1.0 ./app
+```
+
+Inside the container, `pack` reads the program's loader and libraries from the toolbox image, not
+from your host. So these examples work as written for a static program, or for one whose
+libraries the toolbox also has. A dynamic program built on your host usually needs libraries that
+the toolbox lacks, and the pack fails with `unresolved dependencies`. Mount the host's root
+read-only and pack against it with [`--sysroot`](platforms.md#pack-against-a-sysroot):
+
+```sh
+docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:toolbox \
+  pack --sysroot /host --oci-archive app.oci.tar ./app
+```
+
+The image then gets the host's loader and libraries. To pack a program that is on the host but
+not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
+packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. The
+mount lets the container read every file on the host, so run only an image that you trust this way.
+
+`--push` reads the registry login from the Docker config, so mount one that holds the
+credentials themselves. A credential helper on the host is not available inside the container.
+
+Prefer the daemonless sinks (`--push` / `--oci-archive`) in CI. The default sink loads into
+a container engine on the host, so mount its socket. That socket is **root-equivalent on the
+host**, so use it only where you trust the workflow:
+
+```sh
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w \
+  ghcr.io/schubydoo/scratchsmith:toolbox pack ./app
+```
+
+Tags: `:toolbox` (the latest `vX.Y.Z` release), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its
+signature as the [verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.
