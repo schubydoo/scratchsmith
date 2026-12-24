@@ -64,7 +64,7 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 | Write a directory or an archive, with no Docker (`--no-build`, `--oci-archive`) | [Stage a rootfs directory](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
 | Push and sign (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
 | Check that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
-| Write an SBOM, or scan the image | [Check the image](check-image.md) |
+| Write an SBOM, or scan the image | [Write an SBOM](check-image.md#write-an-sbom), [Scan for vulnerabilities](check-image.md#scan-for-vulnerabilities) |
 | Fail a CI job on a vulnerability, a library or a size | [Security gates in CI](check-image.md#security-gates-in-ci) |
 | Pack your own Go code | [Pack your own Go code](pack-go.md#pack-your-own-go-code) |
 | Build a published Go module and pack it | [Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module) |

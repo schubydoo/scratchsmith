@@ -153,6 +153,7 @@ cmd = ["serve", "--port", "8080"]
 user = "65532:65532"              # the default, which is not root
 add-file = ["./app.conf:/etc/app.conf"]
 ca-certs = true                   # so that the program can check https servers
+sbom = true                       # writes sbom.json, needs syft
 smoke = true
 ```
 

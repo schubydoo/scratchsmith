@@ -12,11 +12,6 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
-link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
-If `--symlinks` keeps a link of an added file, see
-[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
-
 To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci).
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
@@ -35,6 +30,23 @@ Other sections hold the related rules:
   the login rules of `--push`, `index` and `verify`.
 - [The `pack` JSON report](reference.md#the-pack-json-report) lists the fields of the report, such as `sbom`,
   `scan`, `smoke_ok` and `size`.
+
+## Write an SBOM
+
+`--sbom` lists what is in the image. It needs `syft`:
+
+```sh
+scratchsmith pack --sbom ./app
+```
+
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`:
+
+- If `sbom.json` is already there as a normal file, `pack` overwrites it.
+- If it is a symlink, `pack` replaces the link with a new file and prints a warning.
+
+The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
+added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan). To attach the SBOM to a
+pushed image, see [Sign the pushed image](usage.md#sign-the-pushed-image).
 
 ## Security gates in CI
 
