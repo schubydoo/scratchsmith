@@ -761,6 +761,11 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
 link, a new file takes its place, with a warning.
 
+For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
+the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
+report has a warning, or a pack with `--scan-fail-on` can fail. See
+[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
+
 Other sections hold the related rules:
 
 - [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
@@ -830,6 +835,25 @@ counts the others.
 An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.
 
+#### Links in the SBOM and the scan
+
+If `--symlinks` keeps an `--add-file` link, syft and grype read a second tree of the staged files. Its
+files are hard links, or copies where a hard link is not possible, such as on another file system, and
+each of its links leads where the image's own link leads. The delivered image and `--output` tree do
+not hold it. [Temporary directories](#temporary-directories) says where it is.
+
+If no place can hold each file and link, because a path is too long or there is no room for a copy, the
+tools read the staged files as they are. The report then warns that the SBOM and the scan can list
+files that the image does not hold. It names the first file or link that did not fit, or the directory
+that `pack` could not use, if there is one. A pack with `--scan-fail-on` goes on too, and its gate can
+count findings of the host.
+
+If the value of a kept link has a `..` part, the tools can also miss files of the image, such as one
+behind `/x/l/../dpkg` where `/x/l` is another kept link. So a pack with `--scan-fail-on` then fails with
+exit code 1, and without that gate the warning says it. Give the file or link that did not fit a
+shorter path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs,
+or use a link with no `..` in its value.
+
 #### The configuration of syft and grype
 
 syft and grype start in a private folder in `$TMPDIR` (or in `/`, if there can be none), so they do not
@@ -852,7 +876,8 @@ you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_F
 it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
 `fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
 It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
-file of the image that grype could not read.
+file of the image that grype could not read, or could miss
+[behind a kept link](#links-in-the-sbom-and-the-scan).
 
 A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
 that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work. If it
@@ -3080,6 +3105,14 @@ cannot take the copy of the package database, that copy goes to
 [another place](#packages-from-the-database-of-the-root). The program of
 `pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
 there, or the pack exits `1`.
+
+With a kept link, [the tree that syft and grype read](#links-in-the-sbom-and-the-scan) is a `.tmp*`
+directory in the private folder of the stage. If the pack stages in the output directory itself, it is
+`DIR/.tmp*`, or in `/var/tmp` or `/tmp` if other users can write to `DIR`. If a place cannot hold each
+file and link, `pack` tries the next one. For a private stage, the next places are `$TMPDIR`, `/var/tmp`
+and `/tmp`. For a stage in `DIR`, they are `/var/tmp` and `/tmp`. The tree is gone when the two tools
+end, but it can stay behind if a signal ends scratchsmith while one of them runs, or if `pack` cannot
+remove it, which is a warning. You can remove it.
 
 `pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
 so both must fit at once.
