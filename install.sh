@@ -172,7 +172,13 @@ elif ! download "${base}/checksums.txt.sigstore.json" "${tmp}/checksums.txt.sigs
   [ "${INSECURE_ALLOW_MISSING_SIGNATURE:-}" = "1" ] \
     || die "could not fetch the cosign signature bundle (checksums.txt.sigstore.json) — refusing to install an unverified binary. Re-download, or (at your own risk) set INSECURE_ALLOW_MISSING_SIGNATURE=1 to fall back to checksum-only."
   warn "could not fetch the cosign signature bundle (checksums.txt.sigstore.json) — INSECURE_ALLOW_MISSING_SIGNATURE=1 is set, so verified the SHA-256 only."
-elif ( cd "$tmp" && cosign verify-blob checksums.txt \
+# cosign reads each option that is not on its command line from COSIGN_<OPTION>, and trust roots
+# from SIGSTORE_*. A job sets those for its own signing. Here they would break or weaken the check.
+# COSIGN_TRUSTED_ROOT stays: a host that cannot reach Sigstore's TUF server needs it. cosign 2.4.1
+# does not detect the bundle format, and a version without that option ignores the variable.
+elif ( cd "$tmp" && for v in "${!COSIGN_@}" "${!SIGSTORE_@}"; do
+          [ "$v" = COSIGN_TRUSTED_ROOT ] || unset "$v"
+        done && COSIGN_NEW_BUNDLE_FORMAT=true cosign verify-blob checksums.txt \
         --bundle checksums.txt.sigstore.json \
         --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1 ); then
