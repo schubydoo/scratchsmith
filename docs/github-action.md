@@ -169,8 +169,18 @@ jobs:
   of this page says.
 - Read the image with its digest from the field `signed` in the output `report`. The output `image`
   is empty with `--push`.
-- `smoke` does not work with `--push`. To test the image first, run the action once with
-  `smoke: true` in an earlier step.
+- `smoke` does not work with `--push`. To test the image first, add this step before the one that pushes:
+
+    ```yaml
+    - uses: schubydoo/scratchsmith@v<ver>
+      with:
+        binary: ./dist/app
+        smoke: true
+    ```
+
+    Give this step the same inputs as the step that pushes, except the push and the signature in `args`.
+    Otherwise it tests another image. If you pin the action to a commit SHA, set `version` here too.
+
 - To check the signature, see
   [Verifying an image you signed with `pack`](verifying.md#verifying-an-image-you-signed-with-pack).
 
@@ -211,10 +221,9 @@ action-specific:
 
 <a id="empty-image"></a>
 
-With the `output` input, with `--no-build`, `--push` or `--oci-archive` in `args`, or with a
-`--config` file that sets `push`, the `image` output is empty. Only the default sink, the load into
-the container engine (docker, podman or nerdctl), sets it. The sink is where `pack` delivers the
-image. With an empty `image`, the `push` input fails.
+The `image` output has a value only if `pack` loads the image into docker, podman or nerdctl, which is the
+default. It is empty with the `output` input, with `--no-build`, `--push` or `--oci-archive` in `args`, and
+with a `--config` file that sets `push`. With an empty `image`, the `push` input fails.
 
 <a id="push"></a>
 

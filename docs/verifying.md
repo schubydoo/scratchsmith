@@ -140,21 +140,9 @@ yourself, follow [REPRODUCE.md](https://github.com/schubydoo/scratchsmith/blob/m
 
 The commands above verify Scratchsmith's own **release artifacts**. To sign an image Scratchsmith
 *builds* for you, `pack --push --sign` cosign-signs the pushed image by digest (keyless), and
-`--sbom --sign` attaches the SBOM as a signed attestation. Both only apply to the registry-push
-sink, since cosign signs a registry image. See [Usage](usage.md).
-
-For an image of a program that `pack go` built, the signature says who packed it, not who wrote
-the module. The `org.opencontainers.image.source` and `org.opencontainers.image.version` labels
-and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
-`/v2`-style suffix, for the source label) and the version Go built. A `--label` you set for
-either one wins over it. Go's checksum
-database checks the module's contents when it applies (the report's `source.verified`), but
-nothing here proves that the module's publisher signed off on the build.
-
-The same holds for `pack github`: the signature says who packed the file, not who made it. The two
-labels and the SBOM's subject record the repository and the release's tag, and a `--label` wins there
-too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
-not that the repository's owner made it.
+`--sbom --sign` attaches the SBOM as a signed attestation. Both work only with `--push`, because cosign signs
+an image in a registry. See [Sign the pushed image](usage.md#sign-the-pushed-image). For a program from
+`pack go` or `pack github`, see also [what the signature does not say](#a-program-from-pack-go-or-pack-github).
 
 Scratchsmith runs `cosign sign` and `cosign attest` with no key, so the signature carries the
 OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of that signer:
@@ -261,3 +249,18 @@ cosign verify-attestation "$IMAGE" --type cyclonedx <identity flags as above> \
 Scratchsmith's `push-auth-smoke` workflow packs a binary and a `pack go` build, pushes both images
 to GHCR and signs them. It then runs the same `cosign verify` and `cosign verify-attestation`
 checks, and `scratchsmith verify`, on each image with its own workflow identity.
+
+### A program from `pack go` or `pack github`
+
+For an image of a program that `pack go` built, the signature says who packed it, not who wrote
+the module. The `org.opencontainers.image.source` and `org.opencontainers.image.version` labels
+and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
+`/v2`-style suffix, for the source label) and the version Go built. A `--label` you set for
+either one wins over it. Go's checksum
+database checks the module's contents when it applies (the report's `source.verified`), but
+nothing here proves that the module's publisher signed off on the build.
+
+The same holds for `pack github`: the signature says who packed the file, not who made it. The two
+labels and the SBOM's subject record the repository and the release's tag, and a `--label` wins there
+too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
+not that the repository's owner made it.
