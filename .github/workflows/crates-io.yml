@@ -1,10 +1,14 @@
 name: Publish to crates.io
 
-# On a `v*` tag (knope-release.yml creates it at publish), publish the crate to crates.io so
-# `cargo install scratchsmith` tracks the release. The tagged commit carries the knope-bumped
-# Cargo.toml version, so `cargo publish` ships exactly the released version. Idempotent: it skips
-# when that version is already on crates.io, so a re-dispatch (or a tag that predates this
-# workflow) is a safe no-op rather than a hard error.
+# When a GitHub release is published (by knope-release.yml), publish the crate to crates.io so
+# `cargo install scratchsmith` tracks the release. The event has the ref of the release's tag. The
+# tagged commit carries the knope-bumped Cargo.toml version, so `cargo publish` ships exactly the
+# released version. Idempotent: it skips when that version is already on crates.io, so a second
+# start is a safe no-op rather than a hard error.
+#
+# It starts on the `release` event and not on the push of the tag, so that an Actions policy can allow
+# that event only, as for release.yml. A copy of this file in an old tag then cannot start on a push.
+# To recover a failed publish, see the header of release.yml: the same steps apply here.
 #
 # Auth is OIDC Trusted Publishing — no long-lived CARGO_REGISTRY_TOKEN secret. The job mints a
 # short-lived token from a GitHub OIDC identity via rust-lang/crates-io-auth-action, matching the
@@ -15,15 +19,15 @@ name: Publish to crates.io
 # with no stored secret.
 #
 # Separate from knope-release.yml (builds+signs the tarballs, pre-tag) and release.yml (the GHCR
-# image, post-tag) — crates.io is a third, independent distribution channel keyed off the same tag.
+# image, post-release) — crates.io is a third, independent distribution channel of the same release.
 #
 # Action refs are SHA-pinned (repo Actions policy + Scorecard Pinned-Dependencies; Renovate keeps
 # them current). No Actions cache in a publishing workflow (cache-poisoning vector; zizmor).
 
 on:
-  push:
-    tags: ["v*"]
-  workflow_dispatch:
+  release:
+    types: [published] # also fires for a pre-release
+  workflow_dispatch: # a fallback, refused if the Actions policy covers this file; see above
 
 permissions:
   contents: read
@@ -36,24 +40,22 @@ concurrency:
 jobs:
   publish:
     name: cargo publish
-    # A branch dispatch has no released version to publish. The environment's `v*` tag policy
-    # refuses it first; the guard step below still fails it loud if that policy is ever relaxed
-    # (this project's fail-loud invariant).
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The `crates-io` environment admits only `v*` tags and waits for the maintainer's approval,
-    # so each publish needs one click after the tag. The crates.io Trusted Publisher must name
+    # so each publish needs one click after the release. The crates.io Trusted Publisher must name
     # this environment too (see the bootstrap note above), so that an OIDC token minted outside
     # it is refused.
     # An unapproved run waits, and GitHub cancels it after 30 days without a red run, so the
-    # release ships everywhere but crates.io. Recover by re-dispatching this workflow from the
-    # tag: the version check below makes that a no-op once the version is live.
+    # release ships everywhere but crates.io. Recover by starting this workflow from the tag: the
+    # version check below makes that a no-op once the version is live.
     environment: crates-io
     permissions:
       contents: read # checkout
       id-token: write # OIDC token for Trusted Publishing
     steps:
+      # A manual start from a branch has no released version to publish. The environment's `v*` tag
+      # policy refuses it first; this step still fails it loud if that policy is ever relaxed.
       - name: Require a tag ref
         if: github.ref_type != 'tag'
         run: |
