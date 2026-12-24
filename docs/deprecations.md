@@ -1534,7 +1534,7 @@ Now `unpack` compares each layer with the list, and exits `1` for these:
 - a list that is not empty and has another length than the list of layers in the manifest
 - a `diff_ids` that is not a list of strings
 - a manifest that names no config, or a config that is not in the archive
-- a config that starts with `{` and is not valid JSON
+- a config that starts with `{`, after any whitespace, and is not valid JSON
 - `rootfs` or `diff_ids` in another case, or given twice
 
 `unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
@@ -1548,7 +1548,7 @@ If the list is missing or empty and the image has layers, `unpack` still exits `
 OCI artifact that is not a container image, such as a Helm chart, has a config without the list. Docker
 runs no image without the list. podman refuses an artifact such as a Helm chart, and runs an image
 without the list with the layers of the archive. `unpack` gives the same warning for a config whose
-first character is not `{`, such as plain text.
+first character, after any whitespace, is not `{`, such as plain text.
 
 It still exits `1`, as before, if it cannot read the platform from such a config when it needs it. That
 is with `--platform` when the index gives no platform. Beside a `manifest.json`, it exits `1` if the
