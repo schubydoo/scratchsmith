@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::{fake_rpm, fake_tools_dir};
+use common::{dso32_bytes, fake_rpm, fake_tools_dir};
 
 const X86_64: u16 = 62;
 const AARCH64: u16 = 183;
@@ -322,6 +322,29 @@ fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
             .any(|e| e.unwrap().file_name() == "ESCAPED.so");
         assert!(!escaped, "{case}");
     }
+}
+
+// The host's `ldconfig` caches a 32-bit library in a 64-bit image too, so `pack` makes its link.
+#[test]
+fn a_32_bit_include_library_gets_its_soname_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    let host = machines().0;
+    let app = program(&root, host, "$ORIGIN/lib");
+    put(&root.join("a/lib/libx.so.1"), plain(host).bytes());
+    let small = if host == X86_64 { 3 } else { 40 }; // EM_386, EM_ARM
+    let lib = "/opt/small/libsmall.so.1.0";
+    put(&under(&root, lib), dso32_bytes(small, "libsmall.so.1"));
+    let out = pack(
+        &base,
+        &root,
+        &app,
+        &["--packages", "none", "--include", lib],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let link = std::fs::read_link(base.join("rootfs/opt/small/libsmall.so.1"));
+    assert_eq!(link.unwrap(), Path::new("libsmall.so.1.0"));
 }
 
 // TASK-371: the foreign-arch cache writer names a link it cannot make with the path escaped. The

@@ -62,9 +62,11 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
     encode(&scan(root, conf_dirs, machine)?)
 }
 
-/// Make the soname links that `ldconfig -r root` would make on a `machine` host, each in the
-/// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X`
-/// and makes no link. A name too long for a file gets no link, as with `ldconfig`.
+/// Make the soname links that `ldconfig -r root` would make on a `machine` host, or at least those
+/// on a host other than `x86_64`, each in the directory of its library. The names come from the
+/// files, so `ldconfig` itself runs with `-X` and makes no link. A name too long for a file gets no
+/// link, as with `ldconfig`. Nor does a name that holds a `/`, which `ldconfig` links where the
+/// folder exists.
 ///
 /// Two kinds of listed directory get links here and none from `ldconfig`: a subdirectory of
 /// `glibc-hwcaps` listed after the directory that holds it (glibc 2.33 or later), and one whose
@@ -85,7 +87,11 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
         triplet,
         signed,
         // x86's ldconfig takes the three x86 ABIs. The others do not check the machine.
-        |elf| machine != EM_X86_64 || matches!(elf.header.e_machine, EM_X86_64 | EM_386),
+        |elf| match elf.header.e_machine {
+            _ if machine != EM_X86_64 => true,
+            EM_386 => !elf.is_64,
+            e_machine => e_machine == EM_X86_64,
+        },
         |root, dir, name, soname| match link_soname(root, dir, name, soname) {
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
@@ -141,7 +147,8 @@ fn scan_with(
     link: impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     // ldconfig's built-in directories, after the configured ones (Debian's multiarch order,
-    // which matches the loader's own search on the supported targets).
+    // which matches the loader's own search on the supported targets). They are enough on any host:
+    // a pack lists each directory that it stages a library in, except one with a line break.
     let system: Vec<PathBuf> = triplet
         .into_iter()
         .flat_map(|t| [format!("/lib/{t}"), format!("/usr/lib/{t}")])
@@ -878,7 +885,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
 #[allow(clippy::disallowed_methods)]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_support::{dso_bytes, required};
+    use crate::test_support::{dso32_bytes, dso_bytes, required};
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -897,39 +904,6 @@ pub(crate) mod tests {
         }
         // DT_SONAME at string offset 1
         dso_bytes(machine, soname.map(|_| (14, 1)), strtab)
-    }
-
-    // `tiny_dso` as a 32-bit object.
-    fn tiny_dso32(machine: u16, soname: &str) -> Vec<u8> {
-        let strings = 52 + 2 * 32 + 4 * 8;
-        let table = u32::try_from(soname.len()).unwrap() + 2;
-        let total = strings + table;
-        let mut b = b"\x7fELF\x01\x01\x01".to_vec();
-        b.resize(16, 0);
-        for half in [ET_DYN, machine] {
-            b.extend(half.to_le_bytes());
-        }
-        // e_version, e_entry, e_phoff, e_shoff, e_flags
-        for word in [1u32, 0, 52, 0, 0] {
-            b.extend(word.to_le_bytes());
-        }
-        for half in [52u16, 32, 2, 40, 0, 0] {
-            b.extend(half.to_le_bytes());
-        }
-        for word in [
-            [PT_LOAD, 0, 0, 0, total, total, 5, 0x1000],
-            [PT_DYNAMIC, 116, 116, 116, 32, 32, 6, 4],
-            // DT_STRTAB, DT_STRSZ, DT_SONAME, DT_NULL
-            [5, strings, 10, table, 14, 1, 0, 0],
-        ]
-        .concat()
-        {
-            b.extend(word.to_le_bytes());
-        }
-        b.push(0);
-        b.extend(soname.as_bytes());
-        b.push(0);
-        b
     }
 
     fn put(root: &Path, image: &str, bytes: &[u8]) {
@@ -1130,10 +1104,11 @@ pub(crate) mod tests {
             link(root, "/opt/app/lib/libchain.so.1", "libchain.so.1.2");
             // ldconfig takes a library of each x86 ABI, by its version, and no other machine's.
             for (name, dso) in [
-                ("libsmall.so.1.0", tiny_dso32(EM_386, "libsmall.so.1")),
-                ("libx32.so.1.0", tiny_dso32(EM_X86_64, "libx32.so.1")),
+                ("libsmall.so.1.0", dso32_bytes(EM_386, "libsmall.so.1")),
+                ("libx32.so.1.0", dso32_bytes(EM_X86_64, "libx32.so.1")),
                 ("libboth.so.1.0", tiny_dso(EM_X86_64, Some("libboth.so.1"))),
-                ("libboth.so.1.1", tiny_dso32(EM_386, "libboth.so.1")),
+                ("libboth.so.1.1", dso32_bytes(EM_386, "libboth.so.1")),
+                ("libodd.so.1.0", tiny_dso(EM_386, Some("libodd.so.1"))),
                 ("libmix.so.1.0", tiny_dso(EM_X86_64, Some("libmix.so.1"))),
                 ("libmix.so.1.1", tiny_dso(EM_AARCH64, Some("libmix.so.1"))),
             ] {
@@ -1167,15 +1142,15 @@ pub(crate) mod tests {
         assert_eq!(shown(&cache(ours.path())), shown(&cache(theirs.path())));
     }
 
-    // The links need no cache format, so any other host gets them too, in the listed directories
-    // and the system ones. ldconfig checks the machine only on x86.
+    // ldconfig checks the machine only on x86. The links need no cache format, so a host without one
+    // gets them too, in the listed directories and the system ones.
     #[test]
-    fn link_sonames_links_on_a_host_without_a_cache_format() {
+    fn link_sonames_takes_any_machine_on_a_host_that_is_not_x86() {
         for machine in [goblin::elf::header::EM_NONE, EM_AARCH64] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
             let riscv = tiny_dso(goblin::elf::header::EM_RISCV, Some("liba.so.1"));
-            let arm = tiny_dso32(goblin::elf::header::EM_ARM, "liba.so.1");
+            let arm = dso32_bytes(goblin::elf::header::EM_ARM, "liba.so.1");
             put(root, "/opt/app/lib/liba.so.1.0", &riscv);
             put(root, "/lib/liba.so.1.0", &riscv);
             put(root, "/usr/lib/liba.so.1.0", &arm);
