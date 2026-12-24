@@ -954,6 +954,14 @@ mod tests {
         files.map(|c| c["name"].as_str().unwrap()).collect()
     }
 
+    // A library with a package note is a file component too, as on Ubuntu.
+    fn assert_one_record(sbom: &serde_json::Value, root: &str) {
+        let mut files = file_names(sbom);
+        files.retain(|name| name.ends_with(STATUS));
+        let staged = format!("{root}{STATUS}");
+        assert!(files == [STATUS] || files == [&staged], "{files:?}");
+    }
+
     fn pack_named(base: &Path, link: bool, sink: Sink, sbom: SbomRequest) -> Result<PackReport> {
         // A CycloneDX SBOM names the path of a record.
         let mut files = vec![
@@ -991,12 +999,10 @@ mod tests {
                     std::fs::remove_dir_all(&out).unwrap();
                     std::fs::read_to_string(file).unwrap()
                 });
-                let staged = format!("{}{STATUS}", base.join("out").display());
                 let [plain, viewed] = texts.map(|text| {
                     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    let files = file_names(&json);
                     if format == SbomFormat::CyclonedxJson {
-                        assert!(files == [STATUS] || files == [&staged], "{files:?}");
+                        assert_one_record(&json, base.join("out").to_str().unwrap());
                     }
                     let mut names = Vec::new();
                     strings(&json, &mut names);
@@ -1138,9 +1144,7 @@ mod tests {
         let name = json["metadata"]["component"]["name"].as_str().unwrap();
         let staged = Path::new(name);
         assert_eq!(staged.file_name(), Some("rootfs".as_ref()), "{name}");
-        let files = file_names(&json);
-        let staged = format!("{name}{STATUS}");
-        assert!(files == [STATUS] || files == [&staged], "{files:?}");
+        assert_one_record(&json, name);
         // One private folder, and not the one of the view in it.
         let mut all = Vec::new();
         strings(&json, &mut all);
