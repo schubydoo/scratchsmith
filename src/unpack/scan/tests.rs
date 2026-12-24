@@ -219,7 +219,7 @@ fn warnings_over_a_lower_tree(
     assert_eq!(applied.unwrap(), 0);
     let mut applied = Applied::default();
     apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
-    let warnings = applied.warnings().collect();
+    let warnings = applied.warnings(tmp.path()).collect();
     (tmp, warnings)
 }
 
@@ -256,6 +256,61 @@ fn a_pax_global_header_in_an_absent_directory_gets_a_warning() {
     ] {
         let (_tmp, warnings) = warnings_over_a_lower_tree(layer);
         assert_eq!(warnings, Vec::<String>::new());
+    }
+}
+
+// The warning is about the final tree, so it goes once that holds the directory, or once a runtime's
+// own directory is replaced or deleted.
+#[test]
+fn a_directory_that_a_later_write_makes_or_removes_gets_no_warning() {
+    use tar::EntryType::Symlink;
+    let global = || vec![global_header("tmp/a/GlobalHead.1")];
+    let through_a_link = vec![
+        global_header("tmp/GlobalHead.1"),
+        linked("z", Symlink, "."),
+        raw_name(b"z/tmp/f", b""),
+    ];
+    for (case, layers, want) in [
+        ("another", vec![global(), vec![directory("b")]], Some("tmp")),
+        ("made", vec![global(), vec![directory("tmp/a")]], None),
+        (
+            "made in part",
+            vec![global(), vec![directory("tmp")]],
+            Some("tmp/a"),
+        ),
+        ("made through a link", vec![through_a_link], None),
+        ("a file", vec![global(), vec![raw_name(b"tmp", b"")]], None),
+        (
+            "a link",
+            vec![global(), vec![linked("tmp", Symlink, "d")]],
+            None,
+        ),
+        (
+            "deleted above",
+            vec![
+                vec![directory("p"), global_header("p/q/GlobalHead.1")],
+                vec![raw_name(b".wh.p", b"")],
+            ],
+            None,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        for layer in layers {
+            apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
+        }
+        let warnings: Vec<_> = applied.warnings(tmp.path()).collect();
+        assert_eq!(
+            warnings.len(),
+            usize::from(want.is_some()),
+            "{case}: {warnings:?}"
+        );
+        if let Some(dir) = want {
+            assert!(
+                warnings[0].contains(&format!("the directory \"{dir}\" for")),
+                "{case}: {warnings:?}"
+            );
+        }
     }
 }
 

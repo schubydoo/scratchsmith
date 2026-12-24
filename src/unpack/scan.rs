@@ -10,7 +10,7 @@ use super::limits::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use rustix::fs::FileType;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -298,12 +298,40 @@ pub(super) struct HeaderDir<'a> {
     pub(super) dir: &'a Path,
 }
 
+// Of `headers`, each PAX global header with the directory that its layer lacked, those that the final
+// tree at `dest` still differs for, each with the first directory that is absent there. A later
+// layer, or an entry written through a link, can have made that directory, put something else in its
+// place, or deleted a directory above it, and a runtime's directory is then the same or gone too.
+pub(super) fn still_absent<'a>(
+    dest: &'a Path,
+    headers: &'a BTreeMap<PathBuf, PathBuf>,
+) -> Vec<HeaderDir<'a>> {
+    let mut tree = LowerAbove {
+        dest,
+        chain: Vec::new(),
+    };
+    let mut absent = Vec::new();
+    for (name, dir) in headers {
+        for (depth, part) in above(name).into_iter().enumerate() {
+            match tree.at(depth, part) {
+                Lower::Dir => continue,
+                Lower::Absent | Lower::Failed(_) if part.starts_with(dir) => {
+                    absent.push(HeaderDir { name, dir: part });
+                }
+                _ => {}
+            }
+            break;
+        }
+    }
+    absent
+}
+
 // The part of `read_paths_two_ways` for the names of PAX global headers (TASK-862). It refuses one
 // that is a path of the layer (`held`) or of the layers below, since some runtimes delete what is
 // there. Some also make each directory above it, so it refuses one with a directory above it that is
 // - covered by a whiteout of this layer, with no entry of its own,
-// - a symlink or file in a layer below,
-// - also a file or link of this layer, or
+// - a symlink in a layer below, or a file there that this layer does not replace with a directory,
+// - a file or link of this layer, or
 // - absent, and the name of another such header, which some runtimes delete again.
 // Any other absent directory only gets a warning, since all that differs is that directory. Each
 // such name comes back with the first directory that is absent. An entry beneath a directory makes

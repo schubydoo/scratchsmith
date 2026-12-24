@@ -2057,7 +2057,7 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
 [a PAX global header](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
-container runtimes make a directory that the image lacks.
+container runtimes make a directory that the unpacked tree lacks.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -2066,7 +2066,7 @@ names what it refused. Three of them can hit honest input:
 - an archive that somebody compressed. Decompress it first.
 - an OCI artifact that is not a container image, such as a Helm chart. `unpack` cannot read it.
 - [a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
-  `--pax-option`, if `/tmp` is a symlink in the image.
+  `--pax-option`, if `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in the image.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2169,7 +2169,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
-| The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the PAX global headers to warn about that `unpack` records, in all | 64 MiB |
+| The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |

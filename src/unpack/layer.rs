@@ -5,7 +5,7 @@ use super::headers::{device_number, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
-    scan_layer, HeaderDir,
+    scan_layer, still_absent, HeaderDir,
 };
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
@@ -84,6 +84,9 @@ impl Node {
     }
 }
 
+// About what a header takes in `Applied::header_dirs` beside its name and directory.
+const HEADER_COST: u64 = 160;
+
 // What extraction remembers across layers, keyed by image path.
 #[derive(Default)]
 pub(super) struct Applied {
@@ -102,7 +105,7 @@ pub(super) struct Applied {
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
     // The path bytes ever added to the four records above, to `linked_names` and to the `kept` files
-    // of a layer, against MAX_RECORD_BYTES.
+    // of a layer, and `HEADER_COST` for each header, against MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
@@ -161,21 +164,25 @@ impl Applied {
     // Record a PAX global header that `read_paths_two_ways` lets pass with a warning.
     fn mark_header(&mut self, header: &HeaderDir<'_>) -> Result<()> {
         let HeaderDir { name, dir } = *header;
+        // A later directory for the same name is no longer than the name, so it needs no new charge.
         if self
             .header_dirs
             .insert(name.to_path_buf(), dir.to_path_buf())
             .is_none()
         {
+            // Nothing else limits how many headers an image has.
+            self.recorded += HEADER_COST;
             self.record(name)?;
             self.record(dir)?;
         }
         Ok(())
     }
 
-    // The warnings for what the image holds and its tree does not.
-    pub(super) fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+    // The warnings for what the image holds and its final tree at `dest` does not.
+    pub(super) fn warnings<'a>(&'a self, dest: &'a Path) -> impl Iterator<Item = String> + 'a {
         let nodes = self.nodes.iter().map(|(path, node)| node.warning(path));
-        nodes.chain(self.header_dirs.iter().map(|(name, dir)| {
+        let headers = still_absent(dest, &self.header_dirs).into_iter();
+        nodes.chain(headers.map(|HeaderDir { name, dir }| {
             format!(
                 "some container runtimes make the directory {} for PAX global header {} in a \
                  layer; unpack does not",
@@ -216,7 +223,7 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from the three records by path, and `path` itself unless `keep_self`: a
+// Drop everything under `path` from the `setid`, `dir_modes` and `nodes` records, and `path` itself unless `keep_self`: a
 // whiteout removed them. `Path` orders by component, so the descendants sit right after
 // `path`, and a range walk touches only them. A `retain` over the whole record per whiteout
 // would let a hostile layer make this quadratic.

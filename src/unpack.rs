@@ -122,9 +122,10 @@ fn run_within(
     let dest_canon =
         std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
     settle_links(&dest_canon, &mut applied)?;
+    // Before `restore_dir_modes`, which can close a directory to this look at the tree.
+    selected.warnings.extend(applied.warnings(&dest_canon));
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
-    selected.warnings.extend(applied.warnings());
     let mut stripped_setid = Vec::with_capacity(applied.setid.len());
     let mut privileged_paths = Vec::new();
     for (path, setid) in applied.setid {

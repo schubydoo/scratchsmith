@@ -1194,6 +1194,32 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
     let kept = tar_with_modes(&[(".wh..wh.plnk/a", tar::EntryType::Regular, 0o644)]);
     apply_layer(Cursor::new(&kept), &dest, &mut near(14)).unwrap_err();
     apply_layer(Cursor::new(&kept), &dest, &mut near(15)).unwrap();
+    // The name `q/g`, its directory `q`, and what the record takes beside them.
+    let header = || {
+        let mut header = raw_name(b"q/g", &pax(&[("comment", "a")]).1);
+        header.0.set_entry_type(tar::EntryType::XGlobalHeader);
+        Cursor::new(tar_raw(vec![header]))
+    };
+    let err = apply_layer(header(), &dest, &mut near(HEADER_COST + 3)).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("PAX global header names"),
+        "{err:#}"
+    );
+    let mut last = near(HEADER_COST + 4);
+    apply_layer(header(), &dest, &mut last).unwrap();
+    apply_layer(header(), &dest, &mut last).unwrap();
+}
+
+// The tree is read before the image's modes can close a directory of it.
+#[test]
+fn a_closed_directory_does_not_bring_a_header_warning_back() {
+    let mut header = raw_name(b"q/a/g", &pax(&[("comment", "a")]).1);
+    header.0.set_entry_type(tar::EntryType::XGlobalHeader);
+    let mut closed = owned("q", 0, 0, 0);
+    closed.0.set_entry_type(tar::EntryType::Directory);
+    let report = report_of(vec![vec![header.clone()], vec![closed, dir("q/a")]]);
+    assert_eq!(report.warnings, Vec::<String>::new());
+    assert_eq!(report_of(vec![vec![header]]).warnings.len(), 1);
 }
 
 // TASK-514: a whiteout's errors name the directory as the user gave it, not its canonical path.
