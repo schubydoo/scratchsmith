@@ -183,6 +183,8 @@ def main() -> int:
     faults = check({name: (ROOT / name).read_text("utf-8") for name in names}, files, old)
     if not names:
         faults.append("no tracked Markdown files")
+    if not old:
+        faults.append("scripts/docs_anchors.txt has no anchors")
     for fault in faults:
         # One line, so that a link with %0A cannot put a "::" workflow command at a line start.
         print("FAIL " + " ".join(fault.split()))
