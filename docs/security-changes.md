@@ -155,7 +155,7 @@ The text of a case names the last version with the old behavior, as in "Through 
       the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
-- Changed in 2.7.3 (not released yet):
+- Changed in 2.7.3:
     - [`--sbom --sign` with a cosign that cannot read the private folder](#sign-with-a-private-sbom)
     - [A login at an address behind a second redirect](#login-after-a-second-redirect)
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)

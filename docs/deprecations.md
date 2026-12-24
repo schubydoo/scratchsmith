@@ -28,7 +28,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |
 | 2.7.3 | With cosign 3 before 3.1.6, `verify` now fails for an image that has [an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature). Other versions of cosign refused it before | Sign the digest of the image with `cosign sign` |
 | 2.7.3 | In `verify --certificate-identity-regexp`, each alternative of a pattern with <code>&#124;</code> [matches only at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored) | Write what can come before it, as in <code>^(a&#124;.&#42;b)$</code> |
-| 2.7.2 | syft and grype [ignore a configuration file](security-changes.md#scanner-configuration-in-the-working-directory) in the directory where `pack` runs, such as `.grype.yaml`. `pack` still applies the `fail-on-severity` value of a grype file there | If you trust the project, set `GRYPE_CONFIG=.grype.yaml` or `SYFT_CONFIG=.syft.yaml` |
+| 2.7.2 | A scan gate can fail on a finding that your project's `.grype.yaml` ignored. syft and grype [ignore a configuration file](security-changes.md#scanner-configuration-in-the-working-directory) in the directory where `pack` runs. `pack` still applies the `fail-on-severity` value of a grype file there | If you trust the project, set `GRYPE_CONFIG=.grype.yaml` or `SYFT_CONFIG=.syft.yaml` |
 | 2.7.2 | In a project with such a file, a [mise or asdf shim](security-changes.md#scanner-configuration-in-the-working-directory) of syft or grype can fail | Set the same variable, or put the real program first in `PATH` |
 | 2.7.2 | `--scan-fail-on` fails if `pack` [cannot make a file readable](security-changes.md#scan-file-without-owner-read) for the scan | Give the owner read access to the source file |
 | 2.7.2 | A link at the default `sbom.json` is [replaced by a file](security-changes.md#link-at-the-default-sbom-path) | To write through the link, pass `--sbom-file sbom.json` |
@@ -43,12 +43,13 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 | 2.6.0 | `--upx` with `--scan-fail-on` [exits `2` for a Go program](security-changes.md#upx-with-scan-fail-on-on-a-go-program) | Drop `--upx`, or scan a second pack without it |
 | 2.6.0 | `--deny` and `--require` match [every name of a library](security-changes.md#denied-library-under-another-name), also of one that `--add-binary` adds | If a pack fails now, the image held a library that you deny. Remove it, or change the list |
 | 2.6.0 | `--smoke` fails if the loader [refuses a library version](security-changes.md#smoke-run-whose-loader-refused-a-library-version) | Pack on a host that has the version in the message |
-| 2.6.0 | With a stored login, `--push`, `index` and `verify` fail if the token server of your registry [has only `http`, or redirects](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http`. For an identity token, this is new in 2.0.3 | Give the token server an `https` address that does not redirect |
+| 2.6.0 | With a stored login, `--push`, `index` and `verify` fail if the token server of your registry [has only `http`, or redirects](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
 | 2.6.0 | In GitHub Actions, [workflow commands](ci.md#in-ci) in the output of a hook do nothing, except `::add-mask::` | Write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` or `$GITHUB_STEP_SUMMARY`, or print the command in a step of its own |
 | 2.6.0 | The text output of [`graph`](inspect.md#inspect-the-dependency-graph) starts with `binary: ` | Read `graph --format json` |
 | 2.5.0 | `--scan` with `--sbom` no longer counts Go vulnerabilities in code that the program does not link, so a `--scan-fail-on` gate can pass where it failed | To count them too, scan the saved SBOM with `grype sbom:sbom.json` |
 | 2.4.0 | `podman load` of an `--oci-archive` file names the image `docker.io/scratchsmith/<name>:packed`, not `localhost/scratchsmith/<name>:packed` | Use the short name, `scratchsmith/<name>:packed` |
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
+| 2.0.3 | With a login that is an identity token, `--push` and `index` fail if the token server [has only `http`, or redirects](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http` | Give the token server an `https` address that does not redirect |
 
 After the upgrade, run your pack once and read its standard error. A deprecation warning names an
 input that 3.0 refuses or reads in another way. [Deprecated input shapes](#deprecated-input-shapes)
@@ -64,6 +65,7 @@ has all of them.
 - **2.7:** [`pack github`](pack-go.md#fetch-and-pack-a-github-release-file) packs a file of a GitHub release.
   [`--cgo-confine`](pack-go.md#build-with-cgo) limits what a cgo build can read. The container images are
   also on Docker Hub.
+- **2.6:** no large new feature. This version has mostly fixes, also for security.
 - **2.5:** [`pack go`](pack-go.md#fetch-and-pack-a-go-module) builds a Go module and packs it, with
   `--cgo` if it needs cgo. [Hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run your commands
   before and after a pack.
