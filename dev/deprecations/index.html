@@ -2628,12 +2628,12 @@ and what you write instead.</p>
 <ul>
 <li><a href="#deprecated-input-shapes">Deprecated input shapes</a>: these warn now, and the next major version
   refuses them or changes their result. When a run prints a deprecation warning, look here.</li>
-<li><a href="#tolerances-ending-in-20">Tolerances</a>: these also change only in a major version. None is left
-  now.</li>
+<li><a href="#tolerances-ending-in-20">Tolerances</a>: these also change only in a major version. None is
+  listed now.</li>
 <li><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>: what a minor or
-  patch release refuses, or makes safe, under the security exception. When a command fails, or
-  gives another result, after an upgrade to a minor or patch release, look here first. Such a release can also
-  turn a wrong exit <code>0</code> into exit <code>1</code>. The exit code history in
+  patch release refuses, stops using or makes safe under the security exception. When a command
+  fails, or gives another result, after an upgrade to a minor or patch release, look here first. Such
+  a release can also turn a wrong exit <code>0</code> into exit <code>1</code>. The exit code history in
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes">COMPATIBILITY.md</a>
   lists those cases.</li>
 <li><a href="#removed-in-200">Removed in 2.0.0</a>: what version 2.0.0 changed after its deprecation cycle
@@ -2896,14 +2896,14 @@ choose another <code>DST</code> or leave the entry out.</p>
 cannot use in full, so the result can be an image with a part absent. The next major version
 reports it as an error. Until then, each tolerance prints one warning line to standard error, and
 the exit code stays the same.</p>
-<p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
+<p>No tolerance is listed now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
-<p>Some input was the attack itself, in four cases a gate passed what it never checked, and in one
-case the result itself was the hazard. The
+<p>Some changes close a security hole, so they do not wait for a major version. The
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
-in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
-no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
+in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, fail a gate
+that would pass what it did not check, stop using a file that the user did not name, or make a result
+safe that is itself the hazard. Each case below says what the old versions did, and what scratchsmith does
 now. The cases are in
 seven groups, by what the case is about:</p>
 <table>
@@ -3219,8 +3219,9 @@ directory, on the host. It could also replace a file there. From 2.6.0 through 2
 such a soname, but it did not see each one that <code>ldconfig</code> of glibc 2.31 or later reads from a
 crafted file.</p>
 <p>Now <code>pack</code> makes these links itself, only next to the library, and <code>ldconfig</code> makes none. Before
-that, <code>pack</code> reads the soname of every ELF in the image as each version of <code>ldconfig</code> does, refuses
-one with a <code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
+that, <code>pack</code> reads the soname of every ELF staged so far as each version of <code>ldconfig</code> does, refuses
+one with a <code>..</code> part, and exits <code>1</code>. A file that <code>--add-file</code> or <code>--add-binary</code> names comes later, so
+it gets no check, no link and no entry in the loader's cache. The loader matches a soname against the names that other files need,
 and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
@@ -3465,8 +3466,8 @@ from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> f
 <p>grype leaves out an archive that it cannot unpack
 <a href="../usage/#files-that-syft-and-grype-copy-to-tmpdir">in <code>$TMPDIR</code></a>, or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
-2.6.5, <code>--scan-fail-on</code> then passed an image with a vulnerable library in it. Now the pack exits
-<code>1</code> if grype's log shows that. The log shows it for each file except a Nix database. This applies
+2.6.5, <code>--scan-fail-on</code> then passed an image with a vulnerable library in it, in a file that the
+gate never checked. Now the pack exits <code>1</code> if grype's log shows that. The log shows it for each file except a Nix database. This applies
 when <code>$TMPDIR</code> has too little room, when it is missing or read-only with <code>--no-build</code>, or when
 another error stops the write, such as a file size limit. Set <code>TMPDIR</code> to a writable directory with
 more room.</p>
@@ -3523,7 +3524,8 @@ with <code>.syft</code> or <code>.grype</code>, in upper or lower case, and none
 your home directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml</code>. Then these can make the pack exit <code>1</code>:</p>
 <ul>
 <li>A relative path inside a configuration file in your home directory or an XDG directory starts at the
-  private folder. Write an absolute path there, or name that file in the variable.</li>
+  private folder. If the tool can still write there, the pack exits <code>0</code>, but a file such as a log is
+  gone after the run, with no message. Write an absolute path there, or name that file in the variable.</li>
 <li>A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
   the variable, or put the real program first in <code>PATH</code>.</li>
 <li>Another script in place of syft or grype starts there too, so it

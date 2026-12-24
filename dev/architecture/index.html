@@ -1252,7 +1252,7 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, and
   an <code>--add-binary</code> library that brings libraries of its own.</li>
 <li><strong>Soname links.</strong> For a glibc image, Scratchsmith makes a link named for each library's soname
-  next to the library. For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
+  next to the library, but not for a file that <code>--add-file</code> or <code>--add-binary</code> names. For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
   so it makes no link itself. The links follow the rules of <code>ldconfig</code>, but they are not always the
   same: a soname that holds a <code>/</code>, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its <code>ldconfig</code> makes. So can a subdirectory of <code>glibc-hwcaps</code> that holds a staged

@@ -816,7 +816,7 @@ the size:</p>
 <a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span><span class="w">        </span><span class="c1"># needs grype on the runner</span>
 <a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">25MB</span>
 </code></pre></div>
-<p>grype does not read a <code>.grype.yaml</code> of your repository. Only its <code>fail-on-severity</code> still counts, like
+<p>From v2.7.2, grype does not read a <code>.grype.yaml</code> of your repository. Only its <code>fail-on-severity</code> still counts, like
 <code>scan-fail-on</code>. To have grype read the whole file, set <code>GRYPE_CONFIG: .grype.yaml</code> in the <code>env</code> of the
 step. See <a href="../usage/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a>.</p>
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default

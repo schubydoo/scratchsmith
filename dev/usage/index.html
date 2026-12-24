@@ -3649,8 +3649,9 @@ looks for a library by that name.</p>
 <p>Preserving a link never pulls its target into the image. You add the target yourself, with
 <code>--add-file</code>, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so a link can point at an earlier <code>--add-file</code> but not at a later
-one.</p>
+the order you list them, so list the target of a link before the link. If the target comes later,
+<code>copy-unsafe</code> and <code>skip-unsafe</code> treat it as outside the image. <code>preserve</code> keeps the link, which then
+works, but the pack still warns that it will dangle.</p>
 <h3 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h3>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no
@@ -3716,7 +3717,7 @@ report has a warning, or a pack with <code>--scan-fail-on</code> can fail. See
 <li><a href="#sign-the-pushed-image">Sign the pushed image</a> shows how to sign the image and attach the SBOM
   as a signed attestation.</li>
 <li><a href="#the-tools-that-scratchsmith-runs">The tools that scratchsmith runs</a> has the time limits of
-  syft, grype and cosign, what a signal does to a running tool, and how an error quotes their
+  syft, grype, cosign and <code>ldconfig</code>, what a signal does to a running tool, and how an error quotes their
   messages.</li>
 <li><a href="#how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages</a>
   has the escapes in errors and warnings.</li>
@@ -3804,7 +3805,9 @@ it counts instead. In YAML, write the key once, on a line of its own at the top 
 <code>fail-on-severity: high</code>. If <code>pack</code> finds the key in another form, or cannot read the file, it exits <code>1</code>.
 It does not see a key written with escapes. Like <code>--scan-fail-on</code>, this value also fails the pack on a
 file of the image that grype could not read, or could miss
-<a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>.</p>
+<a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>. A limit from <code>GRYPE_FAIL_ON_SEVERITY</code>, from a file
+named in <code>GRYPE_CONFIG</code> or from your own <code>~/.grype.yaml</code> is a gate of grype itself, so for such a file the pack only warns. Pass
+<code>--scan-fail-on</code> to fail on it too.</p>
 <p>A relative path in a variable of the tools always starts at the directory where you run <code>pack</code>. When the
 tools start in the private folder, some other things change:</p>
 <ul>
@@ -5084,7 +5087,7 @@ names what it refused. Two of them can hit honest input:</p>
 <li>an archive that somebody compressed. Decompress it first.</li>
 <li><a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that <code>git archive</code> or GNU tar writes</a>,
   the latter with <code>--pax-option</code>, if a layer below has a file, directory or link of its name, or if
-  <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run) is a symlink in a layer below.</li>
+  <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run, or a directory above it) is a symlink in a layer below.</li>
 </ul>
 <p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -5146,6 +5149,8 @@ deletes any file:</p>
   than the manifest lists, because Docker can take a layer that it already stores by that digest, on
   the same lower layers</li>
 <li>an image whose manifest names no config, or whose config the archive lacks</li>
+<li>a config that starts with <code>{</code> but is not valid JSON, or whose <code>diff_ids</code> is there, not <code>null</code>, and not a list of
+  strings</li>
 <li>image JSON that gives a key that <code>unpack</code> reads in another case, or any key twice, because
   Go-based tools match keys in any case</li>
 </ul>
@@ -5195,7 +5200,7 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <td>4,000,000</td>
 </tr>
 <tr>
-<td>The path of one entry, before or after its symlinks resolve</td>
+<td>The path of one entry or PAX global header, before or after its symlinks resolve</td>
 <td>64 KiB</td>
 </tr>
 <tr>
@@ -5955,7 +5960,8 @@ fails.</p>
 </details>
 <h3 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
-rootfs, the archive it hands the engine, the rpm database for <code>--packages</code>, the copy of the package
+rootfs, the archive it hands the engine, the default <code>sbom.json</code> until it is whole (beside <code>sbom.json</code>, if the pack stages in the output
+directory and it can), the rpm database for <code>--packages</code>, the copy of the package
 database under <code>--sysroot</code>, what syft and grype unpack or copy, and the program of <code>pack go</code> or
 <code>pack github</code>. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a <code>--no-build</code> pack
