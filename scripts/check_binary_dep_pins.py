@@ -4,7 +4,8 @@
 ``.github/workflows/security.yml`` pins arbitre by ``ARBITRE_VERSION`` and by the
 sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch). The
 ``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way,
-and its ``usage diff`` job pins usage. ``.github/actions/install-knope/action.yml`` pins knope.
+and its ``usage diff`` job pins usage. ``.github/actions/install-knope/action.yml`` pins knope,
+and ``.github/actions/install-syft/action.yml`` pins syft.
 Renovate bumps the version through the ``# renovate:`` annotation, but it cannot rewrite the sha256:
 the ``github-releases`` datasource exposes the git-tag commit, not the asset's file hash.
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
@@ -117,6 +118,16 @@ PINS: tuple[WorkflowPin, ...] = (
         sha_re=re.compile(r'KNOPE_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: f"knope/v{v}",
         asset=lambda v: "knope-x86_64-unknown-linux-musl.tgz",
+    ),
+    # The SBOM tool, which runs in the release's assemble job and in the tests.
+    WorkflowPin(
+        path=".github/actions/install-syft/action.yml",
+        owner="anchore",
+        repo="syft",
+        version_re=re.compile(r'SYFT_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'SYFT_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
+        tag=lambda v: f"v{v}",
+        asset=lambda v: f"syft_{v}_linux_amd64.tar.gz",
     ),
 )
 
