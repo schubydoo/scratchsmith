@@ -243,7 +243,7 @@ Normally only the release PR changes the two released files. You change them by 
 in two cases:
 
 - **A breaking change that is allowed:** the removal at the end of a deprecation cycle, in a major, or
-  a refusal under the security exception. In the same PR, copy `tests/scratchsmith.usage.kdl` over
+  a change under the security exception. In the same PR, copy `tests/scratchsmith.usage.kdl` over
   `tests/scratchsmith.released.usage.kdl`, or `action.yml` over `tests/action.released.yml`. The job
   then prints a warning that the released file changed, and the maintainer reviews it.
 - **A new version of `usage`** (`usage-lib` in `Cargo.toml`, `USAGE_VERSION` in `ci.yml`): a spec from

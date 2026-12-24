@@ -682,8 +682,9 @@ looks for a library by that name.
 Preserving a link never pulls its target into the image. You add the target yourself, with
 `--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so a link can point at an earlier `--add-file` but not at a later
-one.
+the order you list them, so list the target of a link before the link. If the target comes later,
+`copy-unsafe` and `skip-unsafe` treat it as outside the image. `preserve` keeps the link, which then
+works, but the pack still warns that it will dangle.
 
 ### Stage a locale
 
@@ -880,7 +881,9 @@ it counts instead. In YAML, write the key once, on a line of its own at the top 
 `fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
 It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
 file of the image that grype could not read, or could miss
-[behind a kept link](#links-in-the-sbom-and-the-scan).
+[behind a kept link](#links-in-the-sbom-and-the-scan). A limit from `GRYPE_FAIL_ON_SEVERITY` or from a file
+named in `GRYPE_CONFIG` is a gate of grype itself, so for such a file the pack only warns. Pass
+`--scan-fail-on` to fail on it too.
 
 A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
 tools start in the private folder, some other things change:
@@ -2231,6 +2234,7 @@ It refuses these too:
   than the manifest lists, because Docker can take a layer that it already stores by that digest, on
   the same lower layers
 - an image whose manifest names no config, or whose config the archive lacks
+- a config that starts with `{` but is not valid JSON, or whose `diff_ids` is not a list of strings
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
