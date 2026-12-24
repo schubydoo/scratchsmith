@@ -17,6 +17,8 @@ You can read it first. The script needs `tar`, `sha256sum`, and `curl` or `wget`
 directory exists and you cannot write to it, the script uses `sudo`. It then runs
 `scratchsmith --version`. If the directory is not on your `PATH`, the script warns.
 
+Then pack a first program with the [Quick start](usage.md#quick-start).
+
 If you set `BIN_DIR` to a directory that does not exist, the script makes it without `sudo`. If
 you have no permission to make it, make the directory yourself first.
 
