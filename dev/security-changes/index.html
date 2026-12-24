@@ -2509,12 +2509,12 @@ Some sections are closed at first. Select the title of a section to open it.</p>
 <summary>
 <h2 id="the-cases-by-version">The cases by version<a class="headerlink" href="#the-cases-by-version" title="Permanent link">&para;</a></h2>
 </summary>
-<p>Each case names the last version with the old behavior, as in "Through 2.5.0". The release after
-that version has the new behavior. If you skip releases, read each entry from the version that you
-leave up to the last one before the version that you install. A case that changed in more than one
-release is under each of them, with the part that changed.</p>
+<p>Each group names the release that brought the new behavior, as in "Changed in 2.6.0". Read each group
+that is newer than the version you use now, up to the version that you install. A case that changed in
+more than one release is under each of them, with the part that changed.</p>
+<p>The text of a case names the last version with the old behavior, as in "Through 2.5.0".</p>
 <ul>
-<li>Through 1.7.2:<ul>
+<li>Changed in 1.8.0:<ul>
 <li><a href="#a-library-or-an-nss-module-that-is-not-a-regular-file">A library or an NSS module that is not a regular file</a>:
   a library</li>
 <li><a href="#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module</a>:
@@ -2525,7 +2525,7 @@ release is under each of them, with the part that changed.</p>
   the limits for an entry and for a pipe</li>
 </ul>
 </li>
-<li>Through 2.0.0:<ul>
+<li>Changed in 2.0.1:<ul>
 <li><a href="#a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member</a></li>
 <li><a href="#a-layer-with-data-after-its-end-or-cut-short">A layer with data after its end, or cut short</a></li>
 <li><a href="#a-sparse-entry-in-a-layer">A sparse entry in a layer</a></li>
@@ -2533,19 +2533,19 @@ release is under each of them, with the part that changed.</p>
   a malformed record</li>
 </ul>
 </li>
-<li>Through 2.0.1:<ul>
+<li>Changed in 2.0.2:<ul>
 <li><a href="#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a>:
   the 16 GiB limit</li>
 </ul>
 </li>
-<li>Through 2.0.2:<ul>
+<li>Changed in 2.0.3:<ul>
 <li><a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">An identity token sent to an <code>http</code> realm, or across a redirect</a></li>
 <li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
   two entries named <code>index.json</code>, or <code>index.json</code> and <code>./index.json</code></li>
 <li><a href="#a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root</a></li>
 </ul>
 </li>
-<li>Through 2.5.0:<ul>
+<li>Changed in 2.6.0:<ul>
 <li><a href="#a-library-or-an-nss-module-that-is-not-a-regular-file">A library or an NSS module that is not a regular file</a>:
   an NSS module</li>
 <li><a href="#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module</a>:
@@ -2582,7 +2582,7 @@ release is under each of them, with the part that changed.</p>
   the limits in its list</li>
 </ul>
 </li>
-<li>Through 2.6.0:<ul>
+<li>Changed in 2.6.1:<ul>
 <li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
   a link swapped in after the walk</li>
 <li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
@@ -2590,7 +2590,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names</a></li>
 </ul>
 </li>
-<li>Through 2.6.1:<ul>
+<li>Changed in 2.6.2:<ul>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the checks that read each library again</li>
 <li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
@@ -2599,7 +2599,7 @@ release is under each of them, with the part that changed.</p>
   the blobs that <code>unpack</code> held in memory</li>
 </ul>
 </li>
-<li>Through 2.6.2:<ul>
+<li>Changed in 2.6.3:<ul>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   a file written in place</li>
 <li><a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm</a></li>
@@ -2607,18 +2607,18 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs</a></li>
 </ul>
 </li>
-<li>Through 2.6.3:<ul>
+<li>Changed in 2.6.4:<ul>
 <li><a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check</a></li>
 </ul>
 </li>
-<li>Through 2.6.4:<ul>
+<li>Changed in 2.6.5:<ul>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the binary and each <code>--add-binary</code> file</li>
 <li><a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions</a>:
-  from 2.6.0 only</li>
+  the old behavior started in 2.6.0</li>
 </ul>
 </li>
-<li>Through 2.6.5:<ul>
+<li>Changed in 2.7.0:<ul>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the check of the NSS modules</li>
 <li><a href="#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
@@ -2629,7 +2629,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
 </ul>
 </li>
-<li>Through 2.7.0:<ul>
+<li>Changed in 2.7.1:<ul>
 <li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
   an entry beneath a link, links that take more than 64 MiB of memory, and a <code>repositories</code> file
   without a <code>manifest.json</code></li>
@@ -2647,7 +2647,7 @@ release is under each of them, with the part that changed.</p>
   than 4 GiB, and a copy for which no private place is usable</li>
 </ul>
 </li>
-<li>Through 2.7.1:<ul>
+<li>Changed in 2.7.2:<ul>
 <li><a href="#setuid-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs</a></li>
 <li><a href="#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a>:
   an applied image whose config names another platform than <code>index.json</code> does, and one name for
@@ -2675,7 +2675,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
 </ul>
 </li>
-<li>Through 2.7.2:<ul>
+<li>Changed in 2.7.3 (not released yet):<ul>
 <li><a href="#sign-with-a-private-sbom"><code>--sbom --sign</code> with a cosign that cannot read the private folder</a></li>
 <li><a href="#login-after-a-second-redirect">A login at an address behind a second redirect</a></li>
 <li><a href="#sign-with-another-digest-in-the-header"><code>--sign</code> when the registry's header names another digest</a></li>
@@ -3096,9 +3096,9 @@ from the directory where you run <code>pack</code>, so a project could change wh
 report on it, and where the tools write their files. Now the tools do not read such a file. Only a
 <code>.grype.yaml</code> or <code>.syft.yaml</code> in your home directory still applies. The gate can then fail on a finding
 that the file left out. A warning names the file.</p>
-<p>One value still counts: <code>pack</code> applies the <code>fail-on-severity</code> of a grype file as if you passed it to
-<code>--scan-fail-on</code>, and the stricter of the two wins. So the pack also exits <code>1</code> on a file of the image that
-grype could not read, where 2.7.1 only warned or said nothing. If <code>pack</code> finds the key in a form that it
+<p>One value still counts: in a pack with a scan, <code>pack</code> applies the <code>fail-on-severity</code> of a grype file as if
+you passed it to <code>--scan-fail-on</code>, and the stricter of the two wins. So the pack also exits <code>1</code> on a file
+of the image that grype could not read, where 2.7.1 only warned or said nothing. If <code>pack</code> finds the key in a form that it
 does not read, or cannot read the configuration file, it exits <code>1</code> too. It does not see a key written
 with escapes.</p>
 <p>To use the file of a project that you trust, name it in <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>. The tool then
@@ -3611,6 +3611,8 @@ refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image nee
 config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
 pad one of these files, or name a large layer as its manifest, and make <code>unpack</code> hold it all in
 memory.</p>
+<p>Through 2.7.1, <code>unpack</code> read an image config only for <code>--platform</code> or beside a <code>manifest.json</code>.
+It did not read any other config, so a large one did not fail.</p>
 <p>Now <code>unpack</code> refuses any of these over 4 MiB, and exits <code>1</code>. It stops reading the file at the limit, and
 checks a blob's size before it reads the blob. The error names the file or the blob's digest, and the
 limit. The <code>distribution</code> registry refuses a manifest or index over 4 MiB. An image config is far

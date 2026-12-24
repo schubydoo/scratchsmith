@@ -644,6 +644,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pack-a-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack a service
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#profiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -954,6 +965,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pack-a-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack a service
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#profiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -998,7 +1020,8 @@
 <h1 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h1>
 <p>Instead of a long command line, put the defaults for <code>pack</code> in a <code>scratchsmith.toml</code> and load it
 with <code>--config</code>. Most keys below map to a <code>pack</code> flag or positional argument (the <code>[hooks]</code> keys
-have none), and <strong>a command-line value overrides the file</strong>.</p>
+have none), and <strong>a command-line value overrides the file</strong>. For a small file to start from, see
+<a href="#pack-a-service">Pack a service</a>.</p>
 <p>A key with a dot is in a table of its own, so <code>fetch.source</code> is <code>source</code> in the <code>[fetch]</code> table. A
 <code>true</code> or <code>false</code> key defaults to <code>false</code>, except <code>hooks.enabled</code>.</p>
 <p><a id="more-about-user-add-file-locale-nss-and-deny"></a>
@@ -1314,17 +1337,44 @@ command line replaces whichever of the two the file sets:</p>
 <p>A source on the command line replaces the whole <code>[fetch]</code> table. If the table sets <code>cgo</code> and you
 still want it, pass <code>--cgo</code>, and <code>--cgo-confine</code> to confine the build. With only <code>--cgo</code>, the build
 is not confined, and the pack warns if the table sets <code>cgo-confine</code>.</p>
+<h2 id="pack-a-service">Pack a service<a class="headerlink" href="#pack-a-service" title="Permanent link">&para;</a></h2>
+<p>This file packs a server that listens on port 8080:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># scratchsmith.toml</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">cmd</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"serve"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--port"</span><span class="p">,</span><span class="w"> </span><span class="s2">"8080"</span><span class="p">]</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="n">user</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"65532:65532"</span><span class="w">              </span><span class="c1"># the default, which is not root</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">add-file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"./app.conf:/etc/app.conf"</span><span class="p">]</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">ca-certs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                   </span><span class="c1"># so that the program can check https servers</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">smoke</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+</code></pre></div>
+<p>Pack it, and then run the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span>scratchsmith/app:packed
+</code></pre></div>
+<ul>
+<li><strong>Config file:</strong> scratchsmith reads the file only if you pass <code>--config</code>.</li>
+<li><strong>Image name:</strong> the image is <code>scratchsmith/&lt;binary name&gt;:packed</code>. No key changes that name. To give the
+  image another one, run <code>docker tag scratchsmith/app:packed you/app:1.0</code>.</li>
+<li><strong>Port:</strong> there is no key for a port. Publish it with <code>-p</code>, as above. The image needs no <code>EXPOSE</code> for
+  that.</li>
+<li><strong>Stop:</strong> if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
+  <code>docker run --init</code>, or set <code>init = true</code> to put <a href="../configure-image/#add-an-init">an init</a> in the image.</li>
+<li><strong>Added file:</strong> in the image, it belongs to root and has mode <code>0644</code>, or <code>0755</code> if the source is
+  executable. So your program can read it but not write it. Do not add a secret this way.</li>
+<li><strong>Smoke run:</strong> <code>smoke</code> runs the image once with the arguments in <code>cmd</code>. A server that still runs after
+  15 seconds passes, so the pack takes that much longer.</li>
+</ul>
 <h2 id="profiles">Profiles<a class="headerlink" href="#profiles" title="Permanent link">&para;</a></h2>
 <p>Group keys under <code>[profile.&lt;name&gt;]</code> and pick one with <code>--profile &lt;name&gt;</code> (which requires
 <code>--config</code>). A profile <strong>layers over the base config</strong>, so shared keys live at the top level and
 per-environment overrides go in the profile:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">strip</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="k">[profile.ci]</span><span class="w">                    </span><span class="c1"># scratchsmith pack --config scratchsmith.toml --profile ci</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">strip</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="k">[profile.ci]</span><span class="w">                    </span><span class="c1"># scratchsmith pack --config scratchsmith.toml --profile ci</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
 </code></pre></div>
 <p>If <code>--profile</code> names a profile that the file does not define, <code>pack</code> exits <code>2</code>. The error lists
 the profiles that the file defines.</p>
@@ -1354,12 +1404,12 @@ and the error names each nested table by its full path. Move each one to a top-l
 <h2 id="hooks">Hooks<a class="headerlink" href="#hooks" title="Permanent link">&para;</a></h2>
 <p>The <code>[hooks]</code> table runs your own commands around a pack: a build step before it, or a notice
 after it. Each command is a list that starts with the program, and it runs with no shell:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="k">[hooks]</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--channel"</span><span class="p">,</span><span class="w"> </span><span class="s2">"builds"</span><span class="p">]]</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">timeout-secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">900</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="k">[hooks]</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--channel"</span><span class="p">,</span><span class="w"> </span><span class="s2">"builds"</span><span class="p">]]</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="n">timeout-secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">900</span>
 </code></pre></div>
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you run
 scratchsmith, not from the directory of the file. A bare name, such as <code>go</code>, is looked up in

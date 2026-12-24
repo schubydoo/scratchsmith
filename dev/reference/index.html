@@ -738,6 +738,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#tools-that-some-flags-need" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools that some flags need
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-tools-that-scratchsmith-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1144,6 +1155,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#tools-that-some-flags-need" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools that some flags need
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-tools-that-scratchsmith-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1242,6 +1264,8 @@
 
 
 <h1 id="reference">Reference<a class="headerlink" href="#reference" title="Permanent link">&para;</a></h1>
+<p>This page has the details behind the other pages: the JSON report of <code>pack</code>, the exit codes, the
+messages, the tools that scratchsmith runs, the registry connections and the temporary directories.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <h2 id="the-pack-json-report">The <code>pack</code> JSON report<a class="headerlink" href="#the-pack-json-report" title="Permanent link">&para;</a></h2>
 <p>This section lists the fields of the report that <code>pack --format json</code> prints.</p>
@@ -1411,6 +1435,80 @@ So do most errors about a value that you typed, that the config file holds or th
 error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
 the file itself, such as one that cannot be read, escapes its path as in the list above.</p>
 </details>
+<h2 id="tools-that-some-flags-need">Tools that some flags need<a class="headerlink" href="#tools-that-some-flags-need" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>For</th>
+<th>You need</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Loading the image (the default) and <code>--smoke</code></td>
+<td>Docker, podman or nerdctl, whichever <code>--runtime</code> names</td>
+</tr>
+<tr>
+<td><code>--smoke</code> for another architecture</td>
+<td>Also <a href="../platforms/#pack-for-another-architecture">an emulator</a></td>
+</tr>
+<tr>
+<td>A dynamic glibc program</td>
+<td><code>ldconfig</code>, but not for an image of another architecture</td>
+</tr>
+<tr>
+<td>A static program, if <code>--include</code> or <code>--add-binary</code> brings libraries</td>
+<td><code>ldconfig</code>, as above</td>
+</tr>
+<tr>
+<td><code>--sbom</code></td>
+<td>syft</td>
+</tr>
+<tr>
+<td><code>--scan</code>, <code>--scan-fail-on</code></td>
+<td>grype</td>
+</tr>
+<tr>
+<td><code>--sign</code>, <code>verify</code></td>
+<td>cosign</td>
+</tr>
+<tr>
+<td><code>--strip</code></td>
+<td><code>strip</code>. For a program of another architecture, its own, such as <code>aarch64-linux-gnu-strip</code>, or <code>llvm-strip</code></td>
+</tr>
+<tr>
+<td><code>--upx</code></td>
+<td>upx</td>
+</tr>
+<tr>
+<td><code>--init</code></td>
+<td><a href="../configure-image/#add-an-init">tini</a></td>
+</tr>
+<tr>
+<td><code>--locale</code></td>
+<td><code>localedef</code> and the glibc locale sources, only if the host has no <a href="../configure-image/#stage-a-locale">directory for the locale</a></td>
+</tr>
+<tr>
+<td><code>--packages</code></td>
+<td><code>dpkg-query</code> or <code>rpm</code>. On an rpm host, <a href="../check-image/#the-package-records-for-the-sbom-and-the-image">the package records</a> also need <code>rpmdb</code></td>
+</tr>
+<tr>
+<td><code>pack go</code></td>
+<td>Go</td>
+</tr>
+<tr>
+<td><code>pack go --cgo</code></td>
+<td>Also a C compiler: <code>gcc</code>, or the one that <code>CC</code> names</td>
+</tr>
+<tr>
+<td><code>pack go --cgo-confine</code></td>
+<td>Also Linux 6.7 or later with Landlock on</td>
+</tr>
+</tbody>
+</table>
+<p><code>lint</code>, <code>graph</code>, <code>diff</code>, <code>unpack</code>, and <code>index</code> without <code>--sign</code> need none of these.</p>
+<p><code>scratchsmith doctor</code> shows which of these programs your host has. It does not check the emulator,
+Landlock, a <code>strip</code> for another architecture or a compiler that <code>CC</code> names.</p>
 <h2 id="the-tools-that-scratchsmith-runs">The tools that scratchsmith runs<a class="headerlink" href="#the-tools-that-scratchsmith-runs" title="Permanent link">&para;</a></h2>
 <p>syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
 10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
@@ -1531,21 +1629,23 @@ certificates, so scratchsmith does not use the built-in ones there.</p>
 <summary>
 <h3 id="logins-and-token-servers">Logins and token servers<a class="headerlink" href="#logins-and-token-servers" title="Permanent link">&para;</a></h3>
 </summary>
+<p>Read this only if you run your own registry, or if a login fails.</p>
 <p>A realm is the token server that a registry names for logins. A login stored as an identity
-token (<code>identitytoken</code> in the Docker config) is exchanged for an access token at that realm. So
-is a username and password, at a registry that asks for a token, as Docker Hub and GHCR do.</p>
-<p>scratchsmith sends either one only to an <code>https</code> realm, or to a loopback <code>http</code> realm for a local
-registry. A loopback address, such as <code>localhost</code>, points back to your own host. scratchsmith
-follows no redirect from the realm. The error names the realm that the registry sent. If it is
-your own registry, configure its token service to advertise an <code>https</code> realm. You can also run a
-local test registry at <code>127.0.0.1</code>.</p>
+token (<code>identitytoken</code> in the Docker config) is exchanged for an access token at that realm. A
+username and password are exchanged there too, if the registry asks for a token, as Docker Hub and
+GHCR do.</p>
+<p>scratchsmith sends an identity token or a password only to an <code>https</code> realm, or to a loopback <code>http</code>
+realm for a local registry. A loopback address, such as <code>localhost</code>, points back to your own host.
+scratchsmith follows no redirect from the realm. If the realm breaks one of these rules, the error names
+the realm that the registry sent. If the registry is your own, configure its token service to advertise
+an <code>https</code> realm. You can also run a local test registry at <code>127.0.0.1</code>.</p>
 <p>scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
-does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
-repeated realm, the two can find different realms, or only one of them finds a realm. See
+does. If a login fails for a challenge with a hidden or repeated realm, see
 <a href="../security-changes/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">Security changes</a>.</p>
-<p>Before scratchsmith uses a stored login, it asks the registry's <code>/v2/</code> address for the challenge,
-without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
-answer decides what happens to the login, and no later one sends it to another address:</p>
+<p>Before scratchsmith uses a stored login, scratchsmith asks the registry's <code>/v2/</code> address for the
+challenge, without the login. scratchsmith follows up to 10 redirects there, until an answer holds a
+challenge. The last answer decides what happens to the login, and no later answer sends the login to
+another address:</p>
 <ul>
 <li>A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
   through an <code>http</code> address, other than a loopback one for a local registry, the command fails with
@@ -1560,24 +1660,25 @@ answer decides what happens to the login, and no later one sends it to another a
 <p>A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
-asks for a longer pause in seconds with a <code>Retry-After</code> header, that pause is as long as it asks, up to
-10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
-that is not <code>http</code> or <code>https</code>. If the last try fails with a username and password, it prints a warning
-and goes on without them. Except at Docker Hub, it then asks <code>/v2/</code> once more, to see where to get an
-anonymous token.</p>
+asks for a longer pause in seconds with a <code>Retry-After</code> header, that pause is as long as the header
+asks, up to 10 seconds. scratchsmith does not ask again if the certificate is not trusted, or if a
+redirect leads to an address that is not <code>http</code> or <code>https</code>.</p>
+<p>If the last try fails with a username and password, scratchsmith prints a warning and goes on without
+them. Except at Docker Hub, scratchsmith then asks <code>/v2/</code> once more, to see where to get an anonymous
+token.</p>
 <p>A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
-redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
-and port of the registry. The first redirect to another address drops it for the rest of that
-request. See <a href="../security-changes/#login-after-a-second-redirect">Security changes</a>.</p>
+redirects. The login, or the token that scratchsmith got for the login, goes along only while the
+redirects stay at the scheme, host and port of the registry. The first
+redirect to another address drops the login for the rest of that request. See <a href="../security-changes/#login-after-a-second-redirect">Security changes</a>.</p>
 <p>Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
-token. If that fails, it prints a warning with the reason and goes on without a token. The command then
-fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+token. If that request fails, scratchsmith prints a warning with the reason and goes on without a
+token. The command then fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
 there is no such warning: a token that the server refuses fails the command.</p>
 <p>If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of <code>/v2/</code> or after a failed try. Then
-it prints a warning and goes on without them, unless the realm answered with a redirect.</p>
+scratchsmith prints a warning and goes on without them, unless the realm answered with a redirect.</p>
 <p>A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
-error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows it the same
+error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows the answer the same
 way.</p>
 <p>These errors and warnings show a URL without its query, its fragment and its user info. The query of
 a signed storage address is a short-lived credential. This covers scratchsmith's own messages. A

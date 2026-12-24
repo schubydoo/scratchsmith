@@ -687,6 +687,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#upgrade-within-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade within 2.x
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#deprecated-input-shapes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1164,6 +1175,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#upgrade-within-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade within 2.x
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#deprecated-input-shapes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1438,32 +1460,159 @@
 
 
 <h1 id="deprecations">Deprecations<a class="headerlink" href="#deprecations" title="Permanent link">&para;</a></h1>
-<p>Scratchsmith keeps its contract in
-<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>.
-Only a major version can change it, except for the security exceptions that
-<a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a> lists, and the fix of
-a wrong exit <code>0</code> that COMPATIBILITY.md's
-<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">rule</a>
-allows. Nothing else on it disappears without notice. This page lists everything on the way out,
-and what you write instead.</p>
-<p>This page has four lists, one for each kind of change:</p>
-<ul>
-<li><a href="#deprecated-input-shapes">Deprecated input shapes</a>: these warn now, and the next major version
-  refuses them or changes their result. When a run prints a deprecation warning, look here.</li>
-<li><a href="#tolerances-ending-in-20">Tolerances</a>: these also change only in a major version. None is
-  listed now.</li>
-<li><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>: what a minor or
-  patch release refuses, stops using or makes safe under the security exception. When a command
-  fails, or gives another result, after an upgrade to a minor or patch release, look here first. Such
-  a release can also turn a wrong exit <code>0</code> into exit <code>1</code>. The exit code history in
-  <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes">COMPATIBILITY.md</a>
-  lists those cases.</li>
-<li><a href="#removed-in-200">Removed in 2.0.0</a>: what version 2.0.0 changed after its deprecation cycle
-  ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
-  result, after the upgrade from 1.x, look here first, and then in the list above.</li>
-</ul>
-<p>Most cases have a section that is closed at first. Select its title to open it. The tables stay
-open.</p>
+<p>This page says what can break when you upgrade scratchsmith, and what to write instead. The promise
+behind it is in
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>. Only a major
+version can break that promise, with two exceptions: a
+<a href="#refused-without-a-deprecation-cycle">security exception</a>, and the
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix of a wrong exit <code>0</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>You have</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>An upgrade from one 2.x release to a newer one</td>
+<td><a href="#upgrade-within-2x">Upgrade within 2.x</a></td>
+</tr>
+<tr>
+<td>A deprecation warning</td>
+<td><a href="#deprecated-input-shapes">Deprecated input shapes</a>. <a href="#tolerances-ending-in-20">Tolerances</a> would be here too, but there are none now</td>
+</tr>
+<tr>
+<td>A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause</td>
+<td><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>, and the <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes">history of the exit codes</a> for a wrong exit <code>0</code> that became <code>1</code></td>
+</tr>
+<tr>
+<td>An upgrade from 1.x</td>
+<td><a href="#removed-in-200">Removed in 2.0.0</a>, then the upgrade table</td>
+</tr>
+</tbody>
+</table>
+<p>Some sections are closed at first. Select the title of a section to open it. The full text of each
+security case is on the page <a href="../security-changes/">Security changes</a>.</p>
+<h2 id="upgrade-within-2x">Upgrade within 2.x<a class="headerlink" href="#upgrade-within-2x" title="Permanent link">&para;</a></h2>
+<p>This table lists the changes that are most likely to stop a job or to change its result. <strong>Read each
+row whose version is newer than the one you use now.</strong> From 2.6.3, for example, start at the rows for
+2.6.4 and read up. Rarer cases, such as crafted files, are in <a href="../security-changes/">Security changes</a>.</p>
+<table>
+<thead>
+<tr>
+<th>New in</th>
+<th>What changed</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2.7.2</td>
+<td>syft and grype <a href="../security-changes/#scanner-configuration-in-the-working-directory">no longer read their configuration</a> from the directory where <code>pack</code> runs, such as a <code>.grype.yaml</code> there. Only its <code>fail-on-severity</code> still counts. In such a project, a mise or asdf shim of syft or grype can also fail</td>
+<td>If you trust the project, set <code>GRYPE_CONFIG=.grype.yaml</code> or <code>SYFT_CONFIG=.syft.yaml</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td><code>--scan-fail-on</code> fails if <code>pack</code> <a href="../security-changes/#scan-file-without-owner-read">cannot make a file readable</a> for the scan</td>
+<td>Give the owner read access to the source file</td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>A link at the default <code>sbom.json</code> is <a href="../security-changes/#link-at-the-default-sbom-path">replaced by a file</a></td>
+<td>To write through the link, pass <code>--sbom-file sbom.json</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>A file in a <code>--no-build</code> directory has <a href="../security-changes/#setuid-file-in-a-no-build-rootfs">no setuid, setgid or sticky bit</a></td>
+<td>Set the owner and the mode where you deploy the files</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><code>--scan-fail-on</code> fails if grype <a href="../security-changes/#scan-fail-on-file-not-checked">could not unpack or copy a file</a> of the image</td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><code>--no-build</code> fails if another user <a href="../security-changes/#output-directory-that-changes-while-pack-runs">has an entry in the output directory</a>, or can change the directory and changes the files during the pack</td>
+<td>Use a new directory that only you can change</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td>Each <a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a> image has a new digest</td>
+<td>Update a digest that you pinned</td>
+</tr>
+<tr>
+<td>2.7.0</td>
+<td><a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> with <code>--runtime nerdctl</code> fails if the container never started</td>
+<td>Fix what the engine's message names</td>
+</tr>
+<tr>
+<td>2.6.5</td>
+<td>Outside GitHub Actions, a <a href="../reference/#when-output-cannot-be-written">failed write to standard output</a> exits <code>1</code>. Before, it exited <code>134</code>, or <code>0</code> for an output that was open only for reading</td>
+<td>Do not close the pipe early, as a pipe into <code>head</code> does</td>
+</tr>
+<tr>
+<td>2.6.4</td>
+<td>In GitHub Actions, a <a href="../reference/#when-output-cannot-be-written">failed write to standard output</a> exits <code>1</code>. With <code>pipefail</code>, a step that pipes scratchsmith into <code>head</code> can fail</td>
+<td>Write the output to a file first</td>
+</tr>
+<tr>
+<td>2.6.3</td>
+<td>The <code>push</code> input of the GitHub Action <a href="../github-action/#inputs">refuses <code>--runtime podman</code> or <code>--runtime nerdctl</code></a> in <code>args</code></td>
+<td>Remove <code>--runtime</code>, or leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code> in <code>args</code></td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>--upx</code> with <code>--scan-fail-on</code> <a href="../security-changes/#upx-with-scan-fail-on-on-a-go-program">exits <code>2</code> for a Go program</a></td>
+<td>Drop <code>--upx</code>, or scan a second pack without it</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>--deny</code> and <code>--require</code> match <a href="../security-changes/#denied-library-under-another-name">every name of a library</a>, also of one that <code>--add-binary</code> adds</td>
+<td>If a pack fails now, the image held a library that you deny. Remove it, or change the list</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>--smoke</code> fails if the loader <a href="../security-changes/#smoke-run-whose-loader-refused-a-library-version">refuses a library version</a></td>
+<td>Pack on a host that has the version in the message</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>With a stored login, <code>--push</code>, <code>index</code> and <code>verify</code> fail if the token server of your registry <a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code>. For an identity token, this is new in 2.0.3</td>
+<td>Give the token server an <code>https</code> address that does not redirect</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>In GitHub Actions, <a href="../ci/#in-ci">workflow commands</a> in the output of a hook do nothing, except <code>::add-mask::</code></td>
+<td>Write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> or <code>$GITHUB_STEP_SUMMARY</code>, or print the command in a step of its own</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>The text output of <a href="../inspect/#inspect-the-dependency-graph"><code>graph</code></a> starts with <code>binary:</code></td>
+<td>Read <code>graph --format json</code></td>
+</tr>
+<tr>
+<td>2.5.0</td>
+<td><code>--scan</code> with <code>--sbom</code> no longer counts Go vulnerabilities in code that the program does not link, so a <code>--scan-fail-on</code> gate can pass where it failed</td>
+<td>To count them too, scan the saved SBOM with <code>grype sbom:sbom.json</code></td>
+</tr>
+<tr>
+<td>2.4.0</td>
+<td><code>podman load</code> of an <code>--oci-archive</code> file names the image <code>docker.io/scratchsmith/&lt;name&gt;:packed</code>, not <code>localhost/scratchsmith/&lt;name&gt;:packed</code></td>
+<td>Use the short name, <code>scratchsmith/&lt;name&gt;:packed</code></td>
+</tr>
+<tr>
+<td>2.1.0</td>
+<td><a href="../inspect/#diff-two-builds"><code>diff --exit-code</code></a> also compares modes and empty directories. Two staged trees from builders with different umasks now differ</td>
+<td>Stage both builds on one builder, or <code>unpack</code> both images and compare those trees</td>
+</tr>
+</tbody>
+</table>
+<p>After the upgrade, run your pack once and read its standard error. A deprecation warning names an
+input that 3.0 refuses or reads in another way. <a href="#deprecated-input-shapes">Deprecated input shapes</a>
+says what to write instead.</p>
+<p>To go from 1.x to 2.x, read <a href="#removed-in-200">Removed in 2.0.0</a> too.</p>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
 standard error, and exits with the same code as before. The table says what 3.0 does instead.</p>

@@ -1274,6 +1274,7 @@
 
 
 <h1 id="inspect-and-compare">Inspect and compare<a class="headerlink" href="#inspect-and-compare" title="Permanent link">&para;</a></h1>
+<p>These commands show what a binary needs and what an image holds: <code>graph</code>, <code>diff</code> and <code>unpack</code>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
 <h2 id="inspect-the-dependency-graph">Inspect the dependency graph<a class="headerlink" href="#inspect-the-dependency-graph" title="Permanent link">&para;</a></h2>
 <p>To see the libraries <code>pack</code> resolves for the binary, without building an image, run <code>graph</code>:</p>
@@ -1398,6 +1399,8 @@ in any release.</p>
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>old<span class="w"> </span>new<span class="w">              </span><span class="c1"># files added, removed, changed, mode changes, size delta</span>
 <a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>scratchsmith<span class="w"> </span>diff<span class="w"> </span>--exit-code<span class="w"> </span>old<span class="w"> </span>new<span class="w">  </span><span class="c1"># exit non-zero on any difference (a CI gate)</span>
 </code></pre></div>
+<p>With <code>--exit-code</code>, <code>diff</code> exits <code>1</code> if the trees differ. It also exits <code>1</code> if it cannot read a
+directory. The report is on standard output only in the first case.</p>
 <p><code>diff</code> marks an added file with <code>+</code>, a removed file with <code>-</code>, and a changed file with <code>~</code>.
 It also compares permission bits: a regular file or directory in both trees whose mode differs
 prints as <code>~ path (mode 0755 -&gt; 0644)</code>, so a lost exec bit or a world-writable directory fails

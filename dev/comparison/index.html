@@ -779,6 +779,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#where-the-libraries-come-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the libraries come from
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#how-scratchsmith-compares" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -786,6 +797,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="How Scratchsmith compares">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-distroless-base-image-or-scratchsmith" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A distroless base image or Scratchsmith
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ko-or-scratchsmith-for-go" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ko or Scratchsmith for Go
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -954,6 +993,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#where-the-libraries-come-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the libraries come from
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#how-scratchsmith-compares" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -961,6 +1011,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="How Scratchsmith compares">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-distroless-base-image-or-scratchsmith" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A distroless base image or Scratchsmith
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ko-or-scratchsmith-for-go" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ko or Scratchsmith for Go
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1002,62 +1080,74 @@ needs no loader and no shared libraries. Scratchsmith is built for the binaries 
 linking <em>cannot</em> help:</p>
 <ul>
 <li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
-<li><strong>glibc binaries</strong> that rely on <strong>NSS</strong>, <strong><code>dlopen</code></strong>, or <strong>locale</strong> behavior. Static glibc
-  breaks these quietly, often only in production.</li>
+<li><strong>glibc binaries</strong> that rely on <strong>NSS</strong> (glibc's modules for name and user lookups), <strong><code>dlopen</code></strong>
+  (plugins), or <strong>locales</strong>. Static glibc breaks these quietly, often only in production.</li>
 <li><strong>Go programs built with cgo</strong>, which link the host's libc (glibc on most hosts) for the
   libc's DNS resolver, user lookups or other C code. <code>pack go --cgo</code> builds one from its module
   and packs it with its libraries.</li>
 <li>Anything where "just rebuild it static" is not on the table.</li>
 </ul>
-<p>That is the wedge, and it is not a fence. Scratchsmith <strong>already packs a static binary too</strong>,
-because the resolver detects it and stages the single file. For a Go program, <code>pack go</code> does
-the static build too, with cgo off, and then packs it. When you want an SBOM, a hardening
-report, a non-root image, and no Dockerfile, it is equally handy. You hand-write no multi-stage
-build. It is purpose-built for the hard case and useful for the easy one.</p>
+<p>Scratchsmith packs a static binary too: it stages the single file, with no loader and no libraries. You
+get the same non-root image, SBOM and hardening report, with no Dockerfile. For a Go program, <code>pack go</code>
+also does the static build, with cgo off.</p>
+<h2 id="where-the-libraries-come-from">Where the libraries come from<a class="headerlink" href="#where-the-libraries-come-from" title="Permanent link">&para;</a></h2>
+<p><code>pack</code> copies the loader and the libraries from the host that runs it, or from the root that you name
+with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>. The image does not get updates on its own. To
+ship a fix for a library, update that host or root, pack again, and push the new image.
+<a href="../check-image/#scan-for-vulnerabilities"><code>--scan</code></a> reports the known vulnerabilities that grype finds in what
+you pack.</p>
 <h2 id="how-scratchsmith-compares">How Scratchsmith compares<a class="headerlink" href="#how-scratchsmith-compares" title="Permanent link">&para;</a></h2>
-<p>Every tool here builds smaller and safer images. They differ mainly in <strong>what you feed them</strong>.</p>
+<p>The tools differ mainly in <strong>what you feed them</strong>.</p>
 <table>
 <thead>
 <tr>
 <th></th>
 <th>Input</th>
 <th>No Dockerfile</th>
-<th>Prebuilt <strong>dynamic glibc or musl</strong> binaries</th>
-<th>Built-in SBOM + hardening</th>
-<th>Daemonless build</th>
+<th>Prebuilt <strong>dynamic</strong> programs</th>
+<th>SBOM and hardening check</th>
+<th>Builds without a daemon</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><strong>Scratchsmith</strong></td>
-<td>a prebuilt dynamic ELF binary, a Go package and exact version (<code>pack go</code>, with or without cgo), or a GitHub release file (<code>pack github</code>)</td>
+<td>a compiled Linux program, a published Go package at an exact version (<code>pack go</code>), or a GitHub release file (<code>pack github</code>)</td>
 <td>✅</td>
-<td>✅ <em>(the whole point; musl on x86_64)</em></td>
-<td>✅ SBOM (via syft) + built-in ELF hardening lint</td>
-<td>✅ <code>--push</code> / <code>--oci-archive</code> (the <em>default</em> sink loads into the container engine)</td>
+<td>✅ glibc, and musl on x86_64. Finds the libraries for you</td>
+<td>✅ SBOM (via syft) and an ELF hardening lint</td>
+<td>✅ with <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>. The default loads into a container engine</td>
 </tr>
 <tr>
-<td>Static + <code>FROM scratch</code></td>
-<td>source you can static-link</td>
-<td>✅ (<code>COPY</code>)</td>
+<td>Static binary + <code>FROM scratch</code></td>
+<td>source that you can link statically</td>
+<td>❌ a short one</td>
 <td>❌ must be static</td>
-<td>❌</td>
-<td>✅</td>
+<td>SBOM with <code>docker buildx build --sbom=true</code>, no lint</td>
+<td>❌ <code>docker build</code> needs a daemon or BuildKit</td>
 </tr>
 <tr>
-<td>Docker multi-stage</td>
-<td>a Dockerfile + source</td>
+<td>Docker multi-stage build</td>
+<td>a Dockerfile and source</td>
 <td>❌</td>
-<td>✅ (you hand-craft it)</td>
+<td>✅ you find and copy the libraries</td>
+<td>SBOM with <code>docker buildx build --sbom=true</code>, no lint</td>
+<td>❌ <code>docker build</code> needs a daemon or BuildKit</td>
+</tr>
+<tr>
+<td><a href="https://github.com/GoogleContainerTools/distroless">Distroless</a> base image</td>
+<td>a Dockerfile and your program</td>
 <td>❌</td>
-<td>❌ needs daemon / BuildKit</td>
+<td>✅ glibc is in the <code>base</code> image. You add the libraries that it lacks</td>
+<td>as for a multi-stage build</td>
+<td>❌ <code>docker build</code> needs a daemon or BuildKit</td>
 </tr>
 <tr>
 <td><a href="https://github.com/chainguard-dev/apko">apko</a></td>
 <td>apk packages</td>
 <td>✅</td>
-<td>❌ needs apk packaging</td>
-<td>✅</td>
+<td>❌ needs an apk package</td>
+<td>SBOM, no lint</td>
 <td>✅</td>
 </tr>
 <tr>
@@ -1065,68 +1155,88 @@ build. It is purpose-built for the hard case and useful for the easy one.</p>
 <td>Go source</td>
 <td>✅</td>
 <td>❌ Go only</td>
-<td>partial</td>
+<td>SBOM, no lint</td>
 <td>✅</td>
 </tr>
 <tr>
 <td><a href="https://github.com/slimtoolkit/slim">slim</a></td>
-<td>an already-built image</td>
+<td>an image that is already built</td>
 <td>✅</td>
-<td>✅ (minifies)</td>
-<td>security profiles</td>
-<td>❌ needs a built image first</td>
+<td>✅ makes the image smaller</td>
+<td>seccomp and AppArmor profiles</td>
+<td>❌ works with Docker</td>
 </tr>
 </tbody>
 </table>
-<p>Scratchsmith owns the one input the others do not serve: <strong>an arbitrary prebuilt dynamic binary</strong>.
-For a Go program, <code>pack go</code> overlaps with ko: both build from a module with cgo off. ko builds
-from your source tree and publishes; <code>pack go</code> builds a published module at an exact version
-and gives it the same SBOM, lint and non-root image as any other pack. With <code>--cgo</code>, <code>pack go</code>
-links the program against the host's libc and stages its loader and libraries: on a glibc host
-a dynamic glibc program with its NSS modules, on x86_64 Alpine a musl program. A static image
-cannot hold such a program.</p>
-<p><sub><em>Snapshot as of 2026-08. The other tools evolve, so read their own docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
-<h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
+<p>A multi-stage build can hold a prebuilt dynamic program too, and slim can shrink its image. With
+Scratchsmith, you give only the program, and it finds the loader and the libraries itself.</p>
+<h3 id="a-distroless-base-image-or-scratchsmith">A distroless base image or Scratchsmith<a class="headerlink" href="#a-distroless-base-image-or-scratchsmith" title="Permanent link">&para;</a></h3>
+<p>A distroless base image has no shell and no package manager. The distroless project publishes and
+updates it. Its <code>base</code> image has glibc, libssl, CA certificates and time zone data.</p>
 <ul>
-<li><strong>glibc and musl, with limits on architecture.</strong> A dynamic glibc binary resolves by
-  <code>ld.so</code>'s rules, against the host's libraries or, with
-  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>, a root of its own. From such a root an
-  x86_64 or aarch64 glibc binary packs on a host of the other architecture. A dynamic musl
-  binary resolves by musl's own loader rules, on x86_64 only and from the host's libraries. A
-  musl binary for another arch is <strong>rejected with a clear error</strong> before anything is staged, so
-  you never get a silently broken image. musl has no NSS and reads no glibc locales, so <code>--nss</code>
-  and <code>--locale</code> are refused for it. (A <em>static</em> binary of either libc is a single
-  self-contained file and packs fine.)</li>
-<li><strong><code>dlopen</code> is best-effort.</strong> Libraries loaded at runtime via <code>dlopen</code> are invisible to
-  static analysis. Scratchsmith <em>warns</em> about a <code>dlopen</code> reference in the binary's dynamic
-  symbol table, and it lets you force-stage those libraries with <code>--include &lt;lib&gt;</code>. It is not
-  a blanket "any binary just works" guarantee.</li>
-<li><strong>Loading into a container engine is the <em>default</em> sink.</strong> The sink is where <code>pack</code> delivers
-  the image. The default hands the image to a
-  local engine for convenience: <code>docker</code> by default, or <code>--runtime podman|nerdctl</code> for those.
-  You can also go daemon-free entirely with <code>--push &lt;ref&gt;</code> (straight to a registry),
-  <code>--oci-archive &lt;file&gt;</code> (an OCI archive), or <code>--no-build --output</code> (a rootfs).</li>
-<li><strong>Signing the image <code>pack</code> produces needs a push target (<code>--push</code> or <code>push</code> in the config).</strong>
-  <code>pack --push --sign</code> cosign-signs the pushed image by digest (keyless). <code>--sbom --sign</code>
-  attaches the SBOM as a signed attestation. Both apply only to the registry-push sink, because
-  cosign signs a registry image. Release <em>artifacts</em> are separately cosign-signed with SLSA
-  provenance (<a href="../verifying/">Verifying releases</a>).</li>
-<li><strong><code>pack go</code> builds Go only, for the host's architecture, with the host's Go.</strong> Other languages
-  are not built yet.<ul>
-<li>Requirements: it needs <code>go</code> on your PATH. It builds with cgo off unless you pass <code>--cgo</code>,
-  and it takes exact versions only (a semver tag or a pseudo-version).</li>
-<li>Refusals: <code>--cgo</code> links against the host's libc, so it cannot go with <code>--sysroot</code> (exit
-  <code>2</code>). If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine,
-  <code>--cgo</code> is refused before the build (exit <code>1</code>). Scratchsmith packs musl on x86_64 only.
-  <code>pack go</code> cannot run with <code>[hooks]</code> that list a command (pass <code>--no-hooks</code>) or with
-  <code>--watch</code> (exit <code>2</code>).</li>
-<li>Host architecture: it builds for the architecture the host runs, so an arm64 image needs an
-  arm64 host.</li>
-<li>Toolbox: the <code>:toolbox</code> image has no Go, so <code>pack go</code> does not work inside it. Build the
-  program on the host and pack its path instead.</li>
+<li>Use distroless if you want a base image that others patch. You still build again to get a new base.</li>
+<li>Use Scratchsmith if you have only a program, and want an image with only what it needs.</li>
 </ul>
-</li>
-</ul>
+<h3 id="ko-or-scratchsmith-for-go">ko or Scratchsmith for Go<a class="headerlink" href="#ko-or-scratchsmith-for-go" title="Permanent link">&para;</a></h3>
+<p>For your own Go code without cgo, use ko. It builds from your source tree, pushes the image, and makes
+an SBOM by default.</p>
+<p><code>pack go</code> is for a published module: it builds one at an exact version, and gives it the same non-root
+image, and the same optional SBOM and scan, as any other pack. With <code>--cgo</code>, it links the program
+against the host's libc and stages its loader and libraries. On a glibc host, that is a dynamic glibc
+program with its NSS modules. On x86_64 Alpine, it is a musl program. An image for static programs
+cannot run such a program.</p>
+<p><sub><em>Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
+<h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Limit</th>
+<th>What you can do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A dynamic musl program packs on x86_64 only</strong>, from the host's libraries. On another architecture, <code>pack</code> stops with a clear error before it stages anything.</td>
+<td>Build it static. A static program of either libc packs.</td>
+</tr>
+<tr>
+<td><strong>musl has no NSS and reads no glibc locales.</strong> <code>--nss</code> and <code>--locale</code> are refused for a musl program.</td>
+<td>Leave them out. See <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>.</td>
+</tr>
+<tr>
+<td><strong>A dynamic glibc program needs libraries of its own architecture.</strong></td>
+<td>For x86_64 or aarch64 on a host of the other one, <a href="../platforms/#pack-for-another-architecture">name a root with <code>--sysroot</code></a>.</td>
+</tr>
+<tr>
+<td><strong><code>pack</code> cannot see which libraries a program opens with <code>dlopen</code>.</strong> It warns if the program's symbol table names <code>dlopen</code>. So not every program works at the first try.</td>
+<td>Name each library with <a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a>.</td>
+</tr>
+<tr>
+<td><strong>The default delivery needs a container engine</strong>: Docker, or podman or nerdctl with <code>--runtime</code>.</td>
+<td>Use <code>--push</code>, <code>--oci-archive</code> or <code>--no-build --output</code>. See <a href="../usage/#choose-where-the-image-goes">Choose where the image goes</a>.</td>
+</tr>
+<tr>
+<td><strong><code>--sign</code> works only with a push</strong>, because cosign signs an image in a registry. The same holds for the signed SBOM of <code>--sbom --sign</code>.</td>
+<td><a href="../usage/#sign-the-pushed-image">Push the image</a> with <code>--push</code> or the <code>push</code> key.</td>
+</tr>
+<tr>
+<td><strong><code>pack go</code> builds Go only</strong>, with the host's Go and for the host's architecture. It takes exact versions only.</td>
+<td>For another language, build the program and pack the file. For arm64, run <code>pack go</code> on an arm64 host.</td>
+</tr>
+<tr>
+<td><strong><code>pack go --cgo</code> does not go with <code>--sysroot</code></strong> (exit <code>2</code>), and cannot build for musl on a host other than x86_64 (exit <code>1</code>).</td>
+<td>See <a href="../pack-go/#build-with-cgo">Build with cgo</a>.</td>
+</tr>
+<tr>
+<td><strong><code>pack go</code> does not run with <code>--watch</code>, or with <code>[hooks]</code> that list a command</strong> (exit <code>2</code>).</td>
+<td>Pass <code>--no-hooks</code>, or build the program yourself.</td>
+</tr>
+<tr>
+<td><strong>The <code>:toolbox</code> image has no Go</strong>, so <code>pack go</code> does not work in it.</td>
+<td>Build the program on the host and pack its path.</td>
+</tr>
+</tbody>
+</table>
 
 
 

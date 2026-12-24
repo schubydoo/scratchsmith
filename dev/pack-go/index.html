@@ -107,7 +107,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#go-modules-and-github-release-files" class="md-skip">
+        <a href="#go-and-github-sources" class="md-skip">
           Skip to content
         </a>
       
@@ -498,6 +498,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#pack-your-own-go-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack your own Go code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#fetch-and-pack-a-go-module" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -525,6 +536,17 @@
     <span class="md-ellipsis">
       
         Build with cgo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-environment-of-a-confined-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The environment of a confined build
       
     </span>
   </a>
@@ -960,6 +982,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#pack-your-own-go-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack your own Go code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#fetch-and-pack-a-go-module" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -987,6 +1020,17 @@
     <span class="md-ellipsis">
       
         Build with cgo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-environment-of-a-confined-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The environment of a confined build
       
     </span>
   </a>
@@ -1029,15 +1073,29 @@
   
 
 
-<h1 id="go-modules-and-github-release-files">Go modules and GitHub release files<a class="headerlink" href="#go-modules-and-github-release-files" title="Permanent link">&para;</a></h1>
-<p>This page shows how <code>pack</code> gets a program from its source: a Go module or a file of a GitHub
-release.
-Some sections are closed at first. Select the title of a section to open it.</p>
+<h1 id="go-and-github-sources">Go and GitHub sources<a class="headerlink" href="#go-and-github-sources" title="Permanent link">&para;</a></h1>
+<p>This page shows how to pack a Go program, from your own code or from a published module, and how to
+pack a file of a GitHub release.</p>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
+<h2 id="pack-your-own-go-code">Pack your own Go code<a class="headerlink" href="#pack-your-own-go-code" title="Permanent link">&para;</a></h2>
+<p>Build the program with <code>go build</code>, then pack the file:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">CGO_ENABLED</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>go<span class="w"> </span>build<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>.
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
+</code></pre></div>
+<p>With <code>CGO_ENABLED=0</code> the program is static, so the image holds no libraries. The pack prints a warning that
+it staged no NSS modules. That is expected.</p>
+<p>If your program needs cgo, build it with cgo on. Pack it on the host that built it, because the image gets
+the libc of the host where you run <code>pack</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">CGO_ENABLED</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>go<span class="w"> </span>build<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>.
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
+</code></pre></div>
+<p>If the program connects over TLS, add
+<a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</p>
 <h2 id="fetch-and-pack-a-go-module">Fetch and pack a Go module<a class="headerlink" href="#fetch-and-pack-a-go-module" title="Permanent link">&para;</a></h2>
-<p><code>pack go</code> builds a Go program from its module with your Go toolchain, then packs it like any
-other binary. Name the package to build and an exact version:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/owner/repo/cmd/tool@v1.4.2
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
+<p>For a published program, you need no copy of the code. <code>pack go &lt;package&gt;@&lt;version&gt;</code> builds it from its
+module with your Go toolchain, then packs it like any other binary. Name the package and an exact version:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/owner/repo/cmd/tool@v1.4.2
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
 </code></pre></div>
 <p>You need <code>go</code> on your PATH (<code>scratchsmith doctor</code> shows whether it is there). The first word
 after <code>pack</code> is the ecosystem and the second is the source. With one word, <code>pack</code> reads it as a
@@ -1057,7 +1115,7 @@ exits <code>1</code> and says how to build a Go program instead. The other ecosy
 <li>a query, such as <code>&lt;v2</code></li>
 <li>a commit hash</li>
 <li>a package pattern with <code>...</code></li>
-<li>a relative path</li>
+<li>a relative path, such as <code>.</code> (see <a href="#pack-your-own-go-code">Pack your own Go code</a>)</li>
 <li>a path whose first element has no dot</li>
 </ul>
 <p>The message shows the command that prints the exact version (<code>go list -m &lt;module&gt;@&lt;query&gt;</code>).</p>
@@ -1142,7 +1200,7 @@ Since no toolchain is downloaded, a module that needs a newer Go than yours fail
 </li>
 <li>
 <p><strong>Settings it keeps.</strong> The rest of your environment applies, but a build with <code>--cgo-confine</code>
-  gets only <a href="#build-with-cgo">a part of it</a> after the download. So <code>GOPROXY</code>, <code>GOPRIVATE</code>,
+  gets only <a href="#the-environment-of-a-confined-build">a part of it</a> after the download. So <code>GOPROXY</code>, <code>GOPRIVATE</code>,
   <code>GONOSUMDB</code>, <code>GOSUMDB</code>, <code>GOMODCACHE</code> and your Git credentials work as they do for
   <code>go install</code>. Go's own output goes to standard error, so <code>--format json</code> stays clean on
   standard output.</p>
@@ -1164,26 +1222,26 @@ program an image for static programs cannot run, and the one scratchsmith is bui
 on a glibc host the NSS modules, as for any dynamic binary.</p>
 <p>Try it on a glibc host with <code>outyet</code>, a small web server from the Go project's examples. It looks
 up <code>go.googlesource.com</code> and asks it over TLS whether a Go version is out:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b<span class="w"> </span>--cgo<span class="w"> </span>--ca-certs
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8080:8080<span class="w"> </span>-e<span class="w"> </span><span class="nv">GODEBUG</span><span class="o">=</span><span class="nv">netdns</span><span class="o">=</span>cgo+2<span class="w"> </span>scratchsmith/outyet:packed<span class="w"> </span>-http<span class="w"> </span>:8080
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b<span class="w"> </span>--cgo<span class="w"> </span>--ca-certs
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8080:8080<span class="w"> </span>-e<span class="w"> </span><span class="nv">GODEBUG</span><span class="o">=</span><span class="nv">netdns</span><span class="o">=</span>cgo+2<span class="w"> </span>scratchsmith/outyet:packed<span class="w"> </span>-http<span class="w"> </span>:8080
 </code></pre></div>
 <p>The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
 with Go 1.24.4):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>payload size:
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    12569476  /usr/local/bin/outyet
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>      225672  /lib64/ld-linux-x86-64.so.2
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>  total 14878876 bytes
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>payload size:
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    12569476  /usr/local/bin/outyet
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>      225672  /lib64/ld-linux-x86-64.so.2
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>  total 14878876 bytes
 </code></pre></div>
 <p>Even with cgo on, Go uses its own DNS resolver for most lookups. <code>GODEBUG=netdns=cgo</code> selects
 glibc's, and <code>+2</code> prints the choice. The container prints:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>2026/12/22 09:56:26 serving http://:8080
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>go package net: confVal.netCgo = true  netGo = false
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>go package net: GODEBUG setting forcing use of the cgo resolver
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>go package net: hostLookupOrder(go.googlesource.com) = cgo
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>2026/12/22 09:56:26 serving http://:8080
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>go package net: confVal.netCgo = true  netGo = false
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>go package net: GODEBUG setting forcing use of the cgo resolver
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>go package net: hostLookupOrder(go.googlesource.com) = cgo
 </code></pre></div>
 <p><code>http://localhost:8080</code> then answers <code>YES!</code>. Without <code>--cgo</code>, the program still answers, but
 through Go's own resolver.</p>
@@ -1210,25 +1268,9 @@ through Go's own resolver.</p>
   build cache.</li>
 <li>It cannot connect out over plain TCP. A step before it, which is not confined and compiles
   nothing, downloads the modules with your logins.</li>
-<li>It gets only these environment variables of yours, so no token such as <code>GITHUB_TOKEN</code>:<ul>
-<li><code>PATH</code>, <code>HOME</code>, <code>LANG</code>, <code>LC_ALL</code>, <code>LC_CTYPE</code> and <code>LC_MESSAGES</code></li>
-<li>the Go settings that a build uses, such as <code>CC</code> and <code>CGO_CFLAGS</code>, also from <code>go env -w</code></li>
-<li><code>GOGC</code>, <code>GOMAXPROCS</code> and <code>GOMEMLIMIT</code></li>
-<li>for the compiler and the linker: <code>CPATH</code>, <code>C_INCLUDE_PATH</code>, <code>CPLUS_INCLUDE_PATH</code>,
-  <code>OBJC_INCLUDE_PATH</code>, <code>LIBRARY_PATH</code>, <code>COMPILER_PATH</code>, <code>GCC_EXEC_PREFIX</code>,
-  <code>LD_LIBRARY_PATH</code>, <code>LD_RUN_PATH</code> and <code>SOURCE_DATE_EPOCH</code></li>
-<li>for pkg-config: <code>PKG_CONFIG_PATH</code>, <code>PKG_CONFIG_LIBDIR</code>, <code>PKG_CONFIG_SYSROOT_DIR</code>,
-  <code>PKG_CONFIG_SYSTEM_INCLUDE_PATH</code>, <code>PKG_CONFIG_SYSTEM_LIBRARY_PATH</code>,
-  <code>PKG_CONFIG_ALLOW_SYSTEM_CFLAGS</code> and <code>PKG_CONFIG_ALLOW_SYSTEM_LIBS</code></li>
+<li>It gets only a part of your environment, so no token such as <code>GITHUB_TOKEN</code>. See
+  <a href="#the-environment-of-a-confined-build">the lists below</a>.</li>
 </ul>
-</li>
-<li>It does not get your Go settings for the download (<code>GOPROXY</code>, <code>GONOPROXY</code>, <code>GOAUTH</code>,
-  <code>GOINSECURE</code>, <code>GOPRIVATE</code>, <code>GOVCS</code> and a URL in <code>GOSUMDB</code>), or your <code>GOENV</code>, <code>GOCACHE</code>,
-  <code>GOCACHEPROG</code>, <code>GOTMPDIR</code> and <code>TMPDIR</code>.</li>
-<li>If your compiler runs through ccache, ccache is off.</li>
-</ul>
-<p>With <code>--verbose</code>, the pack names each variable of yours that the build does not get, or gets
-with another value.</p>
 <p>It needs Linux 6.7 or later with Landlock on, or the pack exits <code>1</code> before the download. With
 cgo off, it exits <code>2</code>. A compiler, header or library elsewhere, as with Nix, Homebrew or
 conda, fails the build.</p>
@@ -1264,12 +1306,42 @@ packed program is not confined.</p>
 <li><strong>Only for a Go source.</strong> <code>--cgo</code> or <code>--cgo-confine</code> with a path to a file or with <code>pack github</code>
   exits <code>2</code>, since there is nothing to build.</li>
 </ul>
+<details>
+<summary>
+<h3 id="the-environment-of-a-confined-build">The environment of a confined build<a class="headerlink" href="#the-environment-of-a-confined-build" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li>
+<p><strong>What a build with <code>--cgo-confine</code> gets:</strong></p>
+<ul>
+<li>It gets only these environment variables of yours, so no token such as <code>GITHUB_TOKEN</code>:<ul>
+<li><code>PATH</code>, <code>HOME</code>, <code>LANG</code>, <code>LC_ALL</code>, <code>LC_CTYPE</code> and <code>LC_MESSAGES</code></li>
+<li>the Go settings that a build uses, such as <code>CC</code> and <code>CGO_CFLAGS</code>, also from <code>go env -w</code></li>
+<li><code>GOGC</code>, <code>GOMAXPROCS</code> and <code>GOMEMLIMIT</code></li>
+<li>for the compiler and the linker: <code>CPATH</code>, <code>C_INCLUDE_PATH</code>, <code>CPLUS_INCLUDE_PATH</code>,
+  <code>OBJC_INCLUDE_PATH</code>, <code>LIBRARY_PATH</code>, <code>COMPILER_PATH</code>, <code>GCC_EXEC_PREFIX</code>,
+  <code>LD_LIBRARY_PATH</code>, <code>LD_RUN_PATH</code> and <code>SOURCE_DATE_EPOCH</code></li>
+<li>for pkg-config: <code>PKG_CONFIG_PATH</code>, <code>PKG_CONFIG_LIBDIR</code>, <code>PKG_CONFIG_SYSROOT_DIR</code>,
+  <code>PKG_CONFIG_SYSTEM_INCLUDE_PATH</code>, <code>PKG_CONFIG_SYSTEM_LIBRARY_PATH</code>,
+  <code>PKG_CONFIG_ALLOW_SYSTEM_CFLAGS</code> and <code>PKG_CONFIG_ALLOW_SYSTEM_LIBS</code></li>
+</ul>
+</li>
+<li>It does not get your Go settings for the download (<code>GOPROXY</code>, <code>GONOPROXY</code>, <code>GOAUTH</code>,
+  <code>GOINSECURE</code>, <code>GOPRIVATE</code>, <code>GOVCS</code> and a URL in <code>GOSUMDB</code>), or your <code>GOENV</code>, <code>GOCACHE</code>,
+  <code>GOCACHEPROG</code>, <code>GOTMPDIR</code> and <code>TMPDIR</code>.</li>
+<li>If your compiler runs through ccache, ccache is off.</li>
+</ul>
+<p>With <code>--verbose</code>, the pack names each variable of yours that the build does not get, or gets
+with another value.</p>
+</li>
+</ul>
+</details>
 <h2 id="fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file<a class="headerlink" href="#fetch-and-pack-a-github-release-file" title="Permanent link">&para;</a></h2>
 <p><code>pack github</code> downloads one file of a GitHub release, by its exact tag, and packs it:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.80.0<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.80.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.80.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span>--sha256<span class="w"> </span>e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.80.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.80.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.80.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>--sha256<span class="w"> </span>e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
 </code></pre></div>
 <ul>
 <li><code>--asset</code> is the exact file name: the program itself, or a <code>.tar.gz</code> or <code>.tgz</code> archive.</li>
@@ -1300,21 +1372,21 @@ seconds.</p>
 <p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
 each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
 <code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">[profile.amd64.fetch]</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64.tar.gz"</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64/bin/gh"</span>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="k">[profile.arm64.fetch]</span>
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
-<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64.tar.gz"</span>
-<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64/bin/gh"</span>
-<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">[profile.amd64.fetch]</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64.tar.gz"</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64/bin/gh"</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="k">[profile.arm64.fetch]</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64.tar.gz"</span>
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64/bin/gh"</span>
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
 </code></pre></div>
 
 

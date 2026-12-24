@@ -1087,14 +1087,15 @@
 <p>Scratchsmith is <strong>Linux only</strong> (amd64/arm64). It stages a Linux rootfs, so it does not run
 on macOS or native Windows. Use a Linux container or WSL2 there.</p>
 <h2 id="one-line-install">One-line install<a class="headerlink" href="#one-line-install" title="Permanent link">&para;</a></h2>
-<p>Downloads the signed release binary, verifies it against the cosign-signed <code>checksums.txt</code>, and
-installs it to <code>~/.local/bin</code> (or <code>/usr/local/bin</code> as root):</p>
+<p>Downloads the release binary, checks it against <code>checksums.txt</code>, and installs it to <code>~/.local/bin</code> (or
+<code>/usr/local/bin</code> as root). If <code>cosign</code> is installed, it also checks the signature of <code>checksums.txt</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
 <p>Piping to <code>bash</code> runs <a href="https://github.com/schubydoo/scratchsmith/blob/main/install.sh"><code>install.sh</code></a>.
 You can read it first. The script needs <code>tar</code>, <code>sha256sum</code>, and <code>curl</code> or <code>wget</code>. If the install
 directory exists and you cannot write to it, the script uses <code>sudo</code>. It then runs
 <code>scratchsmith --version</code>. If the directory is not on your <code>PATH</code>, the script warns.</p>
+<p>Then pack a first program with the <a href="../usage/#quick-start">Quick start</a>.</p>
 <p>If you set <code>BIN_DIR</code> to a directory that does not exist, the script makes it without <code>sudo</code>. If
 you have no permission to make it, make the directory yourself first.</p>
 <p>Without <code>VERSION</code>, it finds the latest release from the github.com release
@@ -1170,6 +1171,7 @@ It also checks for <code>go</code>, which <code>pack go</code> uses to build a G
 for <code>gcc</code> too, the C compiler that <code>pack go --cgo</code> runs on the program's cgo code, Go's own
 included. If <code>CC</code>
 names another compiler, <code>pack go --cgo</code> runs that one instead, but <code>doctor</code> checks only <code>gcc</code>.</p>
+<p><a href="../reference/#tools-that-some-flags-need">Tools that some flags need</a> says which flag needs which tool.</p>
 <p><code>doctor</code> exits <code>0</code> whatever tools are missing, so it cannot gate a CI job. A failed write of its
 report to standard output exits <code>1</code> (see <a href="../reference/#when-output-cannot-be-written">When output cannot be
 written</a>). Each row starts with <code>ok</code>, <code>warn</code> or <code>MISS</code>.
