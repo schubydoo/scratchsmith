@@ -695,10 +695,10 @@ not have, and `--fail-on` passed.
 
 Now `lint` refuses a binary that a kernel can load by a layout other than the declared one. It prints
 no report and exits `1`, with or without `--fail-on`. It does not count a layout that names no loader
-and has no segment with an address or a size in memory, although a kernel can still start a process
-for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. `lint` can also refuse a
-genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to read as
-fields of a 32-bit header.
+and has no loadable segment with an address or a size in memory, although a kernel can still start
+a process for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before.
+`lint` can also refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section
+table happens to read as fields of a 32-bit header.
 
 </details>
 

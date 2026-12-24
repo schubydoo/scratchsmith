@@ -116,9 +116,8 @@ fn loads_by_another_layout(declared: (bool, bool), bytes: &[u8]) -> bool {
 /// about 40 GiB in the usual order. A big-endian one can meet it from about 128 GiB, if bits 32 to
 /// 47 are 0x20.
 ///
-/// A table with neither entry can still start a process, but with none of the file's bytes in
-/// memory. It has no code of its own, only what its arguments or environment bring, so lint does
-/// not count it.
+/// A table with neither entry can still start a process. No byte of the file is mapped, so none
+/// of its code runs, and lint does not count it.
 fn loads_as((is_64, little_endian): (bool, bool), bytes: &[u8]) -> Option<bool> {
     let int = |at: usize, len: usize| {
         let raw = bytes.get(at..at.checked_add(len)?)?;
