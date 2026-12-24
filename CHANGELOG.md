@@ -5,6 +5,52 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.3 (2026-12-24)
+
+### Fixes
+
+#### A broken registry answer no longer aborts `--push`, `index` or `verify` ([#1150](https://github.com/schubydoo/scratchsmith/pull/1150))
+
+Up to 2.7.2, a token with a control character stopped `--push`, `index` and `verify` with an abort and exit code `134`. For `--push`, so did an upload address that is not a URL, if the registry sent it after it refused an upload in parts. Now they print an error and exit `1`. Also, when a registry has its token server on another host and that server refuses a request without a login, a warning now says why. Docker Hub is not affected.
+
+#### `index` keeps a stored login, and a login check waits as long as the registry asks ([#1151](https://github.com/schubydoo/scratchsmith/pull/1151))
+
+`index` no longer loses a username and password at a registry that asks for Basic auth first and for a token later. If a registry answers a login check with a 429 or 5xx and a `Retry-After` header, `--push`, `index` and `verify` now wait as long as it asks, up to 10 seconds. If the registry redirects the check to an address with a certificate that is not trusted, they no longer ask it four times. With `--verbose`, a line now says when a stored username and password are not used because the registry asks for no login.
+
+#### The built-in registry certificates work without `/proc` ([#1150](https://github.com/schubydoo/scratchsmith/pull/1150))
+
+On a host with no certificate store, `--push`, `index` and `verify` use the Mozilla root certificates built into scratchsmith. Up to 2.7.2, that failed where `/proc` is not mounted. Now it works there too.
+
+### Security
+
+#### `--sign` attests the SBOM that `pack` made ([#1146](https://github.com/schubydoo/scratchsmith/pull/1146))
+
+Up to 2.7.2, `pack --push --sign --sbom` gave cosign the file at the SBOM path after the push, so a change to that file in the meantime also changed the signed attestation. Now cosign gets a private copy of the SBOM that `pack` made, for the default `sbom.json` and for `--sbom-file`. The file at the SBOM path is written as before. The copy is in a private folder in `$TMPDIR`. As a security exception, if your cosign runs in a container that cannot read that folder, the pack now exits `1` after the push, with the image signed but the SBOM not attested. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#sign-with-a-private-sbom).
+
+#### Registry errors no longer show the secret part of a URL ([#1151](https://github.com/schubydoo/scratchsmith/pull/1151))
+
+A registry can send a transfer to a signed storage address, whose query is a short-lived credential. Up to 2.7.2, an error of `--push`, `index` or `verify` could show that query, for example in a CI log. Now scratchsmith's own errors and warnings show a URL without its query, fragment and user info, and cut each text from a registry or token server to 1 KiB, where some showed all of it. A URL in a message of cosign stays as cosign wrote it.
+
+#### A registry login no longer comes back after a redirect to another address ([#1150](https://github.com/schubydoo/scratchsmith/pull/1150))
+
+When a registry redirected a request to another address, `--push`, `index` and `verify` sent it there without the login. But through 2.7.2, a second redirect at that address got the login. Now, as a security exception, the first redirect to another scheme, host or port drops the login for the rest of the request. A registry name that redirects to another registry with one more redirect there, which then asks for the login, now fails with exit `1`: name that registry in the image reference. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#login-after-a-second-redirect).
+
+#### `--sign` also checks the digest in the `Docker-Content-Digest` header ([#1150](https://github.com/schubydoo/scratchsmith/pull/1150))
+
+Up to 2.7.2, `pack --push --sign` and `index --sign` compared the digest of the pushed manifest only with the one in the registry's `Location` header. Now, as a security exception, they also exit `1` without a signature when the `Docker-Content-Digest` header names another `sha256:` digest. A push without `--sign` only warns, and still exits `0`. A digest of another algorithm, such as a `sha512:` one, still counts as not reported. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#sign-with-another-digest-in-the-header).
+
+#### `--sign` escapes the messages of cosign ([#1147](https://github.com/schubydoo/scratchsmith/pull/1147))
+
+Through 2.7.2, `pack --sign` and `index --sign` passed the messages of `cosign sign` and `cosign attest` to standard error as they were, with any text of the registry in them. Now each line goes behind `|`, a character that breaks or reorders a line, such as an escape character or a carriage return, is escaped, and a line of more than about 21 KiB is broken. In a terminal, the login link and the prompt for a code still show at once, and cosign still reads your answer. Exit codes stay the same.
+
+#### `verify` anchors every alternative of an identity pattern ([#1149](https://github.com/schubydoo/scratchsmith/pull/1149))
+
+In a `--certificate-identity-regexp` pattern such as `^a|b`, the `^` covered only the first alternative, so through 2.7.2 an identity with `b` anywhere in it passed, and `scratchsmith verify` exited `0`. Now, as a security exception, the whole pattern matches only from the start of the identity, and `verify` exits `1` if it does not. To match further in on purpose, write `^.*b`. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored).
+
+#### `verify` needs a signature, not only an attestation ([#1149](https://github.com/schubydoo/scratchsmith/pull/1149))
+
+cosign 3 up to 3.1.5 reports success for an image that has an attestation by the signer, such as an SBOM, and no signature. Through 2.7.2, `scratchsmith verify` then exited `0`. Now, as a security exception, it reads what cosign found and exits `1` if cosign reports no image signature. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#an-image-with-an-attestation-and-no-signature).
+
 ## 2.7.2 (2026-12-24)
 
 ### Fixes
