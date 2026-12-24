@@ -793,6 +793,9 @@ pub struct PackOptions {
     pub sbom: Option<SbomRequest>,
     /// Vulnerability-scan the packed rootfs with grype; a `fail_on` gate aborts the pack.
     pub scan: Option<ScanRequest>,
+    /// Why the scan gate of a project's grype configuration cannot be read. `pack` sets it, and fails
+    /// with it after the checks of the options.
+    pub project_error: Option<String>,
     pub extras: RuntimeExtras,
     /// Host files to copy into the image (`--add-file SRC[:DST]`), beyond the fixed paths
     /// `--ca-certs` / `--tz` stage.
@@ -951,15 +954,20 @@ impl Sink {
 /// Fails with a usage error when `sink` cannot honour an option in `opts`. Also fails when the
 /// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, when
 /// the SBOM or the scan that `opts` asks for cannot be made, and when the delivery does not succeed.
+/// With a scan, it also fails when it cannot read `fail-on-severity` in a grype configuration in the
+/// working directory.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
     }
-    let (mut warnings, gate) =
-        supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some())?;
     let mut opts = opts.clone();
+    let project = supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some());
+    let (mut warnings, gate) = project.unwrap_or_else(|e| {
+        opts.project_error = Some(e.to_string());
+        (Vec::new(), None)
+    });
     if let Some(scan) = &mut opts.scan {
         scan.project_fail_on = gate;
     }
@@ -1135,6 +1143,10 @@ fn finish_staging(
     };
     let (extras, said) = stage_requested_files(dest, opts, &added, from)?;
     warnings.extend(said);
+    // Each refusal of the command line comes before this, and syft and grype have not run yet.
+    if let Some(why) = &opts.project_error {
+        bail!("{why}");
+    }
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
     let bundled = owned_files(dest, opts, &extras, &added.binaries, bundled);

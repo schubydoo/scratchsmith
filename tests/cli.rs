@@ -11,8 +11,8 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_required,
-    small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_optional,
+    skip_required, small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -5277,6 +5277,55 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
             }
             let settings = format!("{vex} {at}/db {at}/home");
             assert_eq!(lines[line + 1], settings, "{name}: {asked}");
+        }
+    }
+}
+
+// In a shared directory, the kernel lets no user open a file or pipe of another one to create it, as
+// syft did. So the pack leaves such an entry alone.
+#[test]
+fn the_default_sbom_does_not_go_into_the_file_of_another_user() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // A tmpfs, which each of the two users can reach. The exit code 9 is a host that cannot do this.
+    let script = r#"
+mount -t tmpfs tmpfs /mnt && cd /mnt && mkdir shared bin own && chmod 1777 shared &&
+chmod 755 . bin && chown 1001:1001 own && cp "$0" "$1" bin && printf '%s' "$SYFT" > bin/syft &&
+chmod 755 bin/* || exit 9
+as() { u=$1; shift; setpriv --reuid "$u" --regid "$u" --clear-groups "$@"; }
+as 1000 sh -c "umask 0; cd shared; $2" || exit 9
+as 1001 sh -c ': 2> /dev/null >> shared/sbom.json' && exit 9
+cd shared
+as 1001 env PATH=/mnt/bin:/usr/bin:/bin TMPDIR=/mnt/own HOME=/mnt/own \
+    scratchsmith pack --sbom --packages none $3 "/mnt/bin/${1##*/}" >&2
+echo "exit $?"
+[ -p sbom.json ] || cat sbom.json"#;
+    for (make, holds) in [
+        ("echo other > sbom.json", "other\n"),
+        ("mkfifo sbom.json", ""),
+    ] {
+        for deliver in ["-n -o ../own/out", "--oci-archive ../own/a.tar"] {
+            let out = Command::new("unshare")
+                .args(["--map-root-user", "--map-auto", "-m", "sh", "-c", script])
+                .args([env!("CARGO_BIN_EXE_scratchsmith"), bin, make, deliver])
+                .env("SYFT", format!("#!/bin/sh\n{FAKE_SYFT}\n"))
+                .output();
+            let ran = out.ok().filter(|out| {
+                let said = String::from_utf8_lossy(&out.stdout);
+                said.starts_with("exit ")
+            });
+            let Some(out) = ran else {
+                skip_optional(
+                    "no second user in a user namespace, or no fs.protected_regular for one",
+                );
+                return;
+            };
+            let said = String::from_utf8_lossy(&out.stderr);
+            let got = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(got, format!("exit 1\n{holds}"), "{make}, {deliver}: {said}");
+            assert!(said.contains("writing the SBOM sbom.json"), "{said}");
         }
     }
 }

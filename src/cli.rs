@@ -1147,6 +1147,7 @@ fn merge_pack_options(
             args.scan || file_scan,
             args.scan_fail_on.or(file_scan_fail_on),
         ),
+        project_error: None,
         extras: crate::stager::RuntimeExtras {
             ca_certs: args.ca_certs || file_ca_certs,
             tz: args.tz || file_tz,

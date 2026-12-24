@@ -167,9 +167,14 @@ fn toml_threshold(text: &str) -> Result<Option<Severity>, Unread> {
     }
 }
 
+// `text` in lower case, as grype compares a key: a long s is an s too.
+fn folded(text: &str) -> String {
+    text.replace('\u{17f}', "s").to_ascii_lowercase()
+}
+
 // The value of the key, which grype reads in any case.
 fn only_value<V>(top: impl IntoIterator<Item = (String, V)>) -> Result<Option<V>, Unread> {
-    let mut values = top.into_iter().filter(|(k, _)| k.eq_ignore_ascii_case(KEY));
+    let mut values = top.into_iter().filter(|(key, _)| folded(key) == KEY);
     let first = values.next();
     if values.next().is_some() {
         return Err(Unread);
@@ -177,23 +182,46 @@ fn only_value<V>(top: impl IntoIterator<Item = (String, V)>) -> Result<Option<V>
     Ok(first.map(|(_, value)| value))
 }
 
-// No YAML parser: one plain form is read, and each other form that names the key is refused.
+// No YAML parser: one plain form of the key is read. Each other form that spells the key out is refused,
+// and so is a key in quotes at the top level that holds an escape. Not seen is an escape in the key of
+// a flow mapping, after a `?`, a tag or an anchor, or behind an alias. A line of a longer string in quotes that looks like the key
+// counts, although grype reads it as text, so that is only stricter.
 fn yaml_threshold(text: &str) -> Result<Option<Severity>, Unread> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let holds_more = |line: &&str| !matches!(line.trim_start().chars().next(), None | Some('#'));
-    let lines: Vec<&str> = text.lines().filter(holds_more).collect();
-    let names = |line: &str| line.to_ascii_lowercase().matches(KEY).count();
+    let names = |line: &str| folded(line).matches(KEY).count();
+    let is_mark = |line: &str, mark: &str| {
+        let rest = line.strip_prefix(mark);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+    };
+    let lines = text.lines().filter(holds_more);
+    let mut lines = lines.skip_while(|line| line.starts_with('%')).peekable();
+    // The start of the first document, which can hold its content.
+    let start = lines.next_if(|line| is_mark(line, "---"));
+    if start.is_some_and(|line| names(line) > 0) {
+        return Err(Unread);
+    }
+    // grype reads no other document.
+    let first = lines.take_while(|line| !is_mark(line, "---") && !is_mark(line, "..."));
+    let lines: Vec<&str> = first.collect();
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let top = lines.first().map_or(0, |line| indent(line));
+    let escaped = |line: &&str| {
+        let text = line[indent(line)..].strip_prefix('"').unwrap_or("");
+        let mut quotes = text.match_indices('"');
+        let end = quotes.find(|(at, _)| text[at + 1..].trim_start().starts_with(':'));
+        indent(line) == top && end.is_some_and(|(at, _)| text[..at].contains('\\'))
+    };
+    if lines.iter().any(escaped) {
+        return Err(Unread);
+    }
     let Some(at) = lines.iter().position(|line| names(line) > 0) else {
         return Ok(None);
     };
-    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
-    let marker = |line: &str| line.starts_with("---") || line.starts_with('%');
-    let top = lines.iter().find(|line| !marker(line));
-    let top = top.map_or(0, |line| indent(line));
     // More of the value: deeper, or a list.
     let goes_on = |next: &&str| {
         let deep = indent(next) > top || next.starts_with('\t');
-        deep || (next.trim_start().starts_with('-') && !marker(next))
+        deep || next.trim_start().starts_with('-')
     };
     if lines.iter().map(|line| names(line)).sum::<usize>() > 1
         || indent(lines[at]) != top
@@ -261,6 +289,20 @@ mod tests {
                 HIGH,
             ),
             ("fail-on-severity: high\n---\nonly-fixed: true\n", HIGH),
+            ("%YAML 1.1\n--- # why\nfail-on-severity: high\n", HIGH),
+            (
+                "fail-on-severity: high\n...\n---\nfail-on-severity: low\n",
+                HIGH,
+            ),
+            ("...x: 1\nfail-on-severity: high\n", HIGH),
+            ("only-fixed: true\n---\nfail-on-severity: high\n", NOT_SET),
+            ("only-fixed: true\n...\nfail-on-severity: high\n", NOT_SET),
+            ("---\n---\nfail-on-severity: high\n", NOT_SET),
+            ("\"C:\\\\x\nfail-on-severity: high\n", HIGH),
+            ("--- {fail-on-severity: high}\n", Err(Unread)),
+            ("\"fail\\x2don-severity\": high\n", Err(Unread)),
+            ("\"fail\\x2don-severity\" : high\n", Err(Unread)),
+            ("fail-on-\u{17f}everity: high\n", Err(Unread)),
             ("", NOT_SET),
             ("only-fixed: true\nfail-on: high\n", NOT_SET),
             (
@@ -311,6 +353,7 @@ mod tests {
                 HIGH,
             ),
             (r#"{"db": {"fail-on-severity": "low"}}"#, NOT_SET),
+            ("{\"fail-on-\u{17f}everity\": \"high\"}", HIGH),
             (r#"{"fail-on-severity": null}"#, NOT_SET),
             (r#"{"fail-on-severity": ""}"#, NOT_SET),
             (

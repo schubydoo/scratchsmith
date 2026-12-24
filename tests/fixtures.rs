@@ -3167,3 +3167,36 @@ fn graph_and_lint_name_musl() {
     // The other gates still apply.
     assert!(run(&["lint", "--fail-on", "no-nx"]).status.success());
 }
+
+// A refusal of the command line comes before a project's grype configuration that cannot be read.
+#[test]
+fn a_usage_error_comes_before_an_unread_scan_gate() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("app.c"), "int main(void) { return 0; }\n").unwrap();
+    let (app, source) = (tmp.path().join("app"), tmp.path().join("app.c"));
+    musl_gcc(&[source.as_os_str(), "-o".as_ref(), app.as_os_str()]);
+    std::fs::write(tmp.path().join(".grype.yaml"), "{fail-on-severity: low}\n").unwrap();
+    for (flags, code, says) in [
+        (&["--scan", "--nss", "files"][..], 2, "--nss"),
+        (&["--scan"], 1, "cannot read fail-on-severity in "),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "-o", "out"])
+            .args(flags)
+            .arg(&app)
+            .current_dir(tmp.path())
+            .env_remove("GRYPE_CONFIG")
+            .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{flags:?}: {said}");
+        assert!(said.contains(says), "{flags:?}: {said}");
+        // Neither refusal is lost behind a failed grype.
+        assert!(!said.contains("grype failed"), "{flags:?}: {said}");
+    }
+}

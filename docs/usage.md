@@ -843,13 +843,15 @@ GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
 The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`, and it starts in the directory
-where you run `pack`. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`, and the ones in
-an XDG configuration directory.
+where you run `pack`. So a relative path inside such a file starts there, in the project, also when you
+set the variable for every project. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`,
+and the ones in an XDG configuration directory.
 
 One value of a grype file that is left out still counts. `pack` applies its `fail-on-severity` as if
 you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
 it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
-`fail-on-severity: high`. If `pack` cannot read the value, it exits `1`.
+`fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
+Like `--scan-fail-on`, this value also fails the pack on a file that grype could not read.
 
 A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
 that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work. If it

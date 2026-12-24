@@ -952,10 +952,13 @@ not read such a file. Only a `.grype.yaml` or `.syft.yaml` in your home director
 gate can then fail on a finding that the file left out. A warning names the file.
 
 One value still counts: `pack` applies the `fail-on-severity` of a grype file as if you passed it to
-`--scan-fail-on`, and the stricter of the two wins. If `pack` cannot read that value, it exits `1`.
+`--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file that grype could
+not read, where 2.7.1 only warned or said nothing. If `pack` finds the key in a form that it does not
+read, or cannot read the file, it exits `1` too.
 
 To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. The tool then
-starts in the directory where you run `pack`, as before.
+starts in the directory where you run `pack`, as before. A relative path inside that file starts there
+too, in the project, also when you set the variable for every project.
 
 A relative path inside a configuration file in your home directory or an XDG directory now starts at a
 private folder. Write an absolute path there, or name that file in the variable.

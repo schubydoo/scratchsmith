@@ -696,21 +696,22 @@ fn write_default(path: &Path, sbom: Vec<u8>) -> Result<()> {
                 ))
             })
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            replace(path, &sbom).with_context(writing)
-        }
         Err(e) => Err(e).with_context(writing),
     }
 }
 
-// As syft opens it. To write only, the open of a pipe would wait for a reader.
+// As syft opens it, but without `follow` it follows no link and leaves the old text. The `create`
+// matters for an entry that is there too: with it, the kernel refuses the file or pipe of another
+// user in a shared directory (`fs.protected_regular`, `fs.protected_fifos`). To write only, the open
+// of a pipe would wait for a reader.
 fn open_sbom(path: &Path, follow: bool) -> std::io::Result<File> {
     let mut open = File::options();
-    open.read(true).write(true);
+    open.read(true).write(true).create(true).mode(0o644);
     if follow {
-        open.create(true).truncate(true);
+        open.truncate(true);
     } else {
-        open.custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY);
+        open.truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY);
     }
     open.open(path)
 }
