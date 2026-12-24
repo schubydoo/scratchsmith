@@ -3563,15 +3563,15 @@ mod tests {
         }
     }
 
-    // A blob store's address holds a signature in its query.
+    // A blob store's address holds a signature in its query. No answer comes from these.
     #[test]
-    fn an_error_at_a_redirect_target_shows_no_secret_of_its_url() {
+    fn a_redirect_target_that_does_not_answer_is_named_without_its_query() {
         for (to, shown) in [
             (
                 "http://us3r:s3cret@127.0.0.1:1/blob?sig=s3cret#s3cret",
                 "http://127.0.0.1:1/blob",
             ),
-            // A URL with an opaque origin.
+            // A URL with an opaque origin, where the user info cannot be set.
             ("data:blob?sig=s3cret", "data:blob"),
         ] {
             let server = block_on(async {
