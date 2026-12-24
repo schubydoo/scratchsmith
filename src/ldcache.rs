@@ -6,12 +6,12 @@
 //! (`link_sonames`).
 
 use crate::display::printable;
+use crate::elf::Elf;
 use crate::resolver::{canonical_in, is_dso};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
-use goblin::elf::Elf;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
@@ -65,7 +65,7 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 /// Make the soname links by the rules of `ldconfig -r root` on a `machine` host, each in the
 /// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X` and
 /// makes no link. A name too long for a file gets no link, as with `ldconfig`. `ldconfig` can also
-/// link a name that holds a `/` and a file that goblin cannot parse, such as one whose soname is
+/// link a name that holds a `/` and a file that [`crate::elf`] cannot parse, such as one whose soname is
 /// not UTF-8; they get no link here. On a host other than `x86_64` there can be more links than
 /// `ldconfig` makes.
 ///
@@ -233,7 +233,7 @@ fn search_dir(
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let Some(mut soname) = std::fs::read(&real)
+        let Some(mut soname) = crate::resolver::read_elf(&real)
             .ok()
             .and_then(|b| dso_soname(&b, wanted, n))
         else {
