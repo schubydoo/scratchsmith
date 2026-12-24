@@ -4,15 +4,18 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate, named_path,
-    names_token, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
-    DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution,
-    ResolvedLib, StartFile, Sysroot, WalkItem,
+    from_build, is_bare, is_host, keep_new, leads_with_origin, load_interpreter, loaded_at_start,
+    locate, named_path, names_token, open_in, push_unique, refuse_unless_library,
+    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
+    OnceSource, Order, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// The system search path musl uses when its path file does not exist (`dynlink.c`, `load_library`).
 pub const MUSL_DEFAULT_DIRS: [&str; 3] = ["/lib", "/usr/local/lib", "/usr/lib"];
@@ -41,11 +44,10 @@ pub struct MuslSearch {
 /// trusted: any input gives a list, never a panic.
 #[must_use]
 pub fn parse_musl_path_file(bytes: &[u8]) -> Vec<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
     let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
     text.split(|&b| b == b':' || b == b'\n')
         .filter(|entry| !entry.is_empty())
-        .map(|entry| PathBuf::from(std::ffi::OsStr::from_bytes(entry)))
+        .map(|entry| PathBuf::from(OsStr::from_bytes(entry)))
         .collect()
 }
 
@@ -120,22 +122,33 @@ fn musl_reserved(name: &str) -> bool {
         .is_some_and(|rest| RESERVED.iter().any(|r| rest.starts_with(r)))
 }
 
-// The directories a musl object searches, each with the text of its entry kept, such as `/d/`. The
-// next object's origin is that text.
+// A directory of a musl search path.
+#[derive(Clone)]
+struct MuslDir {
+    // Under the root, with the text of its entry kept, such as `/d/`: the origin of a library there.
+    path: PathBuf,
+    // Whether the entry is relative because its `$ORIGIN` is, such as `$ORIGIN-x` in `/app`. musl
+    // reads it from the working directory, here taken as `/`, a container's default.
+    from_cwd: bool,
+    // The object whose search path holds the entry.
+    owner: Rc<Path>,
+}
+
+// The directories a musl object searches.
 #[derive(Clone, Default)]
 struct MuslDirs {
     // What musl reads.
-    read: Vec<PathBuf>,
+    read: Vec<MuslDir>,
     // What releases to 2.7.3 read and musl does not. Searched after the system dirs, with a warning,
     // so that a program that packed before still packs (COMPATIBILITY.md).
-    kept: Vec<PathBuf>,
+    kept: Vec<MuslDir>,
 }
 
 // One object's search path, as musl builds it (`fixup_rpath`): RUNPATH when the object has one,
 // else RPATH, the last tag of that kind. `$ORIGIN` and `${ORIGIN}` are expanded with `origin`
 // (`musl_origin`). Any other `$` drops the whole string, and that earns a note. The result splits
-// on `:` and newlines, and each absolute entry is rerooted. A relative one is under the working
-// directory, which cannot be known, so it is left out. `found_dir` is the host directory where the
+// on `:` and newlines, and each entry is rerooted. One that is relative as written is under the
+// working directory, which cannot be known, so it is left out. `found_dir` is the host directory where the
 // object was found.
 fn musl_object_dirs(
     obj: &ElfInfo,
@@ -148,8 +161,17 @@ fn musl_object_dirs(
     let Some(raw) = obj.runpaths.last().or(obj.rpaths.last()) else {
         return MuslDirs::default();
     };
-    let as_host: Vec<PathBuf> = match expand_origin(raw, found_dir) {
-        Ok(entries) => entries.iter().map(|dir| reroot_text(root, dir)).collect(),
+    let owner: Rc<Path> = obj_path.into();
+    let place = |path: PathBuf, from_cwd| MuslDir {
+        path,
+        from_cwd,
+        owner: owner.clone(),
+    };
+    let as_host: Vec<MuslDir> = match expand_origin(raw, found_dir) {
+        Ok(entries) => entries
+            .iter()
+            .map(|(dir, from_cwd)| place(reroot_text(root, dir), *from_cwd))
+            .collect(),
         Err(token) => {
             push_unique(
                 notes,
@@ -171,17 +193,18 @@ fn musl_object_dirs(
         };
     };
     let literal = parse_musl_path_file(raw.as_bytes());
-    let as_image = |origin: &Path| -> Vec<PathBuf> {
+    let as_image = |origin: &Path| -> Vec<MuslDir> {
         let entries = expand_origin(raw, origin).unwrap_or_default();
-        let place = |dir: &PathBuf| {
+        let entry = |(dir, from_cwd): &(PathBuf, bool)| {
             // The chroot's name of a directory can start with the root's own path.
-            if literal.contains(dir) {
+            let path = if literal.contains(dir) {
                 reroot_text(root, dir)
             } else {
                 under_root(root, dir)
-            }
+            };
+            place(path, *from_cwd)
         };
-        entries.iter().map(place).collect()
+        entries.iter().map(entry).collect()
     };
     let read = as_image(origin);
     let mut kept = Vec::new();
@@ -189,7 +212,7 @@ fn musl_object_dirs(
         kept = as_image(&Path::new("/").join(rel));
     }
     kept.extend(as_host);
-    kept.retain(|dir| !read.contains(dir));
+    kept.retain(|dir| !read.iter().any(|r| r.path == dir.path));
     MuslDirs { read, kept }
 }
 
@@ -215,17 +238,18 @@ fn under_root(root: &Path, dir: &Path) -> PathBuf {
 // the root names it. So it is empty for `/liba.so`, `/` for `//liba.so`, which the search entry `/`
 // opens, `/.` for `/./liba.so`, and `/d/` for `/d//liba.so`, which the entry `/d/` opens.
 fn musl_origin(root: &Path, opened: &Path) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
     let text = opened.as_os_str().as_bytes();
     let dir = &text[..text.iter().rposition(|&b| b == b'/').unwrap_or(0)];
-    let path = |bytes| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
-    if is_host(root) || !path(dir).starts_with(root) {
-        return path(dir);
-    }
-    match &dir[root.as_os_str().len()..] {
-        b"" => PathBuf::from("/"),
-        inside => path(inside),
-    }
+    // By the bytes, because `//` in a name can spell the root in another way.
+    let inside = dir
+        .strip_prefix(root.as_os_str().as_bytes())
+        .filter(|rest| !is_host(root) && (rest.is_empty() || rest.starts_with(b"/")));
+    let origin = match inside {
+        Some(b"") => b"/",
+        Some(inside) => inside,
+        None => dir,
+    };
+    PathBuf::from(OsStr::from_bytes(origin))
 }
 
 // As `musl_origin`, for the object a walk starts at, whose path is canonical.
@@ -234,10 +258,25 @@ fn start_origin(root: &Path, start: &Path) -> PathBuf {
     musl_origin(Path::new("/"), &Path::new("/").join(inside))
 }
 
-// The absolute entries of a musl search path with `$ORIGIN` as `origin_dir`, or the first other
-// `$` token. One left-to-right pass, as musl's `fixup_rpath` does, so a `$ORIGIN` inside the
-// origin directory itself is copied, not expanded again.
-fn expand_origin<'a>(raw: &'a str, origin_dir: &Path) -> Result<Vec<PathBuf>, &'a str> {
+// The entries of a musl search path with `$ORIGIN` as `origin_dir`, or the first other `$` token.
+// One left-to-right pass, as musl's `fixup_rpath` does, so a `$ORIGIN` inside the origin directory
+// itself is copied, not expanded again. An entry that starts with a relative or empty origin comes
+// as a path from `/`, with true. One that is relative as written is left out.
+fn expand_origin<'a>(raw: &'a str, origin_dir: &Path) -> Result<Vec<(PathBuf, bool)>, &'a str> {
+    let mut dirs = Vec::new();
+    for entry in raw.split([':', '\n']) {
+        for dir in parse_musl_path_file(expand_entry(entry, origin_dir)?.as_bytes()) {
+            if dir.is_absolute() {
+                dirs.push((dir, false));
+            } else if leads_with_origin(entry) && !origin_dir.has_root() {
+                dirs.push((Path::new("/").join(dir), true));
+            }
+        }
+    }
+    Ok(dirs)
+}
+
+fn expand_entry<'a>(raw: &'a str, origin_dir: &Path) -> Result<String, &'a str> {
     let origin = origin_dir.to_string_lossy();
     let mut expanded = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -251,9 +290,7 @@ fn expand_origin<'a>(raw: &'a str, origin_dir: &Path) -> Result<Vec<PathBuf>, &'
         expanded.push_str(&origin);
     }
     expanded.push_str(rest);
-    let mut dirs = parse_musl_path_file(expanded.as_bytes());
-    dirs.retain(|dir| dir.is_absolute());
-    Ok(dirs)
+    Ok(expanded)
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the
@@ -563,7 +600,7 @@ struct MuslWalk<'a> {
     libc_copies: HashSet<PathBuf>,
     // In the order the walk first took them.
     misfits: Vec<Misfit>,
-    // A warning for each name that only `MuslDirs::kept` finds.
+    // A warning for each name found through `MuslDir::from_cwd` or `MuslDirs::kept`.
     unsearched: Vec<String>,
     // As in `MuslStart`.
     dlopened: bool,
@@ -608,7 +645,8 @@ impl MuslObject {
                 if self.own.read.is_empty() {
                     "nothing".to_owned()
                 } else {
-                    dirs_for_display(&self.own.read)
+                    let dirs: Vec<_> = self.own.read.iter().map(|d| d.path.clone()).collect();
+                    dirs_for_display(&dirs)
                 }
             )
         });
@@ -827,12 +865,21 @@ impl<'a> MuslWalk<'a> {
                 system_dir: None,
             });
         }
-        let in_dir = |dir: &PathBuf| {
-            let path = dir.join(name);
-            exists_in(root, &path).then(|| Found {
-                path,
-                origin: musl_origin(root, &opened_in(dir, name)),
-                system_dir: None,
+        let in_dir = |dir: &MuslDir| {
+            let path = dir.path.join(name);
+            exists_in(root, &path).then(|| {
+                let mut origin = musl_origin(root, &opened_in(&dir.path, name));
+                if dir.from_cwd {
+                    // musl opened it with no `/` before the entry.
+                    let text = origin.as_os_str().as_bytes();
+                    origin = OsStr::from_bytes(text.strip_prefix(b"/").unwrap_or(text)).into();
+                }
+                let found = Found {
+                    path,
+                    origin,
+                    system_dir: None,
+                };
+                (found, dir.clone())
             })
         };
         let in_system = |(host, image): &(PathBuf, PathBuf)| {
@@ -843,21 +890,29 @@ impl<'a> MuslWalk<'a> {
                 system_dir: Some(image.clone()),
             })
         };
-        let searched = object.own.read.iter().find_map(in_dir);
-        if let Some(found) = searched.or_else(|| self.system.iter().find_map(in_system)) {
-            return Some(found);
-        }
-        let found = object.own.kept.iter().find_map(in_dir)?;
+        let (found, dir) = match object.own.read.iter().find_map(in_dir) {
+            Some((found, dir)) if !dir.from_cwd => return Some(found),
+            Some(from_cwd) => from_cwd,
+            None => match self.system.iter().find_map(in_system) {
+                Some(found) => return Some(found),
+                None => object.own.kept.iter().find_map(in_dir)?,
+            },
+        };
+        let looks = if dir.from_cwd {
+            "looks only if the working directory is /"
+        } else {
+            "never looks"
+        };
         push_unique(
             &mut self.unsearched,
             format!(
-                "{} needs `{}`, found at {}. musl's loader does not search that directory for it, \
-                 or only if the working directory is /. So the program can fail to start, or to \
-                 open the library. Set an absolute directory in place of `$ORIGIN` in the search \
-                 path",
+                "{} needs `{}`, found at {}, where musl's loader {looks}. So the program can \
+                 fail to start, or to open the library. Set an absolute directory in place of \
+                 `$ORIGIN` in the search path of {}",
                 printable(&object.obj_path),
                 escape_for_display(name),
                 printable(&found.path),
+                printable(&dir.owner),
             ),
         );
         Some(found)

@@ -694,15 +694,14 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
         touch(&root.join(dir).join("libb.so"));
     }
     let entries = ["$ORIGIN-x", "/x$ORIGIN-y", "/x/$ORIGIN/lib", "$ORIGIN/l"];
-    let by_path = [None, Some("x-y"), Some("x/lib"), Some("l")];
-    let by_search = [Some("-x"), Some("x/-y"), Some("x/lib"), Some("l")];
-    let check = |res: &Resolution, dir: Option<&str>, case: &str| match dir {
-        Some(dir) => assert_eq!(
-            path_of(res, "libb.so"),
-            root.join(dir).join("libb.so"),
-            "{case}"
-        ),
-        None => assert_eq!(res.missing, ["libb.so"], "{case}"),
+    let by_path = ["-x", "x-y", "x/lib", "l"];
+    let by_search = ["-x", "x/-y", "x/lib", "l"];
+    let check = |res: &Resolution, dir: &str, case: &str| {
+        let want = root.join(dir).join("libb.so");
+        assert_eq!(path_of(res, "libb.so"), want, "{case}");
+        // The empty origin makes `-x` relative.
+        let relative = dir == "-x" && !case.starts_with("//") && !case.starts_with("liba");
+        assert_eq!(res.arch_warnings.len(), usize::from(relative), "{case}");
     };
     for (i, entry) in entries.into_iter().enumerate() {
         let infos = HashMap::from([(top.clone(), bin(&["libb.so"], &[], &[entry]))]);
@@ -784,7 +783,7 @@ fn a_directory_that_musl_does_not_search_comes_last_and_warns() {
     let (path, warnings) = found();
     assert_eq!(path, beside);
     let said = format!(
-        "{} needs `liba.so`, found at {}. musl's loader does not search that directory",
+        "{} needs `liba.so`, found at {}, where musl's loader never looks.",
         top.display(),
         beside.display()
     );
@@ -797,6 +796,98 @@ fn a_directory_that_musl_does_not_search_comes_last_and_warns() {
     assert_eq!(found(), (system, Vec::new()));
 }
 
+// TASK-851. musl reads `-x` in its place in the order, from the working directory. So a library there
+// goes before the later entries and the system dirs, and warns. Its own origin is `-x`.
+#[test]
+fn an_entry_that_an_empty_origin_makes_relative_keeps_its_place_and_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    setup(root);
+    let top = root.join("exe");
+    let liba = root.join("-x/liba.so");
+    for file in ["exe", "-x/liba.so", "d/liba.so", "usr/lib/liba.so"] {
+        touch(&root.join(file));
+    }
+    for dir in ["q-x", "q/-x"] {
+        touch(&root.join(dir).join("libb.so"));
+    }
+    let infos = HashMap::from([
+        (top.clone(), bin(&["liba.so"], &[], &["$ORIGIN-x:/d"])),
+        (liba.clone(), elf(&["libb.so"], &[], &["/q$ORIGIN"], None)),
+    ]);
+    let res = resolve(&top, root, infos);
+    assert_eq!(path_of(&res, "liba.so"), liba);
+    assert_eq!(path_of(&res, "libb.so"), root.join("q-x/libb.so"));
+    let said = format!(
+        "{0} needs `liba.so`, found at {1}, where musl's loader looks only if the working directory \
+         is /. So the program can fail to start, or to open the library. Set an absolute directory in \
+         place of `$ORIGIN` in the search path of {0}",
+        top.display(),
+        liba.display()
+    );
+    assert_eq!(res.arch_warnings, [said]);
+}
+
+// TASK-851. Under a sysroot, the readings of releases to 2.7.3 still find a library, with a warning
+// that names the object whose search path to change: with the normalised directory as the origin, and
+// with the root's prefix in it.
+#[test]
+fn the_old_readings_under_a_root_find_a_library_and_name_the_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let (liba, next) = (root.join("d/liba.so"), root.join("e/libb.so"));
+    let normal = root.join("d-x/libc1.so");
+    let inside = root.join("y/d-z/libc1.so");
+    let prefixed = root.join(format!("x{}/libc1.so", root.join("d").display()));
+    for file in [&liba, &next] {
+        touch(file);
+    }
+    for (entry, at) in [
+        ("$ORIGIN-x", &normal),
+        ("/y$ORIGIN-z", &inside),
+        ("/x/$ORIGIN", &prefixed),
+    ] {
+        touch(at);
+        let own = format!("{entry}:/e");
+        let infos = HashMap::from([
+            (exe.clone(), bin(&["liba.so"], &[], &["/d/"])),
+            (liba.clone(), elf(&["libb.so"], &[], &[&own], None)),
+            (next.clone(), elf(&["libc1.so"], &[], &[], None)),
+        ]);
+        let res = resolve(&exe, root, infos);
+        assert_eq!(&path_of(&res, "libc1.so"), at);
+        let [warning] = &res.arch_warnings[..] else {
+            panic!("{:?}", res.arch_warnings);
+        };
+        let needs = format!("{} needs `libc1.so`, found at ", next.display());
+        let owner = format!("in the search path of {}", liba.display());
+        assert!(
+            warning.starts_with(&needs) && warning.ends_with(&owner),
+            "{warning}"
+        );
+    }
+}
+
+// TASK-851. Only the root's own bytes come off, so another spelling of it stays whole.
+#[test]
+fn the_origin_loses_only_the_bytes_of_the_root() {
+    let root = Path::new("/srv/root");
+    for (opened, origin) in [
+        ("/srv/root/x/liba.so", "/x"),
+        ("/srv/root/liba.so", "/"),
+        ("/srv//root/x/liba.so", "/srv//root/x"),
+        ("/srv/rootx/liba.so", "/srv/rootx"),
+    ] {
+        let got = musl_origin(root, Path::new(opened));
+        assert_eq!(got.as_os_str(), origin, "{opened}");
+    }
+}
+
+fn paths_of(dirs: &[MuslDir]) -> Vec<PathBuf> {
+    dirs.iter().map(|dir| dir.path.clone()).collect()
+}
+
 // TASK-851. The same on the host, where the program sits at the top of `/`.
 #[test]
 fn a_program_at_the_top_of_the_host_has_an_empty_origin() {
@@ -805,11 +896,12 @@ fn a_program_at_the_top_of_the_host_has_an_empty_origin() {
         let origin = start_origin(host, Path::new("/exe"));
         let info = bin(&[], &[], &[raw]);
         let dirs = musl_object_dirs(&info, Path::new("/exe"), host, &origin, host, &mut vec![]);
-        (dirs.read, dirs.kept)
+        (paths_of(&dirs.read), paths_of(&dirs.kept))
     };
     let paths = |all: &[&str]| -> Vec<PathBuf> { all.iter().map(PathBuf::from).collect() };
     assert_eq!(dirs("$ORIGIN"), (vec![], paths(&["/"])));
-    assert_eq!(dirs("$ORIGIN-x"), (vec![], paths(&["/-x"])));
+    assert_eq!(dirs("$ORIGIN-x"), (paths(&["/-x"]), vec![]));
+    assert_eq!(dirs("lib:x$ORIGIN"), (vec![], vec![]));
     assert_eq!(dirs("/x$ORIGIN-y"), (paths(&["/x-y"]), paths(&["/x/-y"])));
     assert_eq!(dirs("$ORIGIN/l"), (paths(&["/l"]), vec![]));
 }
@@ -828,9 +920,9 @@ fn origin_expands_in_one_pass() {
         &mut notes,
     );
     assert!(notes.is_empty(), "{notes:?}");
-    assert!(dirs.kept.is_empty(), "{:?}", dirs.kept);
+    assert!(dirs.kept.is_empty());
     assert_eq!(
-        dirs.read,
+        paths_of(&dirs.read),
         [
             PathBuf::from("/srv/$ORIGIN/a"),
             PathBuf::from("/srv/$ORIGINx"),

@@ -44,7 +44,9 @@ pub struct DepGraphReport {
     /// for the program and all `--include` libraries together is needed to find every library, also
     /// one for each object and each library it needs that the loader can fail to find, or one for the
     /// file that is refused. For a glibc program, also one for each object and each name with a `$`
-    /// token that it needs, if the library was found at the name as written.
+    /// token that it needs, if the library was found at the name as written. For a musl program, also
+    /// one for each object and each library it needs that was found where the loader never looks, or
+    /// looks only from the working directory `/`.
     pub warnings: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]

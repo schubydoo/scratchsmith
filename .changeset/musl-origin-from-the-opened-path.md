@@ -2,6 +2,6 @@
 default: patch
 ---
 
-#### `pack` and `graph` read `$ORIGIN` for a musl program as musl's loader does
+#### A musl program whose search path uses `$ORIGIN` packs with the libraries that it loads
 
-musl takes `$ORIGIN` from the text of the path that it opened: it is empty for a program at `/app`, and `/d/` for a library that the search entry `/d/` finds. Up to 2.7.3, scratchsmith took the directory instead. So it could report a library missing and exit `1` although the program starts, or put another copy in the image than the one that musl loads. Now it searches as musl does. If a library is only in a directory that musl does not search for it, `pack` and `graph` still take it and exit `0`, but now they warn that the program can fail to start.
+Up to 2.7.3, `pack` and `graph` could report a library of a musl program missing and exit `1` although the program starts, or take another copy than the one that it loads. That happened for a program at the top of `/`, such as `/app`, and for a search path such as `/d/`. Now they read `$ORIGIN` as musl does. If musl never looks where a library was found, or only from the working directory `/`, they still take it and exit `0`, but warn that the program can fail to start.

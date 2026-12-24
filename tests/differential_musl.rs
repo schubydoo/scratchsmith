@@ -34,6 +34,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,9 @@ use common::{musl_gcc, skip_required};
 const DEFAULT_SEED: u64 = 0x5eed_3000;
 // About 140 ms a case. The nightly `differential` workflow runs thousands from a fresh seed.
 const DEFAULT_CASES: u64 = 64;
+// A layout where only a directory that musl does not search has a library, about one in 300. It runs
+// after the others, so that the warning is always tested.
+const WARNED_SEED: u64 = 0x5eed_3235;
 const LOADER: &str = "/lib/ld-musl-x86_64.so.1";
 
 #[derive(Clone, Copy, Debug)]
@@ -91,7 +95,7 @@ const SHADOW: &str = "shadow";
 const LIB_DIRS: &[&str] = &["lib", "lib/sub", "x:y", "deps/a", "opt/lib64"];
 // `$ORIGIN-x` for a library that musl opened as `lib/NAME`, and as `lib//NAME`.
 const GLUED: &[&str] = &["lib-x", "lib/-x"];
-const UNSEARCHED: &str = "musl's loader does not search that directory for it";
+const UNSEARCHED: &str = "where musl's loader never looks.";
 const DIR_LINK: &str = "ln";
 const DIR_LINK_TARGET: &str = "lib/sub";
 
@@ -592,7 +596,7 @@ fn graphed(graph: &Output) -> BTreeSet<PathBuf> {
 }
 
 // One case. Returns whether pack succeeded, or a description of the broken invariant.
-fn check(seed: u64) -> Result<bool, String> {
+fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("case");
     let mut rng = Rng::new(seed);
@@ -640,6 +644,7 @@ fn check(seed: u64) -> Result<bool, String> {
                 &pack,
             ));
         }
+        warned.set(warned.get() + 1);
         return Ok(true);
     }
     match (host.status.success(), pack.status.success()) {
@@ -679,5 +684,16 @@ fn every_packed_musl_image_runs_like_the_musl_loader_says() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return;
     }
-    run_cases("musl", DEFAULT_SEED, DEFAULT_CASES, check);
+    let warned = Cell::new(0);
+    run_cases("musl", DEFAULT_SEED, DEFAULT_CASES, |seed| {
+        check(seed, &warned)
+    });
+    warned.set(0);
+    if let Err(broken) = check(WARNED_SEED, &warned) {
+        panic!("{broken}");
+    }
+    assert!(
+        warned.get() == 1,
+        "seed {WARNED_SEED:#x} no longer reaches the warning: name another one that does"
+    );
 }
