@@ -1554,31 +1554,33 @@ fn closes_url(c: char) -> bool {
 }
 
 // `text` without the query of an address that does not show itself by `://`: one with no scheme, or a
-// percent-encoded one. A `?` or `%3F` starts one if a letter or digit follows it in the same word, so
-// the `?` at the end of a question stays.
+// percent-encoded one. A `?` starts one if a `=` follows it in the same word, as in each signed address.
+// So the `?` of a question, of a regular expression or of a lost letter (`N?o`) stays.
 fn without_queries(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for word in text.split_inclusive(|c| ends_url(c) || c == '"') {
-        // Once per word: a host can send a word of 1 MiB that is all `?`.
-        let last = word.rfind(char::is_alphanumeric).unwrap_or(0);
-        let query = word.char_indices().find_map(|(at, c)| {
-            let after = &word[at + c.len_utf8()..];
-            let after = match c {
-                '?' => after,
-                // `%253F` in an address that was encoded twice.
-                '%' => {
-                    let code = after.trim_start_matches("25");
-                    code.strip_prefix("3F").or(code.strip_prefix("3f"))?
-                }
-                _ => return None,
-            };
-            (word.len() - after.len() <= last).then_some(at)
-        });
-        let (kept, query) = word.split_at(query.unwrap_or(word.len()));
+        let is = |at: usize, plain, hex| stands_for(&word[at..], plain, hex);
+        let mut places = word.char_indices().map(|(at, _)| at);
+        // The last `=` once per word: a host can send a word of 1 MiB that is all `?`.
+        let equals = places.clone().rfind(|&at| is(at, '=', "3d")).unwrap_or(0);
+        let query = places.find(|&at| at >= equals || is(at, '?', "3f"));
+        let query = query.filter(|&at| at < equals).unwrap_or(word.len());
+        let (kept, query) = word.split_at(query);
         out.push_str(kept);
         out.push_str(&query[query.trim_end_matches(|c| closes_url(c) || c == '"').len()..]);
     }
     out
+}
+
+// Whether `text` starts with `plain`, or with its code `hex`: `%3F`, `%253F` in an address that was
+// encoded twice, or `\u003f` in JSON.
+fn stands_for(text: &str, plain: char, hex: &str) -> bool {
+    let percent = text.strip_prefix('%').map(|c| c.trim_start_matches("25"));
+    let code = percent.or(text.strip_prefix(r"\u00"));
+    text.starts_with(plain)
+        || code
+            .and_then(|c| c.get(..2))
+            .is_some_and(|c| c.eq_ignore_ascii_case(hex))
 }
 
 // Read at most `limit` bytes of the body, and whether there was more.
@@ -1866,7 +1868,8 @@ const REDIRECTS: usize = 10;
 const TOO_MANY_REDIRECTS: &str = "too many redirects, the last from ";
 
 /// `url` as an error may show it. The query of a redirect target can hold a signature that opens
-/// the blob. `shown` finds only a URL with `://` in a text, and the server can choose another.
+/// the blob. In a URL without `://`, `shown` cuts only the query, and the server can choose such a
+/// URL.
 fn shown_url(url: &reqwest::Url) -> reqwest::Url {
     let mut url = url.clone();
     // These fail only for a URL that can hold no user info.
@@ -2167,18 +2170,22 @@ mod tests {
             ),
             // An address with no scheme, or percent-encoded, also twice.
             ("at //s3/b?X-Sig=SEC,RET&a=b, no", "at //s3/b, no"),
-            ("(s3.example/b?SECRET): no", "(s3.example/b): no"),
+            ("(s3.example/b?k=SECRET): no", "(s3.example/b): no"),
             (
-                r#"{"a":"/b?sig=SECRET","b":"\/c?&SECRET","c":1}"#,
+                r#"{"a":"/b?sig=SECRET","b":"\/c?&k=SECRET","c":1}"#,
                 r#"{\"a\":\"/b\",\"b\":\"/c\",\"c\":1}"#,
             ),
-            ("<Key>b?SECRET</Key>", "<Key>b</Key>"),
+            ("<Key>b?k=SECRET</Key>", "<Key>b</Key>"),
             (
                 "to=https%3A%2F%2Fs3%2Fb%3FX-Sig%3DSECRET no",
                 "to=https%3A%2F%2Fs3%2Fb no",
             ),
-            ("s3%2fb%3fSECRET. s3%252Fb%253FSECRET", "s3%2fb. s3%252Fb"),
-            ("https://h/s3%2Fb%3FSECRET", "https://h/s3%2Fb"),
+            (
+                "s3%2fb%3fk%3dSECRET. s3%252Fb%253Fk%253DSECRET",
+                "s3%2fb. s3%252Fb",
+            ),
+            (r"/b?k\u003dSECRET\u0026a", "/b"),
+            ("https://h/s3%2Fb%3Fk=SECRET", "https://h/s3%2Fb"),
             // Not a URL: nothing goes.
             (
                 "Did you log in? See the docs",
@@ -2186,7 +2193,11 @@ mod tests {
             ),
             (r#"{"a":"why?","b":1}"#, r#"{\"a\":\"why?\",\"b\":1}"#),
             ("(really?), what?! 100%", "(really?), what?! 100%"),
-            ("? ?! there%3F", "? ?! there%3F"),
+            ("a=b? N?o autorizado", "a=b? N?o autorizado"),
+            (
+                "must satisfy regular expression '(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+'",
+                r"must satisfy regular expression \'(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+\'",
+            ),
             ("really? #1 at 5:30, a@b", "really? #1 at 5:30, a@b"),
             ("http://a/b is there?", "http://a/b is there?"),
         ] {

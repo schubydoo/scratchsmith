@@ -1,7 +1,7 @@
 #![no_main]
-//! Fuzz `registry::shown`, which every text from a registry or token host goes through before an
-//! error or a warning shows it. The result must hold no character that breaks a line and stay
-//! within its length limit.
+//! Fuzz `registry::shown`, which `src/registry.rs` puts the text of a registry or token host through
+//! before an error or a warning shows it. The result must hold no character that breaks a line and
+//! stay within its length limit.
 //!
 //! NULs split the input into the text before a URL, the URL and the text after it. The target
 //! plants a secret in the query, the fragment or the user info of the URL, or in the query of the
@@ -70,6 +70,11 @@ fuzz_target!(|data: &[u8]| {
     // Without its user info, which stays in an address that has no `://`.
     if signed.set_username("").is_ok() && signed.set_password(None).is_ok() {
         signed.set_fragment(None);
+        // Without `://`, only a `=` tells a query from normal text.
+        signed.set_query(Some(&format!(
+            "{}&k={SECRET}",
+            url.query().unwrap_or_default()
+        )));
         let bare = &signed[url::Position::BeforeHost..];
         check_hidden(bare, before, after);
         check_hidden(&percent_encoded(signed.as_str()), before, after);

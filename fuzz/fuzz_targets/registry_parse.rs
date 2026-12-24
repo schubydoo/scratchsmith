@@ -18,9 +18,10 @@ const SIGNATURES: [&str; 2] = [
     "cosign container image signature",
 ];
 
+// `Value` refuses some JSON in a field that scratchsmith skips, such as `1e999`. That is not judged.
 fn lists_a_signature(json: &[u8]) -> bool {
     let Ok(list) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return false;
+        return true;
     };
     let mut entries = list.as_array().into_iter().flatten();
     entries.any(|e| {
@@ -38,13 +39,14 @@ fuzz_target!(|data: &[u8]| {
 
     let text = String::from_utf8_lossy(data);
     for body in [
-        text.to_string(),
-        format!(r#"{{"token":["{TOKEN}"]}}"#),
-        format!(r#"{{"token":{text},"access_token":"{TOKEN}"}}"#),
-        format!(r#"{{"access_token":{{"{TOKEN}":{text}}}}}"#),
-        format!(r#""{text}{TOKEN}""#),
+        data.to_vec(),
+        text.to_string().into_bytes(),
+        format!(r#"{{"token":["{TOKEN}"]}}"#).into_bytes(),
+        format!(r#"{{"token":{text},"access_token":"{TOKEN}"}}"#).into_bytes(),
+        format!(r#"{{"access_token":{{"{TOKEN}":{text}}}}}"#).into_bytes(),
+        format!(r#""{text}{TOKEN}""#).into_bytes(),
     ] {
-        if let Err(e) = select_token(body.as_bytes(), "fuzz") {
+        if let Err(e) = select_token(&body, "fuzz") {
             let e = format!("{e:#}");
             assert!(!e.contains(TOKEN), "{e}");
             assert!(!e.contains(breaks_a_line), "{e:?}");
