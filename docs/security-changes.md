@@ -161,6 +161,9 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.4:
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
+      an error on grype's own folder in `$TMPDIR`
 
 </details>
 
@@ -664,6 +667,9 @@ gate never checked. Now the pack exits `1` if grype's log shows that. The log sh
 when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
 another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
 more room.
+
+Through 2.7.3, `pack` could take one form of this error, on grype's own folder in `$TMPDIR`, for the
+loss of another temporary file. It then only warned and exited `0`. Now it exits `1` there too.
 
 </details>
 
