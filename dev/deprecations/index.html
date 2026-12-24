@@ -1240,6 +1240,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-pax-global-header-whose-name-a-runtime-acts-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A PAX global header whose name a runtime acts on
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-hard-link-that-differs-from-its-aufs-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A hard link that differs from its AUFS file
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-character-device-with-the-number-00" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A character device with the number 0:0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-whiteout-that-climbs-above-the-image-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2321,6 +2354,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-pax-global-header-whose-name-a-runtime-acts-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A PAX global header whose name a runtime acts on
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-hard-link-that-differs-from-its-aufs-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A hard link that differs from its AUFS file
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-character-device-with-the-number-00" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A character device with the number 0:0
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-whiteout-that-climbs-above-the-image-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2975,6 +3041,9 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
 <li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
 <li><a href="#link-at-the-default-sbom-path">A link at the default SBOM path</a></li>
+<li><a href="#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on</a></li>
+<li><a href="#a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file</a></li>
+<li><a href="#a-character-device-with-the-number-00">A character device with the number 0:0</a></li>
 </ul>
 </li>
 </ul>
@@ -3843,8 +3912,7 @@ entries another way, so the tree it wrote was not the image that runs:</p>
   under the legacy empty type, makes a directory and reads any data as further entries.</li>
 <li>A header that is neither ustar nor GNU, such as an old v7 header. <code>unpack</code> extracted a long-name
   or PAX extension header as a file of its own.</li>
-<li>A PAX global header, which describes no file. <code>unpack</code> deleted the path it named. Docker skips
-  it.</li>
+<li>A PAX global header, which describes no file. <code>unpack</code> deleted the path it named.</li>
 <li>A name prefix that Go reads another way. Go reads 131 bytes of prefix from a star header, and
   the ustar prefix of an old GNU header whose access or change time does not parse, which Go
   before 1.8 wrote. <code>unpack</code> read 155 bytes and no prefix, so the file landed elsewhere.</li>
@@ -3853,13 +3921,14 @@ entries another way, so the tree it wrote was not the image that runs:</p>
   bit. A blank directory mode, which Go reads as 0, ended the layer midway.</li>
 </ul>
 <p>Now <code>unpack</code> refuses a layer with any of these but the PAX global header, and exits <code>1</code> before
-it writes or deletes any file for that layer. It skips a PAX global header, as Docker does, but
-<a href="#a-pax-global-header-between-an-extension-header-and-its-entry">not one between an extension header and its entry</a>.
-The same checks apply to the entries of the OCI archive itself. Each entry that this list refuses
-is one that a runtime reads as different files than <code>unpack</code> did, and Docker's and BuildKit's tar
-writers emit none of them, so no working image depends on the old reading. A prefix or mode that
-both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
-not a directory, still unpacks.</p>
+it writes or deletes any file for that layer. It skips a PAX global header, except
+<a href="#a-pax-global-header-whose-name-a-runtime-acts-on">one whose name a runtime acts on</a> or one
+<a href="#a-pax-global-header-between-an-extension-header-and-its-entry">between an extension header and its entry</a>.
+The same checks, but not that of the global header's name, apply to the entries of the OCI archive
+itself. Each entry that this list refuses is one that a runtime reads as different files than
+<code>unpack</code> did, and Docker's and BuildKit's tar writers emit none of them, so no working image depends
+on the old reading. A prefix or mode that both readers agree on, such as a GNU header whose times
+parse, or a blank mode on an entry that is not a directory, still unpacks.</p>
 <p>Through 2.7.0, <code>unpack</code> also kept a zero byte inside a GNU long name, where Go ends the name. So it
 skipped an entry such as <code>usr/bin/evil</code>, a zero byte and <code>/.wh.</code> as a whiteout, and exited <code>0</code>,
 where a runtime extracts <code>usr/bin/evil</code>. Now <code>unpack</code> refuses a layer with a zero byte in the name
@@ -3881,6 +3950,58 @@ The error comes from the tar library:
 <code>pax global extensions entry found between an extension entry and the member it describes</code>.
 Docker still accepts such an image. We found no tool that writes one: we looked at archives from
 Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.</p>
+</details>
+<details>
+<summary>
+<h4 id="a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on<a class="headerlink" href="#a-pax-global-header-whose-name-a-runtime-acts-on" title="Permanent link">&para;</a></h4>
+</summary>
+<p>containerd, and so Docker with the containerd image store, acts on the name of a PAX global header,
+or on its own <code>path</code> record. It makes the directory above, honors a whiteout marker, and deletes a
+file of that name. Docker's classic image store does the same, except with native overlay storage.
+From 2.6.0 through 2.7.1, <code>unpack</code> did not check the name, so its tree could hold files that the
+container lacks.</p>
+<p>Now <code>unpack</code> exits <code>1</code> if the name is a whiteout marker or the image root, has a <code>..</code> part, is in
+use in the image, or cannot be looked up there. It does the same if the name lies in a directory:</p>
+<ul>
+<li>that cannot be looked up in the layers below</li>
+<li>that a whiteout of this layer covers and that has no entry of its own</li>
+<li>that is a symlink in a layer below, or a file there that this layer does not replace with a
+  directory</li>
+<li>that this layer adds as a file or link</li>
+<li>that is absent and is the name of another such header</li>
+</ul>
+<p>It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through a link
+of the same layer is found after the layer's first writes.</p>
+<p>If the directory is only absent, <code>unpack</code> still exits <code>0</code>. It prints a warning that names the header
+and the directory, because some container runtimes make that directory and <code>unpack</code> does not. It
+prints none if the final tree has the directory, or something else in its place.</p>
+<p>The header of <code>git archive</code> passes. GNU tar with <code>--pax-option=KEY=VALUE</code> names its header
+<code>$TMPDIR/GlobalHead.1</code>, in <code>/tmp</code> by default. So an image that <code>docker import</code> made from such a tar
+gets that warning if it has no <code>/tmp</code>, and is refused if its <code>/tmp</code> is a symlink. Add
+<code>globexthdr.name=pax_global_header</code> to the options to avoid both.</p>
+</details>
+<details>
+<summary>
+<h4 id="a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file<a class="headerlink" href="#a-hard-link-that-differs-from-its-aufs-file" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Docker's old AUFS storage kept files with hard links in <code>.wh..wh.plnk</code> at the root of a layer. The
+classic image store, except with native overlay storage, finds such a file by the last part of its
+name and makes each hard link to it a separate file with its content, mode and owner. Through 2.7.1,
+<code>unpack</code> used the mode and owner of the last link, so it could report a program as plain that is
+setuid in the container.</p>
+<p>Now <code>unpack</code> refuses a hard link to such a file, and exits <code>1</code>, if the link gives another mode or
+owner, or leads to the file by another name, or if another entry took the file's place or the last
+part of its name. The entries of a layer that AUFS wrote agree, so it still unpacks. The layer's
+whiteouts and earlier entries are already applied when <code>unpack</code> exits.</p>
+</details>
+<details>
+<summary>
+<h4 id="a-character-device-with-the-number-00">A character device with the number 0:0<a class="headerlink" href="#a-character-device-with-the-number-00" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Overlay storage marks a deleted file with a character device 0:0, so Docker hides the lower file at
+the path of such an entry. Through 2.7.1, <code>unpack</code> wrote an empty file there and said nothing. Now
+it exits <code>1</code> before it writes or deletes any file for that layer. It compares the bits that the
+kernel keeps. No driver uses 0:0, so no working image needs it.</p>
 </details>
 <details>
 <summary>
@@ -3959,19 +4080,21 @@ layer could make those records many times its size.</p>
   the parent directories that each entry's path makes</li>
 <li>an entry path over 64 KiB, before or after its symlinks resolve</li>
 <li>an entry whose path makes more than 1,024 parent directories</li>
-<li>setuid, setgid and restricted directory paths and hard link names over 64 MiB in all</li>
+<li>setuid, setgid, restricted directory, device, FIFO and AUFS file paths, hard link names, and the
+  names of PAX global headers to warn about, with their directories and 160 bytes for each, over
+  64 MiB in all</li>
 </ul>
 <p>A layer whose entries alone pass the first limit is refused before it changes anything.</p>
 <p>Through 2.7.0, the limit of 1,024 counted only the directories that <code>unpack</code> had to make, after a
 check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
 deep path took more than 1 GiB of memory. Now <code>unpack</code> also refuses a layer in which the path of an
-entry or a whiteout names more than 1,024 parent directories, even when they exist already. It
-exits <code>1</code> before it writes or deletes any file for that layer. No image that we know of nests
-directories near that deep.</p>
+entry, a whiteout or a PAX global header names more than 1,024 parent directories, even when they
+exist already. It exits <code>1</code> before it writes or deletes any file for that layer. No image that we
+know of nests directories near that deep.</p>
 <p>Through 2.7.0, nothing bounded the paths of one layer in all, and <code>unpack</code> holds them in memory. So
 an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now <code>unpack</code> refuses a layer
-whose paths, whiteouts included, take more than 256 MiB in all, in the same way. A layer of 2.6
-million files with paths of 100 bytes stays under that limit.</p>
+whose paths, whiteouts and PAX global header names included, take more than 256 MiB in all, in the
+same way. A layer of 2.6 million files with paths of 100 bytes stays under that limit.</p>
 </details>
 <h3 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h3>
 <details id="checksums-signed-from-another-branch">

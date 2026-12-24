@@ -4971,12 +4971,18 @@ bits, with the mode and the owner that the image gives it. The <code>privileged_
 <code>--format json</code> lists the same ones. A hard link entry sets the mode and owner of the file it
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.</p>
+<p><code>unpack</code> writes an empty file in place of a device or FIFO, and prints one warning line on standard
+error for each one in the final image, with its path and type. It also warns about
+<a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a PAX global header</a> for which some
+container runtimes make a directory that the unpacked tree lacks.</p>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
-names what it refused. Two of them can hit honest input:</p>
+names what it refused. Three of them can hit honest input:</p>
 <ul>
 <li>an archive that somebody compressed. Decompress it first.</li>
 <li>an OCI artifact that is not a container image, such as a Helm chart. <code>unpack</code> cannot read it.</li>
+<li><a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that GNU tar writes</a> with
+  <code>--pax-option</code>, if <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run) is a symlink in the image.</li>
 </ul>
 <p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -5016,6 +5022,11 @@ deletes any file:</p>
 <li>an empty GNU long name or link</li>
 <li>in a layer, a name with a zero byte, or a link whose target has one</li>
 <li>a name prefix or mode that Go reads another way</li>
+<li>in a layer, a PAX global header that is malformed, is over 1 MiB, or has
+  <a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a name that a runtime acts on</a></li>
+<li>in a layer,
+  <a href="../deprecations/#a-hard-link-that-differs-from-its-aufs-file">a hard link that differs from its AUFS file</a>
+  (found only as <code>unpack</code> writes the layer)</li>
 </ul>
 <p>It refuses these whiteouts:</p>
 <ul>
@@ -5023,6 +5034,7 @@ deletes any file:</p>
 <li>a whiteout and an entry for the same path or beneath it</li>
 <li>a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
   directory at that path</li>
+<li>a character device with the number 0:0, which the overlay storage of Docker reads as a whiteout</li>
 </ul>
 <p>It refuses these too:</p>
 <ul>
@@ -5084,15 +5096,15 @@ tool does, so <code>/index.json</code> counts as a second <code>index.json</code
 <td>64 KiB</td>
 </tr>
 <tr>
-<td>The paths of one layer's entries and whiteouts, in all</td>
+<td>The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all</td>
 <td>256 MiB</td>
 </tr>
 <tr>
-<td>Parent directories that one entry makes, or that its path in a layer names</td>
+<td>Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names</td>
 <td>1,024</td>
 </tr>
 <tr>
-<td>The setuid, setgid and restricted directory paths and the hard link names that <code>unpack</code> records, in all</td>
+<td>The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that <code>unpack</code> records, in all</td>
 <td>64 MiB</td>
 </tr>
 <tr>
@@ -5251,9 +5263,11 @@ over the link. Other runtimes follow the link. For example:</p>
   layer. <code>unpack</code> finds this case only as it writes the layer. So the whiteouts and earlier
   entries of the layer are already applied when it exits <code>1</code>.</li>
 </ul>
-<p><code>unpack</code> reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
-Docker does. It refuses one between an extension header and the entry that it describes, because
-some tar readers apply the extension header to that entry and Docker drops it.</p>
+<p><code>unpack</code> reads every gzip member of a layer, as Docker does. A PAX global header describes
+no file, so <code>unpack</code> skips each one that it does not refuse. It finds a name in use through a link of
+the same layer only as it writes the layer. It also refuses a PAX global header between an extension
+header and the entry that it describes, because some tar readers apply the extension header to that
+entry and Docker drops it.</p>
 </details>
 <h2 id="automate-the-pack">Automate the pack<a class="headerlink" href="#automate-the-pack" title="Permanent link">&para;</a></h2>
 <h3 id="pack-again-on-every-change">Pack again on every change<a class="headerlink" href="#pack-again-on-every-change" title="Permanent link">&para;</a></h3>
