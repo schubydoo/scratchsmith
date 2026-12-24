@@ -590,8 +590,8 @@ impl<'a> Output<'a> {
     }
 }
 
-/// `sbom` with the paths of the tree `from` in `to`: the name of its subject and, in CycloneDX from
-/// syft 1.51.0 but not 1.57.2, the name of each file. The id of its subject, which syft makes from
+/// `sbom` with the paths of the tree `from` in `to`: the name of its subject and, in `CycloneDX`
+/// from syft 1.51.0 but not 1.57.2, the name of each file. The id of its subject, which syft makes from
 /// the path of `from`, becomes one that each run gives again.
 pub(super) fn renamed(sbom: String, from: &Path, to: &Path) -> String {
     use sha2::Digest;

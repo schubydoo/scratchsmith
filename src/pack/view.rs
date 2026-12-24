@@ -583,7 +583,8 @@ mod tests {
             // SAFETY: no handler, so nothing of this process runs in one.
             unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
             let limit = rustix::process::Resource::Fsize;
-            let mut most = rustix::process::getrlimit(limit);
+            let before = rustix::process::getrlimit(limit);
+            let mut most = before;
             most.current = Some(4096);
             rustix::process::setrlimit(limit, most).unwrap();
             let other = std::fs::read_link(base.join("other")).unwrap();
@@ -593,6 +594,8 @@ mod tests {
             assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
             let view = make(&tree, &[other, base.to_path_buf()]).unwrap();
             assert!(view.root().starts_with(base) && view.root().join("large").exists());
+            // A coverage build writes its profile at the exit, and it is larger.
+            rustix::process::setrlimit(limit, before).unwrap();
             return;
         }
         let (_tmp, base) = base();
