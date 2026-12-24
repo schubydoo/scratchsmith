@@ -2245,7 +2245,7 @@ the applied image, the platform in `index.json` counts too. `x86_64` is `amd64`.
 `docker load` can still load another image than the one that you unpacked:
 
 - An image for another platform in `manifest.json`, as `docker save` of a multi-platform image writes.
-  `unpack` warns with its config digest, also with `--platform`. `docker run` starts such an image.
+  `unpack` warns with its config digest, also with `--platform`. `docker run` does not refuse such an image.
   It prints a warning only when the image does not match the platform of the host.
 - Another image of `index.json`, under its own name or none, or for another platform. `unpack` warns
   when `index.json` lists more than one entry, but not with `--platform`.
