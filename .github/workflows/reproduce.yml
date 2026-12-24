@@ -22,6 +22,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/actions/release-build/**
+      - .github/actions/install-zig/**
       - .github/workflows/reproduce.yml
       - scripts/build-release-binary.sh
       # A dependency bump can add a crate that embeds a host path; catch it before a release.

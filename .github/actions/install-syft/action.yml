@@ -1,37 +1,34 @@
 name: Install syft
 description: >-
-  Install syft with anchore's download-syft, and try again when the download fails.
+  Download the pinned syft release, check its sha256, and put syft on the PATH.
   Every workflow that needs syft uses this, so they share one pin.
 
-# download-syft gives up on the first bad response from github.com, and a short
-# github.com outage then fails every job that needs syft. So up to four attempts, waiting
-# 30 s, 60 s and 120 s between them. Keep the four pins equal: Renovate bumps them together.
+# This replaces anchore's download-syft, which runs an install script from the syft tag and has
+# no checksum input. The pin is the x86_64 archive: every job that uses this runs on ubuntu-latest.
 
 runs:
   using: composite
   steps:
-    - id: try1
-      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-      continue-on-error: true
-    - if: steps.try1.outcome == 'failure'
-      shell: bash
-      run: echo "::warning::syft download failed, trying again in 30 s" && sleep 30
-    - id: try2
-      if: steps.try1.outcome == 'failure'
-      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-      continue-on-error: true
-    - if: steps.try2.outcome == 'failure'
-      shell: bash
-      run: echo "::warning::syft download failed, trying again in 60 s" && sleep 60
-    - id: try3
-      if: steps.try2.outcome == 'failure'
-      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-      continue-on-error: true
-    - if: steps.try3.outcome == 'failure'
-      shell: bash
-      run: echo "::warning::syft download failed, trying again in 120 s" && sleep 120
-    - id: try4
-      if: steps.try3.outcome == 'failure'
-      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
     - shell: bash
-      run: syft version
+      env:
+        # Keep the annotation directly above the VERSION line, and the SHA256 line right after
+        # it. Renovate bumps the version, and its postUpgradeTask runs
+        # `scripts/check_binary_dep_pins.py --fix`, which writes the digest that GitHub
+        # publishes for the asset. binary-dep-pins.yml verifies it.
+        # renovate: datasource=github-releases depName=anchore/syft
+        SYFT_VERSION: "1.57.2"
+        SYFT_SHA256: "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b" # for 1.57.2
+      run: |
+        set -euo pipefail
+        name="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+        dir="$RUNNER_TEMP/syft"
+        mkdir -p "$dir"
+        cd "$dir"
+        # The waits double from 1 s, so 8 retries ride out a github.com outage of about 4 min.
+        curl -fsSL --retry 8 --retry-all-errors -o "$name" \
+          "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/$name"
+        # Nothing from the archive may run before this line passes.
+        echo "$SYFT_SHA256  $name" | sha256sum -c --strict -
+        tar -xzf "$name" syft
+        ./syft --version | grep -qx "syft ${SYFT_VERSION}"
+        echo "$dir" >> "$GITHUB_PATH"

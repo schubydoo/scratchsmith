@@ -1,0 +1,56 @@
+name: Install zig
+description: >-
+  Download the pinned zig release, check its sha256, and put zig on the PATH.
+  The release-build action and the musl job of ci.yml use this, so they share one pin.
+
+# This replaces mlugg/setup-zig, which has no checksum input. It uses no Actions cache. The hash
+# covers the whole tarball, because the libc in the release binaries comes from its lib/ directory.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        # Part of the release recipe (REPRODUCE.md): another version changes the release bytes.
+        # Change the version and both hashes together. The hashes are the `shasum` values of
+        # x86_64-linux and aarch64-linux in https://ziglang.org/download/index.json.
+        # scripts/check_binary_dep_pins.py does not read them: GitHub does not host these files.
+        # renovate: datasource=github-releases depName=ziglang/zig
+        ZIG_VERSION: "0.15.1"
+        ZIG_SHA256_X86_64: "c61c5da6edeea14ca51ecd5e4520c6f4189ef5250383db33d01848293bfafe05" # for 0.15.1
+        ZIG_SHA256_AARCH64: "bb4a8d2ad735e7fba764c497ddf4243cb129fece4148da3222a7046d3f1f19fe" # for 0.15.1
+      run: |
+        set -euo pipefail
+        arch="$(uname -m)"
+        case "$arch" in
+          x86_64) sha256="$ZIG_SHA256_X86_64" ;;
+          aarch64) sha256="$ZIG_SHA256_AARCH64" ;;
+          *) echo "::error::no zig pin for $arch"; exit 1 ;;
+        esac
+        name="zig-$arch-linux-$ZIG_VERSION"
+        dir="$RUNNER_TEMP/zig"
+        mkdir -p "$dir"
+        cd "$dir"
+        fetch() { curl -fsSL --proto '=https' --connect-timeout 10 "$@"; }
+        # ziglang.org asks CI to use its community mirrors in random order, and the site itself
+        # only last. The named mirror is for when the site, and so the list, is down.
+        mirrors="$(fetch --max-time 30 https://ziglang.org/download/community-mirrors.txt | shuf)" \
+          || echo "::warning::could not read the list of zig mirrors"
+        got=
+        while read -r base; do
+          [ -n "$base" ] || continue
+          echo "Downloading $name.tar.xz from $base"
+          if fetch --max-time 120 -o "$name.tar.xz" --url "$base/$name.tar.xz?source=github-actions"; then
+            got=1
+            break
+          fi
+        done <<< "$mirrors
+        https://ziglang.freetls.fastly.net
+        https://ziglang.org/download/$ZIG_VERSION"
+        [ -n "$got" ] || { echo "::error::no mirror served $name.tar.xz"; exit 1; }
+        # Nothing from the tarball may run before this line passes. A mismatch stops the job and
+        # does not try the next mirror, so a stale pin or a changed file is never hidden.
+        echo "$sha256  $name.tar.xz" | sha256sum -c --strict -
+        tar -xJf "$name.tar.xz"
+        [ "$("./$name/zig" version)" = "$ZIG_VERSION" ]
+        echo "$dir/$name" >> "$GITHUB_PATH"
