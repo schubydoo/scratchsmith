@@ -295,7 +295,7 @@ in COMPATIBILITY.md lets a minor or patch release refuse input that is the attac
 that would pass what it did not check, stop using a file that the user did not name, or make a result
 safe that is itself the hazard. Each case below says what the old versions did, and what scratchsmith does
 now. The cases are in
-seven groups, by what the case is about:
+eight groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
@@ -303,6 +303,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
+| [The checks of `verify`](#the-checks-of-verify) | `verify` | An image with an attestation and no signature |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
@@ -455,6 +456,8 @@ release is under each of them, with the part that changed.
       the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
+- Through 2.7.2:
+    - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
 
 </details>
 
@@ -1240,6 +1243,29 @@ challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text sea
 another. So where the challenge is well-formed, the new realm read fails the login only if such a
 client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
 nothing, because it checked the realm it used.
+
+</details>
+
+### The checks of `verify`
+
+These cases are about what `verify` accepts as a signature by the signer that you name.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An image with an attestation and no signature
+
+</summary>
+
+`verify` checks the signature on an image with `cosign verify`. cosign 3 up to 3.1.5 also counts an
+attestation there, such as an SBOM, so it reports success for an image that has an attestation by the
+signer and no signature. Through 2.7.2, `verify` then exited `0` and reported a signature.
+
+Now `verify` reads what cosign found and needs at least one image signature, in the form of cosign 3
+or in the older form. Without one, or when it cannot read cosign's output, it exits `1`. cosign 3.1.6
+and later refuse such an image themselves. Every version of cosign still works, and an image that
+`pack --push --sign` or `index --sign` signed still passes. If `verify` now fails for your image, sign
+it: `cosign sign` with the image's digest adds the signature.
 
 </details>
 

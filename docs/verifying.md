@@ -155,6 +155,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   with no SBOM, or for an index.
 - **A tag:** verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.
+- **A signature:** an attestation alone does not pass, whatever version of cosign you have. The image
+  needs [a signature](deprecations.md#an-image-with-an-attestation-and-no-signature).
 - **An index** that `index --sign` signed: verify checks the signature on the index. It does not
   check the images that the index lists, and `--sbom` is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
