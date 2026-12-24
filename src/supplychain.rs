@@ -729,7 +729,7 @@ impl<R> TraceLog<R> {
     // The longest rest of an error after `temp`: a path, and the reason.
     const REST: usize = 8192;
     // More than `[0012] DEBUG`, also behind the time that a wrapper can put before it.
-    const HEAD: usize = 64;
+    const HEAD: usize = 1024;
 
     fn new(log: R, temp: &Path) -> Self {
         let temp = temp.as_os_str().as_bytes();
@@ -771,13 +771,18 @@ impl<R> TraceLog<R> {
     fn pass(&mut self, new: &[u8]) {
         for part in new.split_inclusive(|b| *b == b'\n') {
             let ends = part.ends_with(b"\n");
-            if self.in_line {
-                self.emit(part);
-            } else {
-                self.head.extend_from_slice(part);
-                if ends || self.head.len() >= Self::HEAD {
+            let mut rest = part;
+            if !self.in_line {
+                // Never more than `HEAD`, or the verdict depends on how the log was cut.
+                let head = part.len().min(Self::HEAD - self.head.len());
+                self.head.extend_from_slice(&part[..head]);
+                rest = &part[head..];
+                if self.head.len() == Self::HEAD || (ends && rest.is_empty()) {
                     self.settle();
                 }
+            }
+            if !rest.is_empty() {
+                self.emit(rest);
             }
             self.in_line = self.head.is_empty() && !ends;
         }
@@ -817,27 +822,30 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     // `write DIR/syft-cataloger-1/archive-contents-2/archive-app.jar: no space left on device`
     let path = text.strip_prefix('/')?;
     // A Go module that syft downloads for its license is no file of the image.
-    let module = |p: &str| p.starts_with("gomodule-");
-    let (what, unusable) =
-        if path.starts_with("syft-") && !path.split('/').nth(1).is_some_and(module) {
-            (Unwritten::ImageFile, &[][..])
-        } else if path.starts_with("getter") || path.starts_with("grype-") {
-            // `getter1/archive` or `grype-db-listing1`
-            (Unwritten::Database, &UNUSABLE[..])
-        } else {
-            (Unwritten::Other, &[][..])
-        };
-    let told = |(reason, _): &&(&str, &str)| {
-        let failed = path.split_once(&format!(": {reason}"));
-        // Only the last part of the path has a name from the image. A space before it means that
-        // the error belongs to a later entry of the log, about another file.
-        failed.is_some_and(|(path, _)| {
-            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            !folder.contains(char::is_whitespace)
-        })
+    // Only up to the first `:`, because an image path can follow the error.
+    let own = path.split(':').next().unwrap_or_default();
+    let module = own
+        .split('/')
+        .nth(1)
+        .is_some_and(|p| p.starts_with("gomodule-"));
+    let (what, unusable) = if path.starts_with("syft-") && !module {
+        (Unwritten::ImageFile, &[][..])
+    } else if path.starts_with("getter") || path.starts_with("grype-") {
+        // `getter1/archive` or `grype-db-listing1`
+        (Unwritten::Database, &UNUSABLE[..])
+    } else {
+        (Unwritten::Other, &[][..])
     };
-    let error = WRITE_ERRORS.iter().chain(unusable).find(told)?;
-    Some(loss(what, error))
+    let errors = WRITE_ERRORS.iter().chain(unusable);
+    let told = errors.filter_map(|error| Some((path.find(&format!(": {}", error.0))?, error)));
+    // The first one in the text, so that the result does not depend on how the log was cut. It can
+    // stand in the name of a file whose real error is another one. That counts as a loss too,
+    // because the two cannot be told apart.
+    let (at, error) = told.min_by_key(|(at, _)| *at)?;
+    // Only the last part of the path has a name from the image. A space before it means that
+    // the error belongs to a later entry of the log, about another file.
+    let folder = path[..at].rsplit_once('/').map_or("", |(folder, _)| folder);
+    (!folder.contains(char::is_whitespace)).then(|| loss(what, error))
 }
 
 // `TraceLog::quoted` for the line that starts with `head`, after `before`.
@@ -1452,6 +1460,16 @@ mod tests {
                 "dir: stat /t/.tmpAb: no such file or directory location=/app/a",
                 "no such file or directory",
             ),
+            // What follows the error does not change what was lost.
+            (
+                "error=open /t/.tmpAb/syft-1: too many open files location=/gomodule-1/a",
+                "too many open files",
+            ),
+            // Two reasons, in an order that `WRITE_ERRORS` does not have.
+            (
+                "error=write /t/.tmpAb/syft-1/a: file too large: no space left on device",
+                "file too large",
+            ),
         ] {
             let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));
             for step in [61, 8192, 100_000] {
@@ -1559,6 +1577,14 @@ mod tests {
         let log = kept.join(&format!("{config}{color}[0001] TRACE hunter2 {filler}\n"));
         for step in [1, 7, 63, 64, 8192] {
             assert_eq!(read_log(log.as_bytes(), step).1, kept.concat(), "{step}");
+        }
+        // The verdict on a line does not depend on how it was cut.
+        for (before, passes) in [(200, false), (1100, true)] {
+            let line = format!("{} DEBUG x\n", "x".repeat(before));
+            for step in [1, 100, 8192] {
+                let passed = read_log(line.as_bytes(), step).1;
+                assert_eq!(passed == line, passes, "{before} {step}");
+            }
         }
         // Forms that syft and grype do not use here.
         for first in [
