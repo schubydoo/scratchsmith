@@ -2019,9 +2019,9 @@ struct OnceSource<'a> {
     // a path twice (the loader, then a DT_NEEDED name of it), and the resolution keeps the
     // first pin, so each read is kept until `keep_objects` picks the one whose pin it holds.
     kept: std::cell::RefCell<HashMap<PathBuf, Vec<std::rc::Rc<ObjectRead>>>>,
-    // Each path whose read failed, of whatever type. That error ends the walk, and the walk in the
-    // other order must not read the path again: from a FIFO it gets only the rest of the stream, or
-    // waits for a writer that is gone.
+    // Each `--include` path whose read by the walk failed, of whatever file type. That error ends
+    // the walk, and the walk in the other order must not read the path again: from a FIFO it gets
+    // only the rest of the stream, or waits for a writer that is gone.
     spent: std::cell::RefCell<HashSet<PathBuf>>,
 }
 
