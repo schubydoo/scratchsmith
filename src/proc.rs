@@ -161,8 +161,9 @@ impl Drop for Relay {
     }
 }
 
-// Give what comes through `pipe` to `copy` until its end. Once `step_ended` is set, copy only what the pipe holds then:
-// later text is from a process that the step left running, which could hold the pipe for good.
+// Give what comes through `pipe` to `copy` until its end. Once `step_ended` is set, copy only what
+// the pipe holds then: later text is from a process that the step left running, which could hold the
+// pipe for good.
 fn copy_step_output(
     mut pipe: std::io::PipeReader,
     step_ended: &AtomicBool,
@@ -526,7 +527,7 @@ fn printed(command: &[String], until: Instant) -> bool {
 }
 
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, copy the rest of a private step's output, run the `AtSignal` commands, then end
+// left, copy the rest of what a `Relay` holds, run the `AtSignal` commands, then end
 // scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
@@ -698,16 +699,26 @@ pub fn quote_output(raw: &[u8], lines: usize) -> String {
 
 /// `quote_output` for output that the user has to see as it comes, such as cosign's login URL and
 /// its prompt without a line end. Each line goes behind `  | `, and only a character that breaks or
-/// reorders a line is escaped, a carriage return too. A tab stays: it can do neither. Nothing is
-/// cut, as a login URL can be long. Public for the `workflow_commands` fuzz target.
+/// reorders a line is escaped, a carriage return too. A tab stays: it can do neither. No text is
+/// left out, but a line past `LIVE_LINE_MAX` goes on behind a new bar. Public for the
+/// `workflow_commands` fuzz target.
+///
+/// It cannot see the line break that a terminal echoes when the user answers a prompt. So it depends
+/// on the tool to end the prompt's line itself, as cosign does after its code prompt.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct LiveQuote {
     // The start of a UTF-8 character whose other bytes have not come.
     held: Vec<u8>,
-    // In a line, so behind its `  | `.
-    in_line: bool,
+    // The bytes of the open line so far, its `  | ` too. 0 at the start of a line.
+    line: usize,
 }
+
+/// The most bytes in a line of [`LiveQuote`]. The filter of GitHub Actions ends a line longer than
+/// `LONGEST_LINE`, and the rest would show without a bar. It counts after its own rewrite, which
+/// makes 8 bytes of the 3 in `##[`. Public for the fuzz target.
+#[doc(hidden)]
+pub const LIVE_LINE_MAX: usize = crate::actions::LONGEST_LINE / 3;
 
 impl LiveQuote {
     /// The quote of the next `bytes`, in chunks of any size.
@@ -737,24 +748,32 @@ impl LiveQuote {
         if !std::mem::take(&mut self.held).is_empty() {
             self.show(char::REPLACEMENT_CHARACTER, &mut out);
         }
-        if self.in_line {
+        if self.line > 0 {
             self.show('\n', &mut out);
         }
         out
     }
 
     fn show(&mut self, c: char, out: &mut String) {
-        if !self.in_line {
-            out.push_str("  | ");
-        }
-        self.in_line = c != '\n';
+        const BAR: &str = "  | ";
+        let mut shown = String::from(c);
         if crate::display::breaks_a_line(c) && !matches!(c, '\n' | '\t') {
-            out.push_str(&crate::display::escape_for_display(
-                c.encode_utf8(&mut [0; 4]),
-            ));
-        } else {
-            out.push(c);
+            shown = crate::display::escape_for_display(&shown);
         }
+        if c != '\n' && self.line + shown.len() > LIVE_LINE_MAX {
+            out.push('\n');
+            self.line = 0;
+        }
+        if self.line == 0 {
+            out.push_str(BAR);
+            self.line = BAR.len();
+        }
+        out.push_str(&shown);
+        self.line = if c == '\n' {
+            0
+        } else {
+            self.line + shown.len()
+        };
     }
 }
 
@@ -898,6 +917,42 @@ pub(crate) mod tests {
         for size in 1..=text.len() {
             let parts: Vec<&[u8]> = text.chunks(size).collect();
             assert_eq!(quote(&parts).concat(), whole, "in parts of {size}");
+        }
+    }
+
+    #[test]
+    fn a_live_quote_puts_each_part_of_a_long_line_behind_the_bar() {
+        let quote = |text: &str, size: usize| {
+            let mut quote = LiveQuote::default();
+            let mut shown: String = text
+                .as_bytes()
+                .chunks(size)
+                .map(|p| quote.feed(p))
+                .collect();
+            shown.push_str(&quote.finish());
+            shown
+        };
+        // A line that just fits stays whole, and one more byte goes behind a bar of its own.
+        let fits = "a".repeat(LIVE_LINE_MAX - 4);
+        assert_eq!(quote(&fits, 8192), format!("  | {fits}\n"));
+        assert_eq!(
+            quote(&format!("{fits}\nb"), 8192),
+            format!("  | {fits}\n  | b\n")
+        );
+        assert_eq!(
+            quote(&format!("{fits}b"), 8192),
+            format!("  | {fits}\n  | b\n")
+        );
+        // The filter's rewrite makes `##[` longer, and an escape does the same here.
+        for part in ["a", "##[", "\u{202e}", "\u{20ac}"] {
+            let text = part.repeat(2 * crate::actions::LONGEST_LINE);
+            let shown = quote(&text, 8191);
+            assert_eq!(shown, quote(&text, 1));
+            let filtered = String::from_utf8(crate::actions::neutralise(shown.as_bytes())).unwrap();
+            for line in filtered.lines() {
+                assert!(line.starts_with("  | "), "{part:?}");
+                assert!(line.len() <= crate::actions::LONGEST_LINE, "{part:?}");
+            }
         }
     }
 

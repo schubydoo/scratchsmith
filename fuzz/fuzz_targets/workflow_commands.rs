@@ -14,13 +14,13 @@
 //!
 //! The input is also a child tool's output that an error quotes (`quote_output`). No line of it
 //! may pass for a line of scratchsmith's own. The same holds for output that is quoted as it comes
-//! (`LiveQuote`), however it was split.
+//! (`LiveQuote`), however it was split, and the filter never has to end one of its lines.
 
 use libfuzzer_sys::fuzz_target;
 // The filter ends a line held `LONGEST_LINE` long, which can change its verdict.
 use scratchsmith::actions::{neutralise, neutralise_hook, Checked, Neutraliser, LONGEST_LINE};
 use scratchsmith::display::breaks_a_line;
-use scratchsmith::proc::{quote_output, LiveQuote};
+use scratchsmith::proc::{quote_output, LiveQuote, LIVE_LINE_MAX};
 use std::io::Write;
 
 fn no_command(bytes: &[u8]) {
@@ -105,22 +105,34 @@ fuzz_target!(|data: &[u8]| {
     // One more line can say how many were left out.
     assert!(lines.count() <= chunk + 1, "too many lines: {quoted:?}");
 
-    let live = |size: usize| {
+    let live = |text: &[u8], size: usize| {
         let mut quote = LiveQuote::default();
-        let mut out: String = rest.chunks(size).map(|part| quote.feed(part)).collect();
+        let mut out: String = text.chunks(size).map(|part| quote.feed(part)).collect();
         out.push_str(&quote.finish());
         out
     };
-    let quoted = live(chunk);
-    assert_eq!(
-        quoted,
-        live(rest.len().max(1)),
-        "the quote depends on the chunk size"
-    );
+    let quoted = live(rest, chunk);
+    for size in [1, rest.len().max(1)] {
+        assert_eq!(
+            quoted,
+            live(rest, size),
+            "the quote depends on the chunk size"
+        );
+    }
     assert!(!quoted.replace(['\n', '\t'], "").contains(breaks_a_line));
     assert!(quoted.is_empty() || quoted.ends_with('\n'), "{quoted:?}");
     for line in quoted.lines() {
         assert!(line.starts_with("  | "), "not behind the bar: {line:?}");
+    }
+    // An input is too short to fill a line, so a short one with no line end is repeated. That is
+    // slow, so only for one value of the first byte.
+    if head == 0 && (1..=8).contains(&rest.len()) && !rest.contains(&b'\n') {
+        let long = rest.repeat(LIVE_LINE_MAX / rest.len() + 2);
+        let filtered = neutralise(live(&long, 8192).as_bytes());
+        for line in filtered.split(|&b| b == b'\n') {
+            assert!(line.is_empty() || line.starts_with(b"  | "));
+            assert!(line.len() <= LONGEST_LINE, "the filter would end a line");
+        }
     }
 
     // The whole input here, so a JSON seed stays JSON.

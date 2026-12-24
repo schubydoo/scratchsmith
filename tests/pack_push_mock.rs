@@ -625,6 +625,51 @@ fn what_cosign_prints_stays_behind_the_bar() {
     }
 }
 
+#[test]
+fn a_long_line_of_cosign_stays_behind_the_bar() {
+    // TASK-870. In GitHub Actions the output filter ends a line past 64 KiB, and rewrites `##[`.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let says = tmp.path().join("says");
+    let cosign = r#"[ "$1" = version ] || { cat "$SAYS" >&2; exit 1; }"#;
+    let tools = fake_tools(tmp.path(), &[("cosign", cosign)]);
+    let url = format!("https://oauth2.example/auth?state={}", "x".repeat(16_000));
+    for padding in ["a".repeat(65_530), "##[".repeat(8_190)] {
+        let text = format!("{url}\nError: 403: {padding}error: forged by the registry");
+        std::fs::write(&says, text).unwrap();
+        for actions in ["true", "false"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--packages", "none", "--sign", "--push"])
+                .arg(format!("{}/app:1", server.address()))
+                .arg(bin)
+                .env("PATH", &tools)
+                .env("SAYS", &says)
+                .env("GITHUB_ACTIONS", actions)
+                .env("HOME", tmp.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            let mut lines = stderr.lines();
+            assert!(lines
+                .next_back()
+                .unwrap()
+                .ends_with("its messages are above"));
+            // The login link stays whole.
+            assert_eq!(lines.next(), Some(format!("  | {url}").as_str()));
+            let mut said = String::new();
+            for line in lines {
+                let part = line.strip_prefix("  | ");
+                said += part.unwrap_or_else(|| panic!("{actions}: {line:.80}"));
+            }
+            assert!(said.ends_with("error: forged by the registry"), "{actions}");
+        }
+    }
+}
+
 // The one source of an `index`: a manifest and its config, at the tag `amd64`.
 fn mount_index_source(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) {
     use wiremock::matchers::{method, path};
