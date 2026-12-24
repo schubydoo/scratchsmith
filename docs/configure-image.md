@@ -73,8 +73,7 @@ does a link to the same name in another directory.
 
 With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
-program by that name. It fails with an added file at that path, so the warning then says to leave out
-that entry. The warning also comes for a link to a program that ignores its name, such as
+program by that name. The warning also comes for a link to a program that ignores its name, such as
 `/bin/sh` to `dash`. To keep the real path and stop the warning, set `--entrypoint` to it.
 
 With `--no-build`, no image is built and `--entrypoint` sets nothing, so the warning names the
@@ -421,8 +420,8 @@ looks for a library by that name.
 Preserving a link never pulls its target into the image. You add the target yourself, with
 `--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them. With `copy-unsafe` or `skip-unsafe`, list the target of a link before the
-link, or it counts as outside the image. With `preserve`, the order does not matter.
+the order you list them, `--add-binary` files last. With `copy-unsafe` or `skip-unsafe`, a target
+that comes after its link counts as outside the image. With `preserve`, it can come later.
 
 ## Stage a locale
 

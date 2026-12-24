@@ -1122,7 +1122,7 @@ enum Goes<'a> {
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
 // added files, locales, the locale warning, the package lookup, the `--packages image`
-// records, the max-size gate, then the SBOM and the scan --
+// records, the check for dangling links, the max-size gate, then the SBOM and the scan --
 // those two last because they read the staged tree, which is temporary for an image sink.
 //
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
