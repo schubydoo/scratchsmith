@@ -2695,7 +2695,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
 <td><code>unpack</code></td>
-<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes</td>
+<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, one name for two images, JSON keys, tar headers, links, size limits, an archive that changes</td>
 </tr>
 <tr>
 <td><a href="#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
@@ -2853,6 +2853,11 @@ release is under each of them, with the part that changed.</p>
 </li>
 <li>Through 2.7.1:<ul>
 <li><a href="#setuid-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs</a></li>
+<li><a href="#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a>:
+  an applied image whose config names another platform than <code>index.json</code> does, and one name for
+  two images in <code>index.json</code></li>
+<li><a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a>:
+  the <code>annotations</code> key</li>
 </ul>
 </li>
 </ul>
@@ -3430,7 +3435,7 @@ reading.</p>
 <summary>
 <h4 id="an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image<a class="headerlink" href="#an-oci-archive-whose-manifestjson-names-another-image" title="Permanent link">&para;</a></h4>
 </summary>
-<p><code>docker save</code> writes a Docker <code>manifest.json</code> beside the OCI layout, and <code>docker load</code> reads it
+<p><code>docker save</code> writes a Docker <code>manifest.json</code> beside the OCI layout, and <code>docker load</code> can read it
 in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read only <code>index.json</code>, so an archive whose
 <code>manifest.json</code> named another image showed <code>unpack</code> one image and loaded another.</p>
 <p>Now <code>unpack</code> refuses an archive whose <code>manifest.json</code> lists any of these, and exits <code>1</code>:</p>
@@ -3439,12 +3444,21 @@ in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read onl
 <li>a second image for the same platform as the applied image</li>
 <li>a path that is not one of the archive's blobs</li>
 </ul>
-<p>The platform comes from each image's config, which <code>docker load</code> reads, not from a label in
-<code>index.json</code>. Its names are read as Docker reads them, so <code>x86_64</code> is <code>amd64</code>. A host runs every
-variant of its arch up to its own, 386 images on amd64 and arm images on arm64, so those count as
-one platform. A multi-platform archive whose <code>manifest.json</code> lists only some of its images still
-unpacks. <code>docker save</code> writes both files from one image list, so <code>unpack</code> accepts the
-<code>manifest.json</code> of an archive that <code>docker save</code> wrote from one image.</p>
+<p>The platform comes from each image's config, which <code>docker load</code> reads. For the applied image, the
+platform in <code>index.json</code> counts too since 2.7.2. The names are read as Docker reads them, so
+<code>x86_64</code> is <code>amd64</code>. A host runs every variant of its arch up to its own, 386 images on amd64 and
+arm images on arm64, so those count as one platform. A multi-platform archive whose
+<code>manifest.json</code> lists only some of its images still unpacks. <code>docker save</code> writes both files from
+one image list, so <code>unpack</code> accepts the <code>manifest.json</code> of an archive that <code>docker save</code> wrote from
+one image.</p>
+<p>Through 2.7.1, the config of the applied image could name another platform than <code>index.json</code>, or none,
+and <code>manifest.json</code> a second image for the platform in <code>index.json</code>. <code>docker load</code> loaded that one.
+Now <code>unpack</code> refuses that too. Without such a second image, the applied image still unpacks.</p>
+<p>Through 2.7.1, <code>index.json</code> could also give one name to two images. <code>docker load</code> with the containerd
+image store keeps only the last one. Now <code>unpack</code> refuses that too. The name is the
+<code>io.containerd.image.name</code> annotation, or else <code>org.opencontainers.image.ref.name</code>. The writers that
+we checked (<code>docker save</code> of Docker 29, BuildKit, skopeo and buildah) give each name to one image only.
+One image listed twice under a name still unpacks.</p>
 </details>
 <details>
 <summary>
@@ -3489,6 +3503,8 @@ runtime.</p>
 <code>manifest.json</code> item that gives a key it reads in another case, or any key twice. Other objects,
 such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
 case, so no working image depends on the old reading.</p>
+<p>Through 2.7.1, <code>unpack</code> did not read the <code>annotations</code> key of a descriptor, so it accepted that key in
+another case. Now it refuses that too.</p>
 </details>
 <details>
 <summary>

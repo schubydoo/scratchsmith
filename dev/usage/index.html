@@ -4934,7 +4934,8 @@ it, report the error as a scratchsmith bug.</p>
 <ul>
 <li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
   (see <a href="#how-unpack-applies-the-layers-and-the-links-that-it-refuses">How <code>unpack</code> applies the layers, and the links that it refuses</a>)</li>
-<li>an archive whose <code>manifest.json</code> names another image than its <code>index.json</code>
+<li>an archive whose <code>manifest.json</code> names another image than its <code>index.json</code>, or whose <code>index.json</code>
+  gives one name to two images
   (see <a href="#an-archive-that-also-holds-a-manifestjson-for-docker-load">An archive that also holds a <code>manifest.json</code> for <code>docker load</code></a>)</li>
 </ul>
 <p><code>unpack</code> applies the limits that <a href="#the-limits-of-unpack">The limits of <code>unpack</code></a> lists. A limit
@@ -5145,16 +5146,27 @@ new directory such as <code>out</code>.</p>
 <summary>
 <h4 id="an-archive-that-also-holds-a-manifestjson-for-docker-load">An archive that also holds a <code>manifest.json</code> for <code>docker load</code><a class="headerlink" href="#an-archive-that-also-holds-a-manifestjson-for-docker-load" title="Permanent link">&para;</a></h4>
 </summary>
-<p>The archive can also hold the <code>manifest.json</code> that <code>docker load</code> reads. <code>unpack</code> refuses the
-archive when <code>docker load</code> can load a different image than the one <code>unpack</code> applies. That
-happens in two cases:</p>
+<p><code>unpack</code> applies one image of <code>index.json</code>. <code>docker load</code> loads every image that it finds. With the
+classic image store, it reads <code>manifest.json</code>. With the containerd image store, it reads <code>index.json</code>
+when the archive has an <code>oci-layout</code> file that gives a version, and <code>manifest.json</code> otherwise.</p>
+<p><code>unpack</code> refuses the archive in these cases:</p>
 <ul>
 <li><code>manifest.json</code> names an image that <code>index.json</code> does not name.</li>
 <li><code>manifest.json</code> names a second image for the same platform as the applied image.</li>
+<li><code>index.json</code> gives one name to two images, of which <code>docker load</code> keeps only the last one.</li>
 </ul>
-<p>For this check, <code>unpack</code> reads the platform from the config of each image, as Docker does.
-<code>x86_64</code> is <code>amd64</code>. An amd64 host runs a 386 image, and an arm64 host runs an arm one, so
-each of these pairs counts as one platform.</p>
+<p>For the second case, <code>unpack</code> reads the platform from the config of each image, as Docker does. For
+the applied image, the platform in <code>index.json</code> counts too. <code>x86_64</code> is <code>amd64</code>. An amd64 host runs a
+386 image, and an arm64 host runs an arm one, so each of these pairs counts as one platform.</p>
+<p><code>docker load</code> can still load another image than the one that you unpacked:</p>
+<ul>
+<li>An image for another platform in <code>manifest.json</code>, as <code>docker save</code> of a multi-platform image writes.
+  <code>unpack</code> warns with its config digest, also with <code>--platform</code>. <code>docker run</code> does not refuse such an image.
+  It prints a warning only when the image does not match the platform of the host.</li>
+<li>Another image of <code>index.json</code>, under its own name or none, or for another platform. <code>unpack</code> warns
+  when <code>index.json</code> lists more than one entry, but not with <code>--platform</code>.</li>
+</ul>
+<p>To check what you run, unpack and load an archive that holds one image.</p>
 </details>
 <details>
 <summary>
