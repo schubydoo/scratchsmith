@@ -299,6 +299,12 @@ credential helper fails, the command stops and names the registry.
 A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
+For a registry on your own machine, use `127.0.0.1` and not `localhost`, which can also mean `::1`. If
+the registry listens on IPv4 only, another local user can answer on `[::1]` at the same port, and then
+gets the login stored for `localhost`. Run `docker login` with the new address too, such as
+`127.0.0.1:5000`: scratchsmith does not use a login stored for `localhost:5000` there. If the registry
+names a token server on your machine, give that one a `127.0.0.1` address as well.
+
 In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
 push target, and the pack exits `2`.
@@ -2666,6 +2672,9 @@ that you set fails too. The default stays quiet. The toolbox has no Go either, s
 exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
 path, or run `pack go` on that host.
 
+The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
+and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.
+
 ```sh
 # Daemonless — no socket needed; write an OCI archive or push straight to a registry.
 docker run --rm -v "$PWD:/w" -w /w ghcr.io/schubydoo/scratchsmith:toolbox \
@@ -3070,7 +3079,7 @@ scratchsmith sends either one only to an `https` realm, or to a loopback `http` 
 registry. A loopback address, such as `localhost`, points back to your own host. scratchsmith
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an `https` realm. You can also run a
-local test registry at `localhost`.
+local test registry at `127.0.0.1`.
 
 scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
 does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or

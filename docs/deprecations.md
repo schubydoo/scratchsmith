@@ -1171,7 +1171,7 @@ refused, not followed. Either one fails the command with exit `1`. A registry th
 auth and not for a token still gets the login directly. Hosted registries name an `https` realm, and a
 local test registry keeps working, so no working push depends on the refused realm. The error
 names the realm that the registry sent. If it is your own registry, configure its token service
-to advertise an `https` realm, or run a local test registry at `localhost`.
+to advertise an `https` realm, or run a local test registry at `127.0.0.1`.
 
 Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
 one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
