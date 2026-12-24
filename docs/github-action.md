@@ -13,11 +13,14 @@ Docker for the default image load. GitHub-hosted Ubuntu runners have all of them
     smoke: true                # fail the job if the packed image can't start
 ```
 
-**Pin the action** to a release tag or a commit SHA. **If you pin a commit SHA, also set `version`**
-to the matching release, for example `version: v2.2.0`. Without it, the action downloads the latest
-release. A branch does the same. The action reads a version only from a tag that starts `vX.Y.Z`,
-such as `v2.2.0` or the pre-release `v2.2.0-rc.1`. With such a tag, `version` overrides which release
-the action runs.
+**Pin the action** to a release tag or a commit SHA. The
+[releases page](https://github.com/schubydoo/scratchsmith/releases) lists the tags. The pin decides which
+release of scratchsmith the action runs:
+
+- **A release tag**, such as `v2.2.0` or the pre-release `v2.2.0-rc.1`: that release.
+- **A commit SHA or a branch**: the latest release. So with a SHA, also set `version` to the matching
+  release, for example `version: v2.2.0`.
+- If you set `version`, it always wins.
 
 To push the image to a registry, see [Push to GHCR and sign](#push-to-ghcr-and-sign). To fail the job
 on a vulnerability, a library or a size, see
@@ -144,7 +147,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: schubydoo/scratchsmith@v<ver>
+      - uses: schubydoo/scratchsmith@v<ver>   # a tag from the releases page, such as v2.2.0
         id: pack
         with:
           binary: ./dist/app
@@ -156,6 +159,10 @@ jobs:
         run: jq -r .signed <<< "$REPORT"
 ```
 
+- Use `args` for the push, as above, and not the `push` input. The `push` input cannot sign.
+- The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
+  the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
+  `${{ github.workspace }}/dist/app`.
 - The action installs cosign for you.
 - You can pin each action to a commit SHA. The scratchsmith action then also needs `version`, as the start
   of this page says.
