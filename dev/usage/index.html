@@ -780,6 +780,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#links-in-the-sbom-and-the-scan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Links in the SBOM and the scan
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-configuration-of-syft-and-grype" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2196,6 +2207,17 @@
     <span class="md-ellipsis">
       
         Files without owner read access
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#links-in-the-sbom-and-the-scan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Links in the SBOM and the scan
       
     </span>
   </a>
@@ -3685,6 +3707,10 @@ or on the size:</p>
 </code></pre></div>
 <p>Without <code>--sbom-file</code>, the SBOM is a new file <code>sbom.json</code> in the directory where you run <code>pack</code>, in
 place of an old one or a link.</p>
+<p>For the SBOM and the scan, a link that <a href="#keep-a-symlink-as-a-symlink"><code>--symlinks</code> keeps</a> is read as
+the image reads it, so it does not lead to a file of the host. If <code>pack</code> cannot arrange that, the
+report has a warning, or a pack with <code>--scan-fail-on</code> can fail. See
+<a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>.</p>
 <p>Other sections hold the related rules:</p>
 <ul>
 <li><a href="#sign-the-pushed-image">Sign the pushed image</a> shows how to sign the image and attach the SBOM
@@ -3742,6 +3768,21 @@ fails with exit code 1. Without that gate, the report has a warning that names t
 counts the others.</p>
 <p>An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.</p>
+<h4 id="links-in-the-sbom-and-the-scan">Links in the SBOM and the scan<a class="headerlink" href="#links-in-the-sbom-and-the-scan" title="Permanent link">&para;</a></h4>
+<p>If <code>--symlinks</code> keeps an <code>--add-file</code> link, syft and grype read a second tree of the staged files. Its
+files are hard links, or copies where a hard link is not possible, such as on another file system, and
+each of its links leads where the image's own link leads. The delivered image and <code>--output</code> tree do
+not hold it. <a href="#temporary-directories">Temporary directories</a> says where it is.</p>
+<p>If no place can hold each file and link, because a path is too long or there is no room for a copy, the
+tools read the staged files as they are. The report then warns that the SBOM and the scan can list
+files that the image does not hold. It names the first file or link that did not fit, or the directory
+that <code>pack</code> could not use, if there is one. A pack with <code>--scan-fail-on</code> goes on too, and its gate can
+count findings of the host.</p>
+<p>If the value of a kept link has a <code>..</code> part, the tools can also miss files of the image, such as one
+behind <code>/x/l/../dpkg</code> where <code>/x/l</code> is another kept link. So a pack with <code>--scan-fail-on</code> then fails with
+exit code 1, and without that gate the warning says it. Give the file or link that did not fit a
+shorter path in the image, set <code>TMPDIR</code> to a writable directory with room for two copies of the rootfs,
+or use a link with no <code>..</code> in its value.</p>
 <h4 id="the-configuration-of-syft-and-grype">The configuration of syft and grype<a class="headerlink" href="#the-configuration-of-syft-and-grype" title="Permanent link">&para;</a></h4>
 <p>syft and grype start in a private folder in <code>$TMPDIR</code> (or in <code>/</code>, if there can be none), so they do not
 read a <code>.grype.yaml</code>, a <code>.syft/config.yaml</code> or a similar file in the directory where you run <code>pack</code>. In
@@ -5898,6 +5939,13 @@ cannot take the copy of the package database, that copy goes to
 <a href="#packages-from-the-database-of-the-root">another place</a>. The program of
 <code>pack go</code> or <code>pack github</code> must fit under <code>$TMPDIR</code>, beside what the build or the download needs
 there, or the pack exits <code>1</code>.</p>
+<p>With a kept link, <a href="#links-in-the-sbom-and-the-scan">the tree that syft and grype read</a> is a <code>.tmp*</code>
+directory in the private folder of the stage. If the pack stages in the output directory itself, it is
+<code>DIR/.tmp*</code>, or in <code>/var/tmp</code> or <code>/tmp</code> if other users can write to <code>DIR</code>. If a place cannot hold each
+file and link, <code>pack</code> tries the next one. For a private stage, the next places are <code>$TMPDIR</code>, <code>/var/tmp</code>
+and <code>/tmp</code>. For a stage in <code>DIR</code>, they are <code>/var/tmp</code> and <code>/tmp</code>. The tree is gone when the two tools
+end, but it can stay behind if a signal ends scratchsmith while one of them runs, or if <code>pack</code> cannot
+remove it, which is a warning. You can remove it.</p>
 <p><code>pack github</code> also keeps the release file there, up to 500 MB, until it has taken the program out,
 so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.</p>

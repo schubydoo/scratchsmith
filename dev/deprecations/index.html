@@ -925,6 +925,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-scan-fail-on-with-a-kept-link-that-has-a-in-its-value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --scan-fail-on with a kept link that has a .. in its value
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2061,6 +2072,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#-scan-fail-on-with-a-kept-link-that-has-a-in-its-value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --scan-fail-on with a kept link that has a .. in its value
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2876,7 +2898,7 @@ the exit code stays the same.</p>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
-<p>Some input was the attack itself, in three cases a gate passed what it never checked, and in one
+<p>Some input was the attack itself, in four cases a gate passed what it never checked, and in one
 case the result itself was the hazard. The
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
 in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
@@ -2905,7 +2927,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
+<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -3096,6 +3118,7 @@ release is under each of them, with the part that changed.</p>
   the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
   the 64 MiB of records</li>
 <li><a href="#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
+<li><a href="#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
 </ul>
 </li>
 </ul>
@@ -3397,9 +3420,9 @@ left out of the copy and not refused.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
 <p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
-could not unpack, copy or read, about a configuration of syft or grype in the directory where <code>pack</code> runs,
-about a link at the default SBOM path, about <code>--oci-archive</code> to a stream, and about the <code>--output</code>
-directory of <code>--no-build</code> and the files in it.</p>
+could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
+grype in the directory where <code>pack</code> runs, about a link at the default SBOM path, about <code>--oci-archive</code>
+to a stream, and about the <code>--output</code> directory of <code>--no-build</code> and the files in it.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
 <summary>
 <h4 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h4>
@@ -3459,6 +3482,22 @@ mode back. The gate can then fail on a finding in such a file. The mode of the d
 not change.</p>
 <p>If <code>pack</code> cannot make the file readable, a pack with <code>--scan-fail-on</code> exits <code>1</code>. Without that gate,
 the report has a warning. Give the owner of the source file read access, or leave the file out.</p>
+</details>
+<details id="scan-with-a-dot-dot-link">
+<summary>
+<h4 id="-scan-fail-on-with-a-kept-link-that-has-a-in-its-value"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value<a class="headerlink" href="#-scan-fail-on-with-a-kept-link-that-has-a-in-its-value" title="Permanent link">&para;</a></h4>
+</summary>
+<p>With <code>--symlinks preserve</code>, <code>copy-unsafe</code> or <code>skip-unsafe</code>, the image can hold an <code>--add-file</code> link as a
+link. If its value has a <code>..</code> part after another kept link, such as <code>/x/l/../dpkg</code>, syft and grype did
+not read it as the image does. Through 2.7.1, they could miss the files behind it, and
+<code>--scan-fail-on</code> passed without a check of them. Now both tools read
+<a href="../usage/#links-in-the-sbom-and-the-scan">a second tree</a>, in which each link leads where it leads in the
+image. The gate can then fail on a finding in such a file.</p>
+<p>If <code>pack</code> cannot make that tree and the value of a kept link has a <code>..</code> part, a pack with
+<code>--scan-fail-on</code> exits <code>1</code>. Without that gate, the report has a warning. The message names the reason,
+such as a path that is too long or no room for a copy. Give the file or link that did not fit a shorter
+path in the image, set <code>TMPDIR</code> to a writable directory with room for two copies of the rootfs, or use
+a link with no <code>..</code> in its value.</p>
 </details>
 <details id="scanner-configuration-in-the-working-directory">
 <summary>
