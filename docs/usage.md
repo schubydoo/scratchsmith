@@ -444,8 +444,15 @@ the file that needs the library, with links followed, and not at the current dir
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read counts as no login, with no warning.
-4. Run the push again with `--verbose`.
-5. For your own registry, see [Logins and token servers](reference.md#logins-and-token-servers).
+4. Test the stored login: run `docker login <host>` again, with the same `DOCKER_CONFIG` as the pack. If the
+   login is good, Docker prints `Login Succeeded` and asks for nothing. If it asks for a user or a
+   password, or in a CI job prints `cannot perform an interactive login from a non-TTY device`, there is no
+   login for that host, or the registry refused it. A good login does not prove that you may push. For that,
+   see step 2.
+5. For your own registry, run the push with `--verbose`. If a line says `asks for no login at /v2/, so the
+   stored login for it is not used`, configure the registry to answer `/v2/` with a `WWW-Authenticate`
+   header. For other causes, see [Logins and token servers](reference.md#logins-and-token-servers).
+   Without that line, `--verbose` does not say whether `pack` found your login.
 
 **The scan fails, or finds nothing**
 
@@ -495,11 +502,13 @@ Read the warnings of the pack:
 - Otherwise the program probably opens the library while it runs. See
   [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
-**`Name or service not known`**
+**`Name or service not known`, or `Temporary failure in name resolution`**
 
-Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
-`--nss files,dns`. If the program looks up users or groups, keep `files`. If you did not set `--nss`,
-check the host name.
+- Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
+  `--nss files,dns`. If the program looks up users or groups, keep `files`.
+- If you did not set `--nss`, check the host name, and the network and the DNS server of the container. To
+  test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
+  `--network` and `--dns` options.
 
 **A certificate error, such as `curl: (77) error setting certificate file` or `x509: certificate
 signed by unknown authority`**
