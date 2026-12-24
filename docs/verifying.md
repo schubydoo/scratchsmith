@@ -5,7 +5,8 @@ To check an image that you made, see
 [Verifying an image you signed with `pack`](#verifying-an-image-you-signed-with-pack).
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), and `gh` 2.68.0 or
-newer, signed in (`gh auth login`).
+newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
+an image that has an attestation and no signature.
 
 ```sh
 # The archive (or linux-arm64), the checksums and their signature
@@ -219,8 +220,7 @@ the SBOM is complete.
 
 ### With cosign directly
 
-If you use cosign 3, use 3.1.6 or later: older versions of it also exit `0` for an image that has only an
-attestation.
+If you use cosign 3, use 3.1.6 or later, as for [a release](#verifying-releases).
 
 ```sh
 IMAGE=ghcr.io/you/app:latest   # or the @sha256:... reference that the pack printed

@@ -63,6 +63,9 @@ scratchsmith pack \
   ./app
 ```
 
+To try the gates with no registry, replace the whole `--push ... --sign \` line with
+`--oci-archive app.oci.tar \`. Keep the backslash at its end.
+
 | Gate | It fails if |
 |---|---|
 | [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
@@ -143,6 +146,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
   env:
     GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
   run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
+- uses: sigstore/cosign-installer@<sha>    # so that install.sh also checks the signature of the release
 - name: Check the hardening
   run: |
     curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \

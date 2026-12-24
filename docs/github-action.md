@@ -99,6 +99,7 @@ pass its path as `binary`:
 - uses: actions/setup-go@<sha>    # pin it, as with every action
   with:
     go-version: stable
+- uses: sigstore/cosign-installer@<sha>    # so that install.sh also checks the signature of the release
 - run: |
     curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \
       | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
