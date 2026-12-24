@@ -515,12 +515,18 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
     let host = server.address().to_string();
     let tmp = tempfile::tempdir().unwrap();
     let sbom = tmp.path().join("sbom.json");
+    // TASK-917: a cosign in a container may not see the private SBOM, so the error says where it is.
+    let not_attested = format!(
+        "app:1 was pushed and signed, but its SBOM attestation failed. cosign reads the SBOM from \
+         a private folder in $TMPDIR ({}), so a cosign in a container must see that folder: ",
+        tmp.path().display()
+    );
     for (fails, extra, says) in [
         ("sign", &[][..], "app:1 was pushed, but it is not signed"),
         (
             "attest",
             &["--sbom", "--sbom-file", sbom.to_str().unwrap()][..],
-            "app:1 was pushed and signed, but its SBOM attestation failed",
+            &not_attested,
         ),
     ] {
         let dir = tmp.path().join(fails);
@@ -543,6 +549,7 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
             .arg(bin)
             .env("PATH", tools)
             .env("HOME", tmp.path())
+            .env("TMPDIR", tmp.path())
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -559,6 +566,135 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
         received(&rt, &server) > 0,
         "the push never reached the registry"
     );
+}
+
+// A signed push from `dir`, whose tools are `cosign` and `syft`, with `$TMPDIR` in `dir/private`,
+// under a umask of 002.
+fn signed_push(dir: &std::path::Path, host: &str, tools: [&str; 2], args: &[&str]) -> Command {
+    let private = dir.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    let [cosign, syft] = tools;
+    let path = fake_tools(dir, &[("cosign", cosign), ("syft", syft)]);
+    let mut pack = Command::new("sh");
+    pack.args(["-c", r#"umask 002; exec "$0" "$@""#])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--sbom", "--sign", "--push"])
+        .arg(format!("{host}/app:1"))
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", path)
+        .env("HOME", dir)
+        .env("TMPDIR", private);
+    pack
+}
+
+// TASK-917: cosign gets the SBOM that syft made, whatever is at the user's path since then.
+#[test]
+fn a_changed_sbom_file_does_not_change_the_attestation() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    // The file changes as soon as syft ends, and again after the push. cosign keeps what it gets.
+    let syft = format!(r#"{FAKE_SYFT}; [ "$1" = version ] || echo changed > "$SBOM""#);
+    let cosign = r#"case $1 in
+        sign) cp "$SBOM" written; echo changed > "$SBOM" ;;
+        attest) cp "$6" attested; exit "$ATTEST_EXIT" ;;
+    esac"#;
+    let kept = ["--symlinks", "preserve", "--add-file", "link:/etc/link"];
+    for (name, args, exit) in [
+        ("sbom.json", &[][..], 0),
+        ("sbom.json", &kept[..], 0),
+        ("sbom.json", &[], 1),
+        ("bom.json", &["--sbom-file", "bom.json"], 0),
+        (
+            "bom.json",
+            &[&["--sbom-file", "bom.json"][..], &kept].concat(),
+            0,
+        ),
+        ("bom.json", &["--sbom-file", "bom.json"], 1),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("target"), "x").unwrap();
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+        let out = signed_push(dir, &host, [cosign, &syft], args)
+            .arg(bin)
+            .env("SBOM", dir.join(name))
+            .env("ATTEST_EXIT", exit.to_string())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(exit), "{args:?}: {stderr}");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("attested"), "{}\n", "{args:?}");
+        assert_eq!(read("written"), "{}\n", "{args:?}");
+        assert_eq!(read(name), "changed\n", "{args:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.join("private")).unwrap().collect();
+        assert!(left.is_empty(), "{args:?}: {left:?}");
+    }
+}
+
+// TASK-917: with `--sign`, scratchsmith itself writes the file of `--sbom-file`, as syft does.
+#[test]
+fn a_signed_push_writes_the_sbom_file_as_syft_does() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cosign = r#"[ "$1" != attest ] || cp "$6" attested"#;
+    let push = |path: &str| {
+        let _ = std::fs::remove_file(dir.join("attested"));
+        let args = ["--format", "json", "--sbom-file", path];
+        let mut pack = signed_push(dir, &host, [cosign, FAKE_SYFT], &args);
+        let out = pack.arg(bin).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{path}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["sbom"], path);
+        let attested = std::fs::read_to_string(dir.join("attested")).unwrap();
+        assert_eq!(attested, "{}\n", "{path}");
+    };
+    let mode = |name: &str| {
+        let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();
+        meta.permissions().mode() & 0o777
+    };
+
+    std::fs::write(dir.join("old"), "a longer text").unwrap();
+    std::fs::set_permissions(dir.join("old"), PermissionsExt::from_mode(0o600)).unwrap();
+    symlink("behind", dir.join("link")).unwrap();
+    for (path, written, has) in [
+        ("new.json", "new.json", 0o644),
+        ("a/b/deep.json", "a/b/deep.json", 0o644),
+        ("old", "old", 0o600),
+        ("link", "behind", 0o644),
+        ("~/home.json", "home.json", 0o644),
+    ] {
+        push(path);
+        assert_eq!(std::fs::read_to_string(dir.join(written)).unwrap(), "{}\n");
+        assert_eq!(mode(written), has, "{path}");
+    }
+    assert_eq!(mode("a/b"), 0o755);
+    assert!(dir.join("link").is_symlink());
+    // The report stays the only text on standard output.
+    push("/dev/stdout");
+
+    let fifo = dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let reader = std::thread::spawn(move || std::fs::read_to_string(fifo).unwrap());
+    push("fifo");
+    assert_eq!(reader.join().unwrap(), "{}\n");
 }
 
 #[test]

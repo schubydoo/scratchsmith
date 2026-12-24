@@ -17,7 +17,7 @@ name: Prepare Release
 # Gated on the `KNOPE_ENABLED` repo variable. Needs the scratchsmith-ci GitHub App
 # installed (the repository secret SCRATCHSMITH_CI_CLIENT_ID, and
 # SCRATCHSMITH_CI_APP_PRIVATE_KEY in the release-app environment),
-# whose identity is what lets the merge tag trigger the signed build.
+# whose identity is what lets the published release trigger the signed image build.
 
 on:
   push:
@@ -96,9 +96,8 @@ jobs:
           fi
           echo "has=$has" >> "$GITHUB_OUTPUT"
           echo "pending changeset fragments: $count; override: '${OVERRIDE:-}'"
-      # Short-lived scratchsmith-ci App token: its identity is what lets the release
-      # PR's merge tag trigger the signed build (a GITHUB_TOKEN-pushed tag would not,
-      # due to recursion suppression), and lets CI run on the release PR.
+      # Short-lived scratchsmith-ci App token: its identity is what lets CI run on the
+      # release PR (a GITHUB_TOKEN push would not trigger it, due to recursion suppression).
       - name: Mint scratchsmith-ci App token
         id: app-token
         if: ${{ steps.changesets.outputs.has == 'true' }}

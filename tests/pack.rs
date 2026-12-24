@@ -1985,11 +1985,18 @@ fn smoke_with_push_is_rejected() {
     );
 }
 
-// A PATH whose cosign logs its arguments to $ASKED, and whose syft writes an empty SBOM.
+// A PATH whose cosign logs its arguments to $ASKED, with the text of the predicate file in place of
+// its path, and whose syft writes an empty SBOM.
 fn signing_path(dir: &Path) -> std::ffi::OsString {
     fake_tools(
         dir,
-        &[("cosign", r#"echo "$*" >> "$ASKED""#), ("syft", FAKE_SYFT)],
+        &[
+            (
+                "cosign",
+                r#"[ "$1" != attest ] || set -- "$1" "$2" "$3" "$4" "$5" "$(cat "$6")" "$7"; echo "$*" >> "$ASKED""#,
+            ),
+            ("syft", FAKE_SYFT),
+        ],
     )
 }
 
@@ -2273,8 +2280,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         format!(
-            "version\nsign --yes {by_digest}\nattest --yes --type cyclonedx --predicate {} {by_digest}\n",
-            sbom.display()
+            "version\nsign --yes {by_digest}\nattest --yes --type cyclonedx --predicate {{}} {by_digest}\n"
         )
     );
 
