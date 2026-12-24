@@ -29,7 +29,8 @@ name: Release
 # so github.ref_name is the tag whose assets are downloaded.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
-# Scorecard Pinned-Dependencies); Renovate keeps them current. No Actions cache in
+# Scorecard Pinned-Dependencies), and the images that build the release images (BuildKit,
+# binfmt, the SBOM scanner) by digest; Renovate keeps them current. No Actions cache in
 # this artifact-publishing workflow (cache-poisoning vector; zizmor).
 
 on:
@@ -39,6 +40,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # The SBOM generator of both builds below. `sbom: true` would run a floating tag.
+  # renovate: datasource=docker depName=docker/buildkit-syft-scanner
+  SBOM_SCANNER: docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
 
 concurrency:
   # Image pushes must not cancel each other.
@@ -154,7 +160,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true # SLSA provenance attestation in the registry
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
       - uses: $/.github/actions/sign-and-verify
         with:
           digest: ${{ steps.build.outputs.digest }}
@@ -254,7 +260,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true # SLSA provenance attestation in the registry
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
       - uses: $/.github/actions/sign-and-verify
         with:
           digest: ${{ steps.build.outputs.digest }}
