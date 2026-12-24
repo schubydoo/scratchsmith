@@ -2,6 +2,7 @@
 //! against its digest.
 
 use super::blobs::{Blobs, Hashing, SPOOL_BUF};
+use super::compression_of;
 use super::headers::{read_as_go, read_two_ways, GoEntry};
 use super::json::{checked_json, Doc};
 use super::limits::{
@@ -44,7 +45,8 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
     let source = budget.source;
-    let guard = TarGuard::new(&file, &budget, "the archive");
+    let whole = not_compressed(&file).with_context(|| format!("reading {}", printable(archive)))?;
+    let guard = TarGuard::new(whole, &budget, "the archive");
     let described = guard.entry();
     let mut ar = tar::Archive::new(guard);
     let mut at = HashMap::new();
@@ -150,6 +152,21 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         index,
         docker_manifest,
     })
+}
+
+// `archive` as it was given, unless its first bytes are compressed data. `docker load` decompresses
+// such an archive, and in a tar those bytes are the first entry's name, so one file could be a tar
+// here and another archive there. The bytes read go back in front, because a pipe gives them once.
+fn not_compressed(mut archive: impl Read) -> Result<impl Read> {
+    let mut head = Vec::with_capacity(6);
+    archive.by_ref().take(6).read_to_end(&mut head)?;
+    if let Some(sniffed) = compression_of(&head) {
+        bail!(
+            "refusing the OCI archive: its bytes start as {sniffed} data, which `docker load` \
+             decompresses and unpack does not. If it is a compressed archive, decompress it first"
+        );
+    }
+    Ok(std::io::Cursor::new(head).chain(archive))
 }
 
 fn parse_index(bytes: Option<Vec<u8>>) -> Result<serde_json::Value> {

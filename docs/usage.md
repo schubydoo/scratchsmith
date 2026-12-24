@@ -1974,12 +1974,14 @@ To audit an image you did not build, extract its OCI archive to a directory:
 scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
 ```
 
-`unpack` reads an OCI-layout archive. That is what `pack --oci-archive` writes, a skopeo/buildah
-export, or a `docker save` archive from Docker 25 or later. `unpack` applies each layer in order.
-A whiteout is a layer entry that deletes a file from a lower layer, and `unpack` honors it.
+`unpack` reads an OCI-layout archive of a container image. That is what `pack --oci-archive` writes,
+a skopeo/buildah export, or a `docker save` archive from Docker 25 or later. `unpack` applies each
+layer in order. A whiteout is a layer entry that deletes a file from a lower layer, and `unpack`
+honors it.
 
 `unpack` reads layers that are gzip-compressed or not compressed. A layer of another type, such
-as zstd, stops the unpack with exit code `1`, and the message names the media type.
+as zstd, stops the unpack with exit code `1`, and the message names the media type. The archive
+itself must not be compressed, so decompress an `app.oci.tar.gz` first.
 
 `unpack` creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
@@ -2054,9 +2056,14 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. Docker, BuildKit, skopeo and `pack --oci-archive` write none of them, so treat
-a refused image as crafted and do not run it until you know who built it. If a tool you trust wrote
-it, report the error as a scratchsmith bug.
+names what it refused. Two of them can hit honest input:
+
+- an archive that somebody compressed. Decompress it first.
+- an OCI artifact that is not a container image, such as a Helm chart. `unpack` cannot read it.
+
+Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
+other refused image as crafted, and do not run it until you know who built it. If a tool you trust
+wrote it, report the error as a scratchsmith bug.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -2109,12 +2116,16 @@ It refuses these too:
 
 - a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes
+- an image whose config does not name each layer by its digest once decompressed, in order, in
+  `rootfs.diff_ids`, because Docker can take a layer that it already stores by that digest, on the same
+  lower layers
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
 `unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
 tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
 
+- first bytes that are gzip, zstd, bzip2 or xz data, because `docker load` decompresses such an archive
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob

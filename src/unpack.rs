@@ -22,10 +22,11 @@ mod walk;
 
 use self::archive::{read_archive, Layout};
 use self::blobs::{
-    copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
+    blob, copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
 };
 pub(crate) use self::headers::is_sparse;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
+use self::json::{checked_json, Doc};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::escape_tar_err;
 use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
@@ -104,6 +105,7 @@ fn run_within(
             layers.len()
         );
     }
+    let diff_ids = diff_ids(&blobs, manifest, layers.len())?;
 
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     let mut files = 0usize;
@@ -114,8 +116,8 @@ fn run_within(
         total,
         left: total,
     };
-    for layer in layers {
-        files += stored.apply(layer, dest, &mut applied)?;
+    for (layer, diff_id) in layers.iter().zip(&diff_ids) {
+        files += stored.apply(layer, diff_id, dest, &mut applied)?;
     }
     let dest_canon =
         std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
@@ -146,6 +148,44 @@ fn run_within(
     })
 }
 
+// The diff IDs in the config of the image that `manifest` describes, one for each of its `layers`:
+// the digest of each layer once decompressed. Docker takes a layer that it already stores with that
+// diff ID on the same lower layers, and then does not read the archive's. So `StoredLayers::apply`
+// compares the two (TASK-861).
+fn diff_ids(blobs: &Blobs, manifest: &serde_json::Value, layers: usize) -> Result<Vec<String>> {
+    let config = strip_sha256(
+        manifest["config"]["digest"]
+            .as_str()
+            .context("image manifest has no config descriptor")?,
+    )?;
+    let config =
+        checked_json(&blob(blobs, config)?, Doc::Config).context("parsing image config")?;
+    // Docker leaves the key out for an image with no layers, and Go can write null.
+    let ids = match &config["rootfs"]["diff_ids"] {
+        serde_json::Value::Null if layers > 0 => bail!(
+            "the image config has no rootfs.diff_ids, which names the layers of a container image; \
+             refusing. An OCI artifact that is not an image cannot be unpacked"
+        ),
+        serde_json::Value::Null => Vec::new(),
+        ids => ids
+            .as_array()
+            .and_then(|ids| {
+                ids.iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .context("the rootfs.diff_ids of the image config is not a list of strings")?,
+    };
+    if ids.len() != layers {
+        bail!(
+            "refusing the image: its config names {} diff IDs in rootfs.diff_ids, and its manifest \
+             has {layers} in layers. Each layer needs one",
+            ids.len()
+        );
+    }
+    Ok(ids)
+}
+
 // The image's layers as the archive stores them, and what they may still hold once decompressed.
 struct StoredLayers<'a> {
     blobs: &'a Blobs,
@@ -156,12 +196,14 @@ struct StoredLayers<'a> {
 }
 
 impl StoredLayers<'_> {
-    // Read the layer that `descriptor` names and apply it to `dest`. A layer copied to a spool file
-    // of its own is checked against its digest again. A piped archive's uncompressed layer is not:
-    // `read_archive` checked it as it spooled it. Returns how many entries it extracted.
+    // Read the layer that `descriptor` names and apply it to `dest`, if it is the layer that the
+    // image config names as `diff_id`. A layer copied to a spool file of its own is checked against
+    // its digest again. A piped archive's uncompressed layer is not: `read_archive` checked it as it
+    // spooled it. Returns how many entries it extracted.
     fn apply(
         &mut self,
         descriptor: &serde_json::Value,
+        diff_id: &str,
         dest: &Path,
         applied: &mut Applied,
     ) -> Result<usize> {
@@ -210,10 +252,13 @@ impl StoredLayers<'_> {
         // gone before the next layer's is made. Each copy is checked before the scan. A piped
         // archive's uncompressed layer is read from the blob spool instead.
         let spooled;
+        // An uncompressed layer's digest is its diff ID.
+        let mut unpacked = digest.to_owned();
         let tar = if media.ends_with("gzip") {
             spooled = spool_file(self.spool)?;
             let layer = std::io::Cursor::new(&head).chain(&mut stored);
-            let len = gunzip(layer, self.left, &spooled)?;
+            let (len, inflated) = gunzip(layer, self.left, &spooled)?;
+            unpacked = inflated;
             stored.check(digest)?;
             Region::new(&spooled, SPOOL, digest, (0, len))
         } else if media.ends_with("tar") && self.blobs.source == Source::File {
@@ -234,12 +279,20 @@ impl StoredLayers<'_> {
             .left
             .checked_sub(tar.len.max(stored_len))
             .with_context(over)?;
+        if diff_id.strip_prefix("sha256:") != Some(unpacked.as_str()) {
+            bail!(
+                "the image config names {} in rootfs.diff_ids, but layer sha256:{digest} holds \
+                 sha256:{unpacked}; refusing, because a container runtime can run the layer that \
+                 the config names",
+                shown(diff_id, SHOWN_MAX)
+            );
+        }
         apply_layer(BufReader::with_capacity(SPOOL_BUF, tar), dest, applied)
     }
 }
 
-// The compression a runtime finds in a layer's first bytes, as Docker's `DetectCompression`
-// reads them, or `None` for a plain tar.
+// The compression that a runtime or `docker load` finds in the first bytes of a layer or of the whole
+// archive, as Docker's `DetectCompression` reads them, or `None` for a plain tar.
 fn compression_of(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x1f, 0x8b, 0x08]) {
         Some("gzip")

@@ -15,10 +15,13 @@ pub(super) enum Doc {
 }
 
 // The keys `unpack` reads at the top of an index or image manifest, in each descriptor, in a
-// descriptor's platform, at the top of an image config, and in a manifest.json item.
+// descriptor's platform, at the top of an image config, in the config's `rootfs`, and in a
+// manifest.json item.
 const MANIFEST_KEYS: &[&str] = &["mediaType", "manifests", "layers", "config"];
 const DESCRIPTOR_KEYS: &[&str] = &["mediaType", "digest", "platform", "annotations"];
 const PLATFORM_KEYS: &[&str] = &["os", "architecture", "variant"];
+const CONFIG_KEYS: &[&str] = &["os", "architecture", "variant", "rootfs"];
+const ROOTFS_KEYS: &[&str] = &["diff_ids"];
 const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
 
 // Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
@@ -54,7 +57,14 @@ pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> 
             keys_read_one_way(top, MANIFEST_KEYS)?;
             descriptors(top)?;
         }
-        (Doc::Config, RawJson::Object(top)) => keys_read_one_way(top, PLATFORM_KEYS)?,
+        (Doc::Config, RawJson::Object(top)) => {
+            keys_read_one_way(top, CONFIG_KEYS)?;
+            for (key, rootfs) in top {
+                if let ("rootfs", RawJson::Object(rootfs)) = (key.as_str(), rootfs) {
+                    keys_read_one_way(rootfs, ROOTFS_KEYS)?;
+                }
+            }
+        }
         (Doc::DockerManifest, RawJson::Array(items)) => {
             for item in items {
                 if let RawJson::Object(item) = item {

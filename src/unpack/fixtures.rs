@@ -200,12 +200,26 @@ pub(super) fn oci_archive(dir: &Path, index: &serde_json::Value, blobs: &[&[u8]]
     path
 }
 
-// An archive whose index names `manifest`, stored as a blob beside `blobs`.
+// An archive whose index names `manifest`, stored as a blob beside `blobs`. A manifest with
+// `layers` and no `config` gets a config that names their diff IDs.
 pub(super) fn archive_of(dir: &Path, manifest: &serde_json::Value, blobs: &[&[u8]]) -> PathBuf {
-    let manifest = serde_json::to_vec(manifest).unwrap();
+    let mut manifest = manifest.clone();
+    let mut config = None;
+    if let (Some(layers), None) = (manifest["layers"].as_array(), manifest.get("config")) {
+        let blob = |layer: &serde_json::Value| {
+            let named = |blob: &&&[u8]| layer["digest"] == digest_of(blob);
+            *blobs.iter().find(named).expect("a blob for each layer")
+        };
+        let layers: Vec<&[u8]> = layers.iter().map(blob).collect();
+        let bytes = config_of(serde_json::json!({}), &layers);
+        manifest["config"] = serde_json::json!({ "digest": digest_of(&bytes) });
+        config = Some(bytes);
+    }
+    let manifest = serde_json::to_vec(&manifest).unwrap();
     let digest = digest_of(&manifest);
     let index = serde_json::json!({ "manifests": [{ "digest": digest }] });
     let mut all = vec![manifest.as_slice()];
+    all.extend(config.as_deref());
     all.extend_from_slice(blobs);
     oci_archive(dir, &index, &all)
 }
@@ -218,6 +232,23 @@ pub(super) fn hex_of(b: impl AsRef<[u8]>) -> String {
 // The digest of a blob as a descriptor gives it.
 pub(super) fn digest_of(b: impl AsRef<[u8]>) -> String {
     format!("sha256:{}", hex_of(b))
+}
+
+// The image config `config` with the diff IDs of `layers`, which are gzip or not compressed. A gzip
+// layer that is damaged counts as far as it inflates.
+pub(super) fn config_of(mut config: serde_json::Value, layers: &[&[u8]]) -> Vec<u8> {
+    use std::io::Read;
+    let diff_id = |layer: &&[u8]| {
+        let mut tar = Vec::new();
+        if layer.starts_with(&[0x1f, 0x8b]) {
+            let _ = flate2::read::MultiGzDecoder::new(*layer).read_to_end(&mut tar);
+            return digest_of(tar);
+        }
+        digest_of(layer)
+    };
+    let diff_ids: Vec<String> = layers.iter().map(diff_id).collect();
+    config["rootfs"] = serde_json::json!({ "type": "layers", "diff_ids": diff_ids });
+    serde_json::to_vec(&config).unwrap()
 }
 
 // A layer's descriptor in an image manifest.
@@ -267,8 +298,8 @@ pub(super) fn test_image(arch: &str, who: &str) -> TestImage {
 }
 
 pub(super) fn test_image_with(config: &serde_json::Value, who: &str) -> TestImage {
-    let config = serde_json::to_vec(config).unwrap();
     let layer = tar_of(&[("who", who.as_bytes())]);
+    let config = config_of(config.clone(), &[&layer]);
     let manifest = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest_of(&config) },
         "layers": [layer_descriptor(TAR, &layer)],
