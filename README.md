@@ -45,7 +45,7 @@ docker run --rm scratchsmith/id:packed
 To pack your own program, give its path. Four things to know first:
 
 1. Pack a compiled program, not a script.
-2. The libraries in the image come from this host. Pack on a Linux release at least as new as the one that built the program. If the program runs on this host, that is normally the case. If the image's glibc, libstdc++ or libgcc_s is too old for the program, `pack` prints a warning.
+2. The libraries in the image come from this host. Pack on a Linux release at least as new as the one that built the program. If the program runs on this host, that is normally the case. If a glibc program needs a newer glibc, libstdc++ or libgcc_s than the image has, `pack` prints a warning.
 3. The image has no CA certificates. Add `--ca-certs` if the program uses HTTPS.
 4. For your own Go code, run `go build` and pack the file. `pack go` is for a published module.
 

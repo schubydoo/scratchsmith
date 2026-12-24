@@ -133,7 +133,7 @@ For this run, `GRYPE_CONFIG` replaces your own `~/.grype.yaml` and a `.grype.yam
 
 A GitHub-hosted runner has no syft and no grype. Put these steps after your build. To push and sign, use
 them in the workflow of [Push to GHCR and sign](github-action.md#push-to-ghcr-and-sign), in place of its
-scratchsmith step:
+scratchsmith step. For the gates alone, leave out the `args` line:
 
 ```yaml
 - uses: anchore/sbom-action/download-syft@<sha>    # pin it, as with every action
@@ -151,8 +151,8 @@ scratchsmith step:
       --fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app
 - uses: schubydoo/scratchsmith@v<ver>
   id: pack
-  env:
-    GRYPE_CONFIG: grype-accepted.yaml    # only if you accept findings
+  # env:                                   # only if you accept findings
+  #   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository
   with:
     binary: ./dist/app
     sbom: true

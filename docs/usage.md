@@ -531,8 +531,8 @@ docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
 ```
 
 Look for the last `find library=` before the error. If no `calling init:` line names that library, the
-library is missing. A library that the program opens by a path has no `find library=` line. musl has no
-`LD_DEBUG`.
+loader could not load it. It is missing, unless the error gives another reason, such as `undefined symbol`.
+A library that the program opens by a path has no `find library=` line. musl has no `LD_DEBUG`.
 
 To see all files that the program opens on the host, see
 [Find what the program opens](configure-image.md#find-what-the-program-opens). Add a library with

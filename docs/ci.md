@@ -98,7 +98,7 @@ identity token that many systems do not give to a job:
 
 ```sh
 set -eu
-set +x    # Jenkins prints each command, and one of them holds the login
+set +x    # Jenkins prints each command, and some of them hold the login
 # Set these in the job:
 #   SCRATCHSMITH_VERSION=v<ver>           a release tag, such as v2.2.0
 #   REGISTRY=registry.example.com
@@ -113,8 +113,10 @@ export PATH="$PWD/bin:$PATH"
 
 make                                      # build ./app here
 
-export DOCKER_CONFIG="$(mktemp -d)"
+DOCKER_CONFIG="$(mktemp -d)"
+export DOCKER_CONFIG
 trap 'rm -rf "${DOCKER_CONFIG:?}"' EXIT
+trap 'exit 1' HUP INT TERM    # without this, an aborted job leaves the login behind
 AUTH="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n')"
 printf '{"auths":{"%s":{"auth":"%s"}}}' "$REGISTRY" "$AUTH" > "$DOCKER_CONFIG/config.json"
 
@@ -125,7 +127,10 @@ crane tag "$image" "$TAG"
 ```
 
 - Besides the tools of the GitLab job, the job needs `jq`, `cosign` and `crane`.
-- In Jenkins, `withCredentials` gives the job the user, the password and the key file.
+- In Jenkins, `withCredentials` gives the job the user, the password and the key file. Your build then also
+  sees them. If it runs code that you do not trust, build in an earlier step, outside `withCredentials`.
+- By default, cosign records the signature in Sigstore's public log. See
+  [Sign with your own key](#sign-with-your-own-key).
 - Do not name the key variable `COSIGN_KEY`. cosign reads that variable as its option `--key`, and the
   signature check in `install.sh` then fails.
 - For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
