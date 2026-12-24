@@ -3212,7 +3212,7 @@ staged. Remove the directory before you run the pack again.</p>
 <p>Scratchsmith stages in a <a href="#temporary-directories">private folder</a> first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set <code>TMPDIR</code> to one of them, or the pack runs twice. Name such a folder by its path,
-not by <code>$PWD</code>: they <a href="#the-configuration-of-syft-and-grype">start in another directory</a>.</p>
+not by <code>$PWD</code>: they <a href="#the-configuration-of-syft-and-grype">can start in another directory</a>.</p>
 <p>If something else changes the output directory while the pack runs, the pack
 <a href="../deprecations/#output-directory-that-changes-while-pack-runs">can fail</a>, so use a directory that
 only you can write to.</p>
@@ -3705,8 +3705,8 @@ or on the size:</p>
 <a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app<span class="w">    </span><span class="c1"># grype vuln scan; fail the build on a high+ CVE</span>
 <a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
 </code></pre></div>
-<p>Without <code>--sbom-file</code>, the SBOM is a new file <code>sbom.json</code> in the directory where you run <code>pack</code>, in
-place of an old one or a link.</p>
+<p>Without <code>--sbom-file</code>, the SBOM goes to <code>sbom.json</code> in the directory where you run <code>pack</code>. If that is a
+link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.</p>
 <p>For the SBOM and the scan, a link that <a href="#keep-a-symlink-as-a-symlink"><code>--symlinks</code> keeps</a> is read as
 the image reads it, so it does not lead to a file of the host. If <code>pack</code> cannot arrange that, the
 report has a warning, or a pack with <code>--scan-fail-on</code> can fail. See
@@ -3784,27 +3784,52 @@ exit code 1, and without that gate the warning says it. Give the file or link th
 shorter path in the image, set <code>TMPDIR</code> to a writable directory with room for two copies of the rootfs,
 or use a link with no <code>..</code> in its value.</p>
 <h4 id="the-configuration-of-syft-and-grype">The configuration of syft and grype<a class="headerlink" href="#the-configuration-of-syft-and-grype" title="Permanent link">&para;</a></h4>
-<p>syft and grype start in a private folder in <code>$TMPDIR</code> (or in <code>/</code>, if there can be none), so they do not
-read a <code>.grype.yaml</code>, a <code>.syft/config.yaml</code> or a similar file in the directory where you run <code>pack</code>. In
-your home directory, a <code>.grype.yaml</code> or <code>.syft.yaml</code> still applies, but a <code>.syft/config.yaml</code> does not.
+<p>syft and grype start in the directory where you run <code>pack</code>, but they do not read a <code>.grype.yaml</code>, a
+<code>.syft/config.yaml</code> or a similar file there. If that directory has an entry whose name starts with
+<code>.syft</code> or <code>.grype</code>, in upper or lower case, or one named <code>dir:</code>, or if <code>pack</code> cannot list it, they
+start in a private folder in <code>$TMPDIR</code> (or in <code>/</code>, if there can be none). That includes your home
+directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml</code>. Such a file there still applies, but a
+<code>.syft/config.yaml</code> does not.
 A warning names a file that is left out. To use it, for a project that you trust, set the variable of
 the tool:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>.grype.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
 </code></pre></div>
-<p>The tool then reads only the files in <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>. Without the variable, it reads
-<code>~/.grype.yaml</code> or <code>~/.syft.yaml</code>, and the ones in an XDG configuration directory.</p>
-<p>A relative path in a variable of the tools starts at the directory where you run <code>pack</code>. If the path of
-that directory has a <code>:</code>, a relative entry in <code>PATH</code>, <code>GOPATH</code> or <code>SSL_CERT_DIR</code> does not work, and if
-it has a comma, one in <code>GRYPE_CONFIG</code>, <code>SYFT_CONFIG</code> or <code>GRYPE_VEX_DOCUMENTS</code> needs a writable
-<code>$TMPDIR</code>. A relative path inside a configuration file, such as <code>log.file</code>, starts at the private
-folder, which is gone after the run, so write an absolute path there. If syft starts in <code>/</code>, its search
-for licenses does not find the <code>vendor</code> directory where you run <code>pack</code>.</p>
+<p>The tool then reads only the files in <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>, and it starts in the directory
+where you run <code>pack</code>. So a relative path inside such a file starts there, in the project, also when you
+set the variable for every project. Without the variable, it reads <code>~/.grype.yaml</code> or <code>~/.syft.yaml</code>,
+and the ones in an XDG configuration directory.</p>
+<p>One value of a grype file that is left out still counts. <code>pack</code> applies its <code>fail-on-severity</code> as if
+you passed it to <code>--scan-fail-on</code>, and the stricter of the two wins. If <code>GRYPE_FAIL_ON_SEVERITY</code> is set,
+it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
+<code>fail-on-severity: high</code>. If <code>pack</code> finds the key in another form, or cannot read the file, it exits <code>1</code>.
+It does not see a key written with escapes. Like <code>--scan-fail-on</code>, this value also fails the pack on a
+file of the image that grype could not read, or could miss
+<a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>.</p>
+<p>A relative path in a variable of the tools always starts at the directory where you run <code>pack</code>. When the
+tools start in the private folder, some other things change:</p>
+<ul>
+<li>A shim of a version manager, such as mise or asdf, does not find the <code>.tool-versions</code> or similar file
+  of your project, and the pack can exit <code>1</code>. Set <code>SYFT_CONFIG</code> and <code>GRYPE_CONFIG</code>, or put the real
+  programs first in <code>PATH</code>.</li>
+<li>A relative path inside a configuration file that you did not name, such as <code>log.file</code> in
+  <code>~/.grype.yaml</code>, starts at the private folder, which is gone after the run, and the pack can exit
+  <code>1</code>. Write an absolute path there, or name the file in the variable.</li>
+<li>If the path of the directory where you run <code>pack</code> has a <code>:</code>, a relative entry in <code>PATH</code>, <code>GOPATH</code> or
+  <code>SSL_CERT_DIR</code> does not work. If it has a comma, one in <code>GRYPE_VEX_DOCUMENTS</code> needs a mounted <code>/proc</code>.</li>
+<li>If syft starts in <code>/</code>, its search for licenses does not find the <code>vendor</code> directory where you run
+  <code>pack</code>.</li>
+</ul>
+<p>When the tools start in the directory where you run <code>pack</code>, a shim of a version manager starts the
+program that the files of the project choose, as for any command there. For a project that you do not
+trust, put the real programs first in <code>PATH</code>.</p>
 <h3 id="compress-with-upx">Compress with UPX<a class="headerlink" href="#compress-with-upx" title="Permanent link">&para;</a></h3>
 <p>Every pack with <code>--upx</code> adds a warning to the report. It says that UPX can break a program that
 loads a library by path with <code>dlopen</code>, or a program that changes its own code. If <code>--smoke</code> is
 off, the warning also tells you to check the packed image with <code>--smoke</code>.</p>
 <p>Some flags do not go with <code>--upx</code>.</p>
-<p>Refused: <code>--upx</code> with <code>--scan-fail-on</code> for a Go program exits <code>2</code>.</p>
+<p>Refused: <code>--upx</code> with <code>--scan-fail-on</code> for a Go program exits <code>2</code>. A <code>fail-on-severity</code> in the grype file
+of a project does not count here: with <code>--upx --scan</code>, it still gates what grype finds, with the warning
+below.</p>
 <ul>
 <li>UPX compresses the program, and syft and grype cannot read the Go modules inside it. So the gate
   can pass vulnerabilities that it never counted.</li>
