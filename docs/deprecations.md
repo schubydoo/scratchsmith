@@ -1332,8 +1332,8 @@ Two rare setups worked only with the old behavior. In the first, a registry name
 registry at another address, which redirects once more, for example to add a `/`, and then asks for the
 same login. In the second, the other address leads back to the registry, and the registry redirects once
 more. The command now fails there with exit `1` and a `401` or `403`. For the first, name the real
-registry in the image reference, and store the login for it with `docker login`. For the second, change
-one of the redirects at the registry.
+registry in the image reference, and store the login for it with `docker login`. For the second,
+configure the registry not to redirect to the other address.
 
 </details>
 
