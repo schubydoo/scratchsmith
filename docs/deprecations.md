@@ -1586,16 +1586,22 @@ From 2.6.0 through 2.7.1, `unpack` did not check the name, so its tree could hol
 container lacks.
 
 Now `unpack` exits `1` if the name is a whiteout marker or the image root, has a `..` part, is in
-use in the image, or lies in a directory that is neither in the layers below nor in this layer, that a
-whiteout of this layer covers and that has no entry of its own, that is a symlink in a layer below,
-or that this layer also adds as a file or link. It also refuses a malformed header or one over 1 MiB,
-as Go does. Only a name in use through a link of the same layer is found after the layer's first
-writes.
+use in the image, or cannot be looked up there. It does the same if the name lies in a directory:
+
+- that a whiteout of this layer covers and that has no entry of its own
+- that is a symlink or a file in a layer below, or that this layer adds as one
+- that is absent and is the name of another such header
+
+It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through a link
+of the same layer is found after the layer's first writes.
+
+If the directory is only absent, `unpack` still exits `0`. It prints a warning that names the header
+and the directory, because some container runtimes make that directory and `unpack` does not.
 
 The header of `git archive` passes. GNU tar with `--pax-option=KEY=VALUE` names its header
-`$TMPDIR/GlobalHead.1`, in `/tmp` by default, so an image that `docker import` made from such a tar
-is refused if it has no `/tmp`. Add `globexthdr.name=pax_global_header` to the options to avoid
-that.
+`$TMPDIR/GlobalHead.1`, in `/tmp` by default. So an image that `docker import` made from such a tar
+gets that warning if it has no `/tmp`, and is refused if its `/tmp` is a symlink. Add
+`globexthdr.name=pax_global_header` to the options to avoid both.
 
 </details>
 
@@ -1735,8 +1741,8 @@ Now `unpack` refuses these, and exits `1`:
   the parent directories that each entry's path makes
 - an entry path over 64 KiB, before or after its symlinks resolve
 - an entry whose path makes more than 1,024 parent directories
-- setuid, setgid, restricted directory, device, FIFO and AUFS file paths, and hard link names, over
-  64 MiB in all
+- setuid, setgid, restricted directory, device, FIFO and AUFS file paths, hard link names, and the
+  names of PAX global headers to warn about, over 64 MiB in all
 
 A layer whose entries alone pass the first limit is refused before it changes anything.
 

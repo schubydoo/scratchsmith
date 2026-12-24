@@ -124,8 +124,7 @@ fn run_within(
     settle_links(&dest_canon, &mut applied)?;
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
-    let nodes = applied.nodes.iter().map(|(path, node)| node.warning(path));
-    selected.warnings.extend(nodes);
+    selected.warnings.extend(applied.warnings());
     let mut stripped_setid = Vec::with_capacity(applied.setid.len());
     let mut privileged_paths = Vec::new();
     for (path, setid) in applied.setid {

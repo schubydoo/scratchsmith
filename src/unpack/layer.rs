@@ -5,7 +5,7 @@ use super::headers::{device_number, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
-    scan_layer,
+    scan_layer, HeaderDir,
 };
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
@@ -95,10 +95,13 @@ pub(super) struct Applied {
     // not root can still write into the directory. The setuid and setgid bits are masked.
     pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
     // The devices and FIFOs of the final image.
-    pub(super) nodes: std::collections::BTreeMap<PathBuf, Node>,
+    nodes: std::collections::BTreeMap<PathBuf, Node>,
+    // The PAX global headers for which some runtimes make a directory that a layer lacks, each with
+    // that directory.
+    header_dirs: std::collections::BTreeMap<PathBuf, PathBuf>,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
-    // The path bytes ever added to the three records above, to `linked_names` and to the `kept` files
+    // The path bytes ever added to the four records above, to `linked_names` and to the `kept` files
     // of a layer, against MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
@@ -155,14 +158,42 @@ impl Applied {
         Ok(())
     }
 
-    // Charge a path newly added to the setid, dir_modes, nodes or linked_names record, or to
-    // `kept`.
+    // Record a PAX global header that `read_paths_two_ways` lets pass with a warning.
+    fn mark_header(&mut self, header: &HeaderDir<'_>) -> Result<()> {
+        let HeaderDir { name, dir } = *header;
+        if self
+            .header_dirs
+            .insert(name.to_path_buf(), dir.to_path_buf())
+            .is_none()
+        {
+            self.record(name)?;
+            self.record(dir)?;
+        }
+        Ok(())
+    }
+
+    // The warnings for what the image holds and its tree does not.
+    pub(super) fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        let nodes = self.nodes.iter().map(|(path, node)| node.warning(path));
+        nodes.chain(self.header_dirs.iter().map(|(name, dir)| {
+            format!(
+                "some container runtimes make the directory {} for PAX global header {} in a \
+                 layer; unpack does not",
+                shown(dir.display(), SHOWN_MAX),
+                shown(name.display(), SHOWN_MAX)
+            )
+        }))
+    }
+
+    // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
+    // or to `kept`.
     fn record(&mut self, image: &Path) -> Result<()> {
         self.recorded += image.as_os_str().len() as u64;
         if self.recorded > MAX_RECORD_BYTES {
             bail!(
                 "the image's setuid, setgid, restricted directory, device, FIFO, hard link and AUFS \
-                 file paths run past {MAX_RECORD_BYTES} bytes in all; refusing"
+                 file paths and PAX global header names run past {MAX_RECORD_BYTES} bytes in all; \
+                 refusing"
             );
         }
         Ok(())
@@ -239,7 +270,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .iter()
         .map(|p| clean_marker_path(p))
         .collect::<Result<Vec<_>>>()?;
-    read_paths_two_ways(dest.canon, &scan, &markers)?;
+    for header in read_paths_two_ways(dest.canon, &scan, &markers)? {
+        applied.mark_header(&header)?;
+    }
     apply_whiteouts(dest, &markers, applied)?;
 
     // Pass 2: real files (skip the whiteout markers themselves).
@@ -363,8 +396,7 @@ struct Extraction<'a> {
     fast: bool,
     // The files in the AUFS link directory, by the last part of their name.
     kept: HashMap<OsString, Kept>,
-    // The names of the layer's PAX global headers. None lies beneath another, since pass 1 refused
-    // a name that is a directory of the image.
+    // The names of the layer's PAX global headers. None lies beneath another: pass 1 refused that.
     globals: BTreeSet<PathBuf>,
 }
 

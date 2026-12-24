@@ -9,6 +9,7 @@ use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
 };
 use anyhow::{anyhow, bail, Context, Result};
+use rustix::fs::FileType;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -68,7 +69,11 @@ pub(super) struct LayerScan {
 enum Lower {
     Link,
     Dir,
+    // A file of any other type.
     Other,
+    Absent,
+    // The lookup failed, so what is there is not known.
+    Failed(rustix::io::Errno),
 }
 
 pub(super) struct LayerEntry {
@@ -267,51 +272,81 @@ impl<'a> LowerAbove<'a> {
             Some((known, lower)) if known.as_os_str() == part.as_os_str() => return *lower,
             _ => self.chain.truncate(depth),
         }
-        // Nothing lies beneath a path that is no directory or cannot be read.
-        if matches!(self.chain.last(), Some((_, Lower::Other))) {
-            self.chain.push((part, Lower::Other));
-            return Lower::Other;
-        }
-        let lower = match std::fs::symlink_metadata(self.dest.join(part)) {
-            Ok(m) if m.file_type().is_symlink() => Lower::Link,
-            Ok(m) if m.is_dir() => Lower::Dir,
-            _ => Lower::Other,
+        let lower = match self.chain.last() {
+            // Nothing lies beneath a path that is no directory.
+            Some((_, Lower::Other | Lower::Absent)) => Lower::Absent,
+            Some((_, failed @ Lower::Failed(_))) => *failed,
+            _ => match rustix::fs::lstat(self.dest.join(part)) {
+                Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::Symlink => Lower::Link,
+                    FileType::Directory => Lower::Dir,
+                    _ => Lower::Other,
+                },
+                Err(rustix::io::Errno::NOENT) => Lower::Absent,
+                Err(e) => Lower::Failed(e),
+            },
         };
         self.chain.push((part, lower));
         lower
     }
 }
 
+// A PAX global header for whose name some runtimes make the directory `dir`, which the image lacks.
+#[derive(Debug)]
+pub(super) struct HeaderDir<'a> {
+    pub(super) name: &'a Path,
+    pub(super) dir: &'a Path,
+}
+
 // The part of `read_paths_two_ways` for the names of PAX global headers (TASK-862). It refuses one
 // that is a path of the layer (`held`) or of the layers below, since some runtimes delete what is
 // there. Some also make each directory above it, so it refuses one with a directory above it that is
-// - neither in the layers below nor in this layer, where an entry beneath it counts, since a runtime
-//   makes the directory for that entry in the same way,
 // - covered by a whiteout of this layer, with no entry of its own,
-// - a symlink in a layer below, or
-// - also a file or link of this layer.
-// The order of the tar does not matter here.
+// - a symlink or file in a layer below,
+// - also a file or link of this layer, or
+// - absent, and the name of another such header, which some runtimes delete again.
+// Any other absent directory only gets a warning, since all that differs is that directory. Each
+// such name comes back with the first directory that is absent. An entry beneath a directory makes
+// it in the same way, so it is then not absent. The order of the tar does not matter here.
 fn global_names_two_ways<'a>(
     entries: &HashMap<PathBuf, LayerEntry>,
     globals: &'a BTreeSet<PathBuf>,
     markers: &[PathBuf],
     held: impl Fn(&Path) -> bool,
     lower: &mut LowerAbove<'a>,
-) -> Result<()> {
+) -> Result<Vec<HeaderDir<'a>>> {
+    let mut made = Vec::new();
     let marked: HashSet<&Path> = markers.iter().map(PathBuf::as_path).collect();
     for name in globals {
         // Whether a whiteout of this layer deletes what the layers below hold here.
         let mut deleted = false;
-        for (depth, part) in above(name).into_iter().enumerate() {
+        let mut absent = None;
+        let failed = |e: rustix::io::Errno, path: &Path| {
+            Err(e).with_context(|| {
+                format!(
+                    "refusing PAX global header {} in a layer: cannot look up {} in the layers below",
+                    shown(name.display(), SHOWN_MAX),
+                    shown(path.display(), SHOWN_MAX)
+                )
+            })
+        };
+        let parts = above(name);
+        let depth_of_name = parts.len();
+        for (depth, part) in parts.into_iter().enumerate() {
             let mut whiteout = OsString::from(".wh.");
             whiteout.push(part.file_name().unwrap_or_default());
             deleted |= marked.contains(part.with_file_name(whiteout).as_path());
             let below = lower.at(depth, part);
-            let stands = match entries.get(part) {
+            if let Lower::Failed(e) = below {
+                return failed(e, part);
+            }
+            let passes = match entries.get(part) {
                 Some(entry) => entry.dir && below != Lower::Link,
-                None => !deleted && (below == Lower::Dir || (below == Lower::Other && held(part))),
+                None if deleted || below == Lower::Link => false,
+                None if below == Lower::Dir || held(part) => true,
+                None => below == Lower::Absent && !globals.contains(part),
             };
-            if !stands {
+            if !passes {
                 bail!(
                     "refusing PAX global header {} in a layer: some container runtimes make the \
                      directory {} for it, or follow a link there, and unpack cannot tell that this \
@@ -320,13 +355,19 @@ fn global_names_two_ways<'a>(
                     shown(part.display(), SHOWN_MAX)
                 );
             }
+            if below == Lower::Absent && !held(part) {
+                absent.get_or_insert(part);
+            }
             deleted |= marked.contains(part.join(".wh..wh..opq").as_path());
         }
-        if held(name) || std::fs::symlink_metadata(lower.dest.join(name)).is_ok() {
-            return Err(global_in_use(name));
+        match lower.at(depth_of_name, name) {
+            Lower::Failed(e) => return failed(e, name),
+            Lower::Absent if !held(name) => {}
+            _ => return Err(global_in_use(name)),
         }
+        made.extend(absent.map(|dir| HeaderDir { name, dir }));
     }
-    Ok(())
+    Ok(made)
 }
 
 // Refuse a layer whose whiteouts or entries a runtime places another way, before it changes
@@ -341,15 +382,15 @@ fn global_names_two_ways<'a>(
 //   it, where a runtime that extracts each layer on its own does not. This reads the path's text
 //   only, so an entry that reaches that link through the layer's own link is refused later, by
 //   the walk that makes its parent (TASK-430).
-// - A PAX global header whose name is in use or lacks a directory above it
-//   (`global_names_two_ways`).
-pub(super) fn read_paths_two_ways(
-    dest: &Path,
+// - A PAX global header whose name a runtime acts on (`global_names_two_ways`). Returned are those
+//   that only get a warning.
+pub(super) fn read_paths_two_ways<'a>(
+    dest: &'a Path,
     LayerScan {
         entries, globals, ..
-    }: &LayerScan,
-    markers: &[PathBuf],
-) -> Result<()> {
+    }: &'a LayerScan,
+    markers: &'a [PathBuf],
+) -> Result<Vec<HeaderDir<'a>>> {
     // Sorted by component, so what lies beneath a path comes right after it.
     let mut sorted: Vec<&Path> = entries.keys().map(PathBuf::as_path).collect();
     sorted.sort_unstable();
@@ -362,9 +403,11 @@ pub(super) fn read_paths_two_ways(
         dest,
         chain: Vec::new(),
     };
-    if !globals.is_empty() {
-        global_names_two_ways(entries, globals, markers, held, &mut lower)?;
-    }
+    let made = if globals.is_empty() {
+        Vec::new()
+    } else {
+        global_names_two_ways(entries, globals, markers, held, &mut lower)?
+    };
     for marker in markers {
         let shown_marker = || shown(marker.display(), SHOWN_MAX);
         let parent = marker.parent().unwrap_or(Path::new(""));
@@ -430,7 +473,7 @@ pub(super) fn read_paths_two_ways(
             }
         }
     }
-    Ok(())
+    Ok(made)
 }
 
 // A hard link entry's link name and its path inside the image. tar refused a target outside

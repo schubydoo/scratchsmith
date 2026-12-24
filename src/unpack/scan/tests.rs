@@ -134,8 +134,6 @@ fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
     const ROOT: &str = "is the image root";
     const USED: &str = "has a file or directory of that name";
     for (name, want) in [
-        ("tmp/GlobalHead.1", DIR),
-        ("d/tmp/GlobalHead.1", DIR),
         ("low/x", DIR),
         ("u/x", DIR),
         ("../x", DOTS),
@@ -213,6 +211,85 @@ fn a_pax_global_header_with_an_unused_name_unpacks() {
     }
 }
 
+// Apply `layer` as `over_a_lower_tree` does, and return the warnings of the layer too.
+fn warnings_over_a_lower_tree(
+    layer: Vec<(tar::Header, Vec<u8>)>,
+) -> (tempfile::TempDir, Vec<String>) {
+    let (tmp, applied) = over_a_lower_tree(&tar_raw(vec![]));
+    assert_eq!(applied.unwrap(), 0);
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
+    let warnings = applied.warnings().collect();
+    (tmp, warnings)
+}
+
+// GNU tar names its header in `/tmp`, and `docker import` keeps it in an image with no `/tmp`. All
+// that a runtime changes for it is that directory.
+#[test]
+fn a_pax_global_header_in_an_absent_directory_gets_a_warning() {
+    for (name, dir) in [
+        ("tmp/GlobalHead.1", "tmp"),
+        ("/tmp/GlobalHead.1", "tmp"),
+        ("d/tmp/GlobalHead.1", "d/tmp"),
+        ("tmp/a/b/GlobalHead.1", "tmp"),
+        ("d/tmp/a/GlobalHead.1", "d/tmp"),
+    ] {
+        let (tmp, warnings) =
+            warnings_over_a_lower_tree(vec![raw_name(b"u", b"u"), global_header(name)]);
+        let shown = name.trim_start_matches('/');
+        assert_eq!(
+            warnings,
+            [format!(
+                "some container runtimes make the directory \"{dir}\" for PAX global header \
+                 \"{shown}\" in a layer; unpack does not"
+            )]
+        );
+        assert!(tmp.path().join("u").is_file());
+        assert!(!tmp.path().join(dir).exists(), "{name}");
+    }
+    // A directory that is there needs none.
+    for layer in [
+        vec![global_header("d/GlobalHead.1")],
+        vec![global_header("tmp/GlobalHead.1"), directory("tmp")],
+        vec![global_header("tmp/GlobalHead.1"), raw_name(b"tmp/a", b"")],
+        vec![global_header("GlobalHead.1")],
+    ] {
+        let (_tmp, warnings) = warnings_over_a_lower_tree(layer);
+        assert_eq!(warnings, Vec::<String>::new());
+    }
+}
+
+// A failed lookup in the layers below does not mean that nothing is there. The host path of a lower
+// file can pass PATH_MAX, since the entry was written by its directory.
+#[test]
+fn a_pax_global_header_whose_name_cannot_be_looked_up_refuses_the_layer() {
+    let deep = format!("{}/", "d".repeat(200)).repeat(25);
+    let in_record = |name: &str| {
+        let mut e = raw_name(b"g", &pax(&[("path", name)]).1);
+        e.0.set_entry_type(tar::EntryType::XGlobalHeader);
+        tar_raw(vec![raw_name(b"u", b""), e])
+    };
+    for name in [
+        format!("{deep}f"),
+        // Only the last part does not fit.
+        "x".repeat(300),
+        format!("{deep}absent/g"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        let lower = tar_entries(&[(&*format!("{deep}f"), None, 0o644, "f")]);
+        apply_layer(Cursor::new(&lower), tmp.path(), &mut applied).unwrap();
+        let layer = in_record(&name);
+        let err = apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("cannot look up") && err.contains("name too long"),
+            "{err}"
+        );
+        assert!(!tmp.path().join("u").exists());
+    }
+}
+
 fn global_header(name: &str) -> (tar::Header, Vec<u8>) {
     let mut e = raw_name(name.as_bytes(), &pax(&[("comment", "a")]).1);
     e.0.set_entry_type(tar::EntryType::XGlobalHeader);
@@ -232,9 +309,9 @@ fn directory(name: &str) -> (tar::Header, Vec<u8>) {
     e
 }
 
-// A runtime makes the directories above the name, so each must be there without it.
+// A runtime makes the directories above the name, so none may be something else, or be deleted.
 #[test]
-fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
+fn a_pax_global_header_beneath_a_link_a_file_or_a_deleted_directory_refuses_the_layer() {
     use tar::EntryType::Symlink;
     let global = || global_header("tmp/GlobalHead.1");
     // The place of the directory in the tar does not matter.
@@ -264,10 +341,29 @@ fn a_pax_global_header_needs_its_parent_directory_in_the_image() {
         ),
         ("a lower link", vec![global_header("d/l/GlobalHead.1")]),
         (
+            "a lower link, with an entry beneath it",
+            vec![global_header("d/l/GlobalHead.1"), raw_name(b"d/l/a", b"")],
+        ),
+        (
             "a directory over a lower link",
             vec![global_header("d/l/GlobalHead.1"), directory("d/l")],
         ),
         ("deleted", vec![raw_name(b"d/.wh.e", b""), below()]),
+        (
+            "deleted, but absent",
+            vec![raw_name(b".wh.tmp", b""), global()],
+        ),
+        (
+            "deleted beneath an absent directory",
+            vec![
+                raw_name(b"tmp/.wh.a", b""),
+                global_header("tmp/a/GlobalHead.1"),
+            ],
+        ),
+        (
+            "another header names it",
+            vec![global_header("tmp"), global()],
+        ),
         ("deleted above", vec![raw_name(b".wh.d", b""), below()]),
         ("cleared", vec![raw_name(b"d/.wh..wh..opq", b""), below()]),
         (
