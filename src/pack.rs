@@ -39,15 +39,18 @@ fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
-    output: Option<&Output>,
+    goes: Goes,
 ) -> Result<(Option<PathBuf>, Option<Loss>)> {
     let Some(req) = sbom else {
         return Ok((None, None));
     };
     let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
-    let loss = match output {
-        Some(output) => output.sbom(rootfs, req, named)?,
-        None => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
+    let loss = match goes {
+        Goes::To(output) => output.sbom(rootfs, req, named)?,
+        Goes::Stays { within, .. } if req.default_path => {
+            output::default_sbom(rootfs, req, named, within.is_some())?
+        }
+        Goes::Stays { .. } => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
     };
     Ok((Some(req.path.clone()), loss))
 }
@@ -1175,7 +1178,7 @@ fn finish_staging(
         _ => None,
     };
     let ((sbom, loss), ms) =
-        timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
+        timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
     let ((scan, warning), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
@@ -3372,6 +3375,7 @@ mod tests {
         let sbom = || {
             Some(crate::supplychain::SbomRequest {
                 path: "sbom.json".into(),
+                default_path: true,
                 format: crate::supplychain::SbomFormat::CyclonedxJson,
             })
         };
