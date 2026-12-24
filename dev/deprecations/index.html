@@ -913,6 +913,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A setuid, setgid or sticky file in a --no-build rootfs
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1928,6 +1939,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A setuid, setgid or sticky file in a --no-build rootfs
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2354,7 +2376,7 @@
 <h1 id="deprecations">Deprecations<a class="headerlink" href="#deprecations" title="Permanent link">&para;</a></h1>
 <p>Scratchsmith keeps its contract in
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>.
-Only a major version can change it, except for the security refusals that
+Only a major version can change it, except for the security exceptions that
 <a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a> lists, and the fix of
 a wrong exit <code>0</code> that COMPATIBILITY.md's
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">rule</a>
@@ -2367,8 +2389,8 @@ and what you write instead.</p>
 <li><a href="#tolerances-ending-in-20">Tolerances</a>: these also change only in a major version. None is left
   now.</li>
 <li><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>: what a minor or
-  patch release refuses under the security exception. When a command fails, or gives another
-  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  patch release refuses, or makes safe, under the security exception. When a command fails, or
+  gives another result, after an upgrade to a minor or patch release, look here first. Such a release can also
   turn a wrong exit <code>0</code> into exit <code>1</code>. The exit code history in
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes">COMPATIBILITY.md</a>
   lists those cases.</li>
@@ -2634,10 +2656,12 @@ the exit code stays the same.</p>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
-<p>Some input was the attack itself, and in two cases a gate passed what it never checked. The
+<p>Some input was the attack itself, in two cases a gate passed what it never checked, and in one
+case the result itself was the hazard. The
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
-in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
+no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
+now. The cases are in
 seven groups, by what the case is about:</p>
 <table>
 <thead>
@@ -2661,7 +2685,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack or copy, <code>--oci-archive</code> to a stream in GitHub Actions, and an <code>--output</code> directory that changes while <code>pack</code> runs</td>
+<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack or copy, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -2825,6 +2849,10 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
   a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
   than 4 GiB, and a copy for which no private place is usable</li>
+</ul>
+</li>
+<li>Through 2.7.1:<ul>
+<li><a href="#setuid-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs</a></li>
 </ul>
 </li>
 </ul>
@@ -3095,7 +3123,7 @@ left out of the copy and not refused.</p>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
 <p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
 could not unpack or copy, about <code>--oci-archive</code> to a stream, and about the <code>--output</code> directory of
-<code>--no-build</code>.</p>
+<code>--no-build</code> and the files in it.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
 <summary>
 <h4 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h4>
@@ -3197,6 +3225,22 @@ such a user gets the warning.</p>
 looked. It can also miss an entry that your own user, or one that the file system shows as you,
 replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
 was made). When it <a href="#output-staged-in-place">stages in <code>DIR</code> itself</a>, it makes none of these checks.</p>
+</details>
+<details id="setuid-file-in-a-no-build-rootfs">
+<summary>
+<h4 id="a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs<a class="headerlink" href="#a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Through 2.7.1, <code>pack --no-build --output DIR</code> gave each staged file the full mode of its source. A
+setuid program then became a setuid program that belongs to the user who packs, whoever owned the
+source. Now the staged file gets only the read, write and execute bits. The pack prints a warning for
+each file whose setuid, setgid or sticky bit it cleared, and the exit code is the same. This applies
+to every file that <code>pack</code> copies: the program, the loader, the libraries, and the files of flags such
+as <code>--add-file</code>. A failed pack that leaves a partial tree clears the bits too. The mode of the <code>--tmp</code>
+directory is still <code>1777</code>.</p>
+<p>An image never had these bits, because the image layer sets its own modes, so no image changes. A
+pack run as root loses the bit too, and <code>diff</code> shows another mode for such a file between a tree kept
+from 2.7.1 and a new one. If a program in a deployed tree needs a setuid or setgid bit, set its owner
+and then its mode there, such as with <code>chown root:root</code> and <code>chmod u+s</code>.</p>
 </details>
 <h3 id="a-registry-login">A registry login<a class="headerlink" href="#a-registry-login" title="Permanent link">&para;</a></h3>
 <p>These cases are about where <code>--push</code>, <code>index</code> and <code>verify</code> send a login from the Docker config. A

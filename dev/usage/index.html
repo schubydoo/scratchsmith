@@ -3431,8 +3431,9 @@ path cannot. The image path must be absolute and must not contain <code>..</code
 <p>An added file does not keep its host permission bits. In an image it lands owned by uid 0, with
 mode <code>0644</code>. The mode is <code>0755</code> for an executable source. The layer writer canonicalizes modes so
 that the layer stays reproducible. A source at mode <code>0600</code> is therefore world-readable inside
-the image. Do not add a secret this way. Only a <code>--no-build --output</code> rootfs keeps the source
-bits.</p>
+the image. Do not add a secret this way. Only a <code>--no-build --output</code> rootfs keeps the source's
+read, write and execute bits. It
+<a href="#file-modes-in-a-staged-tree-and-in-the-image-layer">never keeps a setuid, setgid or sticky bit</a>.</p>
 <p>With the default <code>--symlinks copy-all</code>, the flag takes regular files only. If the source is
 missing or is a directory, the pack fails and names the path. One <code>DST</code> given in two entries is
 a usage error with exit code 2, so a second entry cannot quietly replace the first. If <code>DST</code> is
@@ -4846,13 +4847,16 @@ escaped too.</p>
 <summary>
 <h4 id="file-modes-in-a-staged-tree-and-in-the-image-layer">File modes in a staged tree and in the image layer<a class="headerlink" href="#file-modes-in-a-staged-tree-and-in-the-image-layer" title="Permanent link">&para;</a></h4>
 </summary>
-<p>A staged rootfs keeps the modes from the host: a directory gets its mode from the umask, and a
-file keeps the mode of its source. The image layer rewrites them, to <code>0755</code> for a directory and
-<code>0755</code> or <code>0644</code> for a file by its exec bit. So two staged trees from builders with different
-umasks, or with a binary at <code>0775</code> on one and <code>0755</code> on the other, differ in mode although their
-images are the same. A sticky directory such as the <code>--tmp</code> <code>/tmp</code> keeps <code>1777</code> in the layer.
-Stage both builds on one builder, or compare the modes that ship: <code>unpack</code> both images and diff
-those trees, which carry the layer's modes without the setuid and setgid bits.</p>
+<p>In a staged rootfs, a directory gets its mode from the umask, and a file keeps the read, write and
+execute bits of its source. The staged file belongs to the user who packs, so <code>pack</code> clears a
+setuid, setgid or sticky bit that the source has, and warns once for each such file. If a file needs
+such a bit where you deploy the tree, set its owner and its mode there.</p>
+<p>The image layer rewrites the modes, to <code>0755</code> for a directory and <code>0755</code> or <code>0644</code> for a file by its
+exec bit. So two staged trees from builders with different umasks, or with a binary at <code>0775</code> on one
+and <code>0755</code> on the other, differ in mode although their images are the same. A sticky directory such
+as the <code>--tmp</code> <code>/tmp</code> keeps <code>1777</code> in the layer. Stage both builds on one builder, or compare the
+modes that ship: <code>unpack</code> both images and diff those trees, which carry the layer's modes without the
+setuid and setgid bits.</p>
 </details>
 <h3 id="unpack-an-image">Unpack an image<a class="headerlink" href="#unpack-an-image" title="Permanent link">&para;</a></h3>
 <p>To audit an image you did not build, extract its OCI archive to a directory:</p>
