@@ -342,7 +342,7 @@ stable contract. A breaking change to any of them requires a new major version:
   defaults of the inputs, and what the outputs hold.
 - **Exit codes**: `0` on success, `2` on a usage error and `1` on any other failure.
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
-  full rule, with its exceptions and history.
+  full rule, and [Reference](reference.md#exit-codes) has the special cases and the history.
 
 A minor or patch can make a breaking change with no deprecation cycle only under two narrow
 exceptions, the
@@ -357,4 +357,6 @@ reproducible for identical inputs, but that is a property, not a frozen API.
 
 **[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)** covers
 how the contract changes over time. It describes the deprecation cycle (keep it working, warn on
-stderr, remove only in the next major), and how a test guards each surface.
+stderr, remove only in the next major).
+[What guards the contract](https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md#what-guards-the-contract)
+in CONTRIBUTING.md names the tests and CI jobs for each surface, and their gaps.
