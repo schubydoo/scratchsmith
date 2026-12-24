@@ -227,33 +227,38 @@ non-blocking and its reader is slow, the pack fails, with exit 1.
 
 ### Push to a registry
 
-Push straight to a registry, with no Docker daemon. Credentials come from your Docker
-configuration, so `docker login` once (for GitHub's `ghcr.io`, a token with `write:packages`):
+Push straight to a registry, with no Docker daemon. Run `docker login` once, then push. For GitHub's
+`ghcr.io`, log in with a token that has `write:packages`:
 
 ```sh
 echo "$GHCR_TOKEN" | docker login ghcr.io -u YOUR_GH_USERNAME --password-stdin
 scratchsmith pack --push ghcr.io/you/app:latest ./app
 ```
 
+The login comes from your Docker configuration. In CI, you can write `config.json` yourself and set
+`DOCKER_CONFIG` to its directory.
+
+- With no login for the registry, `--push`, `index` and `verify` go on anonymously.
+- A Docker configuration file that cannot be read or parsed counts as no login, with no warning.
+- If a credential helper fails, the command stops and names the registry.
+
 Scratchsmith checks the `--push` reference before it stages anything. A malformed reference exits
 2. `index` checks its target and source references the same way.
-
-If you have no login for the registry, `--push`, `index` and `verify` go on anonymously. A Docker
-configuration file that cannot be read or parsed counts as no login, with no warning. If a
-credential helper fails, the command stops and names the registry.
-
-A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
-other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
-
-For a registry on your own machine, use `127.0.0.1` and not `localhost`, which can also mean `::1`. If
-the registry listens on IPv4 only, another local user can answer on `[::1]` at the same port, and then
-gets the login stored for `localhost`. Run `docker login` with the new address too, such as
-`127.0.0.1:5000`: scratchsmith does not use a login stored for `localhost:5000` there. If the registry
-names a token server on your machine, give that one a `127.0.0.1` address as well.
 
 In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
 push target, and the pack exits `2`.
+
+#### A registry on your own machine
+
+A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
+other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
+
+Use `127.0.0.1` and not `localhost`, which can also mean `::1`. If the registry listens on IPv4
+only, another local user can answer on `[::1]` at the same port, and then gets the login stored for
+`localhost`. Run `docker login` with the new address too, such as `127.0.0.1:5000`: scratchsmith does
+not use a login stored for `localhost:5000` there. If the registry names a token server on your
+machine, give that server a `127.0.0.1` address as well.
 
 [Registry connections](reference.md#registry-connections) has the time limits, the token rules and the
 certificate rules of `--push`, `index` and `verify`.
@@ -265,12 +270,17 @@ certificate rules of `--push`, `index` and `verify`.
 
 </summary>
 
-A blob that the registry already has is not uploaded again, such as an unchanged layer on a re-run
-or a new tag. Scratchsmith asks the registry about each blob before it uploads it. That check is a
-pull. When the check for a blob fails, scratchsmith uploads that blob. The check fails with a login
-that can push but not pull. It also fails with an anonymous push to a registry whose token server
-gives no pull token without a login. It also fails with a registry that does not answer the check
-(405). Add `--verbose` to see the answer for each blob, or why its check failed.
+Scratchsmith asks the registry about each blob before it uploads it. A blob that the registry already
+has is not uploaded again, such as an unchanged layer on a re-run or a new tag.
+
+That check is a pull. When the check for a blob fails, scratchsmith uploads that blob. The check
+fails in these cases:
+
+- The login can push but not pull.
+- The push is anonymous, and the registry's token server gives no pull token without a login.
+- The registry does not answer the check (405).
+
+Add `--verbose` to see the answer for each blob, or why its check failed.
 
 </details>
 
