@@ -4,19 +4,23 @@
 //! where the image's own leads.
 
 use super::output::{self, SbomFile};
-use super::{staged_meta, Goes, PackOptions};
+use super::{Goes, PackOptions};
 use crate::display::printable;
 use crate::stager::{self, AddFile, SymlinkMode};
 use crate::supplychain::{self, Loss, SbomFormat};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-// Whether `dest` holds an `--add-file` link with the value of its source. scratchsmith makes the
-// value of every other link, and it stays in the tree.
-fn keeps_links(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> bool {
-    let is_link = |file: &AddFile| staged_meta(dest, &file.dst).is_some_and(|m| m.is_symlink());
-    mode != SymlinkMode::CopyAll && files.iter().any(is_link)
+// The values of the `--add-file` links in `dest` that have the value of their source. scratchsmith
+// makes the value of every other link, and it stays in the tree.
+fn kept_links(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> Vec<PathBuf> {
+    if mode == SymlinkMode::CopyAll {
+        return Vec::new();
+    }
+    let staged = |file: &AddFile| stager::staged_path(dest, &file.dst, false).ok();
+    let value = |file| std::fs::read_link(staged(file)?).ok();
+    files.iter().filter_map(value).collect()
 }
 
 /// The second tree, with each file of the staged tree, and each link that leads to a place in it. A
@@ -57,32 +61,51 @@ fn places(dest: &Path, goes: Goes) -> Vec<PathBuf> {
 
 impl View {
     /// The view of the staged tree at `dest`, if syft or grype runs and the tree keeps a link. If no
-    /// place can hold it, there is a warning in its place, and the tools read `dest` itself. A gate
-    /// goes on then, as in 2.7.1, although grype can miss a file there.
+    /// place can hold it, there is a warning in its place, and the tools read `dest` itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails then for a `--scan-fail-on` gate if a kept link has a `..` in its value: grype can miss
+    /// the file behind it, and a gate must not pass what grype did not see. With no such link, grype
+    /// sees each file, so the gate goes on.
     pub(super) fn for_tools(
         dest: &Path,
         opts: &PackOptions,
         goes: Goes,
         warnings: &mut Vec<String>,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>> {
         let (tools, results) = match (&opts.sbom, &opts.scan) {
             (Some(_), Some(_)) => ("syft and grype", "the SBOM and the scan"),
             (Some(_), None) => ("syft", "the SBOM"),
             (None, Some(_)) => ("grype", "the scan"),
-            (None, None) => return None,
+            (None, None) => return Ok(None),
         };
-        if !keeps_links(dest, &opts.add_files, opts.symlinks) {
-            return None;
+        let links = kept_links(dest, &opts.add_files, opts.symlinks);
+        if links.is_empty() {
+            return Ok(None);
         }
-        let made = Self::make(dest, &places(dest, goes), warnings);
-        let no_view = |why| {
-            warnings.push(format!(
-                "cannot make a tree for {tools} in which each link leads where it leads in the image, \
-                 so {results} can list files that the image does not hold, or miss files that it \
-                 holds: {why}"
-            ));
+        let why = match Self::make(dest, &places(dest, goes), warnings) {
+            Ok(view) => return Ok(Some(view)),
+            Err(why) => why,
         };
-        made.map_err(no_view).ok()
+        // Both tools take a `..` off the text of the value, also after another link.
+        let misses = links
+            .iter()
+            .any(|value| value.components().any(|part| part == Component::ParentDir));
+        let or_miss = if misses {
+            ", or miss files that it holds"
+        } else {
+            ""
+        };
+        let why = format!(
+            "cannot make a tree for {tools} in which each link leads where it leads in the image, so \
+             {results} can list files that the image does not hold{or_miss}: {why}"
+        );
+        if misses && opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
+            bail!("--scan-fail-on cannot pass this pack: {why}");
+        }
+        warnings.push(why);
+        Ok(None)
     }
 
     // In the first of `places` that can hold each entry. The error is about the place that leaves out
@@ -606,10 +629,8 @@ mod tests {
     }
 
     const STATUS: &str = "/var/lib/dpkg/status";
-    const NO_VIEW: &str =
-        "cannot make a tree for syft in which each link leads where it leads in the \
-                           image, so the SBOM can list files that the image does not hold, or miss \
-                           files that it holds: cannot put ";
+    const NO_VIEW: &str = "cannot make a tree for syft in which each link leads where it leads in the \
+                           image, so the SBOM can list files that the image does not hold: cannot put ";
 
     // The record, and the link through which syft finds it, at `link`.
     fn record_behind(base: &Path, link: &str) -> Vec<AddFile> {
@@ -661,7 +682,8 @@ mod tests {
             });
             let report = pack(id, &opts, Sink::Rootfs(out("b"))).unwrap();
             let said = report.warnings.join("\n");
-            assert!(said.contains("so the SBOM and the scan can list"), "{said}");
+            let only = "so the SBOM and the scan can list files that the image does not hold: ";
+            assert!(said.contains(only), "{said}");
             put(&base.join("lock"), LODASH);
             opts.add_files
                 .push(added(&base.join("lock"), "/app/package-lock.json"));
@@ -803,24 +825,64 @@ mod tests {
         assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
     }
 
-    // The host reads the `..` after the other link from another place than the image does.
+    // A record behind a link whose value has a `..` after another link. syft takes the `..` after the
+    // other link off the text of the value, and does not follow that link first, as the image does.
+    fn record_behind_a_dotdot(base: &Path) -> Vec<AddFile> {
+        put(&base.join("status"), &record("in-the-image"));
+        symlink("/data/sub", base.join("l")).unwrap();
+        symlink("/x/l/../dpkg", base.join("d")).unwrap();
+        vec![
+            added(&base.join("status"), "/data/sub/file"),
+            added(&base.join("status"), "/data/dpkg/status"),
+            added(&base.join("l"), "/x/l"),
+            added(&base.join("d"), "/y/var/lib/dpkg"),
+        ]
+    }
+
     #[test]
     fn a_record_behind_a_dotdot_after_a_kept_link_is_in_the_sbom() {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
-        put(&base.join("status"), &record("in-the-image"));
-        symlink("/data/sub", base.join("l")).unwrap();
-        symlink("/x/l/../dpkg", base.join("d")).unwrap();
-        let mut opts = options(vec![
-            added(&base.join("status"), "/data/sub/file"),
-            added(&base.join("status"), "/data/dpkg/status"),
-            added(&base.join("l"), "/x/l"),
-            added(&base.join("d"), "/y/var/lib/dpkg"),
-        ]);
+        let mut opts = options(record_behind_a_dotdot(&base));
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
         pack(id, &opts, Sink::Rootfs(base.join("out"))).unwrap();
         assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
+    }
+
+    #[test]
+    fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_and_else_warns() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        required!(runs("syft"), "no syft");
+        let (_tmp, base) = base();
+        let mut files = record_behind_a_dotdot(&base);
+        // Too deep for each view.
+        let deep = format!("{}/link", "/d".repeat(1400));
+        files.push(added(&base.join("l"), &deep));
+        let mut opts = options(files);
+        opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
+        let report = pack(id, &opts, Sink::Rootfs(base.join("warns"))).unwrap();
+        let said = report.warnings.join("\n");
+        let misses = format!(", or miss files that it holds: cannot put {deep} into ");
+        assert!(said.contains(&misses), "{said}");
+        // So the warning is true.
+        assert_eq!(packages(&base.join("sbom.json")), [""; 0]);
+
+        optional!(runs("grype"), "no grype");
+        opts.scan = Some(ScanRequest { fail_on: None });
+        let report = pack(id, &opts, Sink::Rootfs(base.join("scans"))).unwrap();
+        assert!(report.warnings.join("\n").contains(&misses));
+        opts.scan = Some(ScanRequest {
+            fail_on: Some(crate::supplychain::Severity::Critical),
+        });
+        let err = pack(id, &opts, Sink::Rootfs(base.join("fails"))).unwrap_err();
+        let err = err.to_string();
+        let gate = "--scan-fail-on cannot pass this pack: cannot make a tree for syft and grype";
+        assert!(err.starts_with(gate) && err.contains(&misses), "{err}");
+        assert!(
+            err.ends_with("Give it a shorter path in the image"),
+            "{err}"
+        );
     }
 
     #[test]

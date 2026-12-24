@@ -843,7 +843,7 @@ pub(crate) fn link_value_inside(dest: &Path, image: &Path) -> Option<PathBuf> {
 // Create a symlink at an image path, carrying the value verbatim so a relative link stays
 // relative (an absolute one would break the moment the image root moves). A value that
 // `relative_link_value` did not make can lead a tool on the host out of the tree. So a new call with
-// one must count in `keeps_links` of `src/pack/view.rs`, or syft and grype can read files of the host.
+// one must count in `kept_links` of `src/pack/view.rs`, or syft and grype can read files of the host.
 fn place_symlink(dest: &Path, image_path: &Path, value: &Path) -> Result<()> {
     let link = staged_path(dest, image_path, true)?;
     std::os::unix::fs::symlink(value, &link)

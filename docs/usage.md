@@ -843,11 +843,15 @@ not hold it. [Temporary directories](#temporary-directories) says where it is.
 
 If no place can hold each file and link, because a path is too long or there is no room for a copy, the
 tools read the staged files as they are. The report then warns that the SBOM and the scan can list
-files that the image does not hold, or miss files that it holds. It names the first file or link that
-did not fit, or the directory that `pack` could not use. The tools can miss a file behind a link whose
-value has `..` after another kept link, such as `/x/l/../dpkg` where `/x/l` is a kept link. A pack with
-`--scan-fail-on` goes on too, so its gate can count findings of the host, or pass without the findings
-in a missed file.
+files that the image does not hold. It names the first file or link that did not fit, or the directory
+that `pack` could not use, if there is one. A pack with `--scan-fail-on` goes on too, and its gate can
+count findings of the host.
+
+If the value of a kept link has a `..` part, the tools can also miss files of the image, such as one
+behind `/x/l/../dpkg` where `/x/l` is another kept link. So a pack with `--scan-fail-on` then fails with
+exit code 1, and without that gate the warning says it. Give the file or link that did not fit a
+shorter path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs,
+or use a link with no `..` in its value.
 
 #### The configuration of syft and grype
 

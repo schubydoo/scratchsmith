@@ -1196,7 +1196,7 @@ fn finish_staging(
         warnings.push(why);
     }
     // Last, so it has the records and files that can be read.
-    let view = View::for_tools(dest, opts, goes, warnings);
+    let view = View::for_tools(dest, opts, goes, warnings)?;
     let seen = view.as_ref();
     let ((sbom, loss), ms) =
         timed(|| maybe_sbom(dest, seen, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
