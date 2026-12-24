@@ -3114,6 +3114,9 @@ A failed exchange shows at most the first 1 KiB of the token host's answer, esca
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
 way.
 
+These errors and warnings show a URL without its query, its fragment and its user info. The query of
+a signed storage address is a short-lived credential.
+
 scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
 fails.
 

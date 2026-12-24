@@ -217,6 +217,68 @@ fn an_upload_location_that_is_no_url_fails_the_push() {
 }
 
 #[test]
+fn a_failed_transfer_shows_no_query_of_a_signed_address() {
+    // TASK-815. A registry can send an upload or a manifest to a storage address that is signed in
+    // its query. Nothing listens on port 1.
+    use wiremock::matchers::{method, path};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    let host = server.address().to_string();
+    let signed = "/signed?X-Sig=SECRET&n=1";
+    let dead = "http://127.0.0.1:1/signed?X-Sig=SECRET";
+    rt.block_on(
+        wiremock::Mock::given(path("/signed"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(403).set_body_string(format!(
+                    "<Url>https://s3/b?X-Sig=SECRET</Url>{}",
+                    "x".repeat(5000)
+                )),
+            )
+            .mount(&server),
+    );
+    for (tag, to) in [("signed", signed), ("dead", dead)] {
+        let at = format!("/v2/app/manifests/{tag}");
+        mount_get(&rt, &server, &at, 9, 307, Some(("Location", to)));
+    }
+    let upload = |to: &str| {
+        rt.block_on(
+            wiremock::Mock::given(method("POST"))
+                .respond_with(wiremock::ResponseTemplate::new(202).insert_header("Location", to))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server),
+        );
+        push_anonymously(&server, bin)
+    };
+    let read = |args: &[&str]| {
+        let (code, stderr, _) = run_with_login(&rt, &server, args);
+        (code, stderr)
+    };
+    let (target, source) = (format!("{host}/app:1"), format!("{host}/app:signed"));
+    let gone = format!("{host}/app:dead");
+    let refused = format!("url http://{host}/signed, code: 403");
+    let no_answer = "for url (http://127.0.0.1:1/signed)".to_string();
+    for (what, (code, stderr), want) in [
+        ("push", upload(signed), &refused),
+        ("push to a dead address", upload(dead), &no_answer),
+        ("index", read(&["index", &target, &source]), &refused),
+        (
+            "index of a dead address",
+            read(&["index", &target, &gone]),
+            &no_answer,
+        ),
+    ] {
+        assert_eq!(code, Some(1), "{what}: {stderr}");
+        assert!(stderr.contains(want.as_str()), "{what}: {stderr}");
+        assert!(!stderr.contains("SECRET"), "{what}: {stderr}");
+        assert!(stderr.len() < 3000, "{what}: {}", stderr.len());
+    }
+}
+
+#[test]
 fn an_anonymous_push_gets_its_token_from_another_host() {
     // oci-client 0.20.0 refuses a realm outside the registry's origin, also when it has no login
     // to protect. GitLab's registry has its token server on another host.
