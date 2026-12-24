@@ -25,7 +25,7 @@ pub struct Request {
 ///
 /// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
 /// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
-/// failed or could not run, or that the pattern closes a group that it did not open.
+/// failed or could not run, or that the pattern is not a valid regular expression.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity)?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
@@ -101,8 +101,8 @@ fn anchor_whole(identity: &CertificateIdentity) -> Result<CertificateIdentity> {
     let Some(open_quote) = scan_groups(pattern) else {
         let pattern = crate::display::escape_if_line_breaking(pattern);
         bail!(
-            "the pattern {pattern} has a ) with no ( before it, so it is not a valid regular \
-             expression. Write \\) to match the character."
+            "the pattern {pattern} is not a valid regular expression. Check its groups and escapes. \
+             To match the character ), write \\)."
         );
     };
     // A `\Q` with no `\E` quotes to the end, and would quote the new `)` too.
@@ -221,7 +221,6 @@ mod tests {
         })
     }
 
-    // What Go's regexp makes of each result was checked with a Go program (TASK-835).
     #[test]
     fn the_whole_pattern_is_anchored() {
         for pattern in [
@@ -273,13 +272,16 @@ mod tests {
             "^[+-[:])|(b:]",
             "^[]-a])|(b",
             r"^\\Qa)|(b",
+            // Go stops at the `\p`, and `scan_groups` at the `)`.
+            r"^\p)",
         ] {
             let err = anchored(pattern).unwrap_err();
             // Exit 1, as when cosign refused it.
             assert!(!crate::error::is_usage(&err), "{pattern}");
             assert!(
-                err.to_string()
-                    .contains(&format!("the pattern {pattern} has a )")),
+                err.to_string().contains(&format!(
+                    "the pattern {pattern} is not a valid regular expression"
+                )),
                 "{err}"
             );
         }

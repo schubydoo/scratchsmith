@@ -261,8 +261,9 @@ fn require_signature(json: &[u8]) -> Result<()> {
     }
     let kind: String = first.critical.kind.chars().take(200).collect();
     bail!(
-        "the image has no signature from this identity and issuer. cosign found only entries of \
-         another type, such as an attestation (type of the first: {})",
+        "cosign found no signature from this identity and issuer, only entries of another type, \
+         such as an attestation (type of the first: {}). If the image has a signature made by \
+         cosign 2, sign its digest again with cosign 3",
         crate::display::quoted(&kind)
     )
 }
@@ -1170,7 +1171,7 @@ mod tests {
         ] {
             let err = require_signature(verify_output(types).as_bytes()).unwrap_err();
             let err = err.to_string();
-            assert!(err.contains("the image has no signature"), "{err}");
+            assert!(err.contains("cosign found no signature"), "{err}");
             assert!(err.contains(&format!("{:?}", types[0])), "{err}");
         }
     }
@@ -1181,7 +1182,7 @@ mod tests {
             let err = require_signature(verify_output(types).as_bytes()).unwrap_err();
             let err = err.to_string();
             assert!(err.contains("try cosign 3.1.6 or later"), "{err}");
-            assert!(!err.contains("the image has no signature"), "{err}");
+            assert!(!err.contains("cosign found no signature"), "{err}");
         }
     }
 

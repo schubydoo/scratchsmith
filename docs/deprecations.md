@@ -1262,15 +1262,17 @@ These cases are about what `verify` accepts as a signature by the signer that yo
 attestation there, such as an SBOM, so it reports success for an image that has an attestation by the
 signer and no signature. Through 2.7.2, `verify` then exited `0` and reported a signature.
 
-Now `verify` reads what cosign found and needs at least one image signature, in the form of cosign 3
-or in the older form. Without one, or when it cannot read cosign's output, it exits `1`. cosign 3.1.6
-and later refuse such an image themselves. Every version of cosign still works, and an image that
-`pack --push --sign` or `index --sign` signed still passes. If `verify` now fails for your image, sign
-it: `cosign sign` with the image's digest adds the signature.
+Now `verify` reads what cosign found and needs at least one image signature. Without one, or when it
+cannot read cosign's output, it exits `1`. cosign 3.1.6 and later refuse such an image themselves. If
+`verify` now fails for your image, sign its digest with `cosign sign`.
 
-In a rare case, `verify` can also refuse a signed image. By their source code, cosign 3.0.x to 3.1.5
-name no type for anything they found if they cannot convert one of the signer's attestations on the
-image. The error then says so, and cosign 3.1.6 or later avoids it.
+With cosign 3.0.x to 3.1.5, `verify` can also refuse a signed image, in two rare cases:
+
+- The signature has the older form, as cosign 2 makes it, and the same signer added an attestation in
+  the cosign 3 form, such as build provenance. cosign 3 then reads only the attestation, and 3.1.6 and
+  later refuse the image too. Sign the digest again with cosign 3.
+- cosign cannot convert one of the signer's attestations, and then names no type for anything it
+  found. The error says so. Use cosign 3.1.6 or later.
 
 </details>
 
@@ -1293,8 +1295,8 @@ exits `1`. The report still shows the pattern that you gave. These patterns matc
 - a pattern with no `|` outside a group, such as `^https://github\.com/you/app/` or `^(a|b)`
 - one whose alternatives all start with `^`, such as `^a|^b`
 
-The rare exception is a pattern that repeats its `^`, such as `^*b`, which also had no anchor. The end
-of the pattern stays open, as before: end it with `$` to close it.
+The rare exception is a pattern that repeats its `^`, such as `^*b`, which had no anchor either. The
+end stays open, as before. To close it, give each alternative its own `$`, or write `^(a|b)$`.
 
 If you want an alternative to match further in, say so in the pattern. For example, write
 `^https://github\.com/you/|^.*@example\.com$` in place of

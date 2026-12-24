@@ -325,7 +325,7 @@ fn an_attestation_without_a_signature_exits_1() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.starts_with(&format!("error: signature check failed for {by_digest}"))
-            && stderr.contains("the image has no signature"),
+            && stderr.contains("cosign found no signature"),
         "{stderr}"
     );
     assert_eq!(stdout, "", "a failure prints no report");
