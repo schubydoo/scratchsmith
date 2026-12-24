@@ -1,7 +1,7 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the setuid,
 //! setgid and mode records that `unpack` keeps across layers.
 
-use super::headers::go_owner;
+use super::headers::{device_number, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
     clean_marker_path, entry_rel, hard_link_rel, is_marker, read_paths_two_ways, scan_layer,
@@ -48,6 +48,41 @@ impl SetId {
     }
 }
 
+// A device or FIFO of the image, for which `unpack` writes an empty file.
+#[derive(Clone, Copy)]
+pub(super) struct Node {
+    kind: &'static str,
+    number: Option<(u32, u32)>,
+}
+
+impl Node {
+    fn of(header: &tar::Header) -> Option<Self> {
+        let kind = header.entry_type();
+        let (kind, number) = if kind.is_character_special() {
+            ("character device", device_number(header))
+        } else if kind.is_block_special() {
+            ("block device", device_number(header))
+        } else if kind.is_fifo() {
+            ("FIFO", None)
+        } else {
+            return None;
+        };
+        Some(Self { kind, number })
+    }
+
+    // The warning for the node at `image`.
+    pub(super) fn warning(self, image: &Path) -> String {
+        let number = self
+            .number
+            .map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
+        format!(
+            "wrote an empty file at {}, which is a {}{number} in the image",
+            shown(image.display(), SHOWN_MAX),
+            self.kind
+        )
+    }
+}
+
 // What extraction remembers across layers, keyed by image path.
 #[derive(Default)]
 pub(super) struct Applied {
@@ -58,9 +93,11 @@ pub(super) struct Applied {
     // Directory modes without owner rwx, held back until the last layer so that a user who is
     // not root can still write into the directory. The setuid and setgid bits are masked.
     pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
+    // The devices and FIFOs of the final image.
+    pub(super) nodes: std::collections::BTreeMap<PathBuf, Node>,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
-    // The path bytes ever added to the two records above, to `linked_names` and to the `kept` files
+    // The path bytes ever added to the three records above, to `linked_names` and to the `kept` files
     // of a layer, against MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
@@ -102,13 +139,26 @@ impl Applied {
         Ok(())
     }
 
-    // Charge a path newly added to the setid, dir_modes or linked_names record, or to `kept`.
+    // Record whether `image` is a device or FIFO.
+    fn mark_node(&mut self, image: &Path, node: Option<Node>) -> Result<()> {
+        let Some(node) = node else {
+            self.nodes.remove(image);
+            return Ok(());
+        };
+        if self.nodes.insert(image.to_path_buf(), node).is_none() {
+            self.record(image)?;
+        }
+        Ok(())
+    }
+
+    // Charge a path newly added to the setid, dir_modes, nodes or linked_names record, or to
+    // `kept`.
     fn record(&mut self, image: &Path) -> Result<()> {
         self.recorded += image.as_os_str().len() as u64;
         if self.recorded > MAX_RECORD_BYTES {
             bail!(
-                "the image's setuid, setgid, restricted directory, hard link and AUFS file paths run \
-                 past {MAX_RECORD_BYTES} bytes in all; refusing"
+                "the image's setuid, setgid, restricted directory, device, FIFO, hard link and AUFS \
+                 file paths run past {MAX_RECORD_BYTES} bytes in all; refusing"
             );
         }
         Ok(())
@@ -131,35 +181,30 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from both records, and `path` itself unless `keep_self`: a
+// Drop everything under `path` from the three records by path, and `path` itself unless `keep_self`: a
 // whiteout removed them. `Path` orders by component, so the descendants sit right after
 // `path`, and a range walk touches only them. A `retain` over the whole record per whiteout
 // would let a hostile layer make this quadratic.
 fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
-    let under = |p: &&PathBuf| p.starts_with(path);
-    let gone_too = |p: &&PathBuf| !(keep_self && p.as_path() == path);
-    let gone: Vec<PathBuf> = applied
-        .setid
-        .range(path.to_path_buf()..)
-        .map(|(p, _)| p)
-        .take_while(under)
-        .filter(gone_too)
-        .cloned()
-        .collect();
-    for p in gone {
-        applied.setid.remove(&p);
+    fn drop_under<V>(
+        record: &mut std::collections::BTreeMap<PathBuf, V>,
+        path: &Path,
+        keep_self: bool,
+    ) {
+        let gone: Vec<PathBuf> = record
+            .range(path.to_path_buf()..)
+            .map(|(p, _)| p)
+            .take_while(|p| p.starts_with(path))
+            .filter(|p| !(keep_self && p.as_path() == path))
+            .cloned()
+            .collect();
+        for p in gone {
+            record.remove(&p);
+        }
     }
-    let gone: Vec<PathBuf> = applied
-        .dir_modes
-        .range(path.to_path_buf()..)
-        .map(|(p, _)| p)
-        .take_while(under)
-        .filter(gone_too)
-        .cloned()
-        .collect();
-    for p in gone {
-        applied.dir_modes.remove(&p);
-    }
+    drop_under(&mut applied.setid, path, keep_self);
+    drop_under(&mut applied.dir_modes, path, keep_self);
+    drop_under(&mut applied.nodes, path, keep_self);
 }
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
@@ -337,6 +382,7 @@ impl Extraction<'_> {
             let target = hard_link_in_root(root, e, path, at)?;
             self.check_aufs_link(e, path, &target)?;
             link_mode(e, at, &target, setid, applied)?;
+            applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else {
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
             // kernel starts from that directory. The path stays short however deep the entry is
@@ -366,6 +412,9 @@ impl Extraction<'_> {
         }
         if kind.is_dir() {
             hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
+        }
+        if !kind.is_hard_link() {
+            applied.mark_node(&image, Node::of(e.header()))?;
         }
         if kind.is_file() && in_aufs_links(&rel) {
             applied.record(&image)?;

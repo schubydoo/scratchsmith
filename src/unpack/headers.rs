@@ -109,6 +109,18 @@ pub(super) fn global_header_names<R: Read>(
     Ok(names)
 }
 
+// The major and minor number of the device that a runtime makes from a device entry, cut to the 12 and
+// 20 bits that the kernel's mknod takes, so 4096:0 is 0:0. `None` where Go cannot read a field and
+// fails.
+pub(super) fn device_number(header: &tar::Header) -> Option<(u32, u32)> {
+    let block = header.as_bytes();
+    let part = |field: &[u8], mask: i64| u32::try_from(go_numeric(field)? & mask).ok();
+    Some((
+        part(&block[329..337], 0xfff)?,
+        part(&block[337..345], 0xf_ffff)?,
+    ))
+}
+
 // An entry that Go reads no data for, whatever its size says.
 fn header_only(kind: tar::EntryType) -> bool {
     kind.is_dir()

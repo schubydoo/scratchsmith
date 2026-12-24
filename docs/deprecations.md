@@ -429,6 +429,7 @@ release is under each of them, with the part that changed.
 - Through 2.7.1:
     - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
     - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
+    - [A character device with the number 0:0](#a-character-device-with-the-number-00)
 
 </details>
 
@@ -1520,6 +1521,25 @@ the kept file's entry, or if another entry took the place or the name of the kep
 that AUFS wrote, the link and the file are the same file, so their entries agree and the layer still
 unpacks. `unpack` finds this only as it writes the layer. So the whiteouts and earlier entries of the
 layer are already applied to the target when it exits `1`.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### A character device with the number 0:0
+
+</summary>
+
+Overlay storage marks a deleted file with a character device whose major and minor number are 0. So
+when a layer holds such a device as an entry of its own, Docker hides the file at that path in the
+layers below. Through 2.7.1, `unpack` wrote an empty file there and said nothing.
+
+Now `unpack` refuses a layer with such a device, and exits `1` before it writes or deletes any file
+for that layer. The kernel keeps 12 bits of the major number and 20 bits of the minor number, so
+`unpack` compares only those bits. Layers delete a file with a `.wh.` marker, and no driver uses the
+number 0:0, so no working image needs this device. For each other device or FIFO in the final image,
+`unpack` still writes an empty file, and now prints a warning that names it.
 
 </details>
 

@@ -2,7 +2,9 @@
 //! place another way.
 
 use super::blobs::SPOOL_BUF;
-use super::headers::{global_header_names, is_sparse, read_two_ways, refuse_zero_byte};
+use super::headers::{
+    device_number, global_header_names, is_sparse, read_two_ways, refuse_zero_byte,
+};
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
 };
@@ -177,6 +179,16 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             whiteouts.push(path);
         } else {
             let rel = entry_rel(&path)?;
+            // TASK-863: overlay storage takes this device for the deletion of the file below it.
+            if e.header().entry_type().is_character_special()
+                && device_number(e.header()) == Some((0, 0))
+            {
+                bail!(
+                    "refusing entry {} in a layer: a character device with the number 0:0, which \
+                     hides the file of a lower layer in some container runtimes",
+                    shown(path.display(), SHOWN_MAX)
+                );
+            }
             if e.header().entry_type().is_hard_link() {
                 hard_link_rel(&e, &path)?;
             }

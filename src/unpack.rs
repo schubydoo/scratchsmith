@@ -78,7 +78,7 @@ fn run_within(
         hook(archive);
     }
 
-    let (manifest, warnings) = select_manifest(&blobs, &index, platform)?;
+    let (manifest, mut warnings) = select_manifest(&blobs, &index, platform)?;
     // A multi-arch index (what `scratchsmith index` composes) has `manifests`, not `layers`.
     let Some(layers) = manifest["layers"].as_array() else {
         if manifest.get("manifests").is_some() {
@@ -120,6 +120,7 @@ fn run_within(
     settle_links(&dest_canon, &mut applied)?;
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
+    warnings.extend(applied.nodes.iter().map(|(path, node)| node.warning(path)));
     let mut stripped_setid = Vec::with_capacity(applied.setid.len());
     let mut privileged_paths = Vec::new();
     for (path, setid) in applied.setid {

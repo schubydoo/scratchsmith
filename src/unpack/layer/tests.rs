@@ -1368,3 +1368,92 @@ fn a_layer_with_honest_aufs_entries_unpacks() {
         ["/.wh..wh.plnk/1.2", "/bin/a", "/bin/b"]
     );
 }
+
+// A device or FIFO entry, with the bytes of its number fields.
+fn node(
+    name: &str,
+    kind: tar::EntryType,
+    major: [u8; 8],
+    minor: [u8; 8],
+) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, 0o666, 0, 0);
+    e.0.set_entry_type(kind);
+    let ustar = e.0.as_ustar_mut().unwrap();
+    ustar.dev_major = major;
+    ustar.dev_minor = minor;
+    e
+}
+
+const ZERO: [u8; 8] = *b"0000000\0";
+
+// TASK-863: overlay storage reads such a device as a whiteout. Go reads a blank or base-256 field
+// too, and the kernel keeps 12 bits of the major number and 20 of the minor.
+#[test]
+fn a_character_device_with_the_number_zero_refuses_the_layer() {
+    use tar::EntryType::Char;
+    for (major, minor) in [
+        (ZERO, ZERO),
+        ([0; 8], *b"       \0"),
+        (*b"\x80\0\0\0\0\0\0\0", ZERO),
+        (*b"0010000\0", ZERO),
+        (ZERO, *b"4000000\0"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), b"lower").unwrap();
+        let layer = tar_raw(vec![
+            owned("first", 0o644, 0, 0),
+            node("a", Char, major, minor),
+        ]);
+        let err =
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("refusing entry \"a\" in a layer: a character device"),
+            "{major:?} {minor:?}: {err:#}"
+        );
+        assert_eq!(std::fs::read(tmp.path().join("a")).unwrap(), b"lower");
+        assert!(!tmp.path().join("first").exists());
+    }
+}
+
+#[test]
+fn each_device_and_fifo_of_the_final_image_gets_a_warning() {
+    use tar::EntryType::{Block, Char, Fifo};
+    let null = |name| node(name, Char, *b"0000001\0", *b"0000003\0");
+    let report = report_of(vec![
+        vec![
+            null("dev/null"),
+            node("dev/console", Char, *b"0000005\0", *b"0000001\0"),
+            node("dev/sda", Block, *b"0000010\0", ZERO),
+            node("dev/zero-block", Block, ZERO, ZERO),
+            node("dev/odd", Char, *b"x\0\0\0\0\0\0\0", ZERO),
+            node("run/pipe", Fifo, ZERO, ZERO),
+            link_to("run/link", "run/pipe", 0o666, 0),
+            null("replaced"),
+            null("deleted"),
+            null("gone/null"),
+            null("cleared/null"),
+        ],
+        // The same device again is one warning, and what a later layer takes away is none.
+        vec![
+            null("dev/null"),
+            owned("replaced", 0o644, 0, 0),
+            owned(".wh.deleted", 0o644, 0, 0),
+            owned("gone", 0o644, 0, 0),
+            owned("cleared/.wh..wh..opq", 0o644, 0, 0),
+        ],
+    ]);
+    let wrote =
+        |path, what| format!("wrote an empty file at \"{path}\", which is a {what} in the image");
+    assert_eq!(
+        report.warnings,
+        [
+            wrote("/dev/console", "character device 5:1"),
+            wrote("/dev/null", "character device 1:3"),
+            wrote("/dev/odd", "character device"),
+            wrote("/dev/sda", "block device 8:0"),
+            wrote("/dev/zero-block", "block device 0:0"),
+            wrote("/run/link", "FIFO"),
+            wrote("/run/pipe", "FIFO"),
+        ]
+    );
+}

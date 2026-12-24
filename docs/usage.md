@@ -2047,6 +2047,9 @@ bits, with the mode and the owner that the image gives it. The `privileged_paths
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
+`unpack` makes no device or FIFO. It writes an empty file in its place, and prints one warning line on
+standard error for each device or FIFO in the final image, with its path and type.
+
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
 names what it refused. Docker, BuildKit, skopeo and `pack --oci-archive` write none of them, so treat
@@ -2100,6 +2103,7 @@ It refuses these whiteouts:
 - a whiteout and an entry for the same path or beneath it
 - a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
   directory at that path
+- a character device with the number 0:0, which the overlay storage of Docker reads as a whiteout
 
 It refuses these too:
 
@@ -2141,7 +2145,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, in all | 256 MiB |
 | Parent directories that one entry makes, or that its path in a layer names | 1,024 |
-| The setuid, setgid and restricted directory paths, the hard link names, and the paths of the files in `.wh..wh.plnk` that `unpack` records, in all | 64 MiB |
+| The setuid, setgid and restricted directory paths, the paths of devices and FIFOs, the hard link names, and the paths of the files in `.wh..wh.plnk` that `unpack` records, in all | 64 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
