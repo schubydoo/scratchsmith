@@ -2,8 +2,6 @@
 
 # Check the image: SBOM, scan, smoke run and gates
 
-Some sections are closed at first. Select the title of a section to open it.
-
 These recipes write an SBOM, strip and smoke-run the image, and fail the build on a vulnerability
 or on the size:
 
@@ -16,6 +14,11 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 
 Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
 link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
+
+To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci).
+[Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
+
+Some sections are closed at first. Select the title of a section to open it.
 
 For the SBOM and the scan, a link that [`--symlinks` keeps](configure-image.md#keep-a-symlink-as-a-symlink) is read as
 the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
@@ -35,6 +38,73 @@ Other sections hold the related rules:
   the login rules of `--push`, `index` and `verify`.
 - [The `pack` JSON report](reference.md#the-pack-json-report) lists the fields of the report, such as `sbom`,
   `scan`, `smoke_ok` and `size`.
+
+## Security gates in CI
+
+Install `syft`, `grype` and, for `--sign`, `cosign`, and log in to the registry. Then run two commands:
+
+```sh
+scratchsmith lint --fail-on no-pie --fail-on no-relro --fail-on no-nx ./app
+
+scratchsmith pack \
+  --sbom \
+  --scan-fail-on high \
+  --deny libssl.so.1.1 \
+  --max-size 50M \
+  --push ghcr.io/you/app:1.0 --sign \
+  ./app
+```
+
+| Gate | It fails if |
+|---|---|
+| [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
+| [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical |
+| [`pack --deny`](#gate-on-libraries) | the image holds that library, under any of its names |
+| [`pack --require`](#gate-on-libraries) | the image does not hold that library |
+| [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
+| [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build` |
+
+- **A failed gate exits `1`.** The gates of `pack`, except `--smoke`, run before the delivery. So a pack
+  that fails one of them loads, writes and pushes no image. `--smoke` runs after the load, so the image
+  stays in the engine.
+- **Files can stay behind.** After a failed scan gate, `sbom.json` is there. With `--no-build`, a part
+  of the output directory can be there.
+- **A `pack` that fails a gate prints no report** on standard output. `lint` prints its report first,
+  then fails.
+
+In the GitHub Action, use the inputs `scan-fail-on`, `deny`, `require`, `max-size` and `smoke` (see
+[Inputs](github-action.md#inputs)). Install syft and grype in an earlier step. The action has no input for
+`lint`, so run `lint` in a step of your own.
+
+### List the findings
+
+`pack` prints only the number of findings for each severity. The libraries of the host count too, also
+findings that have no fix yet. To see the findings, write the files of the image to a new directory and
+scan it:
+
+```sh
+scratchsmith pack --no-build --packages image -o rootfs ./app
+grype dir:./rootfs
+```
+
+`--packages image` puts the package records into the directory, so that grype can name the packages. It
+needs a host with a dpkg or an rpm database, and fails on another one. A grype that you run by hand reads
+the `.grype.yaml` of the directory where you run it, and
+[the gate does not](#the-configuration-of-syft-and-grype). So the two lists can differ.
+
+### What the scan gate can miss
+
+- All packages of the distribution, on a host with no dpkg or rpm database, such as Alpine or the
+  `:toolbox` image, or with `--packages report` or `none`. The scan does not see glibc or OpenSSL as
+  packages then, so the gate can pass. See
+  [Name the packages behind the bundled files](#name-the-packages-behind-the-bundled-files).
+- A library that no package of the host owns, if grype does not know its file.
+- A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
+  [deprecated](configure-image.md#compress-with-upx).
+- Findings that your own grype configuration ignores.
+- The packages of a Nix database that grype could not copy to `$TMPDIR`. For any other file that it could
+  not copy or unpack, the gate fails. See
+  [Files that syft and grype copy to `$TMPDIR`](#files-that-syft-and-grype-copy-to-tmpdir).
 
 ## Scan for vulnerabilities
 
