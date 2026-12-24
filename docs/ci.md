@@ -294,6 +294,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
 - With the text report, the `packages` field of that file is `null`, unless `--packages` or the
   `packages` key names `report`. The text report leaves `report` out unless you name it.
+- A later minor release can add a variable. Its name starts with `SCRATCHSMITH_`.
 
 ## In CI
 

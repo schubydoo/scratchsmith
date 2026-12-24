@@ -29,7 +29,7 @@ A breaking change to any of these requires a new **major** version. No other sur
   that uses that value gets it.
 - **Hook environment**: the variables that a `[hooks]` command gets beside scratchsmith's own
   environment, and what they hold. [Hooks](docs/ci.md#run-your-own-steps-before-and-after-a-pack) has
-  their names.
+  their names. A minor release can add a variable, and its name starts with `SCRATCHSMITH_`.
 - **GitHub Action** (from v2.7): the names and meaning of the inputs of the root `action.yml`, which
   of them are required, their defaults and accepted values, and the names of the outputs and what each
   one holds.
@@ -87,7 +87,7 @@ the fixes. A special case there is part of the contract, and changes only under 
 
 | Change | Bump | Rule |
 |--------|------|------|
-| **Additive**: a new flag, subcommand, optional config key, JSON field, accepted value of a flag, config key or Action input, new value of a JSON field that is marked as open, Action output, or optional Action input | **minor** | Never breaks anyone. Ship it. |
+| **Additive**: a new flag, subcommand, optional config key, JSON field, hook variable, accepted value of a flag, config key or Action input, new value of a JSON field that is marked as open, Action output, or optional Action input | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
 | **Breaking**: remove/rename a subcommand, flag, positional, config key, hook variable, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field or change its type, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. What `pack go --cgo-confine` stops is not under this rule (see **CLI surface** above). |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
