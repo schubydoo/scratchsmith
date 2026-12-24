@@ -2751,8 +2751,9 @@ const SONAME_SHOWN_MAX: usize = crate::ldcache::NAME_KEPT_MAX;
 // not check that the name stays in that directory (F4): run without root, it follows a `..` in
 // the name out of the staging root too. So `ldcache` makes the links, none for a name with `/`,
 // and ldconfig runs with `-X`. This check is the second guard: DT_SONAME comes from the file, so
-// a name with a `..` part is refused. No library needs one: the loader matches DT_SONAME against
-// DT_NEEDED names, and a name with `..` is one no build tool writes. ldconfig scans more than
+// a name with a `..` part is refused. A build can write one with no harm meant, such as
+// `../lib/libx.so`, when it gives the linker the output path as the soname. That cannot be told
+// from an attack, and a plain soname fixes it. ldconfig scans more than
 // the listed directories (its own system and hwcaps directories), and a library link can
 // lead to a file of any name, so every ELF in the tree is checked.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig

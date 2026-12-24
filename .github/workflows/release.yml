@@ -33,6 +33,12 @@ name: Release
 # admin turns that policy off, starts the workflow FROM THE TAG (the "Use workflow from" picker
 # lists tags), and turns the policy on again. If this file itself needs the fix, publish a new
 # release.
+# On an OLDER release, the image and toolbox jobs move :latest, :toolbox, :X.Y and :X.Y-toolbox back
+# to it. The docker-hub jobs then do the same on Docker Hub, unless the version tag is there already:
+# Docker Hub refuses the new digest of a rebuild for it, and the job fails before the other tags.
+# Afterwards, point each moved tag at its newest version again, as in `docker buildx imagetools create
+# --tag <image>:latest <image>:<version>` (<version>-toolbox for the toolbox tags). Do not re-run the
+# newest release for that: Docker Hub refuses that rebuild too.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard Pinned-Dependencies), and the images that build the release images (BuildKit,

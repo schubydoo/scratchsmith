@@ -2184,9 +2184,11 @@ names what it refused. These can hit honest input:
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 - [rare valid content](deprecations.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
+- in rare cases, [a valid archive](deprecations.md#the-archive-that-unpack-reads), such as one that
+  `docker save` wrote from two images for one platform.
 
-Docker, BuildKit, skopeo and `pack --oci-archive` write no such content in an image. So do not run a
-refused image until you know who built it, or why `unpack` refuses it.
+Apart from that archive, Docker, BuildKit, skopeo and `pack --oci-archive` write no such content. So do
+not run a refused image until you know who built it, or that the cause of the refusal is harmless.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -3121,7 +3123,8 @@ to three times, with pauses of 3.25 seconds in all, plus the time of each try. I
 asks for a longer pause in seconds with a `Retry-After` header, that pause is as long as it asks, up to
 10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
 that is not `http` or `https`. If the last try fails with a username and password, it prints a warning
-and goes on without them.
+and goes on without them. Except at Docker Hub, it then asks `/v2/` once more, to see where to get an
+anonymous token.
 
 A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
 redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host

@@ -63,7 +63,8 @@ jobs:
       - name: Build scratchsmith
         run: cargo build --release --bin scratchsmith
       # docker login writes a username/password credential into ~/.docker/config.json, which
-      # scratchsmith reads and hands to oci-client's token exchange — the real auth path.
+      # scratchsmith reads. It exchanges the login for a token itself, and oci-client gets only the
+      # token — the real auth path.
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
