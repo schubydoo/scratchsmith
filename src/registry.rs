@@ -1609,11 +1609,12 @@ pub fn select_token(body: &[u8], realm: &str) -> Result<String> {
     let parsed: TokenResponse = serde_json::from_slice(body)
         .map_err(|e| {
             // An error about the data quotes a value of it, which can be a token. The type that
-            // it expected comes after the value, and is our own text.
+            // it expected comes after the value, and is our own text. A repeated key names none.
             if e.is_data() {
                 let text = e.to_string();
-                let expected = text.rsplit_once(", expected ").map_or("", |(_, t)| t);
-                anyhow::anyhow!("{NO_TOKEN}: expected {expected}")
+                let expected = text.rsplit_once(", expected ").map(|(_, t)| t);
+                let expected = expected.map(|t| format!(": expected {t}"));
+                anyhow::anyhow!("{NO_TOKEN}{}", expected.unwrap_or_default())
             } else {
                 anyhow::Error::new(e)
             }
@@ -2417,6 +2418,7 @@ mod tests {
                 "holds no token: expected a string at line 1 column 20",
             ),
             ("SECRET", "expected value at line 1 column 1"),
+            (r#"{"token":"SECRET","token":"SECRET"}"#, NO_TOKEN),
         ] {
             let err = format!("{:#}", select_token(body.as_bytes(), "r").unwrap_err());
             assert!(
@@ -2425,6 +2427,7 @@ mod tests {
             );
             assert!(err.contains(want), "{err}");
             assert!(!err.contains("SECRET") && !err.contains("123"), "{err}");
+            assert!(!err.ends_with(' '), "{err}");
         }
         let err = OciDistributionError::RegistryTokenDecodeError("invalid type: SECRET".into());
         assert_eq!(registry_error(err).to_string(), NO_TOKEN);
