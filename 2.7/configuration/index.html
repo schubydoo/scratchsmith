@@ -18,7 +18,7 @@
         <link rel="prev" href="../github-action/">
       
       
-        <link rel="next" href="../deprecations/">
+        <link rel="next" href="../reference/">
       
       
         
@@ -384,6 +384,168 @@
   
   
     <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../github-action/" class="md-nav__link">
         
   
@@ -482,6 +644,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pack-a-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack a service
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#profiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -518,6 +691,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../deprecations/" class="md-nav__link">
         
   
@@ -526,6 +726,33 @@
     
   
     Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
   
 
     
@@ -738,6 +965,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pack-a-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack a service
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#profiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -782,7 +1020,8 @@
 <h1 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h1>
 <p>Instead of a long command line, put the defaults for <code>pack</code> in a <code>scratchsmith.toml</code> and load it
 with <code>--config</code>. Most keys below map to a <code>pack</code> flag or positional argument (the <code>[hooks]</code> keys
-have none), and <strong>a command-line value overrides the file</strong>.</p>
+have none), and <strong>a command-line value overrides the file</strong>. For a small file to start from, see
+<a href="#pack-a-service">Pack a service</a>.</p>
 <p>A key with a dot is in a table of its own, so <code>fetch.source</code> is <code>source</code> in the <code>[fetch]</code> table. A
 <code>true</code> or <code>false</code> key defaults to <code>false</code>, except <code>hooks.enabled</code>.</p>
 <p><a id="more-about-user-add-file-locale-nss-and-deny"></a>
@@ -804,42 +1043,42 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>fetch.ecosystem</code></td>
 <td><em>(first of two positional args)</em></td>
-<td>Where to get the program instead of packing a file: <a href="../usage/#fetch-and-pack-a-go-module"><code>go</code></a> or <a href="../usage/#fetch-and-pack-a-github-release-file"><code>github</code></a>. Needs <code>fetch.source</code>, and does not go with <code>binary</code>. See <a href="#the-fetch-table">The <code>[fetch]</code> table</a>.</td>
+<td>Where to get the program instead of packing a file: <a href="../pack-go/#fetch-and-pack-a-go-module"><code>go</code></a> or <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>github</code></a>. Needs <code>fetch.source</code>, and does not go with <code>binary</code>. See <a href="#the-fetch-table">The <code>[fetch]</code> table</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.source</code></td>
 <td><em>(second positional arg)</em></td>
-<td>The exact source: <a href="../usage/#fetch-and-pack-a-go-module"><code>&lt;package&gt;@&lt;version&gt;</code></a> for <code>go</code>, or <a href="../usage/#fetch-and-pack-a-github-release-file"><code>&lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt;</code></a> for <code>github</code>. Needs <code>fetch.ecosystem</code>. For <code>go</code>, name only a module you trust, with cgo on or off.</td>
+<td>The exact source: <a href="../pack-go/#fetch-and-pack-a-go-module"><code>&lt;package&gt;@&lt;version&gt;</code></a> for <code>go</code>, or <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>&lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt;</code></a> for <code>github</code>. Needs <code>fetch.ecosystem</code>. For <code>go</code>, name only a module you trust, with cgo on or off.</td>
 </tr>
 <tr>
 <td><code>fetch.cgo</code></td>
 <td><code>--cgo</code></td>
-<td>For <code>go</code>: build the program with cgo on. Set it only for code you trust. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+<td>For <code>go</code>: build the program with cgo on. Set it only for code you trust. See <a href="../pack-go/#build-with-cgo">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.cgo-confine</code></td>
 <td><code>--cgo-confine</code></td>
-<td>For <code>go</code>: confine the <code>fetch.cgo</code> build with Landlock. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+<td>For <code>go</code>: confine the <code>fetch.cgo</code> build with Landlock. See <a href="../pack-go/#build-with-cgo">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.asset</code></td>
 <td><code>--asset</code></td>
-<td>For <code>github</code>: the release file's exact name. Required. See <a href="../usage/#fetch-and-pack-a-github-release-file">Usage</a>.</td>
+<td>For <code>github</code>: the release file's exact name. Required. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.asset-member</code></td>
 <td><code>--asset-member</code></td>
-<td>For <code>github</code>: the program's path in the archive. See <a href="../usage/#fetch-and-pack-a-github-release-file">Usage</a>.</td>
+<td>For <code>github</code>: the program's path in the archive. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.sha256</code></td>
 <td><code>--sha256</code></td>
-<td>For <code>github</code>: the file's SHA-256, 64 hex digits, with or without <code>sha256:</code> in front. Required. See <a href="../usage/#fetch-and-pack-a-github-release-file">Usage</a>.</td>
+<td>For <code>github</code>: the file's SHA-256, 64 hex digits, with or without <code>sha256:</code> in front. Required. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>entrypoint</code></td>
 <td><code>--entrypoint</code></td>
-<td>Image <code>ENTRYPOINT</code>. Default: the packed binary's real path, after symlinks. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image <code>ENTRYPOINT</code>. Default: the packed binary's real path, after symlinks. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -849,7 +1088,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>env</code></td>
 <td><code>--env</code></td>
-<td>Image environment entries, each <code>KEY=VALUE</code> (list). See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image environment entries, each <code>KEY=VALUE</code> (list). See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>workdir</code></td>
@@ -859,17 +1098,17 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>--user</code></td>
-<td>Image user <code>UID[:GID]</code>. Default: the non-root <code>65532:65532</code>. A root user prints a warning. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image user <code>UID[:GID]</code>. Default: the non-root <code>65532:65532</code>. A root user prints a warning. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
 <td><code>--label</code></td>
-<td>OCI image label <code>KEY=VALUE</code> (list, and <code>--label</code> is repeatable). A program from a source also gets <a href="../usage/#fetch-and-pack-a-go-module">two labels</a> that name it. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>OCI image label <code>KEY=VALUE</code> (list, and <code>--label</code> is repeatable). A program from a source also gets <a href="../pack-go/#fetch-and-pack-a-go-module">two labels</a> that name it. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>healthcheck</code></td>
 <td><code>--healthcheck</code></td>
-<td>Container <code>HEALTHCHECK</code> in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Container <code>HEALTHCHECK</code> in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>strip</code></td>
@@ -879,12 +1118,12 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>--upx</code></td>
-<td>Compress the packed binary with UPX (it self-decompresses at runtime). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../usage/#compress-with-upx">refused or deprecated</a>.</td>
+<td>Compress the packed binary with UPX (it self-decompresses at runtime). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../configure-image/#compress-with-upx">refused or deprecated</a>.</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
 <td><code>--smoke</code></td>
-<td>Run the built image once, and fail the pack if the binary cannot start. Not with <code>push</code>, <code>--oci-archive</code> or <code>--no-build</code>. See <a href="../usage/#smoke-run-the-image">Usage</a>.</td>
+<td>Run the built image once, and fail the pack if the binary cannot start. Not with <code>push</code>, <code>--oci-archive</code> or <code>--no-build</code>. See <a href="../check-image/#smoke-run-the-image">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -904,77 +1143,77 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>scan</code></td>
 <td><code>--scan</code></td>
-<td>Vulnerability-scan the packed rootfs with grype. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Vulnerability-scan the packed rootfs with grype. See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>scan-fail-on</code></td>
 <td><code>--scan-fail-on</code></td>
-<td>Fail the pack on a grype finding at or above this severity: <code>negligible</code>, <code>low</code>, <code>medium</code>, <code>high</code> or <code>critical</code>. Implies <code>scan</code>. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Fail the pack on a grype finding at or above this severity: <code>negligible</code>, <code>low</code>, <code>medium</code>, <code>high</code> or <code>critical</code>. Implies <code>scan</code>. See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>ca-certs</code></td>
 <td><code>--ca-certs</code></td>
-<td>Add the TLS CA bundle (<code>/etc/ssl/certs/ca-certificates.crt</code>). See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the TLS CA bundle (<code>/etc/ssl/certs/ca-certificates.crt</code>). See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tz</code></td>
 <td><code>--tz</code></td>
-<td>Add the resolved local timezone (<code>/etc/localtime</code>). See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the resolved local timezone (<code>/etc/localtime</code>). See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tmp</code></td>
 <td><code>--tmp</code></td>
-<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../usage/#add-a-writable-tmp">Usage</a>.</td>
+<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../configure-image/#add-a-writable-tmp">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>init</code></td>
 <td><code>--init</code></td>
-<td>Add a minimal init (<code>tini</code>) as pid 1 wrapping the entrypoint. See <a href="../usage/#add-an-init">Usage</a>.</td>
+<td>Add a minimal init (<code>tini</code>) as pid 1 wrapping the entrypoint. See <a href="../configure-image/#add-an-init">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>add-file</code></td>
 <td><code>--add-file</code></td>
-<td>Copy a host file into the image (list): <code>SRC:DST</code>, or a bare absolute <code>SRC</code> to keep the host path. Do not add a secret this way. See <a href="../usage/#add-a-host-file">Usage</a>.</td>
+<td>Copy a host file into the image (list): <code>SRC:DST</code>, or a bare absolute <code>SRC</code> to keep the host path. Do not add a secret this way. See <a href="../configure-image/#add-a-host-file">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
 <td><code>--add-binary</code></td>
-<td>Copy a host ELF into the image with the shared libraries it needs (list, same form as <code>add-file</code>). See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>.</td>
+<td>Copy a host ELF into the image with the shared libraries it needs (list, same form as <code>add-file</code>). See <a href="../configure-image/#add-a-program-with-its-libraries">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
 <td><code>--locale</code></td>
-<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list), such as <code>en_US.UTF-8</code>. glibc only. See <a href="../usage/#stage-a-locale">Usage</a>.</td>
+<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list), such as <code>en_US.UTF-8</code>. glibc only. See <a href="../configure-image/#stage-a-locale">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
 <td><code>--symlinks</code></td>
-<td>What a symlink you name becomes in the image: <code>copy-all</code> (default), <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../usage/#keep-a-symlink-as-a-symlink">Usage</a>.</td>
+<td>What a symlink you name becomes in the image: <code>copy-all</code> (default), <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../configure-image/#keep-a-symlink-as-a-symlink">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>include</code></td>
 <td><code>--include</code></td>
-<td>Force-stage extra libraries by soname or path, for example <code>dlopen</code>'d plugins (list). See <a href="../usage/#add-a-library-loaded-with-dlopen">Usage</a>.</td>
+<td>Force-stage extra libraries by soname or path, for example <code>dlopen</code>'d plugins (list). See <a href="../configure-image/#add-a-library-loaded-with-dlopen">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
 <td><code>--sysroot</code></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>. Not with <a href="../usage/#build-with-cgo"><code>fetch.cgo</code></a>. See <a href="../usage/#pack-against-a-sysroot">Usage</a>.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>. Not with <a href="../pack-go/#build-with-cgo"><code>fetch.cgo</code></a>. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
 <td><code>--nss</code></td>
-<td>Name-service (NSS) modules to stage for glibc name lookups (list): <code>files</code>, <code>dns</code>, or <code>none</code>. Default: <code>files</code> and <code>dns</code>. glibc only. See <a href="../usage/#trim-the-nss-modules">Usage</a>.</td>
+<td>Name-service (NSS) modules to stage for glibc name lookups (list): <code>files</code>, <code>dns</code>, or <code>none</code>. Default: <code>files</code> and <code>dns</code>. glibc only. See <a href="../configure-image/#trim-the-nss-modules">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
 <td><code>--packages</code></td>
-<td>Where to record the distribution packages that own the bundled files (list): <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. Default: <code>report,sbom</code>. See <a href="../usage/#name-the-packages-behind-the-bundled-files">Usage</a>.</td>
+<td>Where to record the distribution packages that own the bundled files (list): <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. Default: <code>report,sbom</code>. See <a href="../check-image/#name-the-packages-behind-the-bundled-files">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
 <td><code>--deny</code></td>
-<td>If this library ships, the pack fails (list). See <a href="../usage/#gate-on-libraries">Usage</a>.</td>
+<td>If this library ships, the pack fails (list). See <a href="../check-image/#gate-on-libraries">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
@@ -999,7 +1238,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>max-size</code></td>
 <td><code>--max-size</code></td>
-<td>If the packed image exceeds this size, such as <code>12MB</code> or <code>512KiB</code>, the pack fails. See <a href="../usage/#limit-the-size-of-the-image">Usage</a>.</td>
+<td>If the packed image exceeds this size, such as <code>12MB</code> or <code>512KiB</code>, the pack fails. See <a href="../configure-image/#limit-the-size-of-the-image">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>runtime</code></td>
@@ -1033,9 +1272,8 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 ecosystem, such as <code>cgo = true</code> with <code>github</code>, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is <code>include</code>: a relative path there starts at the directory of
-the binary's real file. Whether <code>[fetch]</code> or the command line names the source, that is
-<code>/usr/local/bin</code> for <code>github</code>, and for <code>go</code> the temporary directory of the build
-<a href="../deprecations/#go-relative-include">until 3.0</a>.</p>
+the binary's real file. For a program from <code>[fetch]</code>, <code>pack go</code> or <code>pack github</code>, see the closed
+section under <a href="../configure-image/#add-what-you-found">Add what you found</a>.</p>
 <p>A config file with every top-level key, and how to run it (<code>[fetch]</code> and <code>[hooks]</code> follow below):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/opt/app/bin/app"</span>
@@ -1082,7 +1320,7 @@ the binary's real file. Whether <code>[fetch]</code> or the command line names t
 config keys.</p>
 <h2 id="the-fetch-table">The <code>[fetch]</code> table<a class="headerlink" href="#the-fetch-table" title="Permanent link">&para;</a></h2>
 <p>To build a Go program from its module, or to download a
-<a href="../usage/#fetch-and-pack-a-github-release-file">GitHub release file</a>, set the <code>[fetch]</code> table in
+<a href="../pack-go/#fetch-and-pack-a-github-release-file">GitHub release file</a>, set the <code>[fetch]</code> table in
 place of <code>binary</code>. A file that sets both fails the pack with exit code 2. A path or a source on the
 command line replaces whichever of the two the file sets:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
@@ -1098,17 +1336,48 @@ command line replaces whichever of the two the file sets:</p>
 <p>A source on the command line replaces the whole <code>[fetch]</code> table. If the table sets <code>cgo</code> and you
 still want it, pass <code>--cgo</code>, and <code>--cgo-confine</code> to confine the build. With only <code>--cgo</code>, the build
 is not confined, and the pack warns if the table sets <code>cgo-confine</code>.</p>
+<h2 id="pack-a-service">Pack a service<a class="headerlink" href="#pack-a-service" title="Permanent link">&para;</a></h2>
+<p>This file packs a server that listens on port 8080:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># scratchsmith.toml</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">cmd</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"serve"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--port"</span><span class="p">,</span><span class="w"> </span><span class="s2">"8080"</span><span class="p">]</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="n">user</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"65532:65532"</span><span class="w">              </span><span class="c1"># the default, which is not root</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">add-file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"./app.conf:/etc/app.conf"</span><span class="p">]</span><span class="w">   </span><span class="c1"># to the path where your program looks for it</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">ca-certs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                   </span><span class="c1"># so that the program can check https servers</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                       </span><span class="c1"># writes sbom.json, needs syft</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="n">smoke</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+</code></pre></div>
+<p>Pack it, and then run the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span>scratchsmith/app:packed
+</code></pre></div>
+<ul>
+<li><strong>Config file:</strong> scratchsmith reads the file only if you pass <code>--config</code>.</li>
+<li><strong>Paths:</strong> <code>./dist/app</code> and <code>./app.conf</code> start at the directory where you run the command.</li>
+<li><strong>Image name:</strong> the image is <code>scratchsmith/&lt;binary name&gt;:packed</code>. No key changes that name. To give the
+  image another one, run <code>docker tag scratchsmith/app:packed you/app:1.0</code>.</li>
+<li><strong>Port:</strong> there is no key for a port. Publish it with <code>-p</code>, as above. The image needs no <code>EXPOSE</code> for
+  that. The server must listen on all interfaces (<code>0.0.0.0</code>), not only on <code>127.0.0.1</code>.</li>
+<li><strong>Stop:</strong> if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
+  <code>docker run --init</code>, or set <code>init = true</code> to put <a href="../configure-image/#add-an-init">an init</a> in the image.</li>
+<li><strong>Added file:</strong> in the image, it belongs to root and has mode <code>0644</code>, or <code>0755</code> if the source is
+  executable. So your program can read it but not write it. Do not add a secret this way.</li>
+<li><strong>Smoke run:</strong> <code>smoke</code> runs the image once with the arguments in <code>cmd</code>. A server that still runs after
+  15 seconds passes, so the pack takes that much longer. A server that starts and then stops with its own
+  error, such as a bad config file, <a href="../check-image/#smoke-run-the-image">usually passes too</a>. So also run
+  the image yourself, as above.</li>
+</ul>
 <h2 id="profiles">Profiles<a class="headerlink" href="#profiles" title="Permanent link">&para;</a></h2>
 <p>Group keys under <code>[profile.&lt;name&gt;]</code> and pick one with <code>--profile &lt;name&gt;</code> (which requires
 <code>--config</code>). A profile <strong>layers over the base config</strong>, so shared keys live at the top level and
 per-environment overrides go in the profile:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">strip</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="k">[profile.ci]</span><span class="w">                    </span><span class="c1"># scratchsmith pack --config scratchsmith.toml --profile ci</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">strip</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="k">[profile.ci]</span><span class="w">                    </span><span class="c1"># scratchsmith pack --config scratchsmith.toml --profile ci</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
 </code></pre></div>
 <p>If <code>--profile</code> names a profile that the file does not define, <code>pack</code> exits <code>2</code>. The error lists
 the profiles that the file defines.</p>
@@ -1138,24 +1407,24 @@ and the error names each nested table by its full path. Move each one to a top-l
 <h2 id="hooks">Hooks<a class="headerlink" href="#hooks" title="Permanent link">&para;</a></h2>
 <p>The <code>[hooks]</code> table runs your own commands around a pack: a build step before it, or a notice
 after it. Each command is a list that starts with the program, and it runs with no shell:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="k">[hooks]</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--channel"</span><span class="p">,</span><span class="w"> </span><span class="s2">"builds"</span><span class="p">]]</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">timeout-secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">900</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="k">[hooks]</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--channel"</span><span class="p">,</span><span class="w"> </span><span class="s2">"builds"</span><span class="p">]]</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="n">timeout-secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">900</span>
 </code></pre></div>
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you run
 scratchsmith, not from the directory of the file. A bare name, such as <code>go</code>, is looked up in
 <code>PATH</code>. In GitHub Actions, a workflow command such as <code>::group::</code> in a hook's output (standard
 output or standard error) does nothing. A line that starts with <code>::add-mask::</code>, in lowercase and
 after any leading whitespace, still masks its value, and file commands such as <code>$GITHUB_OUTPUT</code>
-still work (see <a href="../usage/#in-ci">Usage</a>). A config file with hooks makes this host run its
+still work (see <a href="../ci/#in-ci">CI and automation</a>). A config file with hooks makes this host run its
 commands, so pass <code>--config</code> only for a file you trust. An empty command, as in <code>pre-pack = [[]]</code>,
 or <code>timeout-secs = 0</code> fails the pack with exit code 2, even with the hooks off.</p>
 <p>In this release, hooks cannot run with a program from a source or <code>--watch</code>. If <code>[hooks]</code> lists a
 command, those packs exit with code 2. For those packs, pass <code>--no-hooks</code> or set <code>enabled = false</code>.
-<a href="../usage/#run-your-own-steps-before-and-after-a-pack">Usage</a> says when each hook runs, what it
+<a href="../ci/#run-your-own-steps-before-and-after-a-pack">CI and automation</a> says when each hook runs, what it
 is given, and what a failure does.</p>
 
 

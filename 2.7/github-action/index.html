@@ -15,7 +15,7 @@
         <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/2.7/github-action/">
       
       
-        <link rel="prev" href="../usage/">
+        <link rel="prev" href="../ci/">
       
       
         <link rel="next" href="../configuration/">
@@ -381,6 +381,168 @@
       
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
     
   
   
@@ -442,6 +604,34 @@
       Table of contents
     </label>
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#push-to-ghcr-and-sign" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push to GHCR and sign
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Push to GHCR and sign">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#push-with-no-signature" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push with no signature
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
       
         <li class="md-nav__item">
   <a href="#inputs" class="md-nav__link">
@@ -507,6 +697,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../deprecations/" class="md-nav__link">
         
   
@@ -515,6 +732,33 @@
     
   
     Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
   
 
     
@@ -716,6 +960,34 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#push-to-ghcr-and-sign" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push to GHCR and sign
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Push to GHCR and sign">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#push-with-no-signature" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push with no signature
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#inputs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -758,45 +1030,52 @@
 
 
 <h1 id="github-action">GitHub Action<a class="headerlink" href="#github-action" title="Permanent link">&para;</a></h1>
-<p>Pack in CI with no shell glue. The composite action downloads the signed release binary for the
-runner, verifies it against the release checksums, and runs <code>pack</code>. The action runs only on a Linux x86_64
-or arm64 runner. It needs <code>curl</code>, <code>sha256sum</code> and <code>jq</code>, and Docker for the default image load.
-GitHub-hosted Ubuntu runners have all of them.</p>
+<p>The action packs a program that an earlier step of your job built. It downloads a scratchsmith release,
+checks the cosign signature of the release checksums and then the checksum of the download, and runs
+<code>pack</code>. It runs only on a Linux x86_64 or arm64 runner. It needs <code>curl</code>, <code>sha256sum</code> and <code>jq</code>, and
+Docker for the default image load. GitHub-hosted Ubuntu runners have all of them.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span><span class="w">   </span><span class="c1"># pin to a release tag</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span><span class="w">         </span><span class="c1"># your prebuilt dynamic glibc or musl binary</span>
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="nt">sbom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                 </span><span class="c1"># needs syft on the runner</span>
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="nt">strip</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">smoke</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                </span><span class="c1"># fail the job if the packed image can't start</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="nt">strip</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="nt">smoke</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                </span><span class="c1"># fail the job if the packed image can't start</span>
+</code></pre></div>
+<p><strong>Pin the action</strong> to a release tag or a commit SHA. The
+<a href="https://github.com/schubydoo/scratchsmith/releases">releases page</a> lists the tags. The pin decides which
+release of scratchsmith the action runs:</p>
+<ul>
+<li><strong>A release tag</strong>, such as <code>v2.2.0</code> or the pre-release <code>v2.2.0-rc.1</code>: that release.</li>
+<li><strong>A commit SHA or a branch</strong>: the latest release. So with a SHA, also set <code>version</code> to the matching
+  release, for example <code>version: v2.2.0</code>.</li>
+<li>If you set <code>version</code>, it always wins.</li>
+</ul>
+<p>To push the image to a registry, see <a href="#push-to-ghcr-and-sign">Push to GHCR and sign</a>. To fail the job
+on a vulnerability, a library or a size, see
+<a href="../check-image/#security-gates-in-ci">Security gates in CI</a>.</p>
+<p><code>sbom: true</code> needs syft, which a GitHub-hosted runner does not have. Install it in an earlier step:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">anchore/sbom-action/download-syft@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># pin it, as with every action</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="nt">sbom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                 </span><span class="c1"># writes sbom.json</span>
 </code></pre></div>
 <p>A musl binary (x86_64 only) packs the same way, but <code>pack</code> reads its libraries from the runner,
 so the runner needs musl's loader at <code>/lib/ld-musl-x86_64.so.1</code>. On an Ubuntu runner, install
-the <code>musl</code> package in an earlier step. See <a href="../usage/#pack-a-musl-binary">Pack a musl binary</a>.
+the <code>musl</code> package in an earlier step. See <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>.
 musl needs scratchsmith v2.3.0 or later.</p>
 <p>To pack an arm64 glibc binary on an amd64 runner (or the other way round), set <code>sysroot</code> to a
 root of the binary's architecture, such as the one the <code>gcc-aarch64-linux-gnu</code> package
 installs:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app-arm64</span>
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="nt">sysroot</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/usr/aarch64-linux-gnu</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app-arm64</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="nt">sysroot</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/usr/aarch64-linux-gnu</span>
 </code></pre></div>
 <p>With <code>smoke</code>, the runner also needs an emulator for that architecture, which
 <code>docker/setup-qemu-action</code> registers. See
-<a href="../usage/#pack-for-another-architecture">Pack for another architecture</a>.
+<a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a>.
 <code>sysroot</code> needs scratchsmith v2.4.0 or later.</p>
-<p>To publish the built image, log in first and set <code>push</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">docker/login-action@v4</span>
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="nt">registry</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io</span>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">    </span><span class="nt">username</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ github.actor }}</span>
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.GITHUB_TOKEN }}</span><span class="w">   </span><span class="c1"># the job needs `permissions: packages: write`</span>
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span><span class="w">   </span><span class="c1"># pin to a release tag</span>
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
-<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">    </span><span class="nt">push</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/${{ github.repository }}:latest</span><span class="w">   </span><span class="c1"># must be lowercase: spell it out if the name has capitals</span>
-</code></pre></div>
 <p>Ten inputs take <strong>one value per line</strong>: <code>cmd</code>, <code>env</code>, <code>label</code>, <code>healthcheck</code>, <code>add-file</code>,
 <code>add-binary</code>, <code>locale</code>, <code>include</code>, <code>deny</code>, and <code>require</code>. Set image metadata, gate on vulnerabilities, or cap
 the size:</p>
@@ -813,12 +1092,14 @@ the size:</p>
 <a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">      </span><span class="no">${{ github.workspace }}/dist/app</span>
 <a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">      </span><span class="no">--health</span>
 <a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">    </span><span class="nt">scan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span><span class="w">        </span><span class="c1"># needs grype on the runner</span>
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span><span class="w">        </span><span class="c1"># needs grype on the runner, see Security gates in GitHub Actions</span>
 <a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">25MB</span>
 </code></pre></div>
+<p>To install grype, see
+<a href="../check-image/#security-gates-in-github-actions">Security gates in GitHub Actions</a>.</p>
 <p>From v2.7.2, grype does not read a <code>.grype.yaml</code> of your repository. Only its <code>fail-on-severity</code> still counts, like
 <code>scan-fail-on</code>. To have grype read the whole file, set <code>GRYPE_CONFIG: .grype.yaml</code> in the <code>env</code> of the
-step. See <a href="../usage/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a>.</p>
+step. See <a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a>.</p>
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or <code>entrypoint</code> has to name that path, not a short one like <code>/app</code>.</p>
 <p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code> or
@@ -828,11 +1109,12 @@ pass its path as <code>binary</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">actions/setup-go@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># pin it, as with every action</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">go-version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">stable</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="no">curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v&lt;ver&gt;/install.sh \</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">      </span><span class="no">| VERSION=v&lt;ver&gt; BIN_DIR="$RUNNER_TEMP/scratchsmith" bash</span>
-<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">    </span><span class="no">echo "$RUNNER_TEMP/scratchsmith" &gt;&gt; "$GITHUB_PATH"</span>
-<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sigstore/cosign-installer@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># so that install.sh also checks the signature of the release</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">    </span><span class="no">curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v&lt;ver&gt;/install.sh \</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">      </span><span class="no">| VERSION=v&lt;ver&gt; BIN_DIR="$RUNNER_TEMP/scratchsmith" bash</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="w">    </span><span class="no">echo "$RUNNER_TEMP/scratchsmith" &gt;&gt; "$GITHUB_PATH"</span>
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar</span>
 </code></pre></div>
 <p>Use <code>pack go</code> only for a module you trust, with or without <code>--cgo</code>. Without <code>--cgo --cgo-confine</code>,
 the build is not confined, so assembly code in the module or its dependencies can <code>#include</code> a text
@@ -842,16 +1124,82 @@ image with no message. With <code>--cgo</code>, C code can copy any file that th
 as a whole, for example a registry login that an earlier step wrote. From
 v2.7.0, <code>--cgo-confine</code>, which needs <code>--cgo</code>, limits what the build can read, and keeps a
 <code>GITHUB_TOKEN</code> in the job's environment from the build (see
-<a href="../usage/#build-with-cgo">Build with cgo</a>).</p>
+<a href="../pack-go/#build-with-cgo">Build with cgo</a>).</p>
 <p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.
 The script comes from that release's tag too, not <code>main</code>, so a later change to it cannot
 change what the job runs.</p>
-<p>Pin <code>@v&lt;ver&gt;</code> to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
-tool itself practices. <code>version:</code> overrides which scratchsmith release the action runs (defaults to
-the pinned tag, else <code>latest</code>). The action reads a version only from a tag ref that starts <code>vX.Y.Z</code>, such as <code>v2.2.0</code> or the
-pre-release <code>v2.2.0-rc.1</code>. So if you
-pin a commit SHA, also set <code>version:</code> to the matching release (for example <code>version: v2.2.0</code>).
-Otherwise a SHA pin, or a branch, downloads the latest release.</p>
+<h2 id="push-to-ghcr-and-sign">Push to GHCR and sign<a class="headerlink" href="#push-to-ghcr-and-sign" title="Permanent link">&para;</a></h2>
+<p>This workflow packs, pushes and signs an image for each version tag:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">release</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nt">on</span><span class="p">:</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">push</span><span class="p">:</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="nt">tags</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">'v*'</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="nt">jobs</span><span class="p">:</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">  </span><span class="nt">image</span><span class="p">:</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="nt">runs-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ubuntu-latest</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">    </span><span class="nt">permissions</span><span class="p">:</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">      </span><span class="nt">contents</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">read</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">      </span><span class="nt">packages</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span><span class="w">     </span><span class="c1"># push to GHCR</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="w">      </span><span class="nt">id-token</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span><span class="w">     </span><span class="c1"># sign with cosign, with no key</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="w">    </span><span class="nt">steps</span><span class="p">:</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">actions/checkout@v7</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="w">        </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="w">          </span><span class="nt">persist-credentials</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span><span class="w">        </span><span class="c1"># the build cannot read the job's token from git</span>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">make</span><span class="w">                             </span><span class="c1"># build ./dist/app here</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">docker/login-action@v4</span>
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a><span class="w">        </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a><span class="w">          </span><span class="nt">registry</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io</span>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="w">          </span><span class="nt">username</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ github.actor }}</span>
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="w">          </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.GITHUB_TOKEN }}</span>
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span><span class="w">   </span><span class="c1"># the newest tag on the releases page</span>
+<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a><span class="w">        </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pack</span>
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a><span class="w">        </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a><span class="w">          </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a><span class="w">          </span><span class="c1"># Your image, with no capital letters.</span>
+<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a><span class="w">          </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
+<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Show the signed digest</span>
+<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a><span class="w">        </span><span class="nt">env</span><span class="p">:</span>
+<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a><span class="w">          </span><span class="nt">REPORT</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ steps.pack.outputs.report }}</span>
+<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">jq -r .signed &lt;&lt;&lt; "$REPORT"</span>
+</code></pre></div>
+<ul>
+<li>Use <code>args</code> for the push, as above, and not the <code>push</code> input. The <code>push</code> input cannot sign.</li>
+<li>The program keeps its path on the runner, such as <code>/home/runner/work/app/app/dist/app</code>, and that path is
+  the entrypoint of the image. A healthcheck or an <code>entrypoint</code> must name it. In the workflow, write it as
+  <code>${{ github.workspace }}/dist/app</code>.</li>
+<li>The action installs cosign for you.</li>
+<li>You can pin each action to a commit SHA. The scratchsmith action then also needs <code>version</code>, as the start
+  of this page says.</li>
+<li>Read the image with its digest from the field <code>signed</code> in the output <code>report</code>. The output <code>image</code>
+  is empty with <code>--push</code>.</li>
+<li>
+<p><code>smoke</code> does not work with <code>--push</code>. To test the image first, add this step before the one that pushes:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="nt">smoke</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
+<p>Give this step the same inputs as the step that pushes, except the push and the signature in <code>args</code>.
+Otherwise it tests another image. If you pin the action to a commit SHA, set <code>version</code> here too.</p>
+</li>
+<li>
+<p>To check the signature, see
+  <a href="../verifying/#verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code></a>.</p>
+</li>
+</ul>
+<h3 id="push-with-no-signature">Push with no signature<a class="headerlink" href="#push-with-no-signature" title="Permanent link">&para;</a></h3>
+<p>To push with no signature, log in first and set the <code>push</code> input:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">docker/login-action@v4</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">    </span><span class="nt">registry</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="nt">username</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ github.actor }}</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">    </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.GITHUB_TOKEN }}</span><span class="w">   </span><span class="c1"># the job needs `permissions: packages: write`</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span><span class="w">   </span><span class="c1"># pin to a release tag</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">    </span><span class="nt">push</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/${{ github.repository }}:latest</span><span class="w">   </span><span class="c1"># must be lowercase: spell it out if the name has capitals</span>
+</code></pre></div>
 <h2 id="inputs">Inputs<a class="headerlink" href="#inputs" title="Permanent link">&para;</a></h2>
 <p>From v2.7, the inputs and outputs change only additively within a major version.
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
@@ -862,9 +1210,9 @@ action-specific:</p>
 <ul>
 <li><code>version</code> picks which release to download.</li>
 <li><code>output</code> maps to <code>--no-build --output</code>.</li>
-<li><a id="args"></a><code>args</code> is the escape hatch for any flag without a dedicated input. For example, use
-  <code>--oci-archive out.tar</code>, or <code>--push &lt;ref&gt; --sign</code> for a daemonless, cosign-signed push (that job
-  needs <code>permissions: id-token: write</code>). The action handles <code>args</code> this way:<ul>
+<li><a id="args"></a><code>args</code> is the escape hatch for any flag without a dedicated input, such as
+  <code>--oci-archive out.tar</code>, or <code>--push &lt;ref&gt; --sign</code> as in
+  <a href="#push-to-ghcr-and-sign">Push to GHCR and sign</a>. The action handles <code>args</code> this way:<ul>
 <li>It splits the value on whitespace and appends the parts to the command.</li>
 <li>Quotes are not honoured, so a value cannot hold a space.</li>
 <li>An unquoted <code>*</code> or <code>?</code> expands against the workspace.</li>
@@ -872,37 +1220,25 @@ action-specific:</p>
 </li>
 </ul>
 <p><a id="empty-image"></a></p>
-<p>With the <code>output</code> input, with <code>--no-build</code>, <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or with a
-<code>--config</code> file that sets <code>push</code>, the <code>image</code> output is empty. Only the default sink, the load into
-the container engine (docker, podman or nerdctl), sets it. The sink is where <code>pack</code> delivers the
-image. With an empty <code>image</code>, the <code>push</code> input fails.</p>
+<p>The <code>image</code> output has a value only if <code>pack</code> loads the image into docker, podman or nerdctl, which is the
+default. It is empty with the <code>output</code> input, with <code>--no-build</code>, <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, and
+with a <code>--config</code> file that sets <code>push</code>. With an empty <code>image</code>, the <code>push</code> input fails.</p>
 <p><a id="push"></a></p>
-<p>Note that <code>push</code> publishes with <code>docker tag</code>/<code>docker push</code>, <strong>not</strong> pack's daemonless,
+<p>The <code>push</code> input publishes with <code>docker tag</code>/<code>docker push</code>, <strong>not</strong> pack's daemonless,
 cosign-signable <code>--push</code>. So with <code>push</code> set, the action packs with <code>--runtime docker</code>, which
 overrides a <code>--config</code> file's <code>runtime</code>. <code>--runtime podman</code> or <code>--runtime nerdctl</code> in <code>args</code>
 fails the step before the pack. For podman or nerdctl, leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code>
 in <code>args</code>. On a runner where <code>docker</code> is the podman-docker shim, remove <code>--runtime</code> from <code>args</code>.</p>
 <p><code>--config &lt;file&gt;</code> in <code>args</code> also runs that file's
-<a href="../usage/#run-your-own-steps-before-and-after-a-pack">hooks</a> on the runner, and their output goes
+<a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> on the runner, and their output goes
 to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
 forks would run the fork's commands. <code>--no-hooks</code> in <code>args</code> skips them. Hooks and <code>--no-hooks</code>
 need scratchsmith v2.5.0 or later.</p>
-<p>A workflow command is a line, such as <code>::error::</code>, that the runner acts on. scratchsmith (v2.6.0
-or later) rewrites the runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow
-commands</a> in
-its own output and in hook output. So a line such as <code>::error::</code> or <code>::group::</code>, which can hold
-names from the packed binary, does nothing. From v2.6.5, an OCI archive on standard output or
-standard error is the exception, as
-<a href="../usage/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a>
-explains.</p>
-<p>In hook output it keeps a line that starts with <code>::add-mask::</code>, in lowercase and after any
-leading whitespace. So a hook that masks a secret still keeps it out of the job log.
-scratchsmith's own output, and that of the tools it runs, keeps no mask. So a name in it cannot
-blank the outputs of the action. File commands such as <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
-<code>$GITHUB_STEP_SUMMARY</code> still work.</p>
-<p>The action does this through scratchsmith alone, so a <code>version</code> input older than v2.6.0 rewrites
-nothing. A <code>run:</code> step gets the same rewrite. A container that <code>docker run</code> starts needs
-<code>-e GITHUB_ACTIONS</code> for it (see <a href="../usage/#in-ci">Usage</a>).</p>
+<p>scratchsmith v2.6.0 or later rewrites the runner's workflow commands, such as <code>::error::</code>, in its
+output and in hook output. So such a line, which can hold a name from the packed binary, does nothing.
+An OCI archive <a href="../ci/#an-archive-on-a-stream-in-github-actions">on a stream</a> is the exception from
+v2.6.5. With a <code>version</code> older than v2.6.0, nothing is rewritten. <a href="../ci/#in-ci">In CI</a> has the rules,
+and what a hook can still do.</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
 the <code>packages</code> input to <code>none</code>.</p>
@@ -933,7 +1269,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>entrypoint</code></td>
 <td><em>(the binary's real path, after symlinks)</em></td>
-<td>Image <code>ENTRYPOINT</code>. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image <code>ENTRYPOINT</code>. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -943,7 +1279,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>env</code></td>
 <td></td>
-<td>Image environment entries, one <code>KEY=VALUE</code> per line. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image environment entries, one <code>KEY=VALUE</code> per line. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>workdir</code></td>
@@ -953,17 +1289,17 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>user</code></td>
 <td><em>(empty: the non-root <code>65532:65532</code>)</em></td>
-<td>Image user <code>UID[:GID]</code>. A root user prints a warning. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image user <code>UID[:GID]</code>. A root user prints a warning. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
 <td></td>
-<td>OCI image labels, one <code>KEY=VALUE</code> per line. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>OCI image labels, one <code>KEY=VALUE</code> per line. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>healthcheck</code></td>
 <td></td>
-<td><code>HEALTHCHECK</code> in exec form, one token per line. It must name an executable in the image. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td><code>HEALTHCHECK</code> in exec form, one token per line. It must name an executable in the image. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>strip</code></td>
@@ -973,12 +1309,12 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>false</code></td>
-<td>Compress the binary with UPX (needs <code>upx</code> on the runner). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../usage/#compress-with-upx">refused or deprecated</a>.</td>
+<td>Compress the binary with UPX (needs <code>upx</code> on the runner). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../configure-image/#compress-with-upx">refused or deprecated</a>.</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
 <td><code>false</code></td>
-<td>Run the built image once, and fail the job if the binary cannot start. Not with <code>output</code>, which builds no image. See <a href="../usage/#smoke-run-the-image">Usage</a>.</td>
+<td>Run the built image once, and fail the job if the binary cannot start. Not with <code>output</code>, with <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code> in <code>args</code>, or with a <code>--config</code> file that sets <code>push</code>. See <a href="../check-image/#smoke-run-the-image">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -998,82 +1334,82 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>scan</code></td>
 <td><code>false</code></td>
-<td>Vulnerability-scan the rootfs with grype (needs <code>grype</code> on the runner). See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Vulnerability-scan the rootfs with grype (needs <code>grype</code> on the runner). See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>scan-fail-on</code></td>
 <td></td>
-<td>Fail on a grype finding at or above this severity (<code>negligible</code>…<code>critical</code>). Implies <code>scan</code>. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Fail on a grype finding at or above this severity (<code>negligible</code>…<code>critical</code>). Implies <code>scan</code>. See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>ca-certs</code></td>
 <td><code>false</code></td>
-<td>Add the TLS CA bundle to the image. See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the TLS CA bundle to the image. See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tz</code></td>
 <td><code>false</code></td>
-<td>Add the resolved local timezone to the image. See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the resolved local timezone to the image. See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>init</code></td>
 <td><code>false</code></td>
-<td>Add a minimal init (tini) as pid 1 wrapping the entrypoint. See <a href="../usage/#add-an-init">Usage</a>.</td>
+<td>Add a minimal init (tini) as pid 1 wrapping the entrypoint. See <a href="../configure-image/#add-an-init">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tmp</code></td>
 <td><code>false</code></td>
-<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../usage/#add-a-writable-tmp">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
+<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../configure-image/#add-a-writable-tmp">Configure the image</a>. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>add-file</code></td>
 <td></td>
-<td>Copy host files into the image, one <code>SRC:DST</code> per line, or a bare absolute <code>SRC</code> to keep its path. Do not add a secret this way. See <a href="../usage/#add-a-host-file">Usage</a>.</td>
+<td>Copy host files into the image, one <code>SRC:DST</code> per line, or a bare absolute <code>SRC</code> to keep its path. Do not add a secret this way. See <a href="../configure-image/#add-a-host-file">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
 <td></td>
-<td>Copy host ELF programs into the image with the shared libraries they need, one per line in the form of <code>add-file</code>. A path can hold spaces. See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
+<td>Copy host ELF programs into the image with the shared libraries they need, one per line in the form of <code>add-file</code>. A path can hold spaces. See <a href="../configure-image/#add-a-program-with-its-libraries">Configure the image</a>. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
 <td></td>
-<td>Compiled glibc locales to stage, one name per line, such as <code>en_US.UTF-8</code>. Also set <code>LANG</code> through <code>env</code>. glibc only. See <a href="../usage/#stage-a-locale">Usage</a>.</td>
+<td>Compiled glibc locales to stage, one name per line, such as <code>en_US.UTF-8</code>. Also set <code>LANG</code> through <code>env</code>. glibc only. See <a href="../configure-image/#stage-a-locale">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
 <td><code>copy-all</code></td>
-<td>What a symlink you name becomes in the image: <code>copy-all</code>, <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../usage/#keep-a-symlink-as-a-symlink">Usage</a>.</td>
+<td>What a symlink you name becomes in the image: <code>copy-all</code>, <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../configure-image/#keep-a-symlink-as-a-symlink">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>include</code></td>
 <td></td>
-<td>Extra libraries to force-stage, one soname or path per line. See <a href="../usage/#add-a-library-loaded-with-dlopen">Usage</a>. A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
+<td>Extra libraries to force-stage, one soname or path per line. See <a href="../configure-image/#add-a-library-loaded-with-dlopen">Configure the image</a>. A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
 <td></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../usage/#pack-against-a-sysroot">Usage</a>. Needs scratchsmith v2.4.0 or later.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>. Needs scratchsmith v2.4.0 or later.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
 <td><code>files,dns</code></td>
-<td>NSS modules to stage for glibc lookups, comma-separated: <code>files</code>, <code>dns</code>, or <code>none</code>. glibc only. See <a href="../usage/#trim-the-nss-modules">Usage</a>.</td>
+<td>NSS modules to stage for glibc lookups, comma-separated: <code>files</code>, <code>dns</code>, or <code>none</code>. glibc only. See <a href="../configure-image/#trim-the-nss-modules">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
 <td><code>report,sbom</code></td>
-<td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. See <a href="../usage/#name-the-packages-behind-the-bundled-files">Usage</a>. With a 1.x <code>version</code>, the default is <code>report</code>.</td>
+<td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. See <a href="../check-image/#name-the-packages-behind-the-bundled-files">Check the image</a>. With a 1.x <code>version</code>, the default is <code>report</code>.</td>
 </tr>
 <tr>
 <td><code>max-size</code></td>
 <td></td>
-<td>If the packed image exceeds this size, such as <code>25MB</code> or <code>512KiB</code>, the job fails. See <a href="../usage/#limit-the-size-of-the-image">Usage</a>.</td>
+<td>If the packed image exceeds this size, such as <code>25MB</code> or <code>512KiB</code>, the job fails. See <a href="../configure-image/#limit-the-size-of-the-image">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
 <td></td>
-<td>If a listed library ships, the pack fails. One per line. See <a href="../usage/#gate-on-libraries">Usage</a>. A match on every name, and on a library that you add with <code>add-binary</code> itself, needs scratchsmith v2.6.0 or later.</td>
+<td>If a listed library ships, the pack fails. One per line. See <a href="../check-image/#gate-on-libraries">Check the image</a>. A match on every name, and on a library that you add with <code>add-binary</code> itself, needs scratchsmith v2.6.0 or later.</td>
 </tr>
 <tr>
 <td><code>require</code></td>

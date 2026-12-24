@@ -1,0 +1,2179 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+      
+      
+        <meta name="author" content="schubydoo">
+      
+      
+        <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/2.7/check-image/">
+      
+      
+        <link rel="prev" href="../configure-image/">
+      
+      
+        <link rel="next" href="../pack-go/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+  
+    
+      
+        <title>Check the image - Scratchsmith</title>
+      
+    
+  
+
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  
+    
+  
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Scratchsmith">
+  <meta property="og:title" content="Check the image - Scratchsmith">
+  <meta property="og:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta property="og:image" content="https://schubydoo.github.io/scratchsmith/2.7/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Scratchsmith">
+  <meta property="og:url" content="https://schubydoo.github.io/scratchsmith/2.7/check-image/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Check the image - Scratchsmith">
+  <meta name="twitter:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta name="twitter:image" content="https://schubydoo.github.io/scratchsmith/2.7/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Scratchsmith">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#check-the-image-sbom-scan-smoke-run-and-gates" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're reading docs for an unreleased or older version of Scratchsmith.
+  <a href="../.."><strong>Go to the latest release →</strong></a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL(".."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Scratchsmith" class="md-header__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Scratchsmith
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Check the image
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Scratchsmith" class="md-nav__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    Scratchsmith
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#write-an-sbom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write an SBOM
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#security-gates-in-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security gates in CI
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Security gates in CI">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#list-the-findings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        List the findings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#accept-a-finding-that-has-no-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accept a finding that has no fix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#security-gates-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security gates in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-the-scan-gate-can-miss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the scan gate can miss
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scan-for-vulnerabilities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scan for vulnerabilities
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scan for vulnerabilities">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#files-that-syft-and-grype-copy-to-tmpdir" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files that syft and grype copy to $TMPDIR
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-without-owner-read-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files without owner read access
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#links-in-the-sbom-and-the-scan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Links in the SBOM and the scan
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-configuration-of-syft-and-grype" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The configuration of syft and grype
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#where-syft-and-grype-start-version-managers-and-relative-paths" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where syft and grype start: version managers and relative paths
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#name-the-packages-behind-the-bundled-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Name the packages behind the bundled files
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Name the packages behind the bundled files">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-packages-list-in-the-json-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The packages list in the JSON report
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-package-records-for-the-sbom-and-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The package records for the SBOM and the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-the-package-records-cannot-be-written" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the package records cannot be written
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hosts-with-no-package-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hosts with no package database
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#smoke-run-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Smoke-run the image
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#check-the-hardening-of-a-binary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check the hardening of a binary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gate-on-libraries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gate on libraries
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-action/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Action
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verifying releases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison & limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#write-an-sbom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write an SBOM
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#security-gates-in-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security gates in CI
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Security gates in CI">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#list-the-findings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        List the findings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#accept-a-finding-that-has-no-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accept a finding that has no fix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#security-gates-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security gates in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-the-scan-gate-can-miss" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the scan gate can miss
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scan-for-vulnerabilities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scan for vulnerabilities
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scan for vulnerabilities">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#files-that-syft-and-grype-copy-to-tmpdir" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files that syft and grype copy to $TMPDIR
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-without-owner-read-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Files without owner read access
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#links-in-the-sbom-and-the-scan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Links in the SBOM and the scan
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-configuration-of-syft-and-grype" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The configuration of syft and grype
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#where-syft-and-grype-start-version-managers-and-relative-paths" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where syft and grype start: version managers and relative paths
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#name-the-packages-behind-the-bundled-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Name the packages behind the bundled files
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Name the packages behind the bundled files">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-packages-list-in-the-json-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The packages list in the JSON report
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-package-records-for-the-sbom-and-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The package records for the SBOM and the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-the-package-records-cannot-be-written" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the package records cannot be written
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hosts-with-no-package-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hosts with no package database
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#smoke-run-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Smoke-run the image
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#check-the-hardening-of-a-binary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check the hardening of a binary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gate-on-libraries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gate on libraries
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<p><a id="supply-chain-output-smoke-run-and-size-gates"></a></p>
+<h1 id="check-the-image-sbom-scan-smoke-run-and-gates">Check the image: SBOM, scan, smoke run and gates<a class="headerlink" href="#check-the-image-sbom-scan-smoke-run-and-gates" title="Permanent link">&para;</a></h1>
+<p>These recipes write an SBOM, strip and smoke-run the image, and fail the build on a vulnerability
+or on the size:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--strip<span class="w"> </span>--smoke<span class="w"> </span>./app<span class="w">        </span><span class="c1"># SBOM + stripped + auto smoke-run</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--sbom-format<span class="w"> </span>spdx-json<span class="w"> </span>--sbom-file<span class="w"> </span>bom.spdx.json<span class="w"> </span>./app<span class="w">   </span><span class="c1"># SPDX SBOM, custom path</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app<span class="w">    </span><span class="c1"># grype vuln scan; fail the build on a high+ CVE</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
+</code></pre></div>
+<p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>.
+<a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a> has the units of <code>--max-size</code>.</p>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
+<p>Other sections hold the related rules:</p>
+<ul>
+<li><a href="../usage/#sign-the-pushed-image">Sign the pushed image</a> shows how to sign the image and attach the SBOM
+  as a signed attestation.</li>
+<li><a href="../reference/#the-tools-that-scratchsmith-runs">The tools that scratchsmith runs</a> has the time limits of
+  syft, grype, cosign and <code>ldconfig</code>, what a signal does to a running tool, and how an error quotes their
+  messages.</li>
+<li><a href="../reference/#how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages</a>
+  has the escapes in errors and warnings.</li>
+<li><a href="../usage/#push-to-a-registry">Push to a registry</a> and <a href="../reference/#registry-connections">Registry connections</a> have
+  the login rules of <code>--push</code>, <code>index</code> and <code>verify</code>.</li>
+<li><a href="../reference/#the-pack-json-report">The <code>pack</code> JSON report</a> lists the fields of the report, such as <code>sbom</code>,
+  <code>scan</code>, <code>smoke_ok</code> and <code>size</code>.</li>
+</ul>
+<h2 id="write-an-sbom">Write an SBOM<a class="headerlink" href="#write-an-sbom" title="Permanent link">&para;</a></h2>
+<p><code>--sbom</code> lists what is in the image. It needs <code>syft</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>./app
+</code></pre></div>
+<p>Without <code>--sbom-file</code>, the SBOM goes to <code>sbom.json</code> in the directory where you run <code>pack</code>:</p>
+<ul>
+<li>If <code>sbom.json</code> is already there as a normal file, <code>pack</code> overwrites it.</li>
+<li>If it is a symlink, <code>pack</code> replaces the link with a new file and prints a warning.</li>
+</ul>
+<p>The default format is CycloneDX. For SPDX, pass <code>--sbom-format spdx-json</code>. If <code>--symlinks</code> keeps a link of an
+added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>. To attach the SBOM to a
+pushed image, see <a href="../usage/#sign-the-pushed-image">Sign the pushed image</a>.</p>
+<h2 id="security-gates-in-ci">Security gates in CI<a class="headerlink" href="#security-gates-in-ci" title="Permanent link">&para;</a></h2>
+<p>Install <code>syft</code>, <code>grype</code> and, for <code>--sign</code>, <code>cosign</code>, and log in to the registry. Then run two commands:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app<span class="w"> </span><span class="o">&amp;&amp;</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--sbom<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>./app
+</code></pre></div>
+<p>To try the gates with no registry, replace the whole <code>--push ... --sign \</code> line with
+<code>--oci-archive app.oci.tar \</code>. Keep the backslash at its end.</p>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>It fails if</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#check-the-hardening-of-a-binary"><code>lint --fail-on</code></a></td>
+<td>the program lacks a hardening feature that you name</td>
+</tr>
+<tr>
+<td><a href="#scan-for-vulnerabilities"><code>pack --scan-fail-on high</code></a></td>
+<td>grype finds a vulnerability of severity high or critical</td>
+</tr>
+<tr>
+<td><a href="#gate-on-libraries"><code>pack --deny</code></a></td>
+<td>the image holds that library, under any of its names</td>
+</tr>
+<tr>
+<td><a href="#gate-on-libraries"><code>pack --require</code></a></td>
+<td>the image does not hold that library</td>
+</tr>
+<tr>
+<td><a href="../configure-image/#limit-the-size-of-the-image"><code>pack --max-size</code></a></td>
+<td>the image is larger</td>
+</tr>
+<tr>
+<td><a href="#smoke-run-the-image"><code>pack --smoke</code></a></td>
+<td>the program does not start. It exits <code>2</code> with <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>, so run a pack with <code>--smoke</code> and without <code>--push</code> first</td>
+</tr>
+</tbody>
+</table>
+<p>A Go program built with <code>CGO_ENABLED=0 go build</code> is not PIE and has no RELRO, so it fails <code>no-pie</code> and
+<code>no-relro</code>. For it, use only <code>--fail-on no-nx</code>.</p>
+<ul>
+<li><strong>A failed gate exits <code>1</code>.</strong> The gates of <code>pack</code>, except <code>--smoke</code>, run before the delivery. So a pack
+  that fails one of them loads, writes and pushes no image. <code>--smoke</code> runs after the load, so the image
+  stays in the engine.</li>
+<li><strong>Files can stay behind.</strong> After a failed scan gate, <code>sbom.json</code> is there. With <code>--no-build</code>, a part
+  of the output directory can be there.</li>
+<li><strong>A <code>pack</code> that fails a gate prints no report</strong> on standard output. <code>lint</code> prints its report first,
+  then fails.</li>
+</ul>
+<p>In the GitHub Action, use the inputs <code>scan-fail-on</code>, <code>deny</code>, <code>require</code>, <code>max-size</code> and <code>smoke</code> (see
+<a href="../github-action/#inputs">Inputs</a>). <a href="#security-gates-in-github-actions">Security gates in GitHub Actions</a>
+has the steps.</p>
+<h3 id="list-the-findings">List the findings<a class="headerlink" href="#list-the-findings" title="Permanent link">&para;</a></h3>
+<p><code>pack</code> prints only the number of findings for each severity. The libraries of the host count too, also
+findings that have no fix yet. To see the findings, write the files of the image to a new directory and
+scan it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--packages<span class="w"> </span>image<span class="w"> </span>-o<span class="w"> </span>rootfs<span class="w"> </span>./app
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>grype<span class="w"> </span>dir:./rootfs
+</code></pre></div>
+<p><code>--packages image</code> puts the package records into the directory, so that grype can name the packages. It
+needs a host with a dpkg or an rpm database, and fails on another one. A grype that you run by hand reads
+the <code>.grype.yaml</code> of the directory where you run it, and
+<a href="#the-configuration-of-syft-and-grype">the gate does not</a>. So the two lists can differ.</p>
+<h3 id="accept-a-finding-that-has-no-fix">Accept a finding that has no fix<a class="headerlink" href="#accept-a-finding-that-has-no-fix" title="Permanent link">&para;</a></h3>
+<p>The gate also fails on a finding that the distribution does not fix. In the list of grype, <code>FIXED IN</code> then
+shows <code>(won't fix)</code> or is empty. If a fix exists, update the host and pack again. If there is none, and you
+accept the risk, name the finding in a file, such as <code>grype-accepted.yaml</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">ignore</span><span class="p">:</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="c1"># Say here why you accept it, and until when.</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">vulnerability</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">CVE-2026-146837</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="nt">package</span><span class="p">:</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">      </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">libc6</span>
+</code></pre></div>
+<p>Give the file to grype with <code>GRYPE_CONFIG</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>grype-accepted.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
+</code></pre></div>
+<p>The gate still fails on every other finding. Name each finding on its own. A rule for all findings with no
+fix, such as <code>fix-state: wont-fix</code>, also hides the next one. Have changes to this file reviewed like code.</p>
+<p>For this run, <code>GRYPE_CONFIG</code> replaces your own <code>~/.grype.yaml</code> and a <code>.grype.yaml</code> of the project. The
+<code>fail-on-severity</code> of those files then does not count, so pass <code>--scan-fail-on</code>.</p>
+<h3 id="security-gates-in-github-actions">Security gates in GitHub Actions<a class="headerlink" href="#security-gates-in-github-actions" title="Permanent link">&para;</a></h3>
+<p>A GitHub-hosted runner has no syft and no grype. Put these steps after your build. To push and sign, use
+them in the workflow of <a href="../github-action/#push-to-ghcr-and-sign">Push to GHCR and sign</a>, in place of its
+scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">anchore/sbom-action/download-syft@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># pin it, as with every action</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">anchore/scan-action/download-grype@&lt;sha&gt;</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">grype</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Put grype on the PATH</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">env</span><span class="p">:</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="nt">GRYPE_CMD</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ steps.grype.outputs.cmd }}</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">  </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">dirname "$GRYPE_CMD" &gt;&gt; "$GITHUB_PATH"</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sigstore/cosign-installer@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># so that install.sh also checks the signature of the release</span>
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Check the hardening</span>
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">  </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">    </span><span class="no">curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v&lt;ver&gt;/install.sh \</span>
+<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">      </span><span class="no">| VERSION=v&lt;ver&gt; BIN_DIR="$RUNNER_TEMP/scratchsmith" bash</span>
+<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">    </span><span class="no">"$RUNNER_TEMP/scratchsmith/scratchsmith" lint \</span>
+<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="w">      </span><span class="no">--fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app</span>
+<a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a><span class="w">  </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pack</span>
+<a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a><span class="w">  </span><span class="c1"># env:                                   # only if you accept findings</span>
+<a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a><span class="w">  </span><span class="c1">#   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository</span>
+<a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
+<a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a><span class="w">    </span><span class="nt">sbom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-22" name="__codelineno-6-22" href="#__codelineno-6-22"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span>
+<a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">50MB</span>
+<a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a><span class="w">    </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
+</code></pre></div>
+<ul>
+<li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. It fails <code>no-pie</code> and <code>no-relro</code>.</li>
+<li>The action has no input for <code>lint</code> and does not put scratchsmith on the <code>PATH</code>, so the job installs it for
+  that step.</li>
+<li>The shell commands of these steps were tested on their own. The whole workflow was not run.</li>
+</ul>
+<h3 id="what-the-scan-gate-can-miss">What the scan gate can miss<a class="headerlink" href="#what-the-scan-gate-can-miss" title="Permanent link">&para;</a></h3>
+<ul>
+<li>All packages of the distribution, on a host with no dpkg or rpm database, such as Alpine or the
+  <code>:toolbox</code> image, or with <code>--packages report</code> or <code>none</code>. The scan does not see glibc or OpenSSL as
+  packages then, so the gate can pass. See
+  <a href="#name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files</a>.</li>
+<li>A library that no package of the host owns, if grype does not know its file.</li>
+<li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
+  <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
+<li>Findings that your own grype configuration ignores.</li>
+<li>The packages of a Nix database that grype could not copy to <code>$TMPDIR</code>. For any other file that it could
+  not copy or unpack, the gate fails. See
+  <a href="#files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code></a>.</li>
+</ul>
+<h2 id="scan-for-vulnerabilities">Scan for vulnerabilities<a class="headerlink" href="#scan-for-vulnerabilities" title="Permanent link">&para;</a></h2>
+<p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
+each Go program links, and it drops a Go vulnerability whose affected functions are not in the
+program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an <code>--sbom</code>
+file later with <code>grype sbom:</code>, it counts every known vulnerability in the Go version and modules,
+mostly in code the program never links, and grype warns that it may report false positives.</p>
+<p><code>--scan-fail-on</code> turns the scan on, and fails the pack on a finding at or above the severity you
+give: <code>negligible</code>, <code>low</code>, <code>medium</code>, <code>high</code> or <code>critical</code>. <code>negligible</code> blocks every finding, also
+one that grype cannot rank. The other levels ignore a finding that grype cannot rank.</p>
+<h3 id="files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code><a class="headerlink" href="#files-that-syft-and-grype-copy-to-tmpdir" title="Permanent link">&para;</a></h3>
+<p>syft and grype unpack archives, such as a jar, in <code>$TMPDIR</code>. They also copy some other files of the
+image there, such as the package database of an RPM system. They leave out a file that does not fit,
+and still exit 0. So <code>pack</code> warns before they run if there is less room than four more copies of the
+tree and 16 MiB.</p>
+<p>It also looks in their log for a file that they could not unpack or copy there, because of the room
+or for another reason, such as a missing or read-only <code>$TMPDIR</code>. If grype left out a file, a pack
+with <code>--scan-fail-on</code> fails with exit code 1. Without that gate, the report has a warning instead.
+For syft it is always a warning, because only grype decides the gate.</p>
+<p>grype writes the update of its vulnerability database to <code>$TMPDIR</code> too. If it cannot, it uses the
+database it has, which can be older. The report then has a warning, and the gate does not fail for
+that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
+so does the pack.</p>
+<p>The report also has a warning if syft or grype could not write another temporary file, such as a Go
+module that syft downloads for its license.</p>
+<p>The pack cannot see a loss in these cases:</p>
+<ul>
+<li>Your syft or grype is a script that changes <code>TMPDIR</code>, or runs in a container without it.</li>
+<li>syft or grype could not copy a Nix database (<code>/nix/var/nix/db/db.sqlite</code>) to <code>$TMPDIR</code>. Their log
+  does not show it, so the gate passes without the Nix packages. Only the warning about <code>$TMPDIR</code> on
+  standard error, before the scan, tells you.</li>
+</ul>
+<h3 id="files-without-owner-read-access">Files without owner read access<a class="headerlink" href="#files-without-owner-read-access" title="Permanent link">&para;</a></h3>
+<p>A staged file keeps the read, write and execute bits of its source. If they give the owner no read
+access, as in mode <code>0055</code>, syft and grype would leave the file out. So <code>pack</code> gives the owner that
+access while the two tools run, and then sets the mode back. A pack changes the mode in the
+<code>--output</code> directory only if it
+<a href="../usage/#stage-a-rootfs-directory-and-build-no-image">stages in that directory itself</a>. If such a pack is
+killed while a tool runs, the file keeps the added read access.</p>
+<p>If <code>pack</code> cannot make a file readable, as without a mounted <code>/proc</code>, a pack with <code>--scan-fail-on</code>
+fails with exit code 1. Without that gate, the report has a warning that names the first such file and
+counts the others.</p>
+<p>An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
+such a file when it builds the layer, so give the owner of the source file read access.</p>
+<h3 id="links-in-the-sbom-and-the-scan">Links in the SBOM and the scan<a class="headerlink" href="#links-in-the-sbom-and-the-scan" title="Permanent link">&para;</a></h3>
+<p>You need this section only if <a href="../configure-image/#keep-a-symlink-as-a-symlink"><code>--symlinks</code></a> keeps an
+<code>--add-file</code> link. syft and grype then read such a link as the image reads it, so it does not lead to a
+file of the host. For that, they read a second tree of the staged files. Its
+files are hard links, or copies where a hard link is not possible, such as on another file system, and
+each of its links leads where the image's own link leads. The delivered image and <code>--output</code> tree do
+not hold it. <a href="../reference/#temporary-directories">Temporary directories</a> says where it is.</p>
+<p>If no place can hold each file and link, because a path is too long or there is no room for a copy, the
+tools read the staged files as they are. The report then warns that the SBOM and the scan can list
+files that the image does not hold. It names the first file or link that did not fit, or the directory
+that <code>pack</code> could not use, if there is one. A pack with <code>--scan-fail-on</code> goes on too, and its gate can
+count findings of the host.</p>
+<p>If the value of a kept link has a <code>..</code> part, the tools can also miss files of the image, such as one
+behind <code>/x/l/../dpkg</code> where <code>/x/l</code> is another kept link. So a pack with <code>--scan-fail-on</code> then fails with
+exit code 1, and without that gate the warning says it. Give the file or link that did not fit a
+shorter path in the image, set <code>TMPDIR</code> to a writable directory with room for two copies of the rootfs,
+or use a link with no <code>..</code> in its value.</p>
+<h3 id="the-configuration-of-syft-and-grype">The configuration of syft and grype<a class="headerlink" href="#the-configuration-of-syft-and-grype" title="Permanent link">&para;</a></h3>
+<p>To fail on findings, pass <code>--scan-fail-on</code>. You need no grype file.</p>
+<p>syft and grype do not read a <code>.grype.yaml</code>, a <code>.syft/config.yaml</code> or a similar file in the directory
+where you run <code>pack</code>, because it can belong to a project that you do not trust. A warning names a file that
+is left out. Only one value of it still counts: the <code>fail-on-severity</code> of a grype file.</p>
+<p>With <code>--scan</code> or <code>--scan-fail-on</code>, these limits can fail the pack:</p>
+<table>
+<thead>
+<tr>
+<th>The limit comes from</th>
+<th>Fails on a finding</th>
+<th>Fails if grype could not read a file of the image</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--scan-fail-on</code></td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>fail-on-severity</code> in the project's grype file</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>GRYPE_FAIL_ON_SEVERITY</code>, a file named in <code>GRYPE_CONFIG</code>, or your own <code>~/.grype.yaml</code></td>
+<td>yes</td>
+<td>no, <code>pack</code> only warns</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The project's <code>fail-on-severity</code> does not turn the scan on. With <code>--scan</code>, it gates like the same value
+  of <code>--scan-fail-on</code>. If you pass both, the stricter of the two wins.</li>
+<li>If <code>GRYPE_FAIL_ON_SEVERITY</code> is set, it replaces the project's value, also when it is empty.</li>
+<li>In YAML, write the key once, on a line of its own at the top level, such as <code>fail-on-severity: high</code>. If
+  <code>pack</code> finds the key in another form, or cannot read the file, it exits <code>1</code>. It does not see a key
+  written with escapes.</li>
+<li>The last column also holds for a file that grype could miss
+  <a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>. To fail on such a file too, pass <code>--scan-fail-on</code>.</li>
+</ul>
+<p>To use a file that is left out, for a project that you trust, set the variable of the tool,
+<code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>.grype.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
+</code></pre></div>
+<p>The tool then reads only the files in that variable, and it starts in the directory where you run <code>pack</code>.
+So a relative path inside such a file starts there, in the project, also when you set the variable for
+every project. Without the variable, the tool reads <code>~/.grype.yaml</code> or <code>~/.syft.yaml</code>, and the ones in an
+XDG configuration directory.</p>
+<p>When the tools start in the directory where you run <code>pack</code>, a shim of a version manager, such as mise or
+asdf, starts the program that the files of the project choose, as for any command there. For a project that
+you do not trust, put the real programs first in <code>PATH</code>.</p>
+<details>
+<summary>
+<h3 id="where-syft-and-grype-start-version-managers-and-relative-paths">Where syft and grype start: version managers and relative paths<a class="headerlink" href="#where-syft-and-grype-start-version-managers-and-relative-paths" title="Permanent link">&para;</a></h3>
+</summary>
+<p>syft and grype start in the directory where you run <code>pack</code>. They start in a private folder in <code>$TMPDIR</code>
+instead (or in <code>/</code>, if there can be none) if that directory has an entry whose name starts with <code>.syft</code> or
+<code>.grype</code>, in upper or lower case, or one named <code>dir:</code>, or if <code>pack</code> cannot list it. That includes your home
+directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml</code>. Such a file there still applies, but a
+<code>.syft/config.yaml</code> does not. If you set the variable of a tool, that tool starts in the directory where
+you run <code>pack</code>.</p>
+<p>A relative path in a variable of the tools always starts at the directory where you run <code>pack</code>. When the
+tools start in the private folder, some other things change:</p>
+<ul>
+<li>A shim of a version manager does not find the <code>.tool-versions</code> or similar file of your project, and the
+  pack can exit <code>1</code>. Set <code>SYFT_CONFIG</code> and <code>GRYPE_CONFIG</code>, or put the real programs first in <code>PATH</code>.</li>
+<li>A relative path inside a configuration file that you did not name, such as <code>log.file</code> in
+  <code>~/.grype.yaml</code>, starts at the private folder, which is gone after the run, and the pack can exit
+  <code>1</code>. Write an absolute path there, or name the file in the variable.</li>
+<li>If the path of the directory where you run <code>pack</code> has a <code>:</code>, a relative entry in <code>PATH</code>, <code>GOPATH</code> or
+  <code>SSL_CERT_DIR</code> does not work. If it has a comma, one in <code>GRYPE_VEX_DOCUMENTS</code> needs a mounted <code>/proc</code>.</li>
+<li>If syft starts in <code>/</code>, its search for licenses does not find the <code>vendor</code> directory where you run
+  <code>pack</code>.</li>
+</ul>
+</details>
+<h2 id="name-the-packages-behind-the-bundled-files">Name the packages behind the bundled files<a class="headerlink" href="#name-the-packages-behind-the-bundled-files" title="Permanent link">&para;</a></h2>
+<p>Scratchsmith copies libraries from the build host into the image. The image has no package
+database, so an SBOM of it names almost none of those libraries, and a vulnerability scan cannot
+see them. The host knows which package owns each of those paths. <code>--packages</code> records that.</p>
+<p><code>--packages</code> takes a comma-separated list of the places the data goes:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Where the data goes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>report</code></td>
+<td>A <code>packages</code> list in the <code>--format json</code> report</td>
+</tr>
+<tr>
+<td><code>sbom</code></td>
+<td>The SBOM (<code>--sbom</code>) names the packages, and the scan (<code>--scan</code>) sees them</td>
+</tr>
+<tr>
+<td><code>image</code></td>
+<td>The package records stay in the image, for any scanner that reads the image</td>
+</tr>
+<tr>
+<td><code>none</code></td>
+<td>Nowhere. Scratchsmith looks nothing up. <code>none</code> must be the only value</td>
+</tr>
+</tbody>
+</table>
+<p>The default is <code>report,sbom</code>. The default changes no image. Before 2.0 the default was
+<code>report</code>. To keep that result, set <code>--packages report</code>.</p>
+<p><code>sbom</code> needs a reader. If neither <code>--sbom</code> nor <code>--scan</code> is on, nothing reads the records.
+Scratchsmith then turns that output off and skips its lookup. If you set <code>sbom</code> yourself, the
+pack prints a warning. The default <code>sbom</code> goes quietly. The pack does not fail.</p>
+<p>The text report does not show the list. So a pack with the text report, and with no <code>--packages</code>
+value and no <code>packages</code> key, drops the <code>report</code> output. It then runs the lookup only for <code>--sbom</code>
+or <code>--scan</code>. To fill the list with the text report, name the outputs on the command line or in
+the configuration file.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.packages<span class="w">       </span><span class="c1"># default: the report</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--scan<span class="w"> </span>./app<span class="w">                      </span><span class="c1"># default: the SBOM and scan see them</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>report,sbom,image<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>none<span class="w"> </span>./app<span class="w">                    </span><span class="c1"># look nothing up</span>
+</code></pre></div>
+<p>The <code>sbom</code> output can make a scan gate fail. With <code>sbom</code>, the scan sees packages such as glibc
+and openssl that it did not see before. A pipeline that runs <code>--scan --scan-fail-on high</code> can
+pass with <code>--packages report</code> and fail with the default. The vulnerabilities were in the image
+before. The scan did not see them.</p>
+<details id="the-report">
+<summary>
+<h3 id="the-packages-list-in-the-json-report">The <code>packages</code> list in the JSON report<a class="headerlink" href="#the-packages-list-in-the-json-report" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Each entry names one package and the files in the image that it owns:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p">{</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"libc6"</span><span class="p">,</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.41-12+deb13u4"</span><span class="p">,</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span><span class="nt">"arch"</span><span class="p">:</span><span class="w"> </span><span class="s2">"amd64"</span><span class="p">,</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"glibc"</span><span class="p">,</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"deb"</span><span class="p">,</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">  </span><span class="nt">"files"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">    </span><span class="s2">"/lib64/ld-linux-x86-64.so.2"</span><span class="p">,</span>
+<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">    </span><span class="s2">"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"</span><span class="p">,</span>
+<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">    </span><span class="s2">"/usr/lib/x86_64-linux-gnu/libc.so.6"</span>
+<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="w">  </span><span class="p">]</span>
+<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>source</code> is the source package, which is the name that security advisories use. (It is not
+  the report's top-level <code>source</code>.)</li>
+<li><code>type</code> is <code>deb</code> on a dpkg host and <code>rpm</code> on an rpm host.</li>
+<li>On an rpm host, <code>version</code> is the version and the release with a hyphen between them, such as
+  <code>2.34-83.el9.7</code>. If the package has an epoch, the epoch and a colon come first.</li>
+<li><code>files</code> are paths in the image. The loader is listed at two paths in this example. The
+  interpreter path holds the one copy, and the other path is a relative symlink to it.</li>
+<li>The lookup covers the binary, the libraries that it needs, the loader, and the NSS modules.
+  It also covers the files from <code>--tz</code>, <code>--init</code>, <code>--add-file</code> and <code>--add-binary</code>.</li>
+<li>If <code>--symlinks</code> staged an <code>--add-file</code> entry as a link, that entry is not in the list. A link
+  carries none of the package's content.</li>
+<li>The <code>--ca-certs</code> bundle is a special case. A Debian host generates that file, so no package
+  owns its path there. Scratchsmith names the <code>ca-certificates</code> package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  With <code>--sysroot</code>, only a bundle read from the root gets this entry.</li>
+<li>A locale from <code>--locale</code> is not in the list.</li>
+<li>A file that no package owns, such as a binary that you built, is not in the list.</li>
+<li>On a dpkg host, a file whose host path contains <code>*</code>, <code>?</code>, <code>[</code> or <code>\</code> is not in the list.
+  <code>dpkg-query</code> reads those characters as a pattern, so scratchsmith does not ask about that
+  path, and it prints a warning that names the file.</li>
+<li>Scratchsmith asks which package owns the path. It does not compare the file's contents with
+  the package's. If a file on the host was replaced by hand, the report still names the package.</li>
+</ul>
+<p>The <code>packages</code> field is always in the JSON report. Its value tells you what scratchsmith knows:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A list with entries</td>
+<td>The host named these owners</td>
+</tr>
+<tr>
+<td>An empty list</td>
+<td>The host was asked, and no package owns a bundled file</td>
+</tr>
+<tr>
+<td><code>null</code></td>
+<td>Not reported: the <code>report</code> output is off, the host has no dpkg or rpm database, or the lookup failed</td>
+</tr>
+</tbody>
+</table>
+</details>
+<details id="the-sbom-and-the-image">
+<summary>
+<h3 id="the-package-records-for-the-sbom-and-the-image">The package records for the SBOM and the image<a class="headerlink" href="#the-package-records-for-the-sbom-and-the-image" title="Permanent link">&para;</a></h3>
+</summary>
+<p>For the <code>sbom</code> and <code>image</code> outputs, scratchsmith writes records that scanners already read, and
+copies the host's <code>/etc/os-release</code> (the root's with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>). Syft,
+grype and other scanners read both. The scanner needs <code>os-release</code> to know the distribution.
+Without it, a scanner cannot match a package to an advisory.</p>
+<p>The records depend on the package manager of the build host, or of the root with <code>--sysroot</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>Records</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>dpkg (Debian, Ubuntu and their relatives)</td>
+<td>One text file for each package, under <code>/var/lib/dpkg/status.d/</code></td>
+</tr>
+<tr>
+<td>rpm (Fedora, RHEL and their relatives)</td>
+<td>One rpm database that holds only the owning packages, at the host's database path</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>With <code>sbom</code>, those files are in the staged tree only while the SBOM and the scan run. The
+  image does not contain them.</li>
+<li>With <code>image</code>, they stay, and they count toward <code>--max-size</code>. Your image then has an
+  <code>/etc/os-release</code> that names the build host's distribution. If you add your own
+  <code>/etc/os-release</code> with <code>--add-file</code>, scratchsmith keeps yours. An SBOM of that image names
+  the packages too, because the records are in the tree that syft reads.</li>
+<li>On an rpm host, the database is about half a megabyte for a small program. The dpkg records
+  are a few kilobytes.</li>
+<li>On an rpm host that keeps its database in the Berkeley DB format, an image with the records
+  is not reproducible. Rocky Linux 8 and the rest of the RHEL 8 family are such hosts. rpm
+  writes different bytes each time it builds that database, so two packs of the same program
+  give two digests. The pack prints a warning. The <code>report</code> and <code>sbom</code> outputs are not
+  affected.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="when-the-package-records-cannot-be-written">When the package records cannot be written<a class="headerlink" href="#when-the-package-records-cannot-be-written" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li>The records need an rpm that has <code>rpmdb --exportdb</code>. rpm 4.11, on CentOS 7 and Amazon
+  Linux 2, does not have it. On those hosts <code>report</code> works and the <code>image</code> output fails. If
+  <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
+  quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
+<li>If <code>rpmdb --exportdb</code> ends its output but has not exited 5 seconds later, scratchsmith stops
+  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
+  default <code>sbom</code> turns off with a warning (see below).</li>
+<li>If <code>rpmdb --exportdb</code> exits but a process that it started keeps its output or its messages
+  open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
+  with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
+  more for each pipe it holds. If it still holds the output, the records fail as above.</li>
+<li>Only when <code>rpmdb</code> prints no header, prints rpm 4.11's line
+  <code>rpmdb: --exportdb: unknown option</code> and exits with code 1, the default <code>sbom</code> turns off
+  quietly. If the records fail for any other reason, the default <code>sbom</code> turns off with a
+  warning that names the cause. On an rpm host, such reasons include the stop after 5 seconds, an
+  output still held after the kill, a failed <code>rpmdb</code>, or a header list that scratchsmith cannot
+  parse. On a dpkg host, a failed <code>dpkg-query -s</code> is such a reason. The SBOM then has no package
+  records, and the scan does not see the packages. The pack does not fail.</li>
+<li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
+  Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
+  records. So a record that the database cannot give does not empty the list of the report.</li>
+<li>If the pack stages a file, a link or a directory at a path that a record needs, scratchsmith
+  keeps it and does not replace or remove it. It can be a file that you add with <code>--add-file</code>.
+  When the host keeps the program or a library at that path, it can be that file too. A
+  <code>sbom</code> or <code>image</code> that you set then fails the pack, and the error says which output to
+  remove. The default <code>sbom</code> leaves the records out and prints a warning, and the pack goes
+  on. The SBOM and the scan then see no package records.</li>
+</ul>
+</details>
+<details>
+<summary>
+<h3 id="hosts-with-no-package-database">Hosts with no package database<a class="headerlink" href="#hosts-with-no-package-database" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>--packages</code> works on a host with a dpkg or an rpm database. With
+<a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>, it reads the database under the root instead. What
+happens without one depends on what you asked for:</p>
+<table>
+<thead>
+<tr>
+<th>You set</th>
+<th>Result on a host with neither database</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Nothing (the default)</td>
+<td><code>packages</code> is <code>null</code>, and the SBOM and the scan see no packages. No warning</td>
+</tr>
+<tr>
+<td><code>--packages report</code></td>
+<td><code>packages</code> is <code>null</code>, with a warning</td>
+</tr>
+<tr>
+<td><code>--packages</code> with <code>image</code></td>
+<td>The pack fails. Scratchsmith does not ship an image without the data that you asked for</td>
+</tr>
+<tr>
+<td><code>--packages</code> with <code>sbom</code>, and <code>--sbom</code> or <code>--scan</code></td>
+<td>The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for</td>
+</tr>
+<tr>
+<td><code>--packages</code> with <code>sbom</code>, and neither <code>--sbom</code> nor <code>--scan</code></td>
+<td>The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them</td>
+</tr>
+</tbody>
+</table>
+<p>An rpm database can be damaged, or in a format that this host's <code>rpm</code> does not know:</p>
+<ul>
+<li>If <code>rpm</code> finds the package that provides <code>rpm</code> but can name no package, the pack warns, also for an
+  explicit <code>sbom</code> or <code>image</code>, and goes on with what <code>rpm</code> answers for each file.</li>
+<li>Otherwise, if <code>rpm</code> ends with an error and names no package, or makes a new database beside the old
+  one because it does not know the format, the lookup fails. The default and <code>report</code> then warn, and
+  an explicit <code>sbom</code> or <code>image</code> fails as above.</li>
+<li><code>rpm</code> reads some damaged databases as empty, with no error. An empty database counts as none.</li>
+</ul>
+<p>If scratchsmith needs the records for one of those outputs and cannot write them, the pack
+also fails.</p>
+<p><code>scratchsmith doctor</code> tells you before you pack. On an rpm host that cannot write the records,
+the <code>rpm</code> row starts with <code>warn</code> and names the outputs that fail.</p>
+</details>
+<h2 id="smoke-run-the-image">Smoke-run the image<a class="headerlink" href="#smoke-run-the-image" title="Permanent link">&para;</a></h2>
+<p><code>--smoke</code> runs the image once, as built: the entrypoint with the default <code>--cmd</code> arguments, and
+no input on standard input. So choose <code>--cmd</code> defaults that are safe to run once at pack time.</p>
+<p>These results fail the pack, because the binary did not start:</p>
+<ul>
+<li>a library or the loader is missing</li>
+<li>the loader refused to start without a library version (glibc's <code>version 'GLIBC_2.38' not found</code>).
+  A <code>weak version</code> in that message does not stop the program, so it does not count. But if the run
+  prints about 64 KiB or more on standard error, scratchsmith keeps only the end of it and cannot
+  rule out a refusal. Then a <code>weak version</code> in the kept part fails the pack too.</li>
+<li>for musl, a symbol that no loaded library defines</li>
+<li>the runtime did not exec the entrypoint</li>
+<li>with <code>--runtime nerdctl</code>, the run exits with code 1, and nerdctl's messages show that the
+  container never started</li>
+<li>the run exits with code 126 or 127, which shells use for a command that did not run</li>
+</ul>
+<p>Scratchsmith reads a loader failure from standard error, at any exit code. So a program that starts
+fails the pack too if it prints a message such as <code>cannot open shared object file</code> there, for
+example about an optional plugin that the image lacks.</p>
+<p>If the run prints no such message, these runs pass:</p>
+<ul>
+<li>an app that starts and exits with an error code other than 126 or 127</li>
+<li>a binary still running after 15 seconds, which counts as started. The engine then kills it with
+  SIGKILL, so it cannot clean up.</li>
+<li>with <code>--runtime nerdctl</code>, a run that exits with code 1, when nerdctl gives no clear answer whether
+  the container started. A warning on standard error quotes its messages.</li>
+</ul>
+<p>Scratchsmith removes the container after the run, also when the run fails or when
+<a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">a signal ends scratchsmith</a>. Each try to
+remove it can take 30 seconds, or 10 seconds after a signal. If the removal fails, a warning on
+standard error gives the command to run. After a signal, there is no such warning.</p>
+<p><code>--smoke</code> needs the default load sink. With <code>--no-build</code>, <code>--oci-archive</code> or <code>--push</code> (or a
+<code>push</code> key in the configuration file), it is a usage error, exit code 2. An image for
+another architecture runs under an emulator, as
+<a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a> explains.</p>
+<p>Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:</p>
+<ul>
+<li>The run exits with code 125, and the engine does not say that the container started. docker and
+  podman use that code for most failures of their own. The warning quotes the engine's messages. A
+  program that starts and exits 125 itself passes with no warning.</li>
+<li>The pack already warned that the binary, an <code>--add-binary</code> file or a staged library will not
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a <code>$</code> token. The program started, but that object will not.</li>
+</ul>
+<h2 id="check-the-hardening-of-a-binary">Check the hardening of a binary<a class="headerlink" href="#check-the-hardening-of-a-binary" title="Permanent link">&para;</a></h2>
+<p><code>lint</code> reports the ELF hardening of a binary. With <code>--fail-on</code>, it is a gate for CI:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>./app<span class="w">   </span><span class="c1"># hardening gate for CI</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--fail-on<span class="w"> </span>no-fortify<span class="w"> </span>./app<span class="w">     </span><span class="c1"># the same report as JSON</span>
+</code></pre></div>
+<p><code>lint --format json</code> prints one object:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>binary</code></td>
+<td>The path as given</td>
+</tr>
+<tr>
+<td><code>hardening</code></td>
+<td><code>pie</code>, <code>nx</code>, <code>canary</code> and <code>fortify</code> as booleans, and <code>relro</code> as <code>"full"</code>, <code>"partial"</code> or <code>"none"</code></td>
+</tr>
+<tr>
+<td><code>libc</code></td>
+<td><code>"glibc"</code>, <code>"musl"</code>, or null for a binary with no loader. <strong><a href="../reference/#for-scripts">Open to new values</a></strong></td>
+</tr>
+<tr>
+<td><code>fortify_detectable</code></td>
+<td><code>false</code> for a musl binary, where <code>fortify</code> cannot be checked</td>
+</tr>
+<tr>
+<td><code>fail_on</code></td>
+<td>The gates asked for, each once, in the order given and in the spelling of <code>--fail-on</code></td>
+</tr>
+<tr>
+<td><code>violations</code></td>
+<td>The gates in <code>fail_on</code> that this binary fails, in the same spelling and order. So a CI script can feed one back to the flag</td>
+</tr>
+</tbody>
+</table>
+<p>The report prints in full before a failing gate exits <code>1</code>. The six gates are:</p>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Fails when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>no-pie</code></td>
+<td>the binary is not PIE</td>
+</tr>
+<tr>
+<td><code>no-relro</code></td>
+<td>it has no RELRO</td>
+</tr>
+<tr>
+<td><code>partial-relro</code></td>
+<td>its RELRO is not full (so it also fails with no RELRO)</td>
+</tr>
+<tr>
+<td><code>no-nx</code></td>
+<td>it has no <code>PT_GNU_STACK</code> entry, or any of them marks the stack executable, even one before a clean last entry</td>
+</tr>
+<tr>
+<td><code>no-canary</code></td>
+<td>it imports no stack-protector guard</td>
+</tr>
+<tr>
+<td><code>no-fortify</code></td>
+<td>it imports no <code>*_chk</code> wrapper</td>
+</tr>
+</tbody>
+</table>
+<p><code>canary</code> and <code>fortify</code> mean the binary imports the guard or a <code>*_chk</code> wrapper, so a static binary
+reads <code>false</code>.</p>
+<p><code>lint</code> refuses a binary that a kernel can load by <a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">another layout than the binary
+declares</a>: it prints no
+report and exits <code>1</code>.</p>
+<p>musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol, so for a musl binary the
+text report shows <code>Fortify: unknown (musl's fortify-headers leave no symbol)</code>, <code>fortify</code> is <code>false</code> and <code>fortify_detectable</code> is <code>false</code>. <code>--fail-on no-fortify</code> cannot
+be checked there, so it fails every musl binary: <code>lint</code> warns on standard error that the gate
+cannot be checked, prints the report and exits <code>1</code>. The other gates work for musl as for glibc.</p>
+<h2 id="gate-on-libraries">Gate on libraries<a class="headerlink" href="#gate-on-libraries" title="Permanent link">&para;</a></h2>
+<p>To enforce a library policy in CI, fail the pack on a forbidden library or a missing required
+one:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--deny<span class="w"> </span>libssl.so.3<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail if OpenSSL is staged</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--require<span class="w"> </span>libseccomp.so.2<span class="w"> </span>./app<span class="w">  </span><span class="c1"># fail if seccomp is missing</span>
+</code></pre></div>
+<p>Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
+shared libraries added with <code>--add-binary</code> are all in scope. A library matches by every name it
+has in the image:</p>
+<ul>
+<li>each soname it was asked for</li>
+<li>the last part of a soname that is a path</li>
+<li>the soname that the library records for itself (<code>DT_SONAME</code>)</li>
+<li>its file name</li>
+</ul>
+<p>So a binary that names <code>libssl.so.3</code> by a path or by another link is still caught by
+<code>--deny libssl.so.3</code>. Read the library names from <code>scratchsmith graph</code>. The NSS modules and the
+libraries of an <code>--add-binary</code> program are not in <code>graph</code>, so read those from the pack report. The
+same keys work in <code>scratchsmith.toml</code> as <code>deny</code> and <code>require</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      MIT
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.sections", "navigation.tracking", "toc.follow", "content.code.copy", "search.suggest", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
+      
+    
+  </body>
+</html>

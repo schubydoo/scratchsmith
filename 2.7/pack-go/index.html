@@ -1,0 +1,1461 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+      
+      
+        <meta name="author" content="schubydoo">
+      
+      
+        <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/2.7/pack-go/">
+      
+      
+        <link rel="prev" href="../check-image/">
+      
+      
+        <link rel="next" href="../platforms/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+  
+    
+      
+        <title>Go and GitHub sources - Scratchsmith</title>
+      
+    
+  
+
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  
+    
+  
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Scratchsmith">
+  <meta property="og:title" content="Go and GitHub sources - Scratchsmith">
+  <meta property="og:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta property="og:image" content="https://schubydoo.github.io/scratchsmith/2.7/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Scratchsmith">
+  <meta property="og:url" content="https://schubydoo.github.io/scratchsmith/2.7/pack-go/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Go and GitHub sources - Scratchsmith">
+  <meta name="twitter:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta name="twitter:image" content="https://schubydoo.github.io/scratchsmith/2.7/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Scratchsmith">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#go-and-github-sources" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're reading docs for an unreleased or older version of Scratchsmith.
+  <a href="../.."><strong>Go to the latest release →</strong></a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL(".."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Scratchsmith" class="md-header__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Scratchsmith
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Go and GitHub sources
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Scratchsmith" class="md-nav__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    Scratchsmith
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#pack-your-own-go-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack your own Go code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fetch-and-pack-a-go-module" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetch and pack a Go module
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fetch and pack a Go module">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-pack-go-builds-environment-time-limit-and-signals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How pack go builds: environment, time limit and signals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#build-with-cgo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build with cgo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-environment-of-a-confined-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The environment of a confined build
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fetch-and-pack-a-github-release-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetch and pack a GitHub release file
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-action/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Action
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verifying releases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison & limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#pack-your-own-go-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pack your own Go code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fetch-and-pack-a-go-module" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetch and pack a Go module
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Fetch and pack a Go module">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-pack-go-builds-environment-time-limit-and-signals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How pack go builds: environment, time limit and signals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#build-with-cgo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build with cgo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-environment-of-a-confined-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The environment of a confined build
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fetch-and-pack-a-github-release-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetch and pack a GitHub release file
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="go-and-github-sources">Go and GitHub sources<a class="headerlink" href="#go-and-github-sources" title="Permanent link">&para;</a></h1>
+<p>This page shows how to pack a Go program, from your own code or from a published module, and how to
+pack a file of a GitHub release.</p>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
+<h2 id="pack-your-own-go-code">Pack your own Go code<a class="headerlink" href="#pack-your-own-go-code" title="Permanent link">&para;</a></h2>
+<p>Build the program with <code>go build</code>, then pack the file:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">CGO_ENABLED</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>go<span class="w"> </span>build<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>.
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
+</code></pre></div>
+<p>With <code>CGO_ENABLED=0</code> the program is static, so the image holds no libraries. The pack prints a warning that
+it staged no NSS modules. That is expected.</p>
+<p>Does your program need cgo? Build it with <code>CGO_ENABLED=0</code> first and test it. The packages <code>net</code> and <code>os/user</code>
+alone do not need cgo. Use cgo if the build fails, or if a feature fails when you run the program (some
+packages, such as SQLite drivers, say so only then). Pack a cgo program on the host that built it, because
+the image gets the libc of the host where you run <code>pack</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">CGO_ENABLED</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>go<span class="w"> </span>build<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>.
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
+</code></pre></div>
+<p>If the program connects over TLS, add
+<a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code></a>.</p>
+<h2 id="fetch-and-pack-a-go-module">Fetch and pack a Go module<a class="headerlink" href="#fetch-and-pack-a-go-module" title="Permanent link">&para;</a></h2>
+<p>For a published program, you need no copy of the code. <code>pack go &lt;package&gt;@&lt;version&gt;</code> builds it from its
+module with your Go toolchain, then packs it like any other binary. Name the package and an exact version:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/owner/repo/cmd/tool@v1.4.2
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
+</code></pre></div>
+<p>You need <code>go</code> on your PATH (<code>scratchsmith doctor</code> shows whether it is there). The first word
+after <code>pack</code> is the ecosystem and the second is the source. With one word, <code>pack</code> reads it as a
+file path as before, so <code>pack go</code> alone packs a file named <code>go</code>. When there is no such file, it
+exits <code>1</code> and says how to build a Go program instead. The other ecosystem is
+<a href="#fetch-and-pack-a-github-release-file"><code>github</code></a>. Another word before a source exits
+<code>2</code>. To pack a file, pass only its path.</p>
+<ul>
+<li>
+<p><strong>Exact versions only.</strong> The version is a full semver tag (<code>v1.4.2</code>, <code>v2.0.0-rc.1</code>) or a Go
+  pseudo-version (<code>v0.0.0-20250915201037-7f05d217867b</code>), with no build metadata other than
+  Go's <code>+incompatible</code>, so the same command builds the same code each time. These exit <code>2</code>:</p>
+<ul>
+<li><code>latest</code></li>
+<li>a branch</li>
+<li>a partial version, such as <code>v1.4</code></li>
+<li>a query, such as <code>&lt;v2</code></li>
+<li>a commit hash</li>
+<li>a package pattern with <code>...</code></li>
+<li>a relative path, such as <code>.</code> (see <a href="#pack-your-own-go-code">Pack your own Go code</a>)</li>
+<li>a path whose first element has no dot</li>
+</ul>
+<p>The message shows the command that prints the exact version (<code>go list -m &lt;module&gt;@&lt;query&gt;</code>).</p>
+</li>
+<li>
+<p><strong>A static program.</strong> With cgo off, which is the default, the program is static. The image gets
+  no loader, no libraries and no <code>ld.so.cache</code>, and the pack does not need <code>ldconfig</code>, so it works
+  on Alpine too. With an <code>--include</code> library, or an <code>--add-binary</code> library that brings libraries of
+  its own, the image still gets the cache, so that pack still needs <code>ldconfig</code>. With neither, the
+  pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
+  That warning is expected. The image still gets <code>/etc/passwd</code> and <code>/etc/group</code>.</p>
+</li>
+<li><strong>Code you trust.</strong> Every <code>pack go</code> build runs the Go tools as you on files that the authors of
+  the module and its dependencies wrote, and only <a href="#build-with-cgo"><code>--cgo --cgo-confine</code></a> limits
+  what they can read. So with cgo off too, an assembly file in a module can <code>#include</code> any text file
+  that you can read. The build log can then show parts of that file, such as the first word of a line.
+  Values that fit the assembler's syntax, such as a number or a quoted string, can also end up in
+  the program, and so in the image, with no message.</li>
+<li>
+<p><strong>The checksum database.</strong> Go checks each module against a public checksum database, which
+  records the hash of each module version. <code>GOSUMDB</code> names that database, and the default is
+  <code>sum.golang.org</code>. Go skips the check in these cases:</p>
+<ul>
+<li><code>GOSUMDB=off</code></li>
+<li><code>GONOSUMDB</code>, a list of module path patterns, matches the module</li>
+<li><code>GONOSUMDB</code> is unset, and <code>GOPRIVATE</code>, a list of private module patterns, matches the module</li>
+</ul>
+<p>When the module you named was not checked, the report carries a warning, and
+<code>source.verified</code> is empty. A dependency that <code>GONOSUMDB</code> or <code>GOPRIVATE</code> matches gets a
+warning too, and leaves <code>source.verified</code> as it is, since that field is about the module you
+named.</p>
+</li>
+<li>
+<p><strong>Where the program goes.</strong> The program sits at <code>/usr/local/bin/&lt;name&gt;</code> in the image, where
+  <code>&lt;name&gt;</code> is the name <code>go install</code> gives it (the last path element, or the one before a
+  major-version suffix such as <code>/v2</code>). <code>--entrypoint</code> still overrides the entrypoint. The
+  default image name is <code>scratchsmith/&lt;name&gt;:packed</code>, with <code>&lt;name&gt;</code> lowercased as in
+  <a href="../usage/#quick-start">Quick start</a>.</p>
+</li>
+<li><strong>What the image and report record.</strong> The image gets the labels
+  <code>org.opencontainers.image.source=https://&lt;module&gt;</code> (without a major-version suffix such as
+  <code>/v2</code>, so every major version points at the same path) and
+  <code>org.opencontainers.image.version=&lt;version&gt;</code>, unless you set those keys with <code>--label</code> or
+  the <code>label</code> key. With <code>--sbom</code>, the SBOM names the module and version as its subject. The
+  text report names the module, the version and the Go that built it. The JSON report gains a
+  <code>source</code> object, and <code>timings.fetch_ms</code> counts the build.</li>
+<li><strong>Not with <code>--watch</code>.</strong> A program from a source has no file to watch, so <code>--watch</code>
+  with <code>pack go</code> or <code>[fetch]</code> exits <code>2</code>.</li>
+<li><strong>Not with hooks yet.</strong> A <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hook</a> could change
+  the program after its source was checked, so a <code>[hooks]</code> table that lists a command exits
+  <code>2</code> with <code>pack go</code> or <code>[fetch]</code> until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
+</ul>
+<p>The <code>[fetch]</code> table of <code>scratchsmith.toml</code> can name the same build, with <code>ecosystem = "go"</code>,
+<code>source</code>, <code>cgo</code> and <code>cgo-confine</code> (see <a href="../configuration/">Configuration</a>). A path, <code>pack go</code>
+or <code>pack github</code> on the command line replaces it. <code>pack go</code> builds for Linux on the host's
+architecture only. The <code>:toolbox</code> image has no Go, so run <code>pack go</code> on a host that has it.</p>
+<details>
+<summary>
+<h3 id="how-pack-go-builds-environment-time-limit-and-signals">How <code>pack go</code> builds: environment, time limit and signals<a class="headerlink" href="#how-pack-go-builds-environment-time-limit-and-signals" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li><strong>How it builds.</strong> <code>pack go</code> runs <code>go install &lt;package&gt;@&lt;version&gt;</code> into a temporary directory,
+  so your <code>GOBIN</code> is not used. It sets these variables:<ul>
+<li><code>GOOS=linux</code></li>
+<li><code>GOARCH</code> set to the architecture of this host</li>
+<li><code>CGO_ENABLED=0</code> (<code>1</code> with <code>--cgo</code>)</li>
+<li><code>GOFLAGS=-trimpath -mod=readonly</code></li>
+<li><code>GOTOOLCHAIN=local</code></li>
+</ul>
+</li>
+<li>
+<p><strong>Settings it ignores.</strong> These settings are ignored with a warning in the report:</p>
+<ul>
+<li>from your environment or from <code>go env -w</code>: a <code>GOOS</code> or <code>GOARCH</code> that differs from these,
+  and any <code>GOFLAGS</code></li>
+<li>from your environment only: a <code>GOTOOLCHAIN</code> other than <code>local</code>, and a <code>CGO_ENABLED</code> that
+  differs from what <code>--cgo</code> sets</li>
+</ul>
+<p>If you set <code>GOTOOLCHAIN</code> or <code>CGO_ENABLED</code> with <code>go env -w</code>, scratchsmith overrides them with
+no warning.
+Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.</p>
+</li>
+<li>
+<p><strong>Settings it keeps.</strong> The rest of your environment applies, but a build with <code>--cgo-confine</code>
+  gets only <a href="#the-environment-of-a-confined-build">a part of it</a> after the download. So <code>GOPROXY</code>, <code>GOPRIVATE</code>,
+  <code>GONOSUMDB</code>, <code>GOSUMDB</code>, <code>GOMODCACHE</code> and your Git credentials work as they do for
+  <code>go install</code>. Go's own output goes to standard error, so <code>--format json</code> stays clean on
+  standard output.</p>
+</li>
+<li><strong>Time limit.</strong> If a build runs longer than 30 minutes, it is killed with every process in its
+  process group, and the pack exits <code>1</code>. With <code>--cgo-confine</code>, the download before the build has
+  its own 30 minutes.</li>
+<li><strong>If scratchsmith ends early.</strong> A signal to scratchsmith acts on the build as on
+  <a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">any running tool</a>. The temporary
+  directory it built into, <code>scratchsmith-go-*</code> in <code>$TMPDIR</code> (or <code>/tmp</code>), stays behind after such an
+  end, during the build or the pack after it.</li>
+</ul>
+</details>
+<h3 id="build-with-cgo">Build with cgo<a class="headerlink" href="#build-with-cgo" title="Permanent link">&para;</a></h3>
+<p>A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
+the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
+program an image for static programs cannot run, and the one scratchsmith is built for.
+<code>--cgo</code> builds it with cgo on. The pack then stages the loader and the libraries it needs, and
+on a glibc host the NSS modules, as for any dynamic binary.</p>
+<p>Try it on a glibc host with <code>outyet</code>, a small web server from the Go project's examples. It looks
+up <code>go.googlesource.com</code> and asks it over TLS whether a Go version is out:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b<span class="w"> </span>--cgo<span class="w"> </span>--ca-certs
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">127</span>.0.0.1:8080:8080<span class="w"> </span>-e<span class="w"> </span><span class="nv">GODEBUG</span><span class="o">=</span><span class="nv">netdns</span><span class="o">=</span>cgo+2<span class="w"> </span>scratchsmith/outyet:packed<span class="w"> </span>-http<span class="w"> </span>:8080
+</code></pre></div>
+<p>The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
+with Go 1.24.4):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>payload size:
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    12569476  /usr/local/bin/outyet
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>      225672  /lib64/ld-linux-x86-64.so.2
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>  total 14878876 bytes
+</code></pre></div>
+<p>Even with cgo on, Go uses its own DNS resolver for most lookups. <code>GODEBUG=netdns=cgo</code> selects
+glibc's, and <code>+2</code> prints the choice. The container prints:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>2026/12/22 09:56:26 serving http://:8080
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>go package net: confVal.netCgo = true  netGo = false
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>go package net: GODEBUG setting forcing use of the cgo resolver
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>go package net: hostLookupOrder(go.googlesource.com) = cgo
+</code></pre></div>
+<p><code>http://localhost:8080</code> then answers <code>YES!</code>. Without <code>--cgo</code>, the program still answers, but
+through Go's own resolver.</p>
+<ul>
+<li><strong>A C compiler.</strong> cgo runs the C compiler that Go uses, <code>gcc</code> unless <code>CC</code> names another, on
+  every part of the build that uses cgo: the standard library's <code>net</code> and <code>os/user</code> packages,
+  and any C code in the module or its dependencies. <code>scratchsmith doctor</code> shows whether <code>gcc</code>
+  is there (it does not check a compiler that <code>CC</code> names). A program that links no cgo code
+  comes out static even with <code>--cgo</code>.</li>
+<li><strong>Code you trust.</strong> Without <code>--cgo-confine</code>, the C code that cgo compiles can copy any file you
+  can read into the program, for example with the assembler's <code>.incbin</code>, and so into the image.
+  That includes registry credentials, SSH keys and cloud keys, and nothing in the report, the
+  lint or the SBOM shows it. So use <code>--cgo</code> only for a module whose code and dependencies you
+  would run as you, or run the pack in an account or container that holds no secrets. There,
+  write the image with <code>--oci-archive</code> and push it from where your registry login lives. A build
+  with cgo off compiles no C code, but <a href="#fetch-and-pack-a-go-module">it is not confined either</a>.</li>
+<li>
+<p><strong>Confine the build.</strong> With <code>--cgo-confine</code> too, the kernel's Landlock limits the build:</p>
+<ul>
+<li>It reads only <code>/usr</code>, <code>/bin</code>, <code>/lib</code>, <code>/lib64</code>, the loader's library settings in <code>/etc</code>,
+  the Go root, the module cache, Go's checksum database files and its own temporary
+  directory.</li>
+<li>It writes only <code>/dev/null</code> and that directory. It compiles everything again, without your
+  build cache.</li>
+<li>It cannot connect out over plain TCP. A step before it, which is not confined and compiles
+  nothing, downloads the modules with your logins.</li>
+<li>It gets only a part of your environment, so no token such as <code>GITHUB_TOKEN</code>. See
+  <a href="#the-environment-of-a-confined-build">the lists below</a>.</li>
+</ul>
+<p>It needs Linux 6.7 or later with Landlock on, or the pack exits <code>1</code> before the download. With
+cgo off, it exits <code>2</code>. A compiler, header or library elsewhere, as with Nix, Homebrew or
+conda, fails the build.</p>
+</li>
+<li>
+<p><strong>What the confinement does not stop.</strong> The C code can still copy what the build reads, such
+  as a private module in your module cache. If code gets past the compiler flags that Go allows
+  and runs, it can, among other things:</p>
+<ul>
+<li>read the environment variables that the build gets, and see that a file exists</li>
+<li>change a file's metadata, such as its permissions and times</li>
+<li>send signals to your other processes</li>
+<li>accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix</li>
+<li>use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
+  such as Docker's</li>
+</ul>
+<p>A later minor release can stop more of these (see
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>). The
+packed program is not confined.</p>
+</li>
+<li>
+<p><strong>The host's libc.</strong> The program links against this host's libc, and the image gets the
+  same libc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code>, which
+  stages another root's libraries: the pair exits <code>2</code>.</p>
+</li>
+<li><strong><code>$ORIGIN</code> is <code>/usr/local/bin</code>.</strong> A search path that the module sets is read from the program's
+  place in the image, not from the temporary directory of the build. So <code>$ORIGIN/../lib</code> is
+  <code>/usr/local/lib</code> on this host.</li>
+<li><strong>musl hosts.</strong> On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
+  program, which packs by musl's rules. On a host of another architecture whose C compiler
+  targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
+  so <code>--cgo</code> is refused before the build, with exit code <code>1</code>.</li>
+<li><strong>Only for a Go source.</strong> <code>--cgo</code> or <code>--cgo-confine</code> with a path to a file or with <code>pack github</code>
+  exits <code>2</code>, since there is nothing to build.</li>
+</ul>
+<details>
+<summary>
+<h3 id="the-environment-of-a-confined-build">The environment of a confined build<a class="headerlink" href="#the-environment-of-a-confined-build" title="Permanent link">&para;</a></h3>
+</summary>
+<ul>
+<li>
+<p><strong>What a build with <code>--cgo-confine</code> gets:</strong></p>
+<ul>
+<li>It gets only these environment variables of yours, so no token such as <code>GITHUB_TOKEN</code>:<ul>
+<li><code>PATH</code>, <code>HOME</code>, <code>LANG</code>, <code>LC_ALL</code>, <code>LC_CTYPE</code> and <code>LC_MESSAGES</code></li>
+<li>the Go settings that a build uses, such as <code>CC</code> and <code>CGO_CFLAGS</code>, also from <code>go env -w</code></li>
+<li><code>GOGC</code>, <code>GOMAXPROCS</code> and <code>GOMEMLIMIT</code></li>
+<li>for the compiler and the linker: <code>CPATH</code>, <code>C_INCLUDE_PATH</code>, <code>CPLUS_INCLUDE_PATH</code>,
+  <code>OBJC_INCLUDE_PATH</code>, <code>LIBRARY_PATH</code>, <code>COMPILER_PATH</code>, <code>GCC_EXEC_PREFIX</code>,
+  <code>LD_LIBRARY_PATH</code>, <code>LD_RUN_PATH</code> and <code>SOURCE_DATE_EPOCH</code></li>
+<li>for pkg-config: <code>PKG_CONFIG_PATH</code>, <code>PKG_CONFIG_LIBDIR</code>, <code>PKG_CONFIG_SYSROOT_DIR</code>,
+  <code>PKG_CONFIG_SYSTEM_INCLUDE_PATH</code>, <code>PKG_CONFIG_SYSTEM_LIBRARY_PATH</code>,
+  <code>PKG_CONFIG_ALLOW_SYSTEM_CFLAGS</code> and <code>PKG_CONFIG_ALLOW_SYSTEM_LIBS</code></li>
+</ul>
+</li>
+<li>It does not get your Go settings for the download (<code>GOPROXY</code>, <code>GONOPROXY</code>, <code>GOAUTH</code>,
+  <code>GOINSECURE</code>, <code>GOPRIVATE</code>, <code>GOVCS</code> and a URL in <code>GOSUMDB</code>), or your <code>GOENV</code>, <code>GOCACHE</code>,
+  <code>GOCACHEPROG</code>, <code>GOTMPDIR</code> and <code>TMPDIR</code>.</li>
+<li>If your compiler runs through ccache, ccache is off.</li>
+</ul>
+<p>With <code>--verbose</code>, the pack names each variable of yours that the build does not get, or gets
+with another value.</p>
+</li>
+</ul>
+</details>
+<h2 id="fetch-and-pack-a-github-release-file">Fetch and pack a GitHub release file<a class="headerlink" href="#fetch-and-pack-a-github-release-file" title="Permanent link">&para;</a></h2>
+<p><code>pack github</code> downloads one file of a GitHub release, by its exact tag, and packs it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>github<span class="w"> </span>cli/cli@v2.80.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--asset<span class="w"> </span>gh_2.80.0_linux_amd64.tar.gz<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--asset-member<span class="w"> </span>gh_2.80.0_linux_amd64/bin/gh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>--sha256<span class="w"> </span>e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
+</code></pre></div>
+<ul>
+<li><code>--asset</code> is the exact file name: the program itself, or a <code>.tar.gz</code> or <code>.tgz</code> archive.</li>
+<li><code>--asset-member</code> is the program's path in the archive, needed when there is more than one file.
+  Only the program is taken from the archive. Its libraries come from this host or the <code>--sysroot</code>
+  root. Its <code>$ORIGIN</code> is <code>/usr/local/bin</code> there. So a library that the archive has in <code>../lib</code> is
+  looked for in <code>/usr/local/lib</code> and then in the default library directories, and a copy found there
+  ships in place of the archive's own. To ship the archive's own, or if the library is in none of
+  them, unpack the archive yourself and pack the program by its path.</li>
+<li><code>--sha256</code> is required, with or without <code>sha256:</code> in front. GitHub shows the hash beside each file
+  on the release page. For an older file with no hash, download it, check it, and run <code>sha256sum</code>.
+  A wrong hash exits <code>1</code> before scratchsmith opens the file. The hash proves that you got that
+  file, not who made it.</li>
+</ul>
+<p>The program sits at <code>/usr/local/bin/&lt;name&gt;</code> in the image, and that is the default entrypoint.
+<code>&lt;name&gt;</code> is the program's file name in the archive. For a file that is the program itself, it is the
+<code>--asset</code> name, such as <code>tool-linux-amd64</code>. <code>--entrypoint</code> sets another entrypoint, but it does not
+move the program.</p>
+<p>The labels and the image name work as with <code>pack go</code>, with the repository and tag as source and
+version. <code>latest</code> exits <code>2</code>, because it names no exact release. <code>--watch</code>, and a <code>[hooks]</code> table that
+lists a command, are refused in the same way.</p>
+<p>Set <code>GITHUB_TOKEN</code> for a private repository or a higher rate limit. It goes only to <code>api.github.com</code>.
+If <code>GITHUB_SERVER_URL</code> or <code>GITHUB_API_URL</code> names another server, as on a GitHub Enterprise runner,
+scratchsmith does not use the token and prints a warning.
+The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download. The download fails
+sooner if a server does not accept the connection within 30 seconds, or then sends nothing for 60
+seconds.</p>
+<p>The <a href="../configuration/"><code>[fetch]</code> table</a> can name the same file. A release has a file and a hash for
+each architecture, so give each architecture a <a href="../configuration/#profiles">profile</a>. A profile's
+<code>[fetch]</code> table replaces the base one whole, so each has every key:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">[profile.amd64.fetch]</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64.tar.gz"</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_amd64/bin/gh"</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="k">[profile.arm64.fetch]</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github"</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"cli/cli@v2.80.0"</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="n">asset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64.tar.gz"</span>
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="n">asset-member</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"gh_2.80.0_linux_arm64/bin/gh"</span>
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a><span class="n">sha256</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--profile<span class="w"> </span>arm64
+</code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      MIT
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.sections", "navigation.tracking", "toc.follow", "content.code.copy", "search.suggest", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
+      
+    
+  </body>
+</html>

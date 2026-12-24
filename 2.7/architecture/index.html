@@ -382,6 +382,168 @@
   
   
     <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../github-action/" class="md-nav__link">
         
   
@@ -436,6 +598,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../deprecations/" class="md-nav__link">
         
   
@@ -444,6 +633,33 @@
     
   
     Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
   
 
     
@@ -1087,23 +1303,23 @@ private tree. Usage says
 <p>Optional work runs at two points:</p>
 <ul>
 <li>At the end of Stage, in this order:<ol>
-<li>The <a href="../usage/#gate-on-libraries">library gates</a>, <code>--deny</code> and <code>--require</code>.</li>
-<li><a href="../usage/#check-the-image-sbom-scan-smoke-run-and-gates"><code>--strip</code></a>, then
-   <a href="../usage/#compress-with-upx"><code>--upx</code></a>.</li>
+<li>The <a href="../check-image/#gate-on-libraries">library gates</a>, <code>--deny</code> and <code>--require</code>.</li>
+<li><a href="../check-image/"><code>--strip</code></a>, then
+   <a href="../configure-image/#compress-with-upx"><code>--upx</code></a>.</li>
 <li>Extra files, from flags such as
-   <a href="../usage/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code>, <code>--tz</code></a>,
-   <a href="../usage/#add-an-init"><code>--init</code></a>, <a href="../usage/#add-a-host-file"><code>--add-file</code></a> and
-   <a href="../usage/#stage-a-locale"><code>--locale</code></a>.</li>
-<li>The <a href="../usage/#name-the-packages-behind-the-bundled-files">package lookup</a>, <code>--packages</code>.</li>
-<li>The <a href="../usage/#check-the-image-sbom-scan-smoke-run-and-gates">size gate</a>, <code>--max-size</code>.</li>
-<li>The <a href="../usage/#check-the-image-sbom-scan-smoke-run-and-gates">SBOM</a>, then the
-   <a href="../usage/#scan-for-vulnerabilities">scan</a> and its gate.</li>
+   <a href="../configure-image/#add-ca-certificates-or-the-time-zone"><code>--ca-certs</code>, <code>--tz</code></a>,
+   <a href="../configure-image/#add-an-init"><code>--init</code></a>, <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a> and
+   <a href="../configure-image/#stage-a-locale"><code>--locale</code></a>.</li>
+<li>The <a href="../check-image/#name-the-packages-behind-the-bundled-files">package lookup</a>, <code>--packages</code>.</li>
+<li>The <a href="../configure-image/#limit-the-size-of-the-image">size gate</a>, <code>--max-size</code>.</li>
+<li>The <a href="../check-image/">SBOM</a>, then the
+   <a href="../check-image/#scan-for-vulnerabilities">scan</a> and its gate.</li>
 </ol>
 </li>
-<li>After the delivery: <a href="../usage/#smoke-run-the-image"><code>--smoke</code></a> for an engine, or
+<li>After the delivery: <a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> for an engine, or
   <a href="../usage/#sign-the-pushed-image"><code>--sign</code></a> for a push.</li>
 </ul>
-<p>Your own <a href="../usage/#run-your-own-steps-before-and-after-a-pack">hooks</a> can run before Resolve, and
+<p>Your own <a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> can run before Resolve, and
 after all of this.</p>
 <h3 id="fetch">Fetch<a class="headerlink" href="#fetch" title="Permanent link">&para;</a></h3>
 <p>With <code>pack go</code>, <code>go install</code> builds the program into a temporary directory. <code>pack github</code> downloads
@@ -1112,8 +1328,8 @@ packed like any other binary, at <code>/usr/local/bin/&lt;name&gt;</code> in the
 <p>Its <code>$ORIGIN</code> and a relative path start from that directory in the image, not from the temporary one.
 The exception is a relative <code>--include</code> with <code>pack go</code>, which is
 <a href="../deprecations/#go-relative-include">deprecated</a>.</p>
-<p>Usage has the rules for <a href="../usage/#fetch-and-pack-a-go-module">Go</a> and for
-<a href="../usage/#fetch-and-pack-a-github-release-file">GitHub</a>, and what the image, the SBOM and the report
+<p><a href="../pack-go/">Go and GitHub sources</a> has the rules for <a href="../pack-go/#fetch-and-pack-a-go-module">Go</a> and for
+<a href="../pack-go/#fetch-and-pack-a-github-release-file">GitHub</a>, and what the image, the SBOM and the report
 record.</p>
 <h3 id="resolve">Resolve<a class="headerlink" href="#resolve" title="Permanent link">&para;</a></h3>
 <p>For a glibc binary, Scratchsmith emulates the search order of the loader, <code>ld.so</code>, from the ELF
@@ -1136,15 +1352,15 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   that one, by the rules of glibc or musl. If a library is then missing, or a file is refused, it also
   resolves all of them in one walk, as up to 2.7.0. If that walk finds every library, the image gets
   exactly what that walk found. The loader does not search that way, so <code>pack</code> and <code>graph</code>
-  <a href="../usage/#library-only-an-include-finds">warn</a> that the program can fail.</li>
+  <a href="../configure-image/#library-only-an-include-finds">warn</a> that the program can fail.</li>
 <li><strong>Symlinks.</strong> A library found through a symlink expands <code>$ORIGIN</code> to the directory that holds the
   symlink, as <code>ld.so</code> does, and stages from its real file.</li>
 <li><strong>Another architecture.</strong> Like <code>ld.so</code>, the search skips a file of another ELF class or machine
   than the binary, such as a 32-bit copy in <code>lib</code> ahead of the 64-bit one in <code>lib64</code>. When every copy
   is of another arch, or the needed name is a path, that file still stages. <code>pack</code> and <code>graph</code> then
   warn that the loader will not load it.</li>
-<li><strong>A sysroot.</strong> Usage says
-  <a href="../usage/#how-scratchsmith-reads-paths-under-the-root">how paths under the root are read</a>.</li>
+<li><strong>A sysroot.</strong> Platforms says
+  <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">how paths under the root are read</a>.</li>
 </ul>
 <details>
 <summary>
@@ -1192,7 +1408,7 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   <code>ld.so</code> keeps the name literal.</li>
 <li>An entry with <code>$LIB</code>, read again with <a href="#the-value-of-lib">the old value</a>.</li>
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
-  added program <a href="../usage/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
+  added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>
 </ul>
 <p>The image can load a library found only through such an entry from its <code>ld.so.cache</code>, by the
@@ -1240,9 +1456,9 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
 <li><strong>NSS</strong> (name service switch) modules are the plugins that glibc loads at run time to look up
   names, such as hosts and users. By default, a glibc image gets them from the directory of
   <code>libc.so.6</code>, with <code>nsswitch.conf</code>, <code>passwd</code> and <code>group</code> in <code>/etc</code>. Their
-  <a href="../usage/#trim-the-nss-modules">check</a> is stricter than that of a library.</li>
+  <a href="../configure-image/#trim-the-nss-modules">check</a> is stricter than that of a library.</li>
 <li><strong>The loader cache</strong>, <code>ld.so.cache</code>, is regenerated. For a binary of the host's architecture, the
-  host's <code>ldconfig</code> writes it. For <a href="../usage/#pack-for-another-architecture">another architecture</a>,
+  host's <code>ldconfig</code> writes it. For <a href="../platforms/#pack-for-another-architecture">another architecture</a>,
   Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load.</li>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
@@ -1259,8 +1475,8 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   library, and a directory whose name <code>ldconfig</code> cuts short, such as at a <code>#</code>.</li>
 <li><strong>Soname check.</strong> Before <code>ldconfig</code> runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
-  <a href="../deprecations/#soname-with-a-dot-dot-part">a <code>..</code> part</a>, or that has
-  <a href="../deprecations/#an-elf-with-more-than-65536-dt_soname-entries-to-check">more than 65536 <code>DT_SONAME</code> entries to check</a>.</li>
+  <a href="../security-changes/#soname-with-a-dot-dot-part">a <code>..</code> part</a>, or that has
+  <a href="../security-changes/#an-elf-with-more-than-65536-dt_soname-entries-to-check">more than 65536 <code>DT_SONAME</code> entries to check</a>.</li>
 </ul>
 <details>
 <summary>
@@ -1331,9 +1547,9 @@ the classic unpullable-image bug.</p>
 or <code>libc.musl</code> selects musl's rules for the whole graph. Any other loader selects the glibc rules
 above. The musl backend supports one loader only: <code>ld-musl-x86_64.so.1</code> on an x86_64 binary. <code>pack</code>
 and <code>graph</code> refuse any other musl loader name or architecture with exit <code>1</code>.
-Usage says what <a href="../usage/#pack-against-a-sysroot"><code>--sysroot</code></a> refuses.</p>
+Platforms says what <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> refuses.</p>
 <p>musl has no NSS: it reads <code>/etc/passwd</code>, <code>/etc/group</code>, <code>/etc/hosts</code> and <code>/etc/resolv.conf</code> directly.
-So a musl image gets no <code>nsswitch.conf</code>. <a href="../usage/#pack-a-musl-binary">Pack a musl binary</a> has the
+So a musl image gets no <code>nsswitch.conf</code>. <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a> has the
 other differences in the image.</p>
 <details>
 <summary>
@@ -1356,7 +1572,7 @@ other differences in the image.</p>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
    <code>$ORIGIN</code> included. Under <code>--sysroot</code>, <code>graph</code> also searches
-   <a href="../usage/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>.</li>
+   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its
    last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
@@ -1390,7 +1606,7 @@ stable contract. A breaking change to any of them requires a new major version:<
   defaults of the inputs, and what the outputs hold.</li>
 <li><strong>Exit codes</strong>: <code>0</code> on success, <code>2</code> on a usage error and <code>1</code> on any other failure.
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
-  full rule, with its exceptions and history.</li>
+  full rule, and <a href="../reference/#exit-codes">Reference</a> has the special cases and the history.</li>
 </ul>
 <p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
 exceptions, the
@@ -1403,7 +1619,9 @@ image. The crate's <code>pub</code> items exist for its own tests, not as a supp
 reproducible for identical inputs, but that is a property, not a frozen API.</p>
 <p><strong><a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a></strong> covers
 how the contract changes over time. It describes the deprecation cycle (keep it working, warn on
-stderr, remove only in the next major), and how a test guards each surface.</p>
+stderr, remove only in the next major).
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md#what-guards-the-contract">What guards the contract</a>
+in CONTRIBUTING.md names the tests and CI jobs for each surface, and their gaps.</p>
 
 
 
