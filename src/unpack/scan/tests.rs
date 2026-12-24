@@ -1,6 +1,6 @@
 use super::*;
 use crate::unpack::fixtures::{
-    ended, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
+    ended, pax, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use crate::unpack::limits::META_MAX;
@@ -103,28 +103,415 @@ fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
     }
 }
 
-// TASK-685: a PAX global header is no entry to the scan, so a marker for the path it names is no
-// conflict and deletes the lower file.
-#[test]
-fn a_whiteout_of_the_path_a_pax_global_header_names_applies() {
-    let body = b"20 comment=a commit\n";
-    let mut layer = raw_entry(
-        tar::EntryType::XGlobalHeader,
-        "d/x",
-        body.len() as u64,
-        body,
-    );
-    layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "d/.wh.x", 0, &[]));
+// A layer that holds `u`, `v/w` and then a PAX global header named `name`, whose records are `body`.
+fn global_header_layer(name: &[u8], body: &[u8]) -> Vec<u8> {
+    let (mut global, body) = raw_name(name, body);
+    global.set_entry_type(tar::EntryType::XGlobalHeader);
+    tar_raw(vec![
+        raw_name(b"u", b"u"),
+        raw_name(b"v/w", b"w"),
+        (global, body),
+    ])
+}
+
+// Apply `layer` over a tree that holds `low` and `d/f`.
+fn over_a_lower_tree(layer: &[u8]) -> (tempfile::TempDir, Result<usize>) {
     let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("low"), b"low").unwrap();
     std::fs::create_dir(tmp.path().join("d")).unwrap();
-    std::fs::write(tmp.path().join("d/x"), b"lower").unwrap();
-    apply_layer(
-        Cursor::new(&ended(layer)),
-        tmp.path(),
-        &mut Applied::default(),
-    )
-    .unwrap();
-    assert!(!tmp.path().join("d/x").exists());
+    std::fs::write(tmp.path().join("d/f"), b"f").unwrap();
+    let applied = apply_layer(Cursor::new(layer), tmp.path(), &mut Applied::default());
+    (tmp, applied)
+}
+
+// TASK-862: some runtimes act on the name of a PAX global header, as its header or its own `path`
+// record gives it.
+#[test]
+fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
+    const DIR: &str = "some container runtimes make the directory";
+    const DOTS: &str = "has a `..` part";
+    const MARKER: &str = "is a whiteout marker";
+    const ROOT: &str = "is the image root";
+    const USED: &str = "has a file or directory of that name";
+    for (name, want) in [
+        ("low/x", DIR),
+        ("u/x", DIR),
+        ("../x", DOTS),
+        ("..", DOTS),
+        ("d/.wh.f", MARKER),
+        ("d/.wh..wh..opq", MARKER),
+        (".wh.low", MARKER),
+        (".wh..wh..opq", MARKER),
+        ("/.wh.low/", MARKER),
+        (".", ROOT),
+        ("/", ROOT),
+        // In the layer, as a directory that it implies, and in the layers below.
+        ("u", USED),
+        ("v", USED),
+        ("low", USED),
+        ("./low", USED),
+        ("/d/", USED),
+        ("d/f", USED),
+    ] {
+        // `pax` makes the record. A later `path` wins, and an empty one counts as none.
+        let record = pax(&[("path", "first"), ("path", name)]).1;
+        for (header, body) in [
+            (name, pax(&[("comment", "a")]).1),
+            (name, pax(&[("path", "")]).1),
+            ("pax_global_header", record),
+        ] {
+            let layer = global_header_layer(header.as_bytes(), &body);
+            let (tmp, applied) = over_a_lower_tree(&layer);
+            let err = format!("{:#}", applied.unwrap_err());
+            assert!(
+                err.contains("refusing PAX global header") && err.contains(want),
+                "{name} as {header}: {err}"
+            );
+            assert!(
+                !tmp.path().join("u").exists(),
+                "{name}: refused before a write"
+            );
+            assert!(tmp.path().join("low").is_file() && tmp.path().join("d/f").is_file());
+        }
+    }
+}
+
+#[test]
+fn a_pax_global_header_that_a_runtime_cannot_read_refuses_the_layer() {
+    let mut long = b"1048600 comment=".to_vec();
+    long.resize(1_048_599, b'a');
+    long.push(b'\n');
+    for (body, want) in [
+        (&b"99 comment=a\n"[..], "a malformed record"),
+        (b"12 path=a\0b\n", "a malformed record"),
+        (&long, "longer than 1048576 bytes"),
+    ] {
+        let layer = global_header_layer(b"pax_global_header", body);
+        let (tmp, applied) = over_a_lower_tree(&layer);
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(err.contains(want), "{want}: {err}");
+        assert!(!tmp.path().join("u").exists());
+    }
+}
+
+// `git archive` starts its tar with this header, and `docker import` keeps it in the layer.
+// Python's `tarfile` writes the second name, and GNU tar one in `$TMPDIR`.
+#[test]
+fn a_pax_global_header_with_an_unused_name_unpacks() {
+    let body = pax(&[("comment", "0123456789abcdef0123456789abcdef01234567")]).1;
+    for name in ["pax_global_header", "././@PaxHeader", "/d/GlobalHead.1"] {
+        let (tmp, applied) = over_a_lower_tree(&global_header_layer(name.as_bytes(), &body));
+        assert_eq!(applied.unwrap(), 2, "{name}");
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["d", "low", "u", "v"], "{name}");
+    }
+}
+
+// Apply `layer` as `over_a_lower_tree` does, and return the warnings of the layer too.
+fn warnings_over_a_lower_tree(
+    layer: Vec<(tar::Header, Vec<u8>)>,
+) -> (tempfile::TempDir, Vec<String>) {
+    let (tmp, applied) = over_a_lower_tree(&tar_raw(vec![]));
+    assert_eq!(applied.unwrap(), 0);
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
+    let warnings = applied.warnings(tmp.path()).unwrap().collect();
+    (tmp, warnings)
+}
+
+// GNU tar names its header in `/tmp`, and `docker import` keeps it in an image with no `/tmp`. All
+// that a runtime changes for it is that directory.
+#[test]
+fn a_pax_global_header_in_an_absent_directory_gets_a_warning() {
+    for (name, dir) in [
+        ("tmp/GlobalHead.1", "tmp"),
+        ("/tmp/GlobalHead.1", "tmp"),
+        ("d/tmp/GlobalHead.1", "d/tmp"),
+        ("tmp/a/b/GlobalHead.1", "tmp"),
+        ("d/tmp/a/GlobalHead.1", "d/tmp"),
+    ] {
+        let (tmp, warnings) =
+            warnings_over_a_lower_tree(vec![raw_name(b"u", b"u"), global_header(name)]);
+        let shown = name.trim_start_matches('/');
+        assert_eq!(
+            warnings,
+            [format!(
+                "some container runtimes make the directory \"{dir}\" for PAX global header \
+                 \"{shown}\" in a layer; unpack does not"
+            )]
+        );
+        assert!(tmp.path().join("u").is_file());
+        assert!(!tmp.path().join(dir).exists(), "{name}");
+    }
+    // A directory that is there needs none.
+    for layer in [
+        vec![global_header("d/GlobalHead.1")],
+        vec![global_header("tmp/GlobalHead.1"), directory("tmp")],
+        vec![global_header("tmp/GlobalHead.1"), raw_name(b"tmp/a", b"")],
+        vec![global_header("GlobalHead.1")],
+    ] {
+        let (_tmp, warnings) = warnings_over_a_lower_tree(layer);
+        assert_eq!(warnings, Vec::<String>::new());
+    }
+}
+
+// The warning is about the final tree, so it goes once that holds the directory, or once the directory
+// is replaced, or a directory above it is deleted.
+#[test]
+fn a_directory_that_a_later_write_makes_or_removes_gets_no_warning() {
+    use tar::EntryType::Symlink;
+    let global = || vec![global_header("tmp/a/GlobalHead.1")];
+    let deep = format!("{}/", "d".repeat(200)).repeat(25);
+    let long = "x".repeat(300);
+    let in_record = |name: &str| {
+        let mut e = raw_name(b"g", &pax(&[("path", name)]).1);
+        e.0.set_entry_type(tar::EntryType::XGlobalHeader);
+        vec![e]
+    };
+    let mut deep_dir = directory("d");
+    deep_dir.0.set_size(0);
+    let deep_layer = {
+        let (mut x, body) = pax(&[("path", &*deep)]);
+        x.set_mode(0o644);
+        vec![(x, body), deep_dir]
+    };
+    let through_a_link = vec![
+        global_header("tmp/GlobalHead.1"),
+        linked("z", Symlink, "."),
+        raw_name(b"z/tmp/f", b""),
+    ];
+    for (case, layers, want) in [
+        ("another", vec![global(), vec![directory("b")]], Some("tmp")),
+        ("made", vec![global(), vec![directory("tmp/a")]], None),
+        (
+            "made in part",
+            vec![global(), vec![directory("tmp")]],
+            Some("tmp/a"),
+        ),
+        ("made through a link", vec![through_a_link], None),
+        (
+            "made past PATH_MAX",
+            vec![in_record(&format!("{deep}g")), deep_layer],
+            None,
+        ),
+        // Not known to be absent.
+        (
+            "a name that cannot be opened",
+            vec![in_record(&format!("tmp/{long}/g")), vec![directory("tmp")]],
+            None,
+        ),
+        ("a file", vec![global(), vec![raw_name(b"tmp", b"")]], None),
+        (
+            "a link",
+            vec![global(), vec![linked("tmp", Symlink, "d")]],
+            None,
+        ),
+        (
+            "deleted above",
+            vec![
+                vec![directory("p"), global_header("p/q/GlobalHead.1")],
+                vec![raw_name(b".wh.p", b"")],
+            ],
+            None,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        for layer in layers {
+            apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied).unwrap();
+        }
+        let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+        assert_eq!(
+            warnings.len(),
+            usize::from(want.is_some()),
+            "{case}: {warnings:?}"
+        );
+        if let Some(dir) = want {
+            assert!(
+                warnings[0].contains(&format!("the directory \"{dir}\" for")),
+                "{case}: {warnings:?}"
+            );
+        }
+    }
+}
+
+// A failed lookup in the layers below does not mean that nothing is there. The host path of a lower
+// file can pass PATH_MAX, since the entry was written by its directory.
+#[test]
+fn a_pax_global_header_whose_name_cannot_be_looked_up_refuses_the_layer() {
+    let deep = format!("{}/", "d".repeat(200)).repeat(25);
+    let in_record = |name: &str| {
+        let mut e = raw_name(b"g", &pax(&[("path", name)]).1);
+        e.0.set_entry_type(tar::EntryType::XGlobalHeader);
+        tar_raw(vec![raw_name(b"u", b""), e])
+    };
+    for name in [
+        format!("{deep}f"),
+        // Only the last part does not fit.
+        "x".repeat(300),
+        format!("{deep}absent/g"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        let lower = tar_entries(&[(&*format!("{deep}f"), None, 0o644, "f")]);
+        apply_layer(Cursor::new(&lower), tmp.path(), &mut applied).unwrap();
+        let layer = in_record(&name);
+        let err = apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("cannot look up") && err.contains("name too long"),
+            "{err}"
+        );
+        assert!(!tmp.path().join("u").exists());
+    }
+}
+
+fn global_header(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = raw_name(name.as_bytes(), &pax(&[("comment", "a")]).1);
+    e.0.set_entry_type(tar::EntryType::XGlobalHeader);
+    e
+}
+
+fn linked(name: &str, kind: tar::EntryType, target: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = raw_name(name.as_bytes(), b"");
+    e.0.set_entry_type(kind);
+    e.0.set_link_name(target).unwrap();
+    e
+}
+
+fn directory(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = raw_name(name.as_bytes(), b"");
+    e.0.set_entry_type(tar::EntryType::Directory);
+    e
+}
+
+// A runtime makes the directories above the name, so none may be something else, or be deleted.
+#[test]
+fn a_pax_global_header_beneath_a_link_a_file_or_a_deleted_directory_refuses_the_layer() {
+    use tar::EntryType::Symlink;
+    let global = || global_header("tmp/GlobalHead.1");
+    // The place of the directory in the tar does not matter.
+    for layer in [
+        vec![global(), directory("tmp/")],
+        vec![directory("tmp/"), global()],
+    ] {
+        let (tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        assert_eq!(applied.unwrap(), 1);
+        let mut inside = std::fs::read_dir(tmp.path().join("tmp")).unwrap();
+        assert!(inside.next().is_none());
+    }
+    // An entry beneath the directory makes it too, whichever comes first.
+    for layer in [
+        vec![global(), raw_name(b"tmp/a", b"")],
+        vec![raw_name(b"tmp/a", b""), global()],
+    ] {
+        let (_tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        assert_eq!(applied.unwrap(), 1);
+    }
+    let below = || global_header("d/e/GlobalHead.1");
+    for (case, layer) in [
+        ("a file", vec![global(), raw_name(b"tmp", b"")]),
+        (
+            "a link, then a directory",
+            vec![linked("tmp", Symlink, "d"), global(), directory("tmp")],
+        ),
+        ("a lower link", vec![global_header("d/l/GlobalHead.1")]),
+        (
+            "a lower link, with an entry beneath it",
+            vec![global_header("d/l/GlobalHead.1"), raw_name(b"d/l/a", b"")],
+        ),
+        (
+            "a directory over a lower link",
+            vec![global_header("d/l/GlobalHead.1"), directory("d/l")],
+        ),
+        ("deleted", vec![raw_name(b"d/.wh.e", b""), below()]),
+        (
+            "deleted, but absent",
+            vec![raw_name(b".wh.tmp", b""), global()],
+        ),
+        (
+            "deleted beneath an absent directory",
+            vec![
+                raw_name(b"tmp/.wh.a", b""),
+                global_header("tmp/a/GlobalHead.1"),
+            ],
+        ),
+        (
+            "another header names it",
+            vec![global_header("tmp"), global()],
+        ),
+        ("deleted above", vec![raw_name(b".wh.d", b""), below()]),
+        ("cleared", vec![raw_name(b"d/.wh..wh..opq", b""), below()]),
+        (
+            "cleared, with an entry beneath it",
+            vec![
+                raw_name(b"d/.wh..wh..opq", b""),
+                raw_name(b"d/e/a", b""),
+                below(),
+            ],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("d/e")).unwrap();
+        std::os::unix::fs::symlink("e", tmp.path().join("d/l")).unwrap();
+        let layer = tar_raw(layer);
+        let applied = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(
+            err.contains("some container runtimes make the directory \""),
+            "{case}: {err}"
+        );
+        assert!(tmp.path().join("d/e").is_dir(), "{case}");
+    }
+}
+
+// The layer's own links lead an entry to another place than its path says.
+#[test]
+fn a_pax_global_header_named_as_the_place_where_an_entry_lands_refuses_the_layer() {
+    use tar::EntryType::{Link, Symlink};
+    let here = || linked("z", Symlink, ".");
+    for (case, layer) in [
+        (
+            "the place",
+            vec![here(), raw_name(b"z/foo", b"F"), global_header("foo")],
+        ),
+        (
+            "beneath it, and the header first",
+            vec![global_header("foo"), here(), raw_name(b"z/foo/a", b"F")],
+        ),
+        (
+            "through a hard link to a link",
+            vec![
+                here(),
+                linked("y", Link, "z"),
+                raw_name(b"y/foo", b"F"),
+                global_header("foo"),
+            ],
+        ),
+        (
+            "a link in place of the directory above it",
+            vec![here(), linked("z/d", Symlink, "v"), global_header("d/G")],
+        ),
+    ] {
+        let (_tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(err.contains("delete by that name"), "{case}: {err}");
+    }
+    // A directory there merges, and another name does not count.
+    let layer = vec![
+        here(),
+        directory("z/d"),
+        raw_name(b"z/fo", b"F"),
+        raw_name(b"z/d/H", b"F"),
+        global_header("d/G"),
+        global_header("foo"),
+    ];
+    let (_tmp, applied) = over_a_lower_tree(&tar_raw(layer));
+    assert_eq!(applied.unwrap(), 4);
 }
 
 // A target where a lower layer made `var/run -> /run`, which holds `old.pid`.
@@ -238,8 +625,13 @@ fn a_marker_naming_no_file_conflicts_with_no_entry() {
         (PathBuf::from("d/f"), entry(false, 1)),
     ]
     .into();
+    let scan = LayerScan {
+        markers: Vec::new(),
+        entries,
+        globals: BTreeSet::new(),
+    };
     for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
-        read_paths_two_ways(tmp.path(), &entries, &[PathBuf::from(marker)])
+        read_paths_two_ways(tmp.path(), &scan, &[PathBuf::from(marker)])
             .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
     }
 }
@@ -610,7 +1002,7 @@ fn a_lower_link_is_found_beneath_each_of_several_paths() {
     ] {
         let layer: Vec<_> = names.iter().map(|n| (*n, &b""[..])).collect();
         let scan = scan_layer(Cursor::new(&tar_of(&layer))).unwrap();
-        let read = read_paths_two_ways(tmp.path(), &scan.entries, &scan.markers);
+        let read = read_paths_two_ways(tmp.path(), &scan, &scan.markers);
         assert_eq!(read.is_err(), refused, "{names:?}: {read:?}");
         if let Err(err) = read {
             assert!(err.to_string().contains("beneath \"a/z\""), "{err}");
