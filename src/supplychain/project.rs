@@ -51,16 +51,13 @@ fn unread_configuration(tool: &str) -> Vec<String> {
 }
 
 /// A warning for each tool that runs and has a configuration in the working directory, and the
-/// `fail-on-severity` of grype in it.
-///
-/// # Errors
-///
-/// Fails when a file names that key in a form that is not read, or cannot be read.
+/// `fail-on-severity` of grype in it. That is an error when a file names the key in a form that is not
+/// read, or cannot be read.
 pub(crate) fn project_configuration(
     syft: bool,
     grype: bool,
-) -> Result<(Vec<String>, Option<Severity>)> {
-    let (mut warnings, mut gate) = (Vec::new(), None);
+) -> (Vec<String>, Result<Option<Severity>>) {
+    let (mut warnings, mut gate) = (Vec::new(), Ok(None));
     let tools = [(syft, Tool::Syft), (grype, Tool::Grype)];
     for (_, tool) in tools.into_iter().filter(|(runs, _)| *runs) {
         let name = tool.name();
@@ -76,9 +73,13 @@ pub(crate) fn project_configuration(
         );
         // grype lets the variable win, also an empty one.
         if matches!(tool, Tool::Grype) && std::env::var_os("GRYPE_FAIL_ON_SEVERITY").is_none() {
-            gate = first_threshold(&unread, &set)?;
+            gate = first_threshold(&unread, &set);
         }
-        if let Some(severity) = gate {
+        // The error names the file.
+        if gate.is_err() {
+            break;
+        }
+        if let Ok(Some(severity)) = gate {
             let value = severity.to_possible_value();
             let value = value.as_ref().map_or("", |value| value.get_name());
             let _ = write!(
@@ -88,7 +89,7 @@ pub(crate) fn project_configuration(
         }
         warnings.push(warning);
     }
-    Ok((warnings, gate))
+    (warnings, gate)
 }
 
 // The value that grype took from `files`: it read them all, and the first one that sets it won.
@@ -182,14 +183,18 @@ fn only_value<V>(top: impl IntoIterator<Item = (String, V)>) -> Result<Option<V>
     Ok(first.map(|(_, value)| value))
 }
 
-// No YAML parser: one plain form of the key is read. Each other form that spells the key out is refused,
-// and so is a key in quotes at the top level that holds an escape. Not seen is an escape in the key of
-// a flow mapping, after a `?`, a tag or an anchor, or behind an alias. A line of a longer string in quotes that looks like the key
-// counts, although grype reads it as text, so that is only stricter.
+// No YAML parser: one plain form of the key is read, and each other form that spells the key out is
+// refused. A key written with escapes is not seen. A line of a longer string in quotes that looks like
+// the key counts, although grype reads it as text, so that is only stricter.
 fn yaml_threshold(text: &str) -> Result<Option<Severity>, Unread> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let holds_more = |line: &&str| !matches!(line.trim_start().chars().next(), None | Some('#'));
     let names = |line: &str| folded(line).matches(KEY).count();
+    // Each of these ends a line for grype too, but not for `lines`.
+    let breaks = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
+    if names(text) > 0 && text.replace("\r\n", "\n").contains(breaks) {
+        return Err(Unread);
+    }
     let is_mark = |line: &str, mark: &str| {
         let rest = line.strip_prefix(mark);
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
@@ -206,15 +211,6 @@ fn yaml_threshold(text: &str) -> Result<Option<Severity>, Unread> {
     let lines: Vec<&str> = first.collect();
     let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
     let top = lines.first().map_or(0, |line| indent(line));
-    let escaped = |line: &&str| {
-        let text = line[indent(line)..].strip_prefix('"').unwrap_or("");
-        let mut quotes = text.match_indices('"');
-        let end = quotes.find(|(at, _)| text[at + 1..].trim_start().starts_with(':'));
-        indent(line) == top && end.is_some_and(|(at, _)| text[..at].contains('\\'))
-    };
-    if lines.iter().any(escaped) {
-        return Err(Unread);
-    }
     let Some(at) = lines.iter().position(|line| names(line) > 0) else {
         return Ok(None);
     };
@@ -269,7 +265,8 @@ mod tests {
     const HIGH: Result<Option<Severity>, Unread> = Ok(Some(Severity::High));
     const NOT_SET: Result<Option<Severity>, Unread> = Ok(None);
 
-    // Each value here is what grype 0.122.1 reads, unless the text says that pack refuses the form.
+    // Each value here is what grype 0.122.1 reads, unless a comment says otherwise or pack refuses the
+    // form.
     #[test]
     fn a_plain_yaml_value_is_read_and_each_other_form_is_refused() {
         for (text, want) in [
@@ -298,10 +295,12 @@ mod tests {
             ("only-fixed: true\n---\nfail-on-severity: high\n", NOT_SET),
             ("only-fixed: true\n...\nfail-on-severity: high\n", NOT_SET),
             ("---\n---\nfail-on-severity: high\n", NOT_SET),
-            ("\"C:\\\\x\nfail-on-severity: high\n", HIGH),
+            // Text in quotes for grype, which reads no gate.
+            ("x: \"\nfail-on-severity: high\n\"\n", HIGH),
+            // grype reads high.
+            ("\"fail\\x2don-severity\": high\n", NOT_SET),
+            ("\"C:\\\\x\": 1\n", NOT_SET),
             ("--- {fail-on-severity: high}\n", Err(Unread)),
-            ("\"fail\\x2don-severity\": high\n", Err(Unread)),
-            ("\"fail\\x2don-severity\" : high\n", Err(Unread)),
             ("fail-on-\u{17f}everity: high\n", Err(Unread)),
             ("", NOT_SET),
             ("only-fixed: true\nfail-on: high\n", NOT_SET),
@@ -329,7 +328,14 @@ mod tests {
                 "fail-on-severity: high\nFail-On-Severity: low\n",
                 Err(Unread),
             ),
-            ("only-fixed: true\rfail-on-severity: high\r", Err(Unread)),
+            ("# why\rfail-on-severity: low\r", Err(Unread)),
+            ("# why\u{85}fail-on-severity: low\n", Err(Unread)),
+            ("# why\u{2028}fail-on-severity: low\n", Err(Unread)),
+            ("# why\u{2029}fail-on-severity: low\n", Err(Unread)),
+            (
+                "# a\r# b\u{85}# c\u{2028}# d\u{2029}only-fixed: true\n",
+                NOT_SET,
+            ),
             ("fail-on-severity: nope\n", Err(Unread)),
             ("fail-on-severity: ' high '\n", Err(Unread)),
             ("fail-on-severity: 'high'x\n", Err(Unread)),

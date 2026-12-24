@@ -851,7 +851,8 @@ One value of a grype file that is left out still counts. `pack` applies its `fai
 you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
 it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
 `fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
-Like `--scan-fail-on`, this value also fails the pack on a file that grype could not read.
+It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
+file of the image that grype could not read.
 
 A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
 that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work. If it

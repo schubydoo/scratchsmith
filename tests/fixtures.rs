@@ -3180,15 +3180,28 @@ fn a_usage_error_comes_before_an_unread_scan_gate() {
     let (app, source) = (tmp.path().join("app"), tmp.path().join("app.c"));
     musl_gcc(&[source.as_os_str(), "-o".as_ref(), app.as_os_str()]);
     std::fs::write(tmp.path().join(".grype.yaml"), "{fail-on-severity: low}\n").unwrap();
+    std::fs::write(tmp.path().join(".syft.yaml"), "").unwrap();
+    // The warning about the file of syft is not lost.
+    let syft = "warning: syft does not read .syft.yaml in ";
     for (flags, code, says) in [
-        (&["--scan", "--nss", "files"][..], 2, "--nss"),
-        (&["--scan"], 1, "cannot read fail-on-severity in "),
+        (&["--nss", "files"][..], 2, "--nss"),
+        (&[], 1, "cannot read fail-on-severity in "),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "-n", "--packages", "none", "-o", "out"])
+            .args([
+                "pack",
+                "-n",
+                "--packages",
+                "none",
+                "-o",
+                "out",
+                "--sbom",
+                "--scan",
+            ])
             .args(flags)
             .arg(&app)
             .current_dir(tmp.path())
+            .env_remove("SYFT_CONFIG")
             .env_remove("GRYPE_CONFIG")
             .env_remove("GRYPE_FAIL_ON_SEVERITY")
             .output()
@@ -3196,6 +3209,7 @@ fn a_usage_error_comes_before_an_unread_scan_gate() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(code), "{flags:?}: {said}");
         assert!(said.contains(says), "{flags:?}: {said}");
+        assert!(said.contains(syft), "{flags:?}: {said}");
         // Neither refusal is lost behind a failed grype.
         assert!(!said.contains("grype failed"), "{flags:?}: {said}");
     }

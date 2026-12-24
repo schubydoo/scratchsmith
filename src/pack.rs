@@ -793,8 +793,8 @@ pub struct PackOptions {
     pub sbom: Option<SbomRequest>,
     /// Vulnerability-scan the packed rootfs with grype; a `fail_on` gate aborts the pack.
     pub scan: Option<ScanRequest>,
-    /// Why the scan gate of a project's grype configuration cannot be read. `pack` sets it, and fails
-    /// with it after the checks of the options.
+    /// Why the scan gate of a project's grype configuration cannot be read. `pack` always sets
+    /// it itself, and fails with it after the checks of the options.
     pub project_error: Option<String>,
     pub extras: RuntimeExtras,
     /// Host files to copy into the image (`--add-file SRC[:DST]`), beyond the fixed paths
@@ -963,13 +963,11 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
         bail!(crate::error::UsageError(conflict.to_string()));
     }
     let mut opts = opts.clone();
-    let project = supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some());
-    let (mut warnings, gate) = project.unwrap_or_else(|e| {
-        opts.project_error = Some(e.to_string());
-        (Vec::new(), None)
-    });
+    let (mut warnings, gate) =
+        supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some());
+    opts.project_error = gate.as_ref().err().map(ToString::to_string);
     if let Some(scan) = &mut opts.scan {
-        scan.project_fail_on = gate;
+        scan.project_fail_on = gate.unwrap_or(None);
     }
     let opts = &opts;
     let default = opts.sbom.as_ref().filter(|req| req.default_path);

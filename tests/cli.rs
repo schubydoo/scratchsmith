@@ -5296,7 +5296,9 @@ chmod 755 . bin && chown 1001:1001 own && cp "$0" "$1" bin && printf '%s' "$SYFT
 chmod 755 bin/* || exit 9
 as() { u=$1; shift; setpriv --reuid "$u" --regid "$u" --clear-groups "$@"; }
 as 1000 sh -c "umask 0; cd shared; $2" || exit 9
-as 1001 sh -c ': 2> /dev/null >> shared/sbom.json' && exit 9
+# Without the protection, the open of the pipe waits for a reader, so 124 is such a host.
+as 1001 timeout 5 sh -c ': 2> /dev/null >> shared/sbom.json'
+case $? in 0 | 124) exit 9 ;; esac
 cd shared
 as 1001 env PATH=/mnt/bin:/usr/bin:/bin TMPDIR=/mnt/own HOME=/mnt/own \
     scratchsmith pack --sbom --packages none $3 "/mnt/bin/${1##*/}" >&2
