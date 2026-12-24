@@ -1087,7 +1087,8 @@ pub(crate) mod tests {
     }
 
     // A pack makes the soname links itself, then runs `ldconfig -X`. That gives the links and the
-    // cache of a plain `ldconfig` run, with a link that leads to its library over another link.
+    // cache of a plain `ldconfig` run, but for the type of a soname that two ABIs share. One link here
+    // leads to its library over another link.
     #[test]
     fn link_sonames_and_ldconfig_x_match_a_plain_ldconfig_run() {
         if crate::resolver::host_machine() != EM_X86_64 {
@@ -1139,8 +1140,17 @@ pub(crate) mod tests {
             assert!(out.status.success(), "{out:?}");
         }
         assert_eq!(links(ours.path()), links(theirs.path()));
-        let cache = |root: &Path| parse(&fs::read(root.join("etc/ld.so.cache")).unwrap()).unwrap();
-        assert_eq!(shown(&cache(ours.path())), shown(&cache(theirs.path())));
+        // For two ABIs with one soname, ldconfig records the type of the first entry in the directory,
+        // with `-X` too. Our link is one more entry, so the two runs can differ (TASK-920).
+        let cache = |root: &Path| {
+            let bytes = fs::read(root.join("etc/ld.so.cache")).unwrap();
+            let mut entries = shown(&parse(&bytes).unwrap());
+            let all = entries.len();
+            entries.retain(|entry| !entry.starts_with("libboth.so.1 "));
+            assert_eq!(entries.len(), all - 1);
+            entries
+        };
+        assert_eq!(cache(ours.path()), cache(theirs.path()));
     }
 
     // ldconfig checks the machine only on x86. The links need no cache format, so a host without one
