@@ -759,6 +759,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-directory-whose-name-holds-a-line-break" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library directory whose name holds a line break
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1884,6 +1895,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-directory-whose-name-holds-a-line-break" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library directory whose name holds a line break
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2873,7 +2895,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a></td>
 <td><code>pack</code>, <code>graph</code>, <code>lint</code></td>
-<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by</td>
+<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by</td>
 </tr>
 <tr>
 <td><a href="#a-sysroot">A sysroot</a></td>
@@ -3060,6 +3082,7 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-layer-that-the-image-config-does-not-name">A layer that the image config does not name</a></li>
 <li><a href="#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a>:
   a soname that only <code>ldconfig</code> of glibc 2.31 or later reads</li>
+<li><a href="#library-directory-with-a-line-break">A library directory whose name holds a line break</a></li>
 <li><a href="#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
 <li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
 <li><a href="#link-at-the-default-sbom-path">A link at the default SBOM path</a></li>
@@ -3172,6 +3195,20 @@ and no build tool writes <code>..</code> into one, so no working image depends o
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.</p>
+</details>
+<details id="library-directory-with-a-line-break">
+<summary>
+<h4 id="a-library-directory-whose-name-holds-a-line-break">A library directory whose name holds a line break<a class="headerlink" href="#a-library-directory-whose-name-holds-a-line-break" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>pack</code> lists the library directories in the image's <code>/etc/ld.so.conf</code>, one per line, for the host's
+<code>ldconfig</code>. For a musl image, it lists them in musl's search path file. Through 2.7.1, it wrote each
+name as it was, so a name with a line break added lines of its own. <code>ldconfig</code> followed such a line:
+it could run with no end, or fail the pack and, with glibc 2.36 or older, show text from a file of the
+host in the error.</p>
+<p>Now <code>pack</code> leaves such a directory out of both files, and warns if the loader may then miss a library
+there. So a pack that failed in <code>ldconfig</code> on such a name can now succeed, with that warning.
+<code>ldconfig</code> also has a limit of 5 minutes, and a run past it fails the pack with exit <code>1</code>. Rename the
+directory.</p>
 </details>
 <details>
 <summary>
