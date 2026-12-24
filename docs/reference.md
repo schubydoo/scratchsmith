@@ -1,9 +1,48 @@
 # Reference
 
-This page has the details behind the other pages: the JSON report of `pack`, the exit codes, the
-messages, the tools that scratchsmith runs, the registry connections and the temporary directories.
+This page has the details behind the other pages: what a script can rely on, the JSON report of `pack`,
+the exit codes, the messages, the tools that scratchsmith runs, the registry connections and the temporary directories.
 
 Some sections are closed at first. Select the title of a section to open it.
+
+## For scripts
+
+Check the exit code first, and then parse standard output. `0` is success, `2` is a refused command
+line, and `1` is any other failure ([Exit codes](#exit-codes)). With exit `2`, no command prints a
+report. With exit `1`, it depends on the command:
+
+| Command and its JSON fields | Exit `1` can mean | Is the report on standard output with exit `1`? |
+|---|---|---|
+| [`pack`](#the-pack-json-report) | The pack failed, or a gate such as `--max-size`, `--deny`, `--scan-fail-on` or `--smoke` failed | No. Only after a failed `post-pack` hook: yes |
+| [`lint`](check-image.md#check-the-hardening-of-a-binary) | The binary fails a `--fail-on` gate, or `lint` could not read it or refused it | Yes if a gate failed. No if the file could not be read or was refused |
+| [`graph`](inspect.md#the-graph-json-report) | A library is missing, or `graph` could not read the binary or refused it | Yes if a library is missing. No if the file could not be read or was refused |
+| [`diff`](inspect.md#the-diff-json-report) | With `--exit-code`, the directories differ. Or `diff` could not run | Yes if they differ. No if `diff` could not run |
+| [`verify`](verifying.md#with-scratchsmith-verify) | A check failed or could not run | No |
+| [`unpack`](inspect.md#the-unpack-json-report) | The archive could not be unpacked or was refused | No |
+| [`index`](platforms.md#the-index-json-report) | The index could not be made, pushed or signed | No |
+
+- A failed gate exits `1`, the same as an error. For `lint`, `diff` and `graph`, standard output tells
+  them apart. For `pack` and `verify`, only the text on standard error does, and that text can change
+  in any release. [Security gates in CI](check-image.md#security-gates-in-ci) lists the gates.
+- Without `--exit-code`, `diff` exits `0` when the directories differ.
+- `pack --sign` and `index --sign` can fail after the push. The image or index is then in the registry,
+  and no report is printed. The error says that it is not signed, or that only the SBOM attestation
+  is missing.
+- Each command also exits `1` if it cannot write its report to standard output. The report is then lost
+  or cut off. See [When output cannot be written](#when-output-cannot-be-written).
+- `pack --oci-archive /dev/stdout` writes the archive to standard output, and then the report.
+- The reports of `pack`, `graph` and `index` have a list `warnings`. The other commands print warnings
+  only to standard error. A warning is text for people, so do not compare it with a fixed text.
+- A hook gets its data in [two variables](ci.md#the-variables-that-a-hook-gets).
+
+This section describes what the commands do now.
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) says what stays
+the same between releases. Two of its rules matter for a parser:
+
+- A minor release can add a field to a report. Ignore a field that you do not know.
+- A minor release can add a new value to a field that these pages mark as **open to new values**. There,
+  expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
+  (`verify`), and `source.ecosystem` and `source.verified` (`pack`).
 
 ## The `pack` JSON report
 
@@ -18,8 +57,8 @@ that names its loader) chooses that path and not scratchsmith. `--format json` c
 scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-x86-64.so.2"'
 ```
 
-`libc` names the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader.
-`sysroot` names the directory the libraries were read under, which is `/` unless
+`libc` names the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader. This field
+is **[open to new values](#for-scripts)**. `sysroot` names the directory the libraries were read under, which is `/` unless
 [`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
 
 The other fields of the pack report:
@@ -46,12 +85,14 @@ The other fields of the pack report:
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
 - `packages`: see [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
-- `source`: with `pack go`, `pack github` or `[fetch]`, where the program came from, otherwise
-  null. Its fields are `ecosystem` (`go` or `github`), `spec` (the source as given), `name` (the
-  module or repository), `version`, `asset` and `asset_member` (for `github`), `digest` (the
+- `source` (from 2.5): with `pack go`, `pack github` or `[fetch]`, where the program came from,
+  otherwise null. Its fields are `ecosystem` (`go` or `github`,
+  **[open to new values](#for-scripts)**), `spec` (the source as given), `name` (the module or repository),
+  `version`, `asset` and `asset_member` (for `github`), `digest` (the
   module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
   Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
-  `["go-sumdb"]` when the Go checksum database checked the module you named, else empty).
+  `["go-sumdb"]` when the Go checksum database checked the module you named, else empty,
+  **[open to new values](#for-scripts)**).
 
 `--format json` also carries `timings`: the time that each phase of the pack took, in
 milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
@@ -84,7 +125,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 
 | Field | Phase |
 |---|---|
-| `fetch_ms` | Build or download the program (`pack go`, `pack github` or `[fetch]`) |
+| `fetch_ms` | From 2.5: build or download the program (`pack go`, `pack github` or `[fetch]`) |
 | `resolve_ms` | Read the binary and resolve its libraries |
 | `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into `--output` |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
@@ -104,33 +145,173 @@ timings.
 
 `0` is success, `2` is a usage error (scratchsmith refused the command line, or a value that it
 could parse in `scratchsmith.toml`), and `1` is any other failure.
-[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
-full rule and its exceptions.
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#exit-codes) has
+the full rule and its exceptions. The sections below have the special cases, which are part of the
+same contract. [History of the exit codes](#history-of-the-exit-codes) has the fixes.
 
-[When output cannot be written](#when-output-cannot-be-written) covers a failed write of the
-output.
-[How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
-covers the end by a signal.
-
-## When output cannot be written
+### When output cannot be written
 
 If a command cannot write its output to standard output, scratchsmith prints `error: writing stdout
-failed:` with the reason on standard error and exits 1. A full disk is one cause. A standard output
-that is open only for reading, as with `1< file`, is another. The line and the exit code come at the
-end of the command, so a `--push` still completes. `pack --watch` goes on instead (see [Pack again on
-every change](ci.md#pack-again-on-every-change)).
+failed:` with the reason on standard error and exits `1`, under GitHub Actions or not. A full disk is
+one cause. The line and the exit code come at the end of the command, so a `--push` still completes.
 
 A write to a closed pipe fails too. When `head` (or `grep -q`) exits before scratchsmith ends its
-output, scratchsmith exits 1. When the pipe takes the whole output before `head` exits, no write
-fails, so scratchsmith exits 0. With standard output closed (`>&-`), scratchsmith drops the output
-and exits 0.
+output, scratchsmith exits `1`. When the pipe takes the whole output before `head` exits, no write
+fails, so scratchsmith exits `0`.
 
-An archive on standard output (`pack --oci-archive /dev/stdout`) is different. A failed write of the
-archive fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason.
+These cases differ:
 
-A usage error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its own exit
-code. A message that scratchsmith cannot write to standard error is lost, and the exit code does not
-change.
+- **An archive on standard output** (`pack --oci-archive /dev/stdout`): a failed write of the archive
+  fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason. The exit
+  code is still `1`.
+- **Standard output open only for reading** (`1< file`): outside GitHub Actions, from 2.6.5, the run
+  exits `1` with `error: writing stdout failed:`. That covers `pack --oci-archive /dev/stdout 1< file`
+  too. It still writes the whole archive to the file, but its report is lost, so it exits `1`.
+- **A closed standard output** (`>&-`): scratchsmith drops the output, and the exit code stays the same.
+  The program then starts with `/dev/null` there, so no write fails.
+- **[`pack --watch`](ci.md#pack-again-on-every-change)**: outside GitHub Actions, it prints the line after
+  each round whose report it could not write, and goes on. Under GitHub Actions, it does not print the
+  line while it watches. A watch ended by Ctrl-C [ends by that signal](#a-run-ended-by-a-signal).
+- **A usage error** still exits `2`.
+- **clap's own text** (`--help`, `--version` and a parse error) is not covered and keeps its own exit code.
+- **A message to standard error** that scratchsmith cannot write is lost, and the exit code does not
+  change, under GitHub Actions or not.
+
+<details markdown="1">
+<summary markdown="block">
+
+### The end of the output under GitHub Actions
+
+</summary>
+
+Under GitHub Actions, scratchsmith's output goes through [its own output filter](ci.md#in-ci). From 2.6.5,
+at the end of the run, scratchsmith waits until the filter has written everything, however slow the
+reader is.
+
+A process that scratchsmith started can still hold the stream open. The wait then ends after 5 seconds
+with no progress, or at once when the filter can tell that it gets text from that process. The filter
+can then still hold the start of a last line that has no line break. That text is lost:
+
+- On standard output, after the 5 seconds: the run exits `1` with an error.
+- On standard error, after the 5 seconds: the exit code stays the same. scratchsmith prints a warning,
+  unless it prints the error for standard output.
+- When the wait ended on the other process's text: scratchsmith reports nothing, because the filter
+  cannot tell whose text it is. A hook's output is the exception. A loss there keeps the exit code and
+  gets the warning in this case too, unless scratchsmith prints the error for standard output.
+
+</details>
+
+### A run ended by a signal
+
+A run ended by a signal sent to scratchsmith ends by that signal. As PID 1 of a pid namespace, as in a
+container, the kernel drops that signal. There, scratchsmith exits `128` plus the signal number, such as
+`143` for SIGTERM, once a tool or hook has started. This is outside the `0`/`1`/`2` contract.
+
+A crash of scratchsmith's own, such as an abort by SIGABRT, is not such a run. It is not an exit code
+that the contract promises.
+
+[How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
+says what the running tool gets.
+
+### A smoke run that nerdctl ends with exit code 1
+
+From 2.7.0, a `pack --smoke --runtime nerdctl` run that nerdctl ends with exit code `1` exits `1` if
+nerdctl's messages show that the container never started.
+[Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
+
+## History of the exit codes
+
+These releases changed an exit code or fixed one. The "wrong-exit-`0` rule" is
+[the fix of a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
+in COMPATIBILITY.md.
+
+<details markdown="1">
+<summary markdown="block">
+
+### Before 2.0.0: a refusal made after the parse
+
+</summary>
+
+Before 2.0.0, a refusal made after the parse exited `1`. That change is a 2.0.0 break. It had no
+deprecation cycle, because 1.x promised only a non-zero code for these refusals. The 2.0.0 migration
+notes in [Removed in 2.0.0](deprecations.md#removed-in-200) list it.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### 2.6.0 to 2.6.3, under GitHub Actions: a failed write to standard output
+
+</summary>
+
+In 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to standard output did
+not fail the run. When scratchsmith wrote nothing more, the run exited `0`, and the output was lost.
+When it wrote again, the run aborted (SIGABRT, which a shell reports as `134`). That abort was a
+crash, not an exit code the contract promises. From 2.6.4 both cases exit `1`. That covers a closed
+pipe too. In a step with `pipefail`, such as `shell: bash`, `scratchsmith ... | head` or `| grep -q`
+passed before when scratchsmith wrote nothing after the failed write, as with an output small enough
+to fit in the pipe of scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case
+shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.6.4, outside GitHub Actions: a failed write to standard output
+
+</summary>
+
+Up to 2.6.4, outside Actions, a failed write of a command's output to standard output ended the run
+with a panic, which in a release binary aborts the process (SIGABRT, which a shell reports as `134`).
+That abort was a crash, not an exit code the contract promises.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### 2.6.0 to 2.6.4, under GitHub Actions: a slow reader of the output
+
+</summary>
+
+In 2.6.0 to 2.6.4, under GitHub Actions, scratchsmith waited at most 5 seconds at the end for its
+output filter to write the rest of the output. A reader slower than that lost the rest, and the run
+still exited `0`. From 2.6.5, the wait follows the rule in
+[The end of the output under GitHub Actions](#the-end-of-the-output-under-github-actions), and a run
+that loses the start of a last line of standard output after the 5 seconds exits `1`, where it exited
+`0`. This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.6.4, outside GitHub Actions: standard output open only for reading
+
+</summary>
+
+Up to 2.6.4, outside GitHub Actions, a run whose standard output was open only for reading
+(`1< file`) lost its output and still exited `0`. `pack --oci-archive /dev/stdout 1< file` lost only
+its report. From 2.6.5, such a run exits `1`. This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.6.5: a smoke run whose container nerdctl never started
+
+</summary>
+
+Up to 2.6.5, `pack --smoke --runtime nerdctl` could print `smoke-run ok` and exit `0` although
+nerdctl never started the container, as with `--user` and a name that the image does not have.
+nerdctl exits `1` for its own failure, and scratchsmith read that as the program's exit code. From
+2.7.0, [the rule above](#a-smoke-run-that-nerdctl-ends-with-exit-code-1) holds, and such a run exits `1`.
+This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
 
 ## How scratchsmith escapes a path in its messages
 
@@ -138,9 +319,9 @@ scratchsmith escapes every path that it quotes in its own errors and warnings. T
 path you typed, such as an `--output` directory, an `--oci-archive` file, a config file, a binary
 that is not there, or the archive and directory of `unpack`.
 
-The `warnings` list in `--format json` holds the same escaped text, so a script that matches a
-path in a warning must match the escaped form. The text report also escapes any whole warning line
-that still holds a character that breaks or reorders a line.
+The `warnings` list in `--format json` holds the same escaped text. A script that looks for a path there
+must look for the escaped form. The other words of a warning can change in any release. The text report
+also escapes any whole warning line that still holds a character that breaks or reorders a line.
 
 <details markdown="1">
 <summary markdown="block">
@@ -407,8 +588,9 @@ A failed exchange shows at most the first 1 KiB of the token host's answer, esca
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows the answer the same
 way.
 
-These errors and warnings show a URL without its query, its fragment and its user info. The query of
-a signed storage address is a short-lived credential. This covers scratchsmith's own messages. A
+These errors and warnings show a full URL, such as `https://…`, without its query, its fragment and its
+user info. The query of a signed storage address is a short-lived credential. An address without a
+scheme, such as `host/path?query`, that a registry writes in its own text keeps its query. This covers scratchsmith's own messages. A
 message of cosign that scratchsmith passes on keeps its URLs as cosign wrote them.
 
 scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange

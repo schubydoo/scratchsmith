@@ -201,8 +201,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 It exits `0` when every check passed, `1` when a check failed or could not run (for example the
 image is not found), and `2` when the command line is refused. `--format json` prints `requested`
 (the reference as given), `image` (the digest reference that cosign checked), `kind` (`image` or
-`index`), `identity`, `identity_is_regexp`, `issuer`, `signature` and `attestation` (the type
-checked, or null). A failure prints no report.
+`index`, **[open to new values](reference.md#for-scripts)**), `identity`, `identity_is_regexp`,
+`issuer`, `signature` and `attestation` (the type checked, or null). A failure prints no report.
 
 A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.

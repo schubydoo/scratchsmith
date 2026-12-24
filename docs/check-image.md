@@ -514,11 +514,18 @@ scratchsmith lint --fail-on no-pie --fail-on no-relro ./app   # hardening gate f
 scratchsmith lint --format json --fail-on no-fortify ./app     # the same report as JSON
 ```
 
-`lint --format json` prints one object: `binary` (the path as given), `hardening` (`pie`, `nx`,
-`canary` and `fortify` as booleans, `relro` as `"full"`, `"partial"` or `"none"`), `fail_on`
-(the gates asked for) and `violations` (the gates this binary fails). Gates use the `--fail-on`
-spelling, each listed once in the order given, so a CI script can feed a violation back to the
-flag. The report prints in full before a failing gate exits `1`. The six gates are:
+`lint --format json` prints one object:
+
+| Field | Meaning |
+|---|---|
+| `binary` | The path as given |
+| `hardening` | `pie`, `nx`, `canary` and `fortify` as booleans, and `relro` as `"full"`, `"partial"` or `"none"` |
+| `libc` | `"glibc"`, `"musl"`, or null for a binary with no loader. **[Open to new values](reference.md#for-scripts)** |
+| `fortify_detectable` | `false` for a musl binary, where `fortify` cannot be checked |
+| `fail_on` | The gates asked for, each once, in the order given and in the spelling of `--fail-on` |
+| `violations` | The gates in `fail_on` that this binary fails, in the same spelling and order. So a CI script can feed one back to the flag |
+
+The report prints in full before a failing gate exits `1`. The six gates are:
 
 | Gate | Fails when |
 |---|---|
@@ -536,10 +543,8 @@ reads `false`.
 declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
 report and exits `1`.
 
-The report also carries `libc` (`"glibc"`, `"musl"`, or null for a binary with no loader) and
-`fortify_detectable`. musl's `fortify-headers` check in inline code and leave no `*_chk` symbol,
-so for a musl binary the text report shows `Fortify: unknown (musl's fortify-headers leave no
-symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
+musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
+text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
 be checked there, so it fails every musl binary: `lint` warns on standard error that the gate
 cannot be checked, prints the report and exits `1`. The other gates work for musl as for glibc.
 
