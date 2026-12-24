@@ -3333,6 +3333,11 @@ configuration file that cannot be read or parsed counts as no login, with no war
 credential helper fails, the command stops and names the registry.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.</p>
+<p>For a registry on your own machine, use <code>127.0.0.1</code> and not <code>localhost</code>, which can also mean <code>::1</code>. If
+the registry listens on IPv4 only, another local user can answer on <code>[::1]</code> at the same port, and then
+gets the login stored for <code>localhost</code>. Run <code>docker login</code> with the new address too, such as
+<code>127.0.0.1:5000</code>: scratchsmith does not use a login stored for <code>localhost:5000</code> there. If the registry
+names a token server on your machine, give that one a <code>127.0.0.1</code> address as well.</p>
 <p>In <code>scratchsmith.toml</code>, the <code>push</code> key sets the reference. <code>--push</code>, <code>--oci-archive</code> or <code>--no-build</code>
 on the command line replaces it. With one of the last two, a <code>sign</code> or <code>push-untagged</code> key has no
 push target, and the pack exits <code>2</code>.</p>
@@ -5082,16 +5087,16 @@ container runtimes make a directory that the unpacked tree lacks, and about
 that of an OCI artifact such as a Helm chart.</p>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
-names what it refused. Two of them can hit honest input:</p>
+names what it refused. These can hit honest input:</p>
 <ul>
 <li>an archive that somebody compressed. Decompress it first.</li>
 <li><a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that <code>git archive</code> or GNU tar writes</a>,
   the latter with <code>--pax-option</code>, if a layer below has a file, directory or link of its name, or if
   <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run, or a directory above it) is a symlink in a layer below.</li>
+<li><a href="../deprecations/#the-layers-that-unpack-applies">rare valid content</a> in a layer from an unusual tool.</li>
 </ul>
-<p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write none of the others in an image. So treat any
-other refused image as crafted, and do not run it until you know who built it. If a tool you trust
-wrote it, report the error as a scratchsmith bug.</p>
+<p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write no such content in an image. So do not run a
+refused image until you know who built it, or why <code>unpack</code> refuses it.</p>
 <p><code>unpack</code> also refuses these, with exit <code>1</code>:</p>
 <ul>
 <li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
@@ -5575,6 +5580,8 @@ is <code>null</code>. An <code>image</code> output that you set fails. If <code>
 that you set fails too. The default stays quiet. The toolbox has no Go either, so <code>pack go</code>
 exits <code>1</code> there and names the missing <code>go</code>. Build the program on a host with Go and pack its
 path, or run <code>pack go</code> on that host.</p>
+<p>The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
+and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
 <a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-46-3" name="__codelineno-46-3" href="#__codelineno-46-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
@@ -5927,7 +5934,7 @@ is a username and password, at a registry that asks for a token, as Docker Hub a
 registry. A loopback address, such as <code>localhost</code>, points back to your own host. scratchsmith
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an <code>https</code> realm. You can also run a
-local test registry at <code>localhost</code>.</p>
+local test registry at <code>127.0.0.1</code>.</p>
 <p>scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
 does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
 repeated realm, the two can find different realms, or only one of them finds a realm. See

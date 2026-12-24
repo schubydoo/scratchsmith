@@ -892,6 +892,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-on-deny-that-ships-under-another-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library on --deny that ships under another name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-upx-with-scan-fail-on-on-a-go-program" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2039,6 +2050,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-on-deny-that-ships-under-another-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library on --deny that ships under another name
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-upx-with-scan-fail-on-on-a-go-program" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2901,11 +2923,12 @@ the exit code stays the same.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
 <p>Some changes close a security hole, so they do not wait for a major version. The
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
-in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, fail a gate
-that would pass what it did not check, stop using a file that the user did not name, or make a result
-safe that is itself the hazard. Each case below says what the old versions did, and what scratchsmith does
-now. The cases are in
-seven groups, by what the case is about:</p>
+in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, that
+scratchsmith cannot tell from the attack, or that goes past a limit that stops the attack. It also lets
+one fail a gate that would pass what it did not check, stop using a file that the user did not name, or
+make a result safe that is itself the hazard. Each case below says what the old versions did, and what
+scratchsmith does now. If a refusal can also hit rare valid input, the case names that input, and a way
+around the refusal if there is one. The cases are in seven groups, by what the case is about:</p>
 <table>
 <thead>
 <tr>
@@ -2928,7 +2951,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
+<td><code>--smoke</code>, the names that <code>--deny</code> and <code>--require</code> match, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -3009,6 +3032,7 @@ release is under each of them, with the part that changed.</p>
   a path that took the host's walk</li>
 <li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a></li>
 <li><a href="#smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version</a></li>
+<li><a href="#denied-library-under-another-name">A library on <code>--deny</code> that ships under another name</a></li>
 <li><a href="#upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program</a></li>
 <li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a></li>
 <li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
@@ -3140,13 +3164,14 @@ image depends on one.</p>
 <p><code>pack</code> also stages the NSS modules from libc's directory
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code>, as <code>--nss</code> selects). Through 2.5.0,
 <code>pack</code> copied whatever sat at those names. Now a module that is not a regular file refuses the
-pack in the same way.</p>
+pack in the same way. If the program needs no name lookups, leave the module out with <code>--nss</code>.</p>
 <p>A FIFO that you name with <code>--include</code> is still read, so <code>graph --include &lt;(cat libplugin.so)</code>
 works. <code>pack</code> reads it too, but then it refuses to stage it, because it is not a regular file, and
 exits <code>1</code>. Both commands open the FIFO and wait for a writer, as <code>cat</code> does. With no writer they
 wait until you stop them, and that is accepted behavior.</p>
-<p>Both commands read at most 256 MiB from a FIFO or device that you name with <code>--include</code>. If it
-gives more, they refuse it and exit <code>1</code>.</p>
+<p>Both commands read at most 256 MiB from a FIFO or device that you name with <code>--include</code>. If it gives
+more, they refuse it and exit <code>1</code>. For a larger library, or to pack one, write it to a regular file and
+name that.</p>
 </details>
 <details>
 <summary>
@@ -3159,11 +3184,11 @@ it did not check that the file was an ELF. The name can point at any file on the
 <p>Now <code>pack</code> and <code>graph</code> refuse such a file and exit <code>1</code>. The loader cannot start a binary that
 needs it, so no working image depends on it. A data file that you name with <code>--include</code> still
 stages. A library deeper in the tree that names the same file then resolves to that staged copy.</p>
-<p>An NSS module's name can point at any host file in the same way, through a link at that name.
-Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <code>pack</code> refuses an NSS module
-that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
-never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
-2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
+<p>An NSS module's name can point at any host file in the same way, through a link at that name. Through
+2.5.0, <code>pack</code> followed the link and staged the file. Now <code>pack</code> refuses an NSS module that is not an ELF
+and exits <code>1</code>. glibc cannot load such a module, so name lookups through it never worked. If the program
+needs none, leave the module out with <code>--nss</code>. <code>pack</code> also takes the NSS directory only from glibc's own
+<code>libc.so.6</code>. Through 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
 </details>
 <details>
 <summary>
@@ -3218,14 +3243,16 @@ comes from the file. Through 2.5.0, a soname with a <code>..</code> part, such a
 directory, on the host. It could also replace a file there. From 2.6.0 through 2.7.1, <code>pack</code> refused
 such a soname, but it did not see each one that <code>ldconfig</code> of glibc 2.31 or later reads from a
 crafted file.</p>
-<p>Now <code>pack</code> makes these links itself, only next to the library, and <code>ldconfig</code> makes none. Before
-that, <code>pack</code> reads the soname of every ELF staged so far as each version of <code>ldconfig</code> does, refuses
-one with a <code>..</code> part, and exits <code>1</code>. A file that <code>--add-file</code> or <code>--add-binary</code> names comes later, so
-it gets no check, no link and no entry in the loader's cache. The loader matches a soname against the names that other files need,
-and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
-<code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs, and gets no link. The error names the file and its
-soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
-soname, or leave the file out of the image.</p>
+<p>Now <code>pack</code> makes these links itself, only next to the library, and <code>ldconfig</code> makes none. Before that,
+<code>pack</code> reads the soname of every ELF staged so far as each version of <code>ldconfig</code> does, refuses one with
+a <code>..</code> part, and exits <code>1</code>. A file that <code>--add-file</code> or <code>--add-binary</code> names comes later, so it gets no
+check, no link and no entry in the loader's cache. A build can also write such a soname with no harm
+meant, when it passes the output path of the library, such as <code>../lib/libx.so</code>, to the linker as the
+soname. <code>pack</code> cannot tell it from the attack. A soname that holds <code>/</code> with no <code>..</code> part, such as
+<code>/opt/lib/libx.so.1</code>, still packs, and gets no link. The error names the file and its soname. It shows
+at most the first 256 bytes of a long soname. Rebuild the library with a plain soname, leave the file
+out of the image, or, if the program opens it by its path, add it and the libraries that it needs with
+<code>--add-file</code>.</p>
 </details>
 <details id="library-directory-with-a-line-break">
 <summary>
@@ -3238,8 +3265,10 @@ it could run with no end, or fail the pack and, with glibc 2.36 or older, show t
 host in the error.</p>
 <p>Now <code>pack</code> leaves such a directory out of both files, and warns if the loader may then miss a library
 there. So a pack that failed in <code>ldconfig</code> on such a name can now succeed, with that warning.
-<code>ldconfig</code> also has a limit of 5 minutes, and a run past it fails the pack with exit <code>1</code>. Rename the
-directory.</p>
+Rename the directory.</p>
+<p><code>ldconfig</code> also has a limit of 5 minutes, and a run past it fails the pack with exit <code>1</code>. It takes less
+than a second for the tree of an image, so a valid pack reaches the limit only on a very slow host or
+disk. No option changes the limit. Pack again on a faster host, or with <code>TMPDIR</code> on a faster disk.</p>
 </details>
 <details>
 <summary>
@@ -3332,12 +3361,12 @@ depends on the old reading.</p>
 file by them, but a kernel can ignore them and use its own layout. Through 2.7.1, <code>lint</code> did not check
 that the two agree. So for a crafted binary it could report hardening that the running program does
 not have, and <code>--fail-on</code> passed.</p>
-<p>Now <code>lint</code> refuses a binary that a kernel can load by a layout other than the declared one. It prints
-no report and exits <code>1</code>, with or without <code>--fail-on</code>. It does not count a layout that names no loader
-and has no loadable segment with an address or a size in memory, although a kernel can still start
-a process for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before.
-<code>lint</code> can also refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section
-table happens to read as fields of a 32-bit header.</p>
+<p>Now <code>lint</code> refuses a binary that a kernel can load by a layout other than the declared one. It prints no
+report and exits <code>1</code>, with or without <code>--fail-on</code>. It does not count a layout that names no loader and
+has no loadable segment with an address or a size in memory, although a kernel can still start a process
+for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. <code>lint</code> can also
+refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to read
+as fields of a 32-bit header. If it has debug info or symbols to remove, run <code>lint</code> on a stripped copy.</p>
 </details>
 <h3 id="a-sysroot">A sysroot<a class="headerlink" href="#a-sysroot" title="Permanent link">&para;</a></h3>
 <p>These cases are about the root that you name with <code>--sysroot</code>.</p>
@@ -3364,8 +3393,10 @@ table happens to read as fields of a 32-bit header.</p>
 <li>A relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>).</li>
 <li><code>$ORIGIN</code> reads the root's own directory.</li>
 </ul>
-<p>A root is a tree of the target system, where a link that names a host file is broken anyway, so
-no working image depends on the old reading.</p>
+<p>A root is a tree of the target system, where a link that names a host file is broken anyway. But a link
+that you made by its host path, such as <code>/srv/root/app -&gt; /srv/root/bin/app</code>, did pack before. Make it
+relative, or name the real file. For a relative <code>PT_INTERP</code>, see
+<a href="#relative-loader-path">A relative loader path</a>.</p>
 <p>A link swapped in after the walk: through 2.6.0, <code>pack</code> and <code>graph</code> found the loader and each
 library by that walk, and then the resolver opened the path through the host. A directory in the
 root swapped for a link to a host directory between the two steps made that read take a host
@@ -3421,7 +3452,7 @@ left out of the copy and not refused.</p>
 <code>TMPDIR</code> to a writable directory with room for it.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
-<p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
+<p>These cases are about <code>--smoke</code>, about <code>--deny</code> and <code>--require</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
 could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
 grype in the directory where <code>pack</code> runs, about a link at the default SBOM path, about <code>--oci-archive</code>
 to a stream, and about the <code>--output</code> directory of <code>--no-build</code> and the files in it.</p>
@@ -3433,9 +3464,26 @@ to a stream, and about the <code>--output</code> directory of <code>--no-build</
 missing library or loader as that, but not glibc's refusal of a library version, such as
 <code>version 'GLIBC_2.38' not found</code>, or a version lookup error. The binary never started, and the
 smoke run passed.</p>
-<p>Now that refusal fails the pack with exit <code>1</code>, and the error quotes the loader's messages. The
-loader refuses before the program runs, so no working image depends on the old reading. Pack on
+<p>Now that refusal fails the pack with exit <code>1</code>, and the error quotes the loader's messages. Pack on
 a host whose glibc, libstdc++ or libgcc_s has the version that the message names.</p>
+<p>The check reads the error output of the container. So it also fails a program that runs well but prints
+such a message itself, such as one that goes on without an optional plugin that the loader refused. Ship
+the library version that the plugin needs, or pack without <code>--smoke</code>.</p>
+</details>
+<details id="denied-library-under-another-name">
+<summary>
+<h4 id="a-library-on-deny-that-ships-under-another-name">A library on <code>--deny</code> that ships under another name<a class="headerlink" href="#a-library-on-deny-that-ships-under-another-name" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>--deny</code> fails the pack if a library on its list ships. Through 2.5.0, it knew each library only by
+one name that the program or a library asked for, and by its file name. It did not check a shared
+library that <code>--add-binary</code> adds. So a denied library could ship, and the pack exited <code>0</code>, when the
+binary named it by a path or by another link, or when <code>--add-binary</code> added it.</p>
+<p>Now <code>--deny</code> and <code>--require</code> match
+<a href="../usage/#gate-on-libraries">every name that a library has in the image</a>, <code>--add-binary</code> libraries
+included. A pack that ships a denied library exits <code>1</code>, and the error names the library. <code>--require</code>
+can now pass where it failed before.</p>
+<p>Only a pack that ships a library on your own <code>--deny</code> list fails. Build the program without that
+library. If you accept the library, take its name off <code>--deny</code> or the <code>deny</code> key or Action input.</p>
 </details>
 <details id="upx-with-scan-fail-on-on-a-go-program">
 <summary>
@@ -3635,11 +3683,11 @@ from it with the token in the body. A registry, or anyone on the network path, c
 the refresh token.</p>
 <p>Now the realm must be <code>https</code>, and a redirect from it is refused, not followed. Either one makes
 <code>--push</code>, <code>index</code> or <code>verify</code> fail with exit <code>1</code>. The one exception is an <code>http</code> realm on a loopback
-address, for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, which scratchsmith already
-reaches over <code>http</code>. Hosted registries such as Docker Hub and GHCR name an <code>https</code> realm, and
-a local test registry keeps working, so no working push depends on the refused realm. The error
-names the realm that the registry sent. If it is your own registry, configure its token service
-to advertise an <code>https</code> realm.</p>
+address, for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, which scratchsmith already reaches over
+<code>http</code>. Hosted registries such as Docker Hub and GHCR name an <code>https</code> realm, and a local test registry
+keeps working. A private registry whose token service has only <code>http</code>, or redirects, worked before and
+is refused now. The error names the realm that the registry sent. Configure the token service to
+advertise an <code>https</code> realm that answers with no redirect.</p>
 </details>
 <details>
 <summary>
@@ -3651,13 +3699,11 @@ the realm the registry names. Through 2.5.0, that trade sent the password to the
 plain <code>http</code> too, and followed a redirect from it. A registry, or anyone on the network path,
 could then read the password.</p>
 <p>Now the trade follows the
-<a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">identity-token rules</a>: the realm
-must be <code>https</code>, or <code>http</code> on a loopback address for a local registry, and a redirect from it is
-refused, not followed. Either one fails the command with exit <code>1</code>. A registry that asks for Basic
-auth and not for a token still gets the login directly. Hosted registries name an <code>https</code> realm, and a
-local test registry keeps working, so no working push depends on the refused realm. The error
-names the realm that the registry sent. If it is your own registry, configure its token service
-to advertise an <code>https</code> realm, or run a local test registry at <code>localhost</code>.</p>
+<a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">identity-token rules</a>: the realm must be <code>https</code>, or
+<code>http</code> on a loopback address for a local registry, and a redirect from it is refused, not followed.
+Either one fails the command with exit <code>1</code>. A registry that asks for Basic auth and not for a token
+still gets the login directly. The identity-token case also says which
+registries this refuses and what to do. For a local test registry, use <code>127.0.0.1</code>.</p>
 <p>Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
 one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
@@ -3712,13 +3758,14 @@ login finds no realm, or the realm is not a URL or fails that check, the command
 <li><code>Bearer realm="https://a\ b"</code> now gives <code>https://a b</code>, which is not a URL.</li>
 </ul>
 <p>Two readers that find different realms in one challenge can send one login to two places, so
-scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235
-allows each parameter once in a challenge. So a challenge with a repeated <code>realm</code> is not
-well-formed, and RFC 7235 does not say which value a client uses. A client that reads a well-formed
-challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search can find
-another. So where the challenge is well-formed, the new realm read fails the login only if such a
-client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
-nothing, because it checked the realm it used.</p>
+scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235 allows
+each parameter once in a challenge. So a challenge with a repeated <code>realm</code> is not well-formed, and RFC
+7235 does not say which value a client uses. A client that reads a well-formed challenge by RFC 7235
+finds the realm that scratchsmith now uses, and a text search can find another. So where the challenge
+is well-formed, the new realm read fails the login only if such a client finds no realm, or finds one
+that fails the realm check or is not a URL. 2.6.2 leaked nothing, because it checked the realm it used.
+If the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
+<code>realm</code>.</p>
 </details>
 <h3 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h3>
 <p>These cases are about the archive itself: the image that its <code>index.json</code> and <code>manifest.json</code>
@@ -3754,7 +3801,8 @@ archive, and so do two <code>manifest.json</code> files. It also refuses these e
 <li>a link or file at <code>blobs/</code> or <code>blobs/sha256/</code></li>
 </ul>
 <p>A tool that follows one of the last two reads other bytes than the entry <code>unpack</code> verified. No
-OCI layout writer stores any of these.</p>
+OCI layout writer stores any of these. But <code>tar --sparse</code> over a layout directory can store a sparse
+entry for a blob. Write that archive again without <code>--sparse</code>.</p>
 <p>Through 2.7.0, <code>unpack</code> skipped an entry beneath a link, such as <code>d/manifest.json</code> after a symlink
 <code>d</code> to <code>.</code>. With the classic image store, <code>docker load</code> extracts the whole archive before it reads
 <code>manifest.json</code>. It follows the link, so it could load another image than <code>unpack</code> showed. Now
@@ -3803,8 +3851,9 @@ archives now exit <code>1</code> before <code>unpack</code> writes any file:</p>
 <li>One with a PAX header, other than a global one, that Go cannot split into records. <code>docker load</code>
   fails on it too.</li>
 </ul>
-<p>No OCI layout writer that we know of stores any of these, so no working image depends on the old
-reading.</p>
+<p>No OCI layout writer that we know of stores any of these. The valid exceptions come from <code>tar</code> over a
+layout directory: a sparse entry from <code>--sparse</code>, and an attribute value from <code>--xattrs</code> as above. Write
+that archive again without the option.</p>
 </details>
 <details>
 <summary>
@@ -3833,20 +3882,21 @@ in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read onl
 <li>a path that is not one of the archive's blobs</li>
 </ul>
 <p>The platform comes from each image's config, which <code>docker load</code> reads. For the applied image, the
-platform in <code>index.json</code> counts too since 2.7.2. The names are read as Docker reads them, so
-<code>x86_64</code> is <code>amd64</code>. A host runs every variant of its arch up to its own, 386 images on amd64 and
-arm images on arm64, so those count as one platform. A multi-platform archive whose
-<code>manifest.json</code> lists only some of its images still unpacks. <code>docker save</code> writes both files from
-one image list, so <code>unpack</code> accepts the <code>manifest.json</code> of an archive that <code>docker save</code> wrote from
-one image.</p>
+platform in <code>index.json</code> counts too since 2.7.2. The names are read as Docker reads them, so <code>x86_64</code> is
+<code>amd64</code>. A host runs every variant of its arch up to its own, 386 images on amd64 and arm images on
+arm64, so those count as one platform. A multi-platform archive whose <code>manifest.json</code> lists only some of
+its images still unpacks. <code>docker save</code> writes both files from one image list, so <code>unpack</code> accepts the
+<code>manifest.json</code> of an archive that <code>docker save</code> wrote from one image. It refuses a valid archive that
+<code>docker save</code> wrote from two images for one platform. Save each image to its own archive.</p>
 <p>Through 2.7.1, the config of the applied image could name another platform than <code>index.json</code>, or none,
 and <code>manifest.json</code> a second image for the platform in <code>index.json</code>. <code>docker load</code> loaded that one.
 Now <code>unpack</code> refuses that too. Without such a second image, the applied image still unpacks.</p>
 <p>Through 2.7.1, <code>index.json</code> could also give one name to two images. <code>docker load</code> with the containerd
 image store keeps only the last one. Now <code>unpack</code> refuses that too. The name is the
-<code>io.containerd.image.name</code> annotation, or else <code>org.opencontainers.image.ref.name</code>. The writers that
-we checked (<code>docker save</code> of Docker 29, BuildKit, skopeo and buildah) give each name to one image only.
-One image listed twice under a name still unpacks.</p>
+<code>io.containerd.image.name</code> annotation, or else <code>org.opencontainers.image.ref.name</code>. The writers that we
+checked (<code>docker save</code> of Docker 29, BuildKit, skopeo and buildah) give each name to one image only. If
+another tool gave one name to two images, give each its own name. One image listed twice under a name
+still unpacks.</p>
 </details>
 <details>
 <summary>
@@ -3856,9 +3906,10 @@ One image listed twice under a name still unpacks.</p>
 way. Through 2.6.0, <code>unpack --platform</code> compared the names as written. So an archive with an
 <code>amd64</code> image and an <code>x86_64</code> image gave <code>unpack</code> one image for <code>linux/amd64</code>, and Docker
 two.</p>
-<p>Now <code>unpack</code> reads the aliases as Docker does. It refuses such an archive for that platform and
-exits <code>1</code>. The error names the images' digests. A build tool writes one image per platform, so
-no working archive holds two that differ only by an alias.</p>
+<p>Now <code>unpack</code> reads the aliases as Docker does. It refuses such an archive for that platform and exits
+<code>1</code>. The error names the images' digests. A build tool writes one image per platform, but an archive of
+several images can hold two that Docker reads as one platform. Save the one that you want to its own
+archive.</p>
 <p>The same holds for variants and the OS. Through 2.6.0, <code>unpack --platform</code> compared variants
 as written, filled in only the <code>arm64/v8</code> default, and found no image with no OS. Now it exits
 <code>1</code> on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
@@ -3890,7 +3941,8 @@ runtime.</p>
 <p>Now <code>unpack</code> refuses, and exits <code>1</code>, an index, manifest, descriptor, platform, image config or
 <code>manifest.json</code> item that gives a key it reads in another case, or any key twice. Other objects,
 such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
-case, so no working image depends on the old reading.</p>
+case. Docker still runs an image from a tool that does not, and <code>unpack</code> has no way around the refusal.
+If you build the image, write each key once, in its spec case.</p>
 <p>Through 2.7.1, <code>unpack</code> did not read the <code>annotations</code> key of a descriptor, so it accepted that key in
 another case. Now it refuses that too.</p>
 </details>
@@ -3904,9 +3956,9 @@ limit.</p>
 <p>Now <code>unpack</code> refuses an entry larger than 2 GiB plus 2 MiB, and a pipe that yields more than
 16 GiB in all, and exits <code>1</code>. A gzip layer that decompresses past 2 GiB was already refused, so
 an uncompressed layer over 2 GiB is now refused too. An archive file on disk keeps its own size
-as the total limit.</p>
-<p>There is no way around this limit. <code>unpack</code> cannot read a layer over 2 GiB of either type, and
-gzipping the layer does not help, because a gzip layer stops at the same limit.</p>
+as the total limit, so write a larger archive to a file and not to a pipe.</p>
+<p>There is no way around the limit for one entry. <code>unpack</code> cannot read a layer over 2 GiB of either type,
+and gzipping the layer does not help, because a gzip layer stops at the same limit.</p>
 <p>Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
 extension blocks in the archive was read whole into memory before either limit counted it, and
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
@@ -3926,12 +3978,12 @@ refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image nee
 config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
 pad one of these files, or name a large layer as its manifest, and make <code>unpack</code> hold it all in
 memory.</p>
-<p>Now <code>unpack</code> refuses any of these over 4 MiB, and exits <code>1</code>. It stops reading the file at the
-limit, and checks a blob's size before it reads the blob. The error names the file or the blob's
-digest, and the limit. The <code>distribution</code> registry refuses a manifest or index over 4 MiB, and an
-image config is far smaller, so no working image has one. An <code>index.json</code> or <code>manifest.json</code>
-takes a few hundred bytes for each image, so it needs thousands of images in one archive to
-reach the limit.</p>
+<p>Now <code>unpack</code> refuses any of these over 4 MiB, and exits <code>1</code>. It stops reading the file at the limit, and
+checks a blob's size before it reads the blob. The error names the file or the blob's digest, and the
+limit. The <code>distribution</code> registry refuses a manifest or index over 4 MiB. An image config is far
+smaller, but Docker runs an image with a larger one, such as one with very large labels. <code>unpack</code> has no
+way around that refusal. An <code>index.json</code> or <code>manifest.json</code> takes a few hundred bytes for each image, so
+it needs thousands of images in one archive to reach the limit. Save fewer images to one archive.</p>
 </details>
 <details>
 <summary>
@@ -4011,9 +4063,11 @@ make <code>unpack</code> fail with exit <code>1</code>. Docker refuses those byt
 followed. A reader that skips zero blocks would find entries hidden after it. <code>unpack</code> also
 deleted a lower layer's files for a layer's whiteouts before it found that the layer was cut
 short.</p>
-<p>Now <code>unpack</code> refuses a layer with any byte other than zero after that block, and exits <code>1</code>.
-Zeros there are only padding, and still pass. A layer cut short inside an entry fails before
-<code>unpack</code> writes or deletes any file for that layer. The layers before it are already applied.</p>
+<p>Now <code>unpack</code> refuses a layer with any byte other than zero after that block, and exits <code>1</code>. Zeros there
+are only padding, and still pass. <code>cat a.tar b.tar</code> writes such data with no harm meant, and Go's tar
+library, with which Docker reads a layer, stops before it. Join the two with <code>tar -A</code> instead. A layer
+cut short inside an entry fails before <code>unpack</code> writes or deletes any file for that layer. The layers
+before it are already applied.</p>
 </details>
 <details>
 <summary>
@@ -4024,7 +4078,8 @@ few header bytes can then claim a file of any size, and fill the disk. Through 2
 wrote such an entry from a layer. It already refused a GNU one at <code>index.json</code> in the outer archive.</p>
 <p>Now <code>unpack</code> refuses a sparse entry in a layer, in GNU or PAX form, and exits <code>1</code>. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
-library, which cannot write a sparse entry, so no working image has one.</p>
+library, which cannot write a sparse entry. Another tool can use a tar from <code>tar --sparse</code> as a layer,
+and Docker reads that. Write the tar again without <code>--sparse</code>.</p>
 </details>
 <details>
 <summary>
@@ -4044,10 +4099,11 @@ such a record too, so no working image has one.</p>
   out, as the image root.</li>
 <li>It ignored a <code>size</code> that is not a number, which Docker refuses.</li>
 </ul>
-<p>The file then landed under another name or held other bytes than in the running container. Now
-<code>unpack</code> refuses each of these, and a <code>size</code> that differs from a non-zero size in the tar header.
-Go's tar writer, which Docker and BuildKit use, writes each record once and never empty, so no
-working image has one.</p>
+<p>The file then landed under another name or held other bytes than in the running container. Now <code>unpack</code>
+refuses each of these, and a <code>size</code> that differs from a non-zero size in the tar header. Go's tar
+writer, which Docker and BuildKit use, writes each record once and never empty. Docker still reads a
+layer from another tool that repeats a record or leaves one empty. Build such a layer again with another
+tool.</p>
 </details>
 <details>
 <summary>
@@ -4076,9 +4132,10 @@ it writes or deletes any file for that layer. It skips a PAX global header, exce
 <a href="#a-pax-global-header-whose-name-a-runtime-acts-on">one whose name a runtime acts on</a> or one
 <a href="#a-pax-global-header-between-an-extension-header-and-its-entry">between an extension header and its entry</a>.
 The same checks, but not that of the global header's name, apply to the entries of the OCI archive
-itself. Each entry that this list refuses is one that a runtime reads as different files than
-<code>unpack</code> did, and Docker's and BuildKit's tar writers emit none of them, so no working image depends
-on the old reading. A prefix or mode that both readers agree on, such as a GNU header whose times
+itself. Docker's and BuildKit's tar writers emit none of the entries that this list refuses. A layer
+from another tool can hold one and still run in Docker, such as a tar from <code>tar --format=v7</code>. <code>unpack</code>
+refuses each old v7 header, also one that both read alike. Write the tar again in the GNU or PAX
+format. A prefix or mode that both readers agree on, such as a GNU header whose times
 parse, or a blank mode on an entry that is not a directory, still unpacks.</p>
 <p>Through 2.7.0, <code>unpack</code> also kept a zero byte inside a GNU long name, where Go ends the name. So it
 skipped an entry such as <code>usr/bin/evil</code>, a zero byte and <code>/.wh.</code> as a whiteout, and exited <code>0</code>,
@@ -4099,8 +4156,8 @@ Docker one file name and show another name to a check that uses such a reader. T
 <p>Now <code>unpack</code> refuses the layer and exits <code>1</code> before it writes or deletes any file for that layer.
 The error comes from the tar library:
 <code>pax global extensions entry found between an extension entry and the member it describes</code>.
-Docker still accepts such an image. We found no tool that writes one: we looked at archives from
-Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.</p>
+Docker still accepts such an image, and <code>unpack</code> has no way around the refusal. We found no tool that
+writes one: we looked at archives from Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.</p>
 </details>
 <details>
 <summary>
@@ -4130,10 +4187,11 @@ of the same layer is found after the layer's first writes.</p>
 and the directory, because some container runtimes make that directory and <code>unpack</code> does not. It
 prints none if the final tree has the directory, or something else in its place.</p>
 <p><code>git archive</code> writes its header first, with the name <code>pax_global_header</code>. It passes unless a layer below
-has a file, directory or link of that name. GNU tar with <code>--pax-option=KEY=VALUE</code> writes its header
+has a file, directory or link of that name. Then archive the tree, as in <code>git archive 'HEAD^{tree}'</code>,
+which writes no such header. GNU tar with <code>--pax-option=KEY=VALUE</code> writes its header
 first too, and names it <code>$TMPDIR/GlobalHead.1</code>, in <code>/tmp</code> by default. So a layer from such a tar gets
-that warning if the image has no <code>/tmp</code>, and is refused if <code>/tmp</code> is a symlink in a layer below. Add
-<code>globexthdr.name=pax_global_header</code> to the options to avoid both.</p>
+that warning if the image has no <code>/tmp</code>. It is refused if a layer below has a file of that name, or has
+<code>/tmp</code> as a symlink. Add <code>globexthdr.name=pax_global_header</code> to the options to avoid all three.</p>
 </details>
 <details>
 <summary>
@@ -4144,19 +4202,21 @@ classic image store, except with native overlay storage, finds such a file by th
 name and makes each hard link to it a separate file with its content, mode and owner. Through 2.7.1,
 <code>unpack</code> used the mode and owner of the last link, so it could report a program as plain that is
 setuid in the container.</p>
-<p>Now <code>unpack</code> refuses a hard link to such a file, and exits <code>1</code>, if the link gives another mode or
-owner, or leads to the file by another name, or if another entry took the file's place or the last
-part of its name. The entries of a layer that AUFS wrote agree, so it still unpacks. The layer's
-whiteouts and earlier entries are already applied when <code>unpack</code> exits.</p>
+<p>Now <code>unpack</code> refuses a hard link to such a file, and exits <code>1</code>, if the link gives another mode or owner,
+or leads to the file by another name, or if another entry took the file's place or the last part of its
+name. AUFS stored the links as one file, so the entries of a layer that it wrote agree, and it still
+unpacks. We know of no other tool that writes these links. The layer's whiteouts and earlier entries are
+already applied when <code>unpack</code> exits.</p>
 </details>
 <details>
 <summary>
 <h4 id="a-character-device-with-the-number-00">A character device with the number 0:0<a class="headerlink" href="#a-character-device-with-the-number-00" title="Permanent link">&para;</a></h4>
 </summary>
-<p>Overlay storage marks a deleted file with a character device 0:0, so Docker hides the lower file at
-the path of such an entry. Through 2.7.1, <code>unpack</code> wrote an empty file there and said nothing. Now
-it exits <code>1</code> before it writes or deletes any file for that layer. It compares the bits that the
-kernel keeps. No driver uses 0:0, so no working image needs it.</p>
+<p>Overlay storage marks a deleted file with a character device 0:0, so Docker hides the lower file at the
+path of such an entry. Through 2.7.1, <code>unpack</code> wrote an empty file there and said nothing. Now it exits
+<code>1</code> before it writes or deletes any file for that layer. It compares the bits that the kernel keeps. No
+driver uses 0:0. But a tar of the upper directory of an overlay mount holds such a device for each
+deleted file. In a layer, write a <code>.wh.&lt;name&gt;</code> marker in its place.</p>
 </details>
 <details>
 <summary>
@@ -4198,8 +4258,10 @@ deletes any file for it. Runtimes disagree on each, so no tree is the image that
 symlink, or through a hard link to the lower link. <code>unpack</code> finds that only as it writes the
 layer. So the whiteouts and earlier entries of the layer are already applied to the target when
 it exits <code>1</code>.</p>
-<p>Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a
-symlink and never both deleted and present, so no image they build holds one of these cases.</p>
+<p>Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a symlink
+and never both deleted and present, so no image they build holds one of these cases. A tool that builds
+a layer without the layers below can write an entry beneath a lower symlink. Put the file at the target
+of the link, such as <code>run/app.pid</code> for <code>var/run/app.pid</code>. <code>unpack</code> has no way around the other cases.</p>
 <p>A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
 a directory over the link of a lower layer, or a symlink of its own that leads through no link of
 a lower layer. Every runtime places these the same way. A directory that the layer adds over a
@@ -4215,7 +4277,8 @@ times. Through 2.0.1, one small gzip layer listed N times decompressed N times, 
 wrote up to N times 2 GiB to the target.</p>
 <p>Now <code>unpack</code> refuses an image whose layers hold more than 16 GiB in all once decompressed, and
 exits <code>1</code>. A layer listed twice counts twice, and an uncompressed layer counts at its own size.
-The error names the limit. The layers before the one that crosses it are already applied.</p>
+The error names the limit. The layers before the one that crosses it are already applied. A valid
+image can be that large, and <code>unpack</code> has no way around the limit.</p>
 <p>Through 2.5.0, a gzip layer that decompressed to almost nothing counted almost nothing, though
 <code>unpack</code> read all of it again for each listing. Now each listing counts at least the layer's
 stored size, and <code>unpack</code> refuses a manifest of more than 500 layers before it writes anything.
@@ -4239,7 +4302,8 @@ layer could make those records many times its size.</p>
   names of PAX global headers to warn about, with their directories and 160 bytes for each, over
   64 MiB in all</li>
 </ul>
-<p>A layer whose entries alone pass the first limit is refused before it changes anything.</p>
+<p>A layer whose entries alone pass the first limit is refused before it changes anything. <code>unpack</code> has no
+way around these limits, also for a valid image that goes over one.</p>
 <p>Through 2.7.0, the limit of 1,024 counted only the directories that <code>unpack</code> had to make, after a
 check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
 deep path took more than 1 GiB of memory. Now <code>unpack</code> also refuses a layer in which the path of an
