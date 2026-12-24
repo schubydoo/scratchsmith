@@ -12,7 +12,7 @@ name: Knope Release
 # publish, so the release locks IMMUTABLE with its assets already attached (this is
 # what makes GitHub's immutable-releases setting safe to enable).
 #
-# The tag is pushed as the scratchsmith-ci App (not GITHUB_TOKEN), so it triggers
+# The release is published as the scratchsmith-ci App (not GITHUB_TOKEN), so it triggers
 # release.yml — the signed multi-arch FROM scratch GHCR image, which sources these
 # just-published tarballs. This workflow deliberately does NOT build the image.
 #
@@ -181,8 +181,8 @@ jobs:
       contents: read # the App token (below) carries contents:write for the publish
     steps:
       # Short-lived scratchsmith-ci App token: its identity is what lets `knope
-      # release`'s tag push trigger release.yml (a GITHUB_TOKEN-pushed tag would not,
-      # due to recursion suppression).
+      # release` trigger release.yml, through the published release, and the workflows that
+      # start on its tag (with GITHUB_TOKEN neither would, due to recursion suppression).
       - name: Mint scratchsmith-ci App token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -253,7 +253,7 @@ jobs:
         uses: $/.github/actions/install-knope
       # knope creates the draft, uploads dist/release-assets/*, and publishes (the
       # tag is created at publish). The App token (not GITHUB_TOKEN) is what lets the
-      # published tag trigger release.yml. No-op when the version already has a
+      # published release trigger release.yml. No-op when the version already has a
       # release (e.g. a re-run after a successful publish).
       - name: Create + publish the GitHub Release
         run: knope release --verbose
