@@ -420,9 +420,8 @@ looks for a library by that name.
 Preserving a link never pulls its target into the image. You add the target yourself, with
 `--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so list the target of a link before the link. If the target comes later,
-`copy-unsafe` and `skip-unsafe` treat it as outside the image. `preserve` keeps the link, which then
-works, but the pack still warns that it will dangle.
+the order you list them, `--add-binary` files last. With `copy-unsafe` or `skip-unsafe`, a target
+that comes after its link counts as outside the image. With `preserve`, it can come later.
 
 ## Stage a locale
 
