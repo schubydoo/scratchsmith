@@ -327,50 +327,168 @@ the image later, for example after a review, with `crane tag` or `oras tag`.
 
 ## Troubleshooting
 
-**The container fails with ``version `GLIBC_2.38' not found`` or
-``version `GLIBCXX_3.4.32' not found``.** The binary was built against a newer library than
-the one in the image. The pack report warned about it and named the version. Pack on a host
-whose library is as new as the one the binary was built against, or against a root that has such a
-library, with [`--sysroot`](platforms.md#pack-against-a-sysroot). See [Quick start](#quick-start).
+Find your message, or the nearest one.
 
-**The pack fails with `error: cannot pack: unresolved dependencies:`.** scratchsmith did not find a
-library that the binary needs. `graph` prints the whole tree and marks each such library
-`(missing)`. Give it the same `--include` and `--sysroot` as the pack. If the tree has no
-`(missing)`, run `graph` on each `--add-binary` file too, with the same `--sysroot` but no
-`--include`. For a musl shared library, use the names in the pack's error instead, because `graph`
-reads that file by glibc's rules. With `--verbose`, `graph` also names the directories that each
-object searches. See [Inspect the dependency graph](inspect.md#inspect-the-dependency-graph) and
-[See each decision with the verbose flag](inspect.md#see-each-decision-with-the-verbose-flag).
+### The pack fails
+
+**`docker load failed`, or `running docker load (is the docker engine running?)`**
+
+`pack` cannot reach Docker. Run `docker images`. If that fails too, start Docker, or give your user
+access to it. To pack without Docker, [write an OCI archive](#write-an-oci-archive) or
+[push to a registry](#push-to-a-registry). For podman or nerdctl, pass
+[`--runtime`](#load-the-image-into-a-container-engine).
+
+**`not a valid ELF binary`**
+
+The file is not a compiled Linux program. It is often a script. Check it with `file ./app`, and pack
+the compiled program.
+
+**`cannot pack: unresolved dependencies:`**
+
+`pack` did not find a library that the program needs. The program can still run on your host, because
+`pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`. Do one of these:
+
+- Install the library in a default library directory: `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`, or
+  the multiarch directory below `/lib` or `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a
+  glibc program, `/usr/local/lib` does not count. For a musl program, the defaults are `/lib`,
+  `/usr/local/lib` and `/usr/lib`.
+- Link the program again with a search path. For a library beside the program, use
+  `-Wl,-rpath,'$ORIGIN'`.
+- Pack a glibc program against a root that has the library, with
+  [`--sysroot`](platforms.md#pack-against-a-sysroot).
+
+`--include` does not help here. It is for a library that the program opens later.
+
+To see where `pack` looked, run `graph` with the same `--include` and `--sysroot` as the pack. It
+marks each library that it did not find `(missing)`:
 
 ```sh
 scratchsmith graph --verbose ./app
 ```
 
+See [Inspect the dependency graph](inspect.md#inspect-the-dependency-graph) and
+[See each decision with the verbose flag](inspect.md#see-each-decision-with-the-verbose-flag).
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Nothing is `(missing)` in `graph`, or the missing name is a path
+
+</summary>
+
+If the tree has no `(missing)`, run `graph` on each `--add-binary` file too, with the same
+`--sysroot` but no `--include`. For a musl shared library, use the names in the pack's error
+instead, because `graph` reads that file by glibc's rules.
+
 If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
 `pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
-the file that needs the library, with links followed, and not at the current directory. For an
-`--include`, that file is the binary. If that file is the program of `pack go` or `pack github`, its
-directory is `/usr/local/bin`. A relative `--include` with `pack go` starts at the temporary
-directory of the build [until 3.0](deprecations.md#go-relative-include). If a glibc library needs a
-name that starts with `$ORIGIN/`, the path starts at the directory where the loader finds that
-library, which can hold only a link to it. For a library path in a `--sysroot` root, absolute names
-included, the error gives the path as that root sees it, and names the root.
+the file that needs the library, with links followed, and not at the current directory:
 
-**The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
-(musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
-directory, set the `--workdir` that the warning names. If it warned that a file will not start, do
-what that warning says. Otherwise, the program probably opens that library with `dlopen`. See
-[Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
+- For an `--include`, that file is the binary.
+- If that file is the program of `pack go` or `pack github`, its directory is `/usr/local/bin`. A
+  relative `--include` with `pack go` starts at the temporary directory of the build
+  [until 3.0](deprecations.md#go-relative-include).
+- If a glibc library needs a name that starts with `$ORIGIN/`, the path starts at the directory where
+  the loader finds that library, which can hold only a link to it.
+- For a library path in a `--sysroot` root, absolute names included, the error gives the path as that
+  root sees it, and names the root.
 
-**You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
-and the pack fails if the binary cannot start. See
-[which results fail it](check-image.md#smoke-run-the-image).
+</details>
+
+**A push fails with `401` or `403`**
+
+1. Run `docker login` for the exact registry host in the reference, with its port if it has one.
+2. Check that the token may write. GHCR needs `write:packages`.
+3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
+   valid JSON. A file that `pack` cannot read counts as no login, with no warning.
+4. Run the push again with `--verbose`.
+5. For your own registry, see [Logins and token servers](reference.md#logins-and-token-servers).
+
+**The scan fails, or finds nothing**
+
+See [Scan for vulnerabilities](check-image.md#scan-for-vulnerabilities), and for an empty result
+[Hosts with no package database](check-image.md#hosts-with-no-package-database).
+
+**A script needs the exit code**
+
+See [Exit codes](reference.md#exit-codes).
+
+### The container does not start, or stops
+
+**``version `GLIBC_2.38' not found`` or ``version `GLIBCXX_3.4.32' not found``**
+
+The program was built against a newer library than the one in the image. The libraries in the image
+come from the host that ran `pack`. Pack on a host whose libraries are as new as the ones that the
+program was built with. Or pack against a newer root, with
+[`--sysroot`](platforms.md#pack-against-a-sysroot).
+
+The pack already warned about this. The text report prints it on standard output as `warning: …`, and
+`--format json` lists it in `warnings`. The pack still succeeds, unless `--smoke` finds that the
+loader refuses the program.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Which versions `pack` checks
+
+</summary>
+
+For a glibc program, `pack` reads the versions that the program, each `--add-binary` file and each
+library need. It reads four kinds: `GLIBC_`, `GLIBCXX_` and `CXXABI_` (both of libstdc++), and `GCC_`
+(of libgcc_s). When the library in the image does not define a needed version, `pack` prints one
+warning for each object and each kind, with the highest missing version. A version that is needed
+only weakly does not count, because the program starts without it.
+
+</details>
+
+**`cannot open shared object file` (glibc) or `Error loading shared library` (musl), but the pack
+succeeded**
+
+Read the warnings of the pack:
+
+- If one says that the loader opens a path from the working directory, set the `--workdir` that it
+  names.
+- If one says that a file will not start, do what that warning says.
+- Otherwise the program probably opens the library while it runs. See
+  [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
+
+**`Name or service not known`**
+
+Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
+`--nss files,dns`. If the program looks up users or groups, keep `files`.
+
+**A certificate error, such as `curl: (77) error setting certificate file` or `x509: certificate
+signed by unknown authority`**
+
+The image has no CA certificates by default. Add
+[`--ca-certs`](configure-image.md#add-ca-certificates-or-the-time-zone).
+
+**`exec: "sh": executable file not found in $PATH`**
+
+The image has no shell. Start the program directly, with no `sh -c`.
+
+**The program starts, then stops with its own error**
+
+A plugin, a configuration file or a data file is probably missing. Add a library with
+[`--include`](configure-image.md#add-a-library-loaded-with-dlopen), and any other file with
+[`--add-file`](configure-image.md#add-a-host-file). If the program needs a `/tmp`, add
+[`--tmp`](configure-image.md#add-a-writable-tmp).
+
+**`--smoke` passed, but the image does not work**
+
+A pass normally means that the program started. A program that starts and then stops with its own
+error still passes. Run the image and test what you need.
+
+If the smoke run printed a warning, read it. With exit code 125, or an unclear answer of nerdctl, the
+program may not have run. See [which results fail it](check-image.md#smoke-run-the-image).
+
+**You want to know at pack time whether the image starts**
+
+Add `--smoke`. It runs the image once, and the pack fails if the program cannot start:
 
 ```sh
 scratchsmith pack --smoke ./app
 ```
-
-**A script needs the exit code.** See [Exit codes](reference.md#exit-codes).
 
 ## Moved sections
 
