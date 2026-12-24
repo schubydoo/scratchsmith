@@ -302,7 +302,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
@@ -430,6 +430,11 @@ release is under each of them, with the part that changed.
       than 4 GiB, and a copy for which no private place is usable
 - Through 2.7.1:
     - [A setuid, setgid or sticky file in a `--no-build` rootfs](#setuid-file-in-a-no-build-rootfs)
+    - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image):
+      an applied image whose config names another platform than `index.json` does, and one name for
+      two images in `index.json`
+    - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice):
+      the `annotations` key
 
 </details>
 
@@ -1182,7 +1187,7 @@ reading.
 
 </summary>
 
-`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` reads it
+`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` can read it
 in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an archive whose
 `manifest.json` named another image showed `unpack` one image and loaded another.
 
@@ -1192,12 +1197,23 @@ Now `unpack` refuses an archive whose `manifest.json` lists any of these, and ex
 - a second image for the same platform as the applied image
 - a path that is not one of the archive's blobs
 
-The platform comes from each image's config, which `docker load` reads, not from a label in
-`index.json`. Its names are read as Docker reads them, so `x86_64` is `amd64`. A host runs every
-variant of its arch up to its own, 386 images on amd64 and arm images on arm64, so those count as
-one platform. A multi-platform archive whose `manifest.json` lists only some of its images still
-unpacks. `docker save` writes both files from one image list, so `unpack` accepts the
-`manifest.json` of an archive that `docker save` wrote from one image.
+The platform comes from each image's config, which `docker load` reads. For the applied image, the
+platform in `index.json` counts too since 2.7.2. The names are read as Docker reads them, so
+`x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386 images on amd64 and
+arm images on arm64, so those count as one platform. A multi-platform archive whose
+`manifest.json` lists only some of its images still unpacks. `docker save` writes both files from
+one image list, so `unpack` accepts the `manifest.json` of an archive that `docker save` wrote from
+one image.
+
+Through 2.7.1, the config of the applied image could name another platform than `index.json`, or none,
+and `manifest.json` a second image for the platform in `index.json`. `docker load` loaded that one.
+Now `unpack` refuses that too. Without such a second image, the applied image still unpacks.
+
+Through 2.7.1, `index.json` could also give one name to two images. `docker load` with the containerd
+image store keeps only the last one. Now `unpack` refuses that too. The name is the
+`io.containerd.image.name` annotation, or else `org.opencontainers.image.ref.name`. The writers that
+we checked (`docker save` of Docker 29, BuildKit, skopeo and buildah) give each name to one image only.
+One image listed twice under a name still unpacks.
 
 </details>
 
@@ -1256,6 +1272,9 @@ Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, i
 `manifest.json` item that gives a key it reads in another case, or any key twice. Other objects,
 such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
 case, so no working image depends on the old reading.
+
+Through 2.7.1, `unpack` did not read the `annotations` key of a descriptor, so it accepted that key in
+another case. Now it refuses that too.
 
 </details>
 

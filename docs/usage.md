@@ -2062,7 +2062,8 @@ it, report the error as a scratchsmith bug.
 
 - an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
   (see [How `unpack` applies the layers, and the links that it refuses](#how-unpack-applies-the-layers-and-the-links-that-it-refuses))
-- an archive whose `manifest.json` names another image than its `index.json`
+- an archive whose `manifest.json` names another image than its `index.json`, or whose `index.json`
+  gives one name to two images
   (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
@@ -2232,16 +2233,29 @@ new directory such as `out`.
 
 </summary>
 
-The archive can also hold the `manifest.json` that `docker load` reads. `unpack` refuses the
-archive when `docker load` can load a different image than the one `unpack` applies. That
-happens in two cases:
+`unpack` applies one image of `index.json`. `docker load` loads every image that it finds. With the
+classic image store, it reads `manifest.json`. With the containerd image store, it reads `index.json`
+when the archive has an `oci-layout` file that gives a version, and `manifest.json` otherwise.
+
+`unpack` refuses the archive in these cases:
 
 - `manifest.json` names an image that `index.json` does not name.
 - `manifest.json` names a second image for the same platform as the applied image.
+- `index.json` gives one name to two images, of which `docker load` keeps only the last one.
 
-For this check, `unpack` reads the platform from the config of each image, as Docker does.
-`x86_64` is `amd64`. An amd64 host runs a 386 image, and an arm64 host runs an arm one, so
-each of these pairs counts as one platform.
+For the second case, `unpack` reads the platform from the config of each image, as Docker does. For
+the applied image, the platform in `index.json` counts too. `x86_64` is `amd64`. An amd64 host runs a
+386 image, and an arm64 host runs an arm one, so each of these pairs counts as one platform.
+
+`docker load` can still load another image than the one that you unpacked:
+
+- An image for another platform in `manifest.json`, as `docker save` of a multi-platform image writes.
+  `unpack` warns with its config digest, also with `--platform`. `docker run` does not refuse such an image.
+  It prints a warning only when the image does not match the platform of the host.
+- Another image of `index.json`, under its own name or none, or for another platform. `unpack` warns
+  when `index.json` lists more than one entry, but not with `--platform`.
+
+To check what you run, unpack and load an archive that holds one image.
 
 </details>
 
