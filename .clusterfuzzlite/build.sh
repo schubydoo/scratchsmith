@@ -168,6 +168,12 @@ release_seed="$(mktemp -d)"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"a.tar.gz","size":1,"digest":"sha256:%s"},{"id":8,"name":"b.txt","size":2,"digest":null}]}' "$zero" > "$release_seed/others.json"
 
+# Text seeds for trace_log: a byte for the chunk size, then a log with a lost file of the image, and
+# one with a failed update of grype's database and a crash.
+trace_seed="$(mktemp -d)"
+printf '\007[0000] DEBUG config:\n  key: x\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: no space left on device location=/app/a.jar\n' > "$trace_seed/image-file.bin"
+printf '\100[0000]  WARN error=write /t/.tmpAb/getter1/archive: no space left on device\npanic: x\n' > "$trace_seed/database.bin"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -182,6 +188,7 @@ seed_dir_for() {
   bearer_realm) printf '%s' "$auth_seed" ;;
   github_spec) printf '%s' "$github_spec_seed" ;;
   github_release) printf '%s' "$release_seed" ;;
+  trace_log) printf '%s' "$trace_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -193,4 +200,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$trace_seed"

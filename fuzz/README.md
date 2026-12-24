@@ -26,6 +26,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. Also the archive's name cleaning, the JSON key checks, the compression sniff, and the guard that follows tar's reading to bound its meta entries and count every byte read. |
 | `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, the check of each layer against the diff IDs of the image config, media dispatch, and the check of a `docker save` manifest.json against the index. Also the `--platform` pick among the images of the index and of a nested index. The platform comes from the descriptor or from the image config. The pick skips an absent image of another platform. It fails on no match, on several matches, and on an absent image that matches or names no platform. Asserts that a pick applies the one image that matches, and fails when none or several do. For the first image, any error passes, and after a success it compares only the number of files. Which platform names mean the same comes from scratchsmith's own table (`Platform::matches`), so a wrong alias there goes unseen. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. An archive can hold a second index.json, also under a name beneath a link, or a `repositories` file without a manifest.json, and the target asserts that `unpack` refuses it. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
+| `trace_log` | `supplychain::read_trace_log` | The trace log of syft and grype, which tells of a file of the image that they could not write. Asserts that the result does not depend on how the log is cut. A file name in the log must not hide a lost file. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers, the check against rpm's header limits, and the field reads. |
 | `rpm_rows` | `rpm::row_fields` | The reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. Asserts that a line is a row if, and only if, it has six fields and a number as the epoch. Also asserts that each value equals its field, with the epoch compared as a number. The source package name must be the last field without the version, the release and the suffix, or the whole field when it has another form. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
@@ -86,6 +87,7 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
   two musl-shaped ELFs (x86_64 and aarch64).
 - `unpack`: a real OCI-layout archive whose blob digests match.
 - `registry_parse` and `workflow_commands`: a valid child manifest, config blob, token response, and an index with no `mediaType`.
+- `trace_log`: a log with a lost file of the image, and one with a failed update of grype's database.
 - `rpm_headers`: one small valid header with a name, a version, a release and an architecture.
 - `rpm_rows`: two owner rows, and the line rpm prints for a file with no owner.
 - `dpkg_output`: one text for each `dpkg-query` mode: owner rows with a diversion, package
@@ -134,6 +136,7 @@ cargo +nightly fuzz run glibc_versions -- -max_total_time=60
 cargo +nightly fuzz run analyze_hardening -- -max_total_time=60
 cargo +nightly fuzz run unpack -- -max_total_time=60
 cargo +nightly fuzz run registry_parse -- -max_total_time=60
+cargo +nightly fuzz run trace_log -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run rpm_rows -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60

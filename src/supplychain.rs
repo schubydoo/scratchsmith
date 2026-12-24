@@ -801,6 +801,18 @@ impl<R> TraceLog<R> {
     }
 }
 
+/// What scratchsmith finds in the trace log of syft or grype whose `$TMPDIR` was `temp`: a file that
+/// the tool could not write, and the text that it quotes in an error. The log holds names from the
+/// image, so it is untrusted. Public for the `trace_log` fuzz target.
+pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
+    let mut log = TraceLog::new(log, temp);
+    let (mut buf, mut passed) = (vec![0; 1 << 16], Vec::new());
+    while let Ok(n @ 1..) = log.read(&mut buf) {
+        passed.extend_from_slice(&buf[..n]);
+    }
+    (log.loss, passed)
+}
+
 // The loss that the log tells of, with ` DIR` between `before` and `rest`.
 fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     let text = String::from_utf8_lossy(rest);
