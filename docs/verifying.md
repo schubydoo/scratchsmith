@@ -151,7 +151,7 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   `--certificate-identity-regexp`. A pattern must start with `^`. cosign matches a pattern
   anywhere in the identity, so without the anchor a longer identity that contains it passes too.
   verify anchors the whole pattern, so in `^a|b` the `b` also matches only
-  [at the start of the identity](deprecations.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
+  [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
   The end stays open. To close it, give each alternative its own `$`, or write `^(a|b)$`. To match
   text further in on purpose, write what can come before it, as in `^.*@example\.com$`.
 - **`--sbom`:** also checks the SBOM attestation, of the type that `--sbom-format` names
@@ -159,15 +159,15 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   with no SBOM, or for an index.
 - **A tag:** verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.
-- **An attestation alone** [does not pass](deprecations.md#an-image-with-an-attestation-and-no-signature),
+- **An attestation alone** [does not pass](security-changes.md#an-image-with-an-attestation-and-no-signature),
   whatever version of cosign you have.
 - **An index** that `index --sign` signed: verify checks the signature on the index. It does not
   check the images that the index lists, and `--sbom` is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
-  [Multi-arch images](usage.md#multi-arch-images) explains. To check the images before you sign, see
-  [Check the child images](usage.md#check-the-child-images-before-you-sign-the-index).
+  [Multi-arch images](platforms.md#multi-arch-images) explains. To check the images before you sign, see
+  [Check the child images](platforms.md#check-the-child-images-before-you-sign-the-index).
 - **A private image:** `verify` reads the registry login from your Docker config, as `--push`
-  does, under the same rules (see [Usage](usage.md#registry-connections)).
+  does, under the same rules (see [Reference](reference.md#registry-connections)).
 
 It exits `0` when every check passed, `1` when a check failed or could not run (for example the
 image is not found), and `2` when the command line is refused. `--format json` prints `requested`

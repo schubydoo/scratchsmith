@@ -635,7 +635,7 @@ fn go_in_its_root(settings: &BTreeMap<String, String>) -> Result<PathBuf> {
 // other use is the default of GONOSUMDB, and `go env` reports that one with the default applied.
 const DOWNLOAD_SETTINGS: [&str; 4] = ["GOAUTH", "GOINSECURE", "GOPRIVATE", "GOVCS"];
 
-// What a confined build gets of the user's environment beside the Go settings. docs/usage.md
+// What a confined build gets of the user's environment beside the Go settings. docs/pack-go.md
 // ("Build with cgo") lists it for the user. A variable can join in any release. To drop one can
 // break a build.
 const PASSED_VARIABLES: [&str; 26] = [
@@ -1534,7 +1534,8 @@ func main() {
         assert_eq!(file_url(Path::new("/a b,c|d%")), "file:///a%20b%2Cc%7Cd%25");
     }
 
-    // A user reads in docs/usage.md what a confined build gets, and which Go settings it does not.
+    // A user reads in docs/pack-go.md what a confined build gets, and which Go settings it does
+    // not.
     #[test]
     fn the_docs_list_what_a_confined_build_gets() {
         // Those of the second list that `confine_build` sets itself. It also sets `GOTOOLCHAIN`
@@ -1550,7 +1551,7 @@ func main() {
             "TMPDIR",
         ];
         const EXAMPLES: [&str; 3] = ["CC", "CGO_CFLAGS", "GITHUB_TOKEN"];
-        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/usage.md");
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/pack-go.md");
         let docs = std::fs::read_to_string(docs).unwrap();
         let (_, gets) = docs.split_once("    - It gets only these").unwrap();
         let (gets, rest) = gets.split_once("    - It does not get").unwrap();

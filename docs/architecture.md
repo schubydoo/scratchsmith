@@ -22,21 +22,21 @@ private tree. Usage says
 Optional work runs at two points:
 
 - At the end of Stage, in this order:
-    1. The [library gates](usage.md#gate-on-libraries), `--deny` and `--require`.
-    2. [`--strip`](usage.md#check-the-image-sbom-scan-smoke-run-and-gates), then
-       [`--upx`](usage.md#compress-with-upx).
+    1. The [library gates](check-image.md#gate-on-libraries), `--deny` and `--require`.
+    2. [`--strip`](check-image.md), then
+       [`--upx`](configure-image.md#compress-with-upx).
     3. Extra files, from flags such as
-       [`--ca-certs`, `--tz`](usage.md#add-ca-certificates-or-the-time-zone),
-       [`--init`](usage.md#add-an-init), [`--add-file`](usage.md#add-a-host-file) and
-       [`--locale`](usage.md#stage-a-locale).
-    4. The [package lookup](usage.md#name-the-packages-behind-the-bundled-files), `--packages`.
-    5. The [size gate](usage.md#check-the-image-sbom-scan-smoke-run-and-gates), `--max-size`.
-    6. The [SBOM](usage.md#check-the-image-sbom-scan-smoke-run-and-gates), then the
-       [scan](usage.md#scan-for-vulnerabilities) and its gate.
-- After the delivery: [`--smoke`](usage.md#smoke-run-the-image) for an engine, or
+       [`--ca-certs`, `--tz`](configure-image.md#add-ca-certificates-or-the-time-zone),
+       [`--init`](configure-image.md#add-an-init), [`--add-file`](configure-image.md#add-a-host-file) and
+       [`--locale`](configure-image.md#stage-a-locale).
+    4. The [package lookup](check-image.md#name-the-packages-behind-the-bundled-files), `--packages`.
+    5. The [size gate](configure-image.md#limit-the-size-of-the-image), `--max-size`.
+    6. The [SBOM](check-image.md), then the
+       [scan](check-image.md#scan-for-vulnerabilities) and its gate.
+- After the delivery: [`--smoke`](check-image.md#smoke-run-the-image) for an engine, or
   [`--sign`](usage.md#sign-the-pushed-image) for a push.
 
-Your own [hooks](usage.md#run-your-own-steps-before-and-after-a-pack) can run before Resolve, and
+Your own [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) can run before Resolve, and
 after all of this.
 
 ### Fetch
@@ -49,8 +49,8 @@ Its `$ORIGIN` and a relative path start from that directory in the image, not fr
 The exception is a relative `--include` with `pack go`, which is
 [deprecated](deprecations.md#go-relative-include).
 
-Usage has the rules for [Go](usage.md#fetch-and-pack-a-go-module) and for
-[GitHub](usage.md#fetch-and-pack-a-github-release-file), and what the image, the SBOM and the report
+[Go and GitHub sources](pack-go.md) has the rules for [Go](pack-go.md#fetch-and-pack-a-go-module) and for
+[GitHub](pack-go.md#fetch-and-pack-a-github-release-file), and what the image, the SBOM and the report
 record.
 
 ### Resolve
@@ -76,15 +76,15 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   that one, by the rules of glibc or musl. If a library is then missing, or a file is refused, it also
   resolves all of them in one walk, as up to 2.7.0. If that walk finds every library, the image gets
   exactly what that walk found. The loader does not search that way, so `pack` and `graph`
-  [warn](usage.md#library-only-an-include-finds) that the program can fail.
+  [warn](configure-image.md#library-only-an-include-finds) that the program can fail.
 - **Symlinks.** A library found through a symlink expands `$ORIGIN` to the directory that holds the
   symlink, as `ld.so` does, and stages from its real file.
 - **Another architecture.** Like `ld.so`, the search skips a file of another ELF class or machine
   than the binary, such as a 32-bit copy in `lib` ahead of the 64-bit one in `lib64`. When every copy
   is of another arch, or the needed name is a path, that file still stages. `pack` and `graph` then
   warn that the loader will not load it.
-- **A sysroot.** Usage says
-  [how paths under the root are read](usage.md#how-scratchsmith-reads-paths-under-the-root).
+- **A sysroot.** Platforms says
+  [how paths under the root are read](platforms.md#how-scratchsmith-reads-paths-under-the-root).
 
 <details markdown="1">
 <summary markdown="block">
@@ -142,7 +142,7 @@ Scratchsmith searches these entries as it always did, though `ld.so` does not:
   `ld.so` keeps the name literal.
 - An entry with `$LIB`, read again with [the old value](#the-value-of-lib).
 - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read again with the `DIR` prefix. An
-  added program [at the path with the prefix](usage.md#add-a-program-with-its-libraries) gets only
+  added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
 
 The image can load a library found only through such an entry from its `ld.so.cache`, by the
@@ -201,9 +201,9 @@ only. With no such `libc.so.6`, the old value is the only one.
 - **NSS** (name service switch) modules are the plugins that glibc loads at run time to look up
   names, such as hosts and users. By default, a glibc image gets them from the directory of
   `libc.so.6`, with `nsswitch.conf`, `passwd` and `group` in `/etc`. Their
-  [check](usage.md#trim-the-nss-modules) is stricter than that of a library.
+  [check](configure-image.md#trim-the-nss-modules) is stricter than that of a library.
 - **The loader cache**, `ld.so.cache`, is regenerated. For a binary of the host's architecture, the
-  host's `ldconfig` writes it. For [another architecture](usage.md#pack-for-another-architecture),
+  host's `ldconfig` writes it. For [another architecture](platforms.md#pack-for-another-architecture),
   Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load.
 - **A line break in a directory name.** `/etc/ld.so.conf` lists the library directories for
   `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
@@ -220,8 +220,8 @@ only. With no such `libc.so.6`, the old value is the only one.
   library, and a directory whose name `ldconfig` cuts short, such as at a `#`.
 - **Soname check.** Before `ldconfig` runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
-  [a `..` part](deprecations.md#soname-with-a-dot-dot-part), or that has
-  [more than 65536 `DT_SONAME` entries to check](deprecations.md#an-elf-with-more-than-65536-dt_soname-entries-to-check).
+  [a `..` part](security-changes.md#soname-with-a-dot-dot-part), or that has
+  [more than 65536 `DT_SONAME` entries to check](security-changes.md#an-elf-with-more-than-65536-dt_soname-entries-to-check).
 
 <details markdown="1">
 <summary markdown="block">
@@ -276,10 +276,10 @@ The binary's program interpreter (`PT_INTERP`) picks the rules. A loader path th
 or `libc.musl` selects musl's rules for the whole graph. Any other loader selects the glibc rules
 above. The musl backend supports one loader only: `ld-musl-x86_64.so.1` on an x86_64 binary. `pack`
 and `graph` refuse any other musl loader name or architecture with exit `1`.
-Usage says what [`--sysroot`](usage.md#pack-against-a-sysroot) refuses.
+Platforms says what [`--sysroot`](platforms.md#pack-against-a-sysroot) refuses.
 
 musl has no NSS: it reads `/etc/passwd`, `/etc/group`, `/etc/hosts` and `/etc/resolv.conf` directly.
-So a musl image gets no `nsswitch.conf`. [Pack a musl binary](usage.md#pack-a-musl-binary) has the
+So a musl image gets no `nsswitch.conf`. [Pack a musl binary](platforms.md#pack-a-musl-binary) has the
 other differences in the image.
 
 <details markdown="1">
@@ -306,7 +306,7 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 5. **Only `$ORIGIN` expands.** A search path that holds any other `$` token, such as `$LIB`,
    is dropped whole for that object, and `pack` prints a note. In a needed name no token expands,
    `$ORIGIN` included. Under `--sysroot`, `graph` also searches
-   [a directory that musl does not](usage.md#how-scratchsmith-reads-paths-under-the-root).
+   [a directory that musl does not](platforms.md#how-scratchsmith-reads-paths-under-the-root).
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
    the `--sysroot` root), split on `:` and on newlines. The prefix is the `PT_INTERP` path less its
    last two parts. With no such file, it is `/lib:/usr/local/lib:/usr/lib`. When the system path

@@ -681,7 +681,7 @@ fn the_report_lists_its_warnings_in_the_order_of_the_pack_steps() {
     }
 }
 
-// TASK-286: the recipe in docs/usage.md ("A root from a distro image") without the network.
+// TASK-286: the recipe in docs/platforms.md ("A root from a distro image") without the network.
 // An image stands in for the distro image: `pack --oci-archive` writes one that holds this
 // host's libraries, `unpack` extracts it, and a pack against that root stages the same tree
 // as a pack against the host.

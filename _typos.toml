@@ -8,3 +8,4 @@ extend-exclude = ["docs/demo/scratchsmith.svg"]
 flate = "flate" # flate2 (the gzip crate) tokenizes to "flate"
 intoto = "intoto" # the in-toto provenance file, scratchsmith.intoto.jsonl
 arbitre = "arbitre" # the workflow linter jdx/arbitre (French for referee)
+registrys = "registrys" # in an anchor: "registry's" without its apostrophe

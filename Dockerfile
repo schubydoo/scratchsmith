@@ -13,7 +13,7 @@
 # Everything else does too except `verify`, which needs cosign. `doctor` runs here as
 # well: it probes for each tool and reports them all missing, which is the right answer. To run `pack` in a container, use the
 # `:toolbox` image instead (Dockerfile.toolbox, a Wolfi base with the
-# toolchain) — see docs/usage.md, which lists the subcommands.
+# toolchain) — see docs/ci.md, which lists the subcommands.
 #
 # The release workflow lays out dist/<arch>/scratchsmith before building. To
 # build locally:

@@ -49,17 +49,17 @@ Report security-relevant behavior such as the following:
 - `unpack` reads an entry differently from how a container runtime reads it, so the unpacked
   tree is not the image that runs.
 - An archive makes `unpack` use more memory, disk or time than
-  [its limits](docs/usage.md#the-limits-of-unpack) allow.
+  [its limits](docs/inspect.md#the-limits-of-unpack) allow.
 - An ELF makes `pack`, `graph` or `lint` copy more than
-  [the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
+  [the name limits](docs/security-changes.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
 - A `--sysroot` pack reads or ships a host file that
-  [the rules for paths under the root](docs/usage.md#how-scratchsmith-reads-paths-under-the-root) and
-  [the sysroot section](docs/usage.md#pack-against-a-sysroot) do not name.
+  [the rules for paths under the root](docs/platforms.md#how-scratchsmith-reads-paths-under-the-root) and
+  [the sysroot section](docs/platforms.md#pack-against-a-sysroot) do not name.
 - A `--sysroot` package database makes the host's `rpm` or `dpkg-query` write a file outside its
   private copy.
 - A stored username and password goes to anything but the registry itself, when it asks for a scheme
   such as Basic, or a realm (token server) that
-  [the login rules](docs/usage.md#logins-and-token-servers) allow. A stored identity token goes to
+  [the login rules](docs/reference.md#logins-and-token-servers) allow. A stored identity token goes to
   anything but such a realm. An access token from a realm goes to anything but the registry itself.
 - On GitHub Actions, the runner reads output from scratchsmith or a tool it runs as any workflow
   command.
@@ -93,7 +93,7 @@ purpose. Report any of these for `--cgo`:
 - a build that runs host code beyond that compiler scope
 - a cgo build that starts without `--cgo` or `cgo = true`
 - with `--cgo-confine`, a build that runs unconfined, or that passes a limit named in
-  [Build with cgo](docs/usage.md#build-with-cgo)
+  [Build with cgo](docs/pack-go.md#build-with-cgo)
 
 Without `--cgo-confine`, that C code can copy any file you can read into the image, and nothing in
 the report, the lint or the SBOM shows it. So use `--cgo` only for a module whose code and
@@ -112,4 +112,4 @@ refused for its flags or its configuration file. The checks that read the binary
 `--sysroot` root, such as `--nss` for a musl binary or `--upx --scan-fail-on` for a Go program,
 and the check that the `-o` directory is
 empty come after `pre-pack` by design (see
-[Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).
+[CI and automation](docs/ci.md#run-your-own-steps-before-and-after-a-pack)).
