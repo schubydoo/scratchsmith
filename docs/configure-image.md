@@ -325,7 +325,7 @@ scratchsmith pack \
 - A glibc program that opens the library by its path finds it.
 - If a glibc program opens the library by a name with no path, the file name decides:
     - It starts with `lib` or `ld-` and holds `.so`, such as `libplugin.so.1`: the program finds it by its
-      soname, the name that the library records for itself.
+      soname, the name that the library records for itself, or by its file name if it records none.
     - Another name, such as `myplugin.so`: the program finds it only in a directory that the loader
       searches. That is a search path of the program, or a default directory such as `/usr/lib`.
 - A musl program finds a library added by path only if it opens it by that path, or if the

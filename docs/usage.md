@@ -449,13 +449,13 @@ the file that needs the library, with links followed, and not at the current dir
    install it, so add it to the `apt-get install` line there:
 
     ```sh
-    jq '.auths | keys' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+    jq '{auths: (.auths // {} | keys), credsStore, credHelpers}' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"
     ```
 
     If the job wrote the login into this file, as in the examples for
-    [GitLab and Jenkins](ci.md#other-ci-systems-gitlab-ci-jenkins), the host of your reference must be there,
-    with its port if it has one. For Docker Hub, the entry is `https://index.docker.io/v1/`. If the file names
-    a `credsStore` or `credHelpers`, the login is in that helper and need not be in the list.
+    [GitLab and Jenkins](ci.md#other-ci-systems-gitlab-ci-jenkins), the host of your reference must be in
+    `auths`, with its port if it has one. For Docker Hub, the entry is `https://index.docker.io/v1/`. If
+    `credsStore` or `credHelpers` is not null, the login can be in that helper and need not be in `auths`.
 
 5. If you have Docker, test the stored login. Run `docker login <host>` again, with the same `DOCKER_CONFIG` as
    the pack:
