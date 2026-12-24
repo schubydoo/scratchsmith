@@ -11,8 +11,8 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_required,
-    small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_optional,
+    skip_required, small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -4308,28 +4308,53 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     );
 }
 
+// Flags for a link that `--symlinks` keeps, so syft and grype read the view. Its files are in `base`.
+fn kept_link(base: &std::path::Path) -> Vec<String> {
+    std::fs::write(base.join("plain"), "x").unwrap();
+    std::os::unix::fs::symlink("/etc/plain", base.join("link")).unwrap();
+    let mut flags = vec!["--symlinks=preserve".to_string()];
+    for name in ["plain", "link"] {
+        flags.push(format!("--add-file={}/{name}:/etc/{name}", base.display()));
+    }
+    flags
+}
+
+// For a stand-in tool. The path of the tree must be absolute, and a kept link has this value only in
+// the view.
+const IN_VIEW: &str = r#"case "$1" in dir:/*) ;; *) echo "relative: $1" >&2; exit 9;; esac
+[ ! -L "${1#dir:}/etc/link" ] || [ "$(readlink "${1#dir:}/etc/link")" = plain ] ||
+    { echo "no view: $1" >&2; exit 9; }"#;
+
 // TASK-858: a project can hold a link named `sbom.json`. The user did not name that path, so the SBOM
-// takes the place of the link. A path that the user names is followed.
+// takes the place of the link. Any other entry gets the SBOM in place. A path that the user names is
+// followed.
+#[allow(clippy::too_many_lines)] // One table of each entry, for each kind of output.
 #[test]
-fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
+fn the_default_sbom_replaces_only_a_link_and_a_named_one_follows_it() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    let tools = fake_tools(base, &[("syft", FAKE_SYFT)]);
-    for (sink, deliver, tmpdir) in [
+    let tools = fake_tools(base, &[("syft", &format!("{IN_VIEW}\n{FAKE_SYFT}"))]);
+    let kept = kept_link(base);
+    let sinks = [
         ("rootfs", &["-n", "-o", "out"][..], "."),
         ("archive", &["--oci-archive", "out.tar"], "."),
         ("in-place", &["-n", "-o", "out"], "missing"),
         // The default path is in the output directory then.
         ("inside", &["-n", "-o", "."], ".."),
-    ] {
-        for kind in ["live", "dangling", "hard", "pipe"] {
-            let dir = base.join(format!("{sink}-{kind}"));
+    ];
+    let views = [("", &[][..]), ("view-", &kept)];
+    for ((sink, deliver, tmpdir), (view, links)) in sinks
+        .iter()
+        .flat_map(|sink| views.map(|view| (*sink, view)))
+    {
+        for kind in ["live", "dangling", "file", "hard", "pipe"] {
+            let dir = base.join(format!("{view}{sink}-{kind}"));
             let mut kinds = vec![("default", &[][..], false)];
-            if kind != "hard" {
+            if ["live", "dangling", "pipe"].contains(&kind) {
                 kinds.push(("named", &["--sbom-file", "sbom.json"], true));
             }
             if sink == "inside" {
@@ -4337,7 +4362,7 @@ fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
                 kinds.truncate(1);
             }
             for (case, flags, follows) in kinds {
-                let case = format!("{sink}, {kind}, {case}");
+                let case = format!("{view}{sink}, {kind}, {case}");
                 let work = dir.join(if follows { "named" } else { "default" });
                 std::fs::create_dir_all(&work).unwrap();
                 // In place, syft writes beside the SBOM only where no other user can rename.
@@ -4354,13 +4379,18 @@ fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
                 let mut reader = None;
                 match kind {
                     _ if sink == "inside" => {}
+                    "file" => {
+                        std::fs::write(&sbom, "longer than the SBOM").unwrap();
+                        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o604);
+                        std::fs::set_permissions(&sbom, mode).unwrap();
+                    }
                     "hard" => std::fs::hard_link(&target, &sbom).unwrap(),
                     "pipe" => {
                         let fifo = Command::new("mkfifo").arg(&sbom).status();
                         assert!(fifo.unwrap().success());
                         let pipe = sbom.clone();
                         let read = move || std::fs::read_to_string(pipe).unwrap();
-                        reader = follows.then(|| std::thread::spawn(read));
+                        reader = Some(std::thread::spawn(read));
                     }
                     _ => std::os::unix::fs::symlink("../target", &sbom).unwrap(),
                 }
@@ -4369,6 +4399,7 @@ fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
                     .args([env!("CARGO_BIN_EXE_scratchsmith"), "pack", "--sbom"])
                     .args(["--packages", "none"])
                     .args(deliver)
+                    .args(links)
                     .args(flags)
                     .arg(bin)
                     .current_dir(&work)
@@ -4383,26 +4414,106 @@ fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
                     names.any(|e| e.file_name().as_encoded_bytes().starts_with(b"."))
                 };
                 assert!(!hidden(&work), "{case}: a temporary file is left");
-                if follows {
-                    let got = match reader {
-                        Some(reader) => reader.join().unwrap(),
-                        None => std::fs::read_to_string(&target).unwrap(),
-                    };
-                    assert_eq!(got, "{}\n", "{case}");
-                    assert!(!sbom.symlink_metadata().unwrap().is_file(), "{case}");
+                let link = ["live", "dangling"].contains(&kind) && sink != "inside";
+                // In the report.
+                let report = String::from_utf8_lossy(&out.stdout);
+                let warned = report
+                    .matches("name the path: --sbom-file sbom.json")
+                    .count();
+                assert_eq!(warned, usize::from(link && !follows), "{case}: {report}");
+                let is_link = sbom.is_symlink();
+                assert_eq!(is_link, link && follows, "{case}");
+                if let Some(reader) = reader {
+                    assert_eq!(reader.join().unwrap(), "{}\n", "{case}");
+                    assert!(!sbom.metadata().unwrap().is_file(), "{case}");
                     continue;
                 }
-                let target = std::fs::read_to_string(&target).ok();
-                let kept = (kind != "dangling").then_some("mine");
-                assert_eq!(target.as_deref(), kept, "{case}");
-                let meta = sbom.symlink_metadata().unwrap();
-                assert!(meta.is_file(), "{case}");
-                let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
-                assert_eq!(mode & 0o777, 0o640, "{case}");
                 assert_eq!(std::fs::read_to_string(&sbom).unwrap(), "{}\n", "{case}");
+                let written = follows || (kind == "hard" && sink != "inside");
+                let want = if written {
+                    Some("{}\n")
+                } else {
+                    (kind != "dangling").then_some("mine")
+                };
+                let target = std::fs::read_to_string(&target).ok();
+                assert_eq!(target.as_deref(), want, "{case}");
+                if !written {
+                    let meta = sbom.symlink_metadata().unwrap();
+                    let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+                    let kept = kind == "file" && sink != "inside";
+                    assert_eq!(mode & 0o777, if kept { 0o604 } else { 0o640 }, "{case}");
+                }
             }
         }
     }
+}
+
+// The entry at the default path is written in place, so its directory needs to take no new file, and
+// it can be a mount of its own. With no temporary directory at all, syft writes to memory. A link that
+// cannot be replaced fails the pack.
+#[test]
+fn the_default_sbom_goes_into_a_mount_in_a_read_only_directory() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // Not below `/tmp`, which the script covers.
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let base = tmp.path();
+    let tools = fake_tools(base, &[("syft", &format!("{IN_VIEW}\n{FAKE_SYFT}"))]);
+    let kept = kept_link(base);
+    for dir in ["work", "linked", "t"] {
+        std::fs::create_dir(base.join(dir)).unwrap();
+    }
+    std::os::unix::fs::symlink("../real", base.join("linked/sbom.json")).unwrap();
+    std::fs::write(base.join("work/sbom.json"), "").unwrap();
+    let mounted = |script: &str, args: [&str; 2], links: &[String]| {
+        let mounts =
+            "for d in /tmp /var/tmp /dev/shm; do mount -t tmpfs -o ro tmpfs $d || exit 9; done
+for d in work linked; do mount --bind $d $d && mount -o remount,bind,ro $d || exit 9; done
+mount --bind real work/sbom.json &&
+cd work && ! touch new 2> /dev/null || exit 9";
+        std::fs::write(base.join("real"), "longer than the SBOM").unwrap();
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c", &format!("{mounts}\n{script}")])
+            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
+            .args(args)
+            .args(links)
+            .current_dir(base)
+            .env("PATH", &tools)
+            .output()
+    };
+    if !mounted("true", ["", ""], &[]).is_ok_and(|out| out.status.success()) {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let pack = r#"bin=$1 to=$2 TMPDIR=$3; export TMPDIR; shift 3
+exec "$0" pack --sbom --packages none $to "$@" "$bin""#;
+    for args in [
+        ["-n -o ../rootfs", "../t"],
+        ["-n -o ../in-place", "missing"],
+        ["--oci-archive ../a.tar", "../t"],
+    ] {
+        for links in [&[][..], &kept] {
+            // In the namespace, `/` is of an unknown user, so no view goes into the output directory.
+            if args[1] == "missing" && !links.is_empty() {
+                continue;
+            }
+            let _ = std::fs::remove_dir_all(base.join("rootfs"));
+            let out = mounted(pack, args, links).unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{args:?} {links:?}: {said}");
+            let sbom = std::fs::read_to_string(base.join("real")).unwrap();
+            assert_eq!(sbom, "{}\n", "{args:?} {links:?}: {said}");
+        }
+    }
+    let linked = format!("cd ../linked; {pack}");
+    let out = mounted(&linked, ["-n -o ../refused", "../t"], &kept).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("pass --sbom-file sbom.json"), "{said}");
+    let kept = std::fs::read_to_string(base.join("real")).unwrap();
+    assert_eq!(kept, "longer than the SBOM", "{said}");
 }
 
 // TASK-396: an SBOM that the user puts in the rootfs, by any spelling, lands beside the staged files.
@@ -5132,10 +5243,11 @@ echo '{"matches":[]}'"#;
     }
 }
 
-// TASK-857: syft and grype read a configuration from the directory where they start, so that is not
-// the one of the project. Each relative path that the user gave still starts at the project.
+// TASK-857: syft and grype read a configuration from the directory where they start, so with one in
+// the project they start in a private directory. Each relative path that the user gave still starts
+// at the project.
 #[test]
-fn syft_and_grype_start_in_a_private_directory() {
+fn with_a_project_configuration_syft_and_grype_start_in_a_private_directory() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -5143,7 +5255,7 @@ fn syft_and_grype_start_in_a_private_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let sees = r#"{ echo "${0##*/} in $(pwd -P) with [$(ls -A | head -n 1) $(ls vendor 2> /dev/null)]"
-echo "$GRYPE_CONFIG $SYFT_CONFIG $GRYPE_DB_CACHE_DIR $HOME"; } >> "$ASKED"
+echo "$GRYPE_VEX_DOCUMENTS $GRYPE_DB_CACHE_DIR $HOME"; } >> "$ASKED"
 case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
     let syft = format!("{sees}\n{FAKE_SYFT}");
     let grype = format!("{sees}\necho '{{\"matches\":[]}}'");
@@ -5172,8 +5284,10 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
             .env("PATH", format!("tools:{host}"))
             .env("ASKED", &asked)
             .env("TMPDIR", tmpdir)
-            .env("GRYPE_CONFIG", "g.yaml, ~/h.yaml,/abs.yaml")
-            .env("SYFT_CONFIG", "s.yaml")
+            .env("GRYPE_VEX_DOCUMENTS", "v.json, ../w.json,/abs.json")
+            // The tools drop such entries, and would search in the project.
+            .env("GRYPE_CONFIG", "\u{a0},\u{b} ")
+            .env("SYFT_CONFIG", "")
             .env("GRYPE_DB_CACHE_DIR", "db")
             .env("HOME", "home")
             .output()
@@ -5185,10 +5299,7 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
         let lines: Vec<_> = asked.lines().collect();
         assert_eq!(lines.len(), 4, "{asked}");
         let at = base.display();
-        let own = [
-            format!("g.yaml, ~/h.yaml,/abs.yaml {at}/s.yaml"),
-            format!("{at}/g.yaml,~/h.yaml,/abs.yaml s.yaml"),
-        ];
+        let vex = format!("{at}/v.json,{at}/../w.json,/abs.json");
         for (tool, line) in ["syft", "grype"].iter().zip([0, 2]) {
             let start = lines[line];
             if name == "in-place" {
@@ -5199,10 +5310,483 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
                 let holds = [" with [vendor module]", " with [ ]"][line / 2];
                 assert!(start.ends_with(holds), "{name}: {asked}");
             }
-            let settings = format!("{} {at}/db {at}/home", own[line / 2]);
+            let settings = format!("{vex} {at}/db {at}/home");
             assert_eq!(lines[line + 1], settings, "{name}: {asked}");
         }
-        assert!(!said.contains("does not read"), "{name}: {said}");
+    }
+}
+
+// A shim of a version manager looks for the version from its working directory upward.
+#[test]
+fn a_shim_of_syft_or_grype_starts_in_the_directory_of_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let shim = |tool: &str| {
+        let version = "[ -e .tool-versions ] || { echo no version is set >&2; exit 126; }";
+        format!("{version}\n{tool}")
+    };
+    let (syft, grype) = (shim(FAKE_SYFT), shim(r#"echo '{"matches":[]}'"#));
+    let tools = fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
+    for (name, plant, named, code) in [
+        ("plain", None, false, 0),
+        ("syft", Some(".syft.yaml"), false, 1),
+        ("grype", Some(".grype/"), false, 1),
+        ("dir", Some("dir:/"), false, 1),
+        ("named", Some(".syft.yaml"), true, 0),
+    ] {
+        for deliver in [&["-n", "-o", "out"][..], &["--oci-archive", "a.tar"]] {
+            let dir = base.join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join(".tool-versions"), "").unwrap();
+            match plant {
+                Some(entry) if entry.ends_with('/') => std::fs::create_dir(dir.join(entry)),
+                Some(entry) => std::fs::write(dir.join(entry), ""),
+                None => Ok(()),
+            }
+            .unwrap();
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "--packages", "none", "--sbom", "--scan"])
+                .args(deliver)
+                .arg(bin)
+                .current_dir(&dir)
+                .env("PATH", &tools);
+            for var in ["SYFT_CONFIG", "GRYPE_CONFIG"] {
+                pack.env_remove(var);
+                if named {
+                    pack.env(var, ".syft.yaml");
+                }
+            }
+            let out = pack.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(code), "{name}: {said}");
+            assert_eq!(said.contains("no version is set"), code == 1, "{said}");
+            if let (Some(entry), 1) = (plant, code) {
+                let entry = entry.trim_end_matches('/');
+                let why = format!(
+                    "\nsyft did not start in {}, because it holds {entry}. If it needs that directory, \
+                     set SYFT_CONFIG to",
+                    dir.display()
+                );
+                assert!(said.contains(&why), "{name}: {said}");
+                assert!(said.contains("put the real syft first in PATH"), "{said}");
+            }
+        }
+    }
+}
+
+// The start directory does not explain a gate of grype itself, which prints its report and exits 2.
+#[test]
+fn a_gate_of_grype_itself_does_not_blame_the_start_directory() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    for (report, hint) in [(r#"echo '{"matches":[]}'; "#, false), ("", true)] {
+        let grype = format!("{report}echo discovered >&2; exit 2");
+        let tools = fake_tools(&base, &[("grype", &grype)]);
+        std::fs::write(base.join(".grype.yaml"), "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--scan"])
+            .args(["--oci-archive", "a.tar", bin])
+            .current_dir(&base)
+            .env("PATH", &tools)
+            .env_remove("GRYPE_CONFIG")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("discovered"), "{said}");
+        assert_eq!(said.contains("grype did not start in"), hint, "{said}");
+    }
+}
+
+// A relative path in the configuration of the user starts in the directory of the pack, as in 2.7.1.
+#[test]
+fn a_relative_path_in_a_home_configuration_starts_in_the_directory_of_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !common::syft_available() {
+        skip_required("no syft to generate the SBOM");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    for dir in ["home", "project/logs"] {
+        std::fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    let log = "log: {file: logs/syft.log}\n";
+    std::fs::write(base.join("home/.syft.yaml"), log).unwrap();
+    let pack = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--sbom"])
+            .args(["--oci-archive", "a.tar", bin])
+            .current_dir(base.join("project"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("SYFT_CONFIG")
+            .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
+            .env("HOME", base.join("home"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), said)
+    };
+    let (code, said) = pack();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(base.join("project/logs/syft.log").is_file(), "{said}");
+    std::fs::write(base.join("project/.syft.yaml"), "").unwrap();
+    let (code, said) = pack();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("because it holds .syft.yaml. If"), "{said}");
+}
+
+// With no view, grype can miss a file behind a `..` in a kept link. The gate of the project must not pass
+// that either.
+#[test]
+fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_of_a_project() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let tools = fake_tools(base, &[("grype", r#"echo '{"matches":[]}'"#)]);
+    std::fs::write(base.join("plain"), "x").unwrap();
+    // As deep as this, the value that a view needs is too long.
+    let deep = format!("{}/link", "/d".repeat(1400));
+    for (name, value, gate, code) in [
+        ("gate", "/data/sub/../plain", true, 1),
+        ("none", "/data/sub/../plain", false, 0),
+        ("no-dotdot", "/data/plain", true, 0),
+    ] {
+        let dir = base.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(value, dir.join("link")).unwrap();
+        if gate {
+            std::fs::write(dir.join(".grype.yaml"), "fail-on-severity: critical\n").unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--scan", "-o", "out"])
+            .args(["--symlinks", "preserve"])
+            .args(["--add-file", "../plain:/data/plain"])
+            .args(["--add-file", "../plain:/data/sub/plain"])
+            .args(["--add-file", &format!("link:{deep}"), bin])
+            .current_dir(&dir)
+            .env("PATH", &tools)
+            .env_remove("GRYPE_CONFIG")
+            .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .output()
+            .unwrap();
+        let (report, err) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert_eq!(out.status.code(), Some(code), "{name}: {report}{err}");
+        let place = if code == 0 { &report } else { &err };
+        let why = if code == 0 {
+            "cannot make a tree for grype"
+        } else {
+            "--scan-fail-on cannot pass this pack: cannot make a tree for grype"
+        };
+        assert!(place.contains(why), "{name}: {report}{err}");
+        let counts = place.contains("Only its fail-on-severity still counts");
+        assert_eq!(counts, gate, "{name}: {report}{err}");
+    }
+}
+
+// In a shared directory, the kernel lets no user open a file or pipe of another one to create it, as
+// syft did. So the pack leaves such an entry alone.
+#[test]
+fn the_default_sbom_does_not_go_into_the_file_of_another_user() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // A tmpfs, which each of the two users can reach. The exit code 9 is a host that cannot do this.
+    let script = r#"
+mount -t tmpfs tmpfs /mnt && cd /mnt && mkdir shared bin own && chmod 1777 shared &&
+chmod 755 . bin && chown 1001:1001 own && cp "$0" "$1" bin && printf '%s' "$SYFT" > bin/syft &&
+chmod 755 bin/* && echo x > own/plain && ln -s /etc/plain own/link || exit 9
+as() { u=$1; shift; setpriv --reuid "$u" --regid "$u" --clear-groups "$@"; }
+as 1000 sh -c "umask 0; cd shared; $2" || exit 9
+# Without the protection, the open of the pipe waits for a reader, so 124 is such a host.
+as 1001 timeout 5 sh -c ': 2> /dev/null >> shared/sbom.json'
+case $? in 0 | 124) exit 9 ;; esac
+cd shared
+as 1001 env PATH=/mnt/bin:/usr/bin:/bin TMPDIR=/mnt/own HOME=/mnt/own \
+    scratchsmith pack --sbom --packages none $3 "/mnt/bin/${1##*/}" >&2
+echo "exit $?"
+[ -p sbom.json ] || cat sbom.json"#;
+    for (make, holds) in [
+        ("echo other > sbom.json", "other\n"),
+        ("mkfifo sbom.json", ""),
+    ] {
+        for deliver in [
+            "-n -o ../own/out",
+            "--oci-archive ../own/a.tar",
+            "-n -o ../own/out --symlinks preserve --add-file ../own/plain:/etc/plain --add-file ../own/link:/etc/link",
+        ] {
+            let out = Command::new("unshare")
+                .args(["--map-root-user", "--map-auto", "-m", "sh", "-c", script])
+                .args([env!("CARGO_BIN_EXE_scratchsmith"), bin, make, deliver])
+                .env("SYFT", format!("#!/bin/sh\n{IN_VIEW}\n{FAKE_SYFT}\n"))
+                .output();
+            let ran = out.ok().filter(|out| {
+                let said = String::from_utf8_lossy(&out.stdout);
+                said.starts_with("exit ")
+            });
+            let Some(out) = ran else {
+                skip_optional(
+                    "no second user in a user namespace, or no fs.protected_regular for one",
+                );
+                return;
+            };
+            let said = String::from_utf8_lossy(&out.stderr);
+            let got = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(got, format!("exit 1\n{holds}"), "{make}, {deliver}: {said}");
+            assert!(said.contains("writing the SBOM sbom.json"), "{said}");
+        }
+    }
+}
+
+// A tool with a configuration that the user names searches for no other one, so it starts where pack
+// runs, and a relative path in that file works. The comma and the missing `$TMPDIR` do not matter.
+#[test]
+fn a_named_configuration_keeps_its_tool_in_the_directory_of_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap().join("a,b");
+    std::fs::create_dir_all(base.join(".syft")).unwrap();
+    std::fs::write(base.join("../v.json"), "vex").unwrap();
+    let sees = &format!(
+        "{IN_VIEW}\n{}",
+        r#"echo "${0##*/} in $(pwd -P) with $GRYPE_CONFIG $SYFT_CONFIG $VCPKG_ROOT" >> "$ASKED""#
+    );
+    let syft = format!("{sees}\n{FAKE_SYFT}");
+    let grype = format!(
+        r#"{sees}
+case "$GRYPE_VEX_DOCUMENTS" in *,*) exit 9;; esac # grype would split it.
+cat "$GRYPE_VEX_DOCUMENTS" >> "$ASKED"; echo '{{"matches":[]}}'"#
+    );
+    let tools = fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
+    let here = base.display();
+    let kept = kept_link(&base);
+    let views = [("", &[][..]), ("view", &kept)];
+    for (tmpdir, (view, links)) in [".", "missing"]
+        .iter()
+        .flat_map(|tmpdir| views.map(|view| (*tmpdir, view)))
+    {
+        for (syft, grype) in [("s.yaml", ""), ("", " , ../g.yaml"), ("s.yaml", "g.yaml")] {
+            let name = format!("{tmpdir}{view}-{}-{}", syft.len(), grype.len());
+            let asked = base.join(format!("{name}.asked"));
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none", "--scan", "--sbom"])
+                .args(links)
+                .args(["-o", &name, bin])
+                .current_dir(&base)
+                .env("PATH", &tools)
+                .env("ASKED", &asked)
+                .env("TMPDIR", tmpdir)
+                .env("VCPKG_ROOT", "vcpkg")
+                .env("GRYPE_VEX_DOCUMENTS", "../v.json")
+                .env("SYFT_CONFIG", syft)
+                .env("GRYPE_CONFIG", grype)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+            let asked = std::fs::read_to_string(asked).unwrap();
+            let lines: Vec<_> = asked.lines().collect();
+            assert_eq!(lines.len(), 3, "{asked}");
+            for (tool, named, line) in [("syft", syft, lines[0]), ("grype", grype, lines[1])] {
+                let own = format!("{tool} in {here} with {grype} {syft} vcpkg");
+                assert_eq!(line == own, !named.is_empty(), "{name}: {asked}");
+                let moved = format!(" with {grype} {syft} {here}/vcpkg");
+                assert_eq!(line.ends_with(&moved), named.is_empty(), "{name}: {asked}");
+            }
+            // The comma would split the absolute path.
+            assert_eq!(lines[2], "vex", "{name}: {asked}");
+        }
+    }
+}
+
+// A project can set a gate of its own. It still counts, and only as a stricter one.
+#[allow(clippy::too_many_lines)] // One table: each file is a row.
+#[test]
+fn only_the_severity_gate_of_a_project_configuration_counts() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let grype = r#"echo '{"matches":[{"vulnerability":{"severity":"Medium"}}]}'"#;
+    let tools = fake_tools(&base, &[("grype", grype)]);
+    let failed = "1 finding(s) at or above";
+    let key = "fail-on-severity";
+    let (low, high) = (&*format!("{key}: low"), &*format!("{key}: high"));
+    let counts = |severity| format!("Only its {key} still counts, as --scan-fail-on {severity}");
+    let refused = "cannot read fail-on-severity in ";
+    let fix = "set GRYPE_CONFIG=.grype.yaml";
+    let (yaml, kind) = (".grype.yaml", ".grype/config.yaml");
+    for (name, files, env, flags, code, said) in [
+        (
+            "low",
+            &[(yaml, low)][..],
+            None,
+            "--scan",
+            1,
+            &[failed, &counts("low")][..],
+        ),
+        (
+            "high",
+            &[(yaml, high)],
+            None,
+            "--scan",
+            0,
+            &[&counts("high")],
+        ),
+        (
+            "flag",
+            &[(yaml, high)],
+            None,
+            "--scan-fail-on=low",
+            1,
+            &[failed, &counts("high")],
+        ),
+        (
+            "file",
+            &[(yaml, low)],
+            None,
+            "--scan-fail-on=high",
+            1,
+            &[failed, &counts("low")],
+        ),
+        ("second", &[(kind, low)], None, "--scan", 1, &[failed]),
+        (
+            "first",
+            &[(yaml, high), (kind, low)],
+            None,
+            "--scan",
+            0,
+            &[&counts("high")],
+        ),
+        (
+            "json",
+            &[(".grype.json", r#"{"fail-on-severity":"low"}"#)],
+            None,
+            "--scan",
+            1,
+            &[failed],
+        ),
+        (
+            "toml",
+            &[(".grype.toml", "fail-on-severity='low'")],
+            None,
+            "--scan",
+            1,
+            &[failed],
+        ),
+        (
+            "other",
+            &[(yaml, "only-fixed: true")],
+            None,
+            "--scan",
+            0,
+            &["does not read .grype.yaml"],
+        ),
+        (
+            "form",
+            &[(yaml, "{fail-on-severity: low}")],
+            None,
+            "--scan",
+            1,
+            &[refused, fix],
+        ),
+        (
+            "broken",
+            &[(".grype.json", "{")],
+            None,
+            "--scan",
+            1,
+            &[refused],
+        ),
+        // The variable wins in grype too, also an empty one.
+        (
+            "variable",
+            &[(yaml, low)],
+            Some(("GRYPE_FAIL_ON_SEVERITY", "")),
+            "--scan",
+            0,
+            &[],
+        ),
+        // grype reads the file itself then.
+        (
+            "named",
+            &[(yaml, "{fail-on-severity: low}")],
+            Some(("GRYPE_CONFIG", yaml)),
+            "--scan",
+            0,
+            &[],
+        ),
+        (
+            "no-scan",
+            &[(yaml, "{fail-on-severity: low}")],
+            None,
+            "--strip",
+            0,
+            &[],
+        ),
+    ] {
+        let dir = base.join(name);
+        std::fs::create_dir_all(dir.join(".grype")).unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", "-n", "--packages", "none", "--format", "json"])
+            .args(["-o", "out", flags, bin])
+            .current_dir(&dir)
+            .env("PATH", &tools)
+            .env_remove("GRYPE_CONFIG")
+            .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .envs(env);
+        let out = pack.output().unwrap();
+        let (json, err) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let all = format!("{json}{err}");
+        assert_eq!(out.status.code(), Some(code), "{name}: {all}");
+        for text in said {
+            assert!(all.contains(text), "{name}: {text}: {all}");
+        }
+        let warned = said.iter().any(|text| !text.starts_with("cannot")) && !said.is_empty();
+        let warned = warned && !said.contains(&refused);
+        // In the report, or on standard error when there is none.
+        let place = if code == 0 { &json } else { &err };
+        let expected = usize::from(warned || name == "variable");
+        assert_eq!(
+            place.matches("does not read").count(),
+            expected,
+            "{name}: {all}"
+        );
+        assert_eq!(
+            all.matches("does not read").count(),
+            expected,
+            "{name}: {all}"
+        );
     }
 }
 
@@ -5239,7 +5823,6 @@ fn a_configuration_beside_the_project_that_is_not_read_warns() {
         // The tools still look for `~/.syft.yaml`, but not for `~/.syft/config.json`.
         ("home", here, None, ".", &[("syft", ".syft/config.json")]),
         ("named", "/", Some("/own.yaml"), ".", none),
-        // No link can stand in for the path with a comma.
         ("in-place", "/", Some("own.yaml"), "missing", none),
     ] {
         let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
@@ -5256,7 +5839,8 @@ fn a_configuration_beside_the_project_that_is_not_read_warns() {
             };
         }
         let out = pack.output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
+        // The report holds them.
+        let said = String::from_utf8_lossy(&out.stdout);
         let warnings: Vec<_> = said
             .lines()
             .filter(|l| l.contains("does not read"))
@@ -5266,12 +5850,7 @@ fn a_configuration_beside_the_project_that_is_not_read_warns() {
             format!("warning: {tool} does not read {files} in {here} unless you set {var}_CONFIG={files}")
         });
         assert_eq!(warnings, want.collect::<Vec<_>>(), "{name}: {said}");
-        let refused = format!(
-            "the relative path in SYFT_CONFIG: the path of this directory, {here}, has a comma"
-        );
-        let fails = name == "in-place";
-        assert_eq!(said.contains(&refused), fails, "{name}: {said}");
-        assert_eq!(out.status.code(), Some(i32::from(fails)), "{name}: {said}");
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
     }
 }
 
@@ -5524,7 +6103,7 @@ echo '{"matches":[]}'"#;
 }
 
 /// Logs a call of a fake tool in `calls`, as `syft private` or `syft out` for the tree that it got.
-/// syft and grype start in another directory.
+/// syft and grype can start in another directory.
 const LOGGED: &str = r#"cd "${0%/*}/.."
 case "$*" in */private/*) at=private;; *) at=out;; esac
 echo "${0##*/} $at" >> calls

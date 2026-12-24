@@ -160,7 +160,8 @@ program, and they may not find what it was built from inside it: a Go program's 
 the crate list that `cargo auditable` writes into a Rust program. The SBOM can then leave those
 out, and the scan never counts their vulnerabilities. For a Go program the gate pair is already
 refused (see
-[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)). For a
+[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)), except for a
+`fail-on-severity` in the grype file of a project, which only warns until 3.0. For a
 Rust program built with `cargo auditable`, the gate still runs until 3.0, and it may miss crates.
 Drop `--upx` for such a program now.
 
@@ -975,17 +976,34 @@ a link with no `..` in its value.
 
 Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
 from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
-report on it, and where the tools write their files. Now the tools start in another directory, and such
-a file has no effect. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
-gate can then fail on a finding that the file left out. A warning names the file.
+report on it, and where the tools write their files. Now the tools do not read such a file. Only a
+`.grype.yaml` or `.syft.yaml` in your home directory still applies. The gate can then fail on a finding
+that the file left out. A warning names the file.
 
-To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. With a
-relative path from a directory whose path has a comma, the pack exits `1` if `$TMPDIR` is not writable.
+One value still counts: `pack` applies the `fail-on-severity` of a grype file as if you passed it to
+`--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file of the image that
+grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key in a form that it
+does not read, or cannot read the configuration file, it exits `1` too. It does not see a key written
+with escapes.
+
+To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. The tool then
+starts in the directory where you run `pack`, as before. A relative path inside that file starts there
+too, in the project, also when you set the variable for every project.
+
+The tools start in the directory where you run `pack`, as before, if it has no entry whose name starts
+with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With such an entry, or if
+`pack` cannot list the directory, they start in a private folder. That includes a pack that you run in
+your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can make the pack exit `1`:
+
+- A relative path inside a configuration file in your home directory or an XDG directory starts at the
+  private folder. Write an absolute path there, or name that file in the variable.
+- A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
+  the variable, or put the real program first in `PATH`.
+- Another script in place of syft or grype starts there too, so it
+  [must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+
 [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
-applies, and where a relative path starts now.
-
-A script in place of syft or grype starts in the other directory too, so it
-[must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+applies.
 
 </details>
 
@@ -998,12 +1016,16 @@ A script in place of syft or grype starts in the other directory too, so it
 
 `--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
 followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
-takes the place of the link, or of a hard link, a pipe or a device.
+takes the place of the link, and a warning says so. The pack exits `1` if it cannot replace the link,
+because the directory takes no new file.
 
-If you placed it yourself, name it: `--sbom-file sbom.json` writes through it as before. Do the same
-if the pack fails with exit `1` because it cannot create files in that directory, because
-`sbom.json` is a mount of its own, or because a `--no-build` pack in place finds no private directory
-for the new file.
+Anything else at that path gets the SBOM in place, as before:
+
+- A file, also one that is a mount, keeps its mode and its place.
+- A hard link stays one, so each other name of the file shows the SBOM too.
+- A pipe or a device gets the text of the SBOM.
+
+If you placed the link yourself, name it: `--sbom-file sbom.json` writes through it as before.
 
 </details>
 

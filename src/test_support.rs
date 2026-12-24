@@ -81,7 +81,7 @@ pub fn skip_required(reason: &str) {
 
 /// Report that a test cannot run, for a thing CI does not guarantee. Skips everywhere.
 ///
-/// Three shapes:
+/// Four shapes:
 ///
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
@@ -92,6 +92,8 @@ pub fn skip_required(reason: &str) {
 ///   there is an outage, not a broken runner.
 /// - **The inverse gate.** `init_without_tini_fails_clearly` skips because tini IS present. The
 ///   test proves the failure path, so it runs only where the tool is missing.
+/// - **Not proven for the runner.** `unshare --map-auto`, which gives a test a second user, needs
+///   `newuidmap` and a range in `/etc/subuid`.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {

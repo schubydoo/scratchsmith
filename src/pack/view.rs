@@ -101,7 +101,7 @@ impl View {
             "cannot make a tree for {tools} in which each link leads where it leads in the image, so \
              {results} can list files that the image does not hold{or_miss}: {why}"
         );
-        if misses && opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
+        if misses && opts.scan.is_some_and(|scan| scan.gate().is_some()) {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
         warnings.push(why);
@@ -279,7 +279,8 @@ pub(super) fn generate_sbom(
     let sbom = std::fs::read_to_string(file).with_context(writing)?;
     let sbom = output::renamed(sbom, &view.root, dest);
     if pipe {
-        output::write_within(out.to_path_buf(), sbom, output::SBOM_LIMIT)?;
+        // The user named this path. For the default one, `out` is a private file.
+        output::write_within(out.to_path_buf(), sbom.into(), true, output::SBOM_LIMIT)?;
     } else {
         std::fs::write(out, sbom).with_context(writing)?;
     }
@@ -682,6 +683,7 @@ mod tests {
             optional!(runs("grype"), "no grype");
             opts.scan = Some(ScanRequest {
                 fail_on: Some(crate::supplychain::Severity::Low),
+                project_fail_on: None,
             });
             let report = pack(id, &opts, Sink::Rootfs(out("b"))).unwrap();
             let said = report.warnings.join("\n");
@@ -872,11 +874,15 @@ mod tests {
         assert_eq!(packages(&base.join("sbom.json")), [""; 0]);
 
         optional!(runs("grype"), "no grype");
-        opts.scan = Some(ScanRequest { fail_on: None });
+        opts.scan = Some(ScanRequest {
+            fail_on: None,
+            project_fail_on: None,
+        });
         let report = pack(id, &opts, Sink::Rootfs(base.join("scans"))).unwrap();
         assert!(report.warnings.join("\n").contains(&misses));
         opts.scan = Some(ScanRequest {
             fail_on: Some(crate::supplychain::Severity::Critical),
+            project_fail_on: None,
         });
         let err = pack(id, &opts, Sink::Rootfs(base.join("fails"))).unwrap_err();
         let err = err.to_string();
@@ -903,7 +909,10 @@ mod tests {
             ];
             files.extend_from_slice(links);
             let mut opts = options(files);
-            opts.scan = Some(ScanRequest { fail_on: None });
+            opts.scan = Some(ScanRequest {
+                fail_on: None,
+                project_fail_on: None,
+            });
             pack(id, &opts, Sink::Rootfs(base.join(name)))
                 .unwrap()
                 .scan
@@ -1113,6 +1122,34 @@ mod tests {
         .unwrap();
     }
 
+    // Where a pack in place finds no directory for the SBOM, syft writes to a file in memory.
+    #[test]
+    fn an_sbom_in_memory_from_a_view_names_the_staged_tree() {
+        use std::os::fd::AsRawFd;
+        required!(runs("syft"), "no syft");
+        let (_tmp, base) = base();
+        let tree = tree(&base);
+        let view = make(&tree, std::slice::from_ref(&base)).unwrap();
+        let memory =
+            rustix::fs::memfd_create("sbom.json", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        let file = PathBuf::from(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            memory.as_raw_fd()
+        ));
+        generate_sbom(&tree, Some(&view), SbomFormat::CyclonedxJson, &file, None).unwrap();
+        let json = std::fs::read(&file).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(
+            json["metadata"]["component"]["name"],
+            tree.to_str().unwrap()
+        );
+        // The id shows that the file got the changed text.
+        let id = <sha2::Sha256 as sha2::Digest>::digest(tree.as_os_str().as_encoded_bytes());
+        let id = &crate::image::hex(id)[..16];
+        assert_eq!(json["metadata"]["component"]["bom-ref"], id);
+    }
+
     #[test]
     fn an_sbom_for_a_pipe_from_a_view_names_the_staged_tree() {
         let id = required!(glibc_id(), NO_GLIBC_ID);
@@ -1138,7 +1175,9 @@ mod tests {
             added(&base.join("plain"), "/var/lib/dpkg/status"),
             added(&base.join("link"), "/etc/link"),
         ]);
-        opts.sbom = Some(sbom_at(pipe, SbomFormat::CyclonedxJson));
+        // The user named the link, so it is followed.
+        symlink("pipe", base.join("named")).unwrap();
+        opts.sbom = Some(sbom_at(base.join("named"), SbomFormat::CyclonedxJson));
         pack(id, &opts, Sink::OciArchive(base.join("image.tar"))).unwrap();
         let json: serde_json::Value = serde_json::from_str(&read.join().unwrap()).unwrap();
         let name = json["metadata"]["component"]["name"].as_str().unwrap();

@@ -98,6 +98,7 @@ component_management:
       name: supplychain (sbom, cosign)
       paths:
         - src/supplychain.rs
+        - src/supplychain/
     - component_id: cli
       name: cli · config · doctor
       paths:

@@ -140,7 +140,7 @@ staged. Remove the directory before you run the pack again.
 Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set `TMPDIR` to one of them, or the pack runs twice. Name such a folder by its path,
-not by `$PWD`: they [start in another directory](#the-configuration-of-syft-and-grype).
+not by `$PWD`: they [can start in another directory](#the-configuration-of-syft-and-grype).
 
 If something else changes the output directory while the pack runs, the pack
 [can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
@@ -758,8 +758,8 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where you run `pack`, in
-place of an old one or a link.
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
+link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
 
 For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
 the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
@@ -856,9 +856,12 @@ or use a link with no `..` in its value.
 
 #### The configuration of syft and grype
 
-syft and grype start in a private folder in `$TMPDIR` (or in `/`, if there can be none), so they do not
-read a `.grype.yaml`, a `.syft/config.yaml` or a similar file in the directory where you run `pack`. In
-your home directory, a `.grype.yaml` or `.syft.yaml` still applies, but a `.syft/config.yaml` does not.
+syft and grype start in the directory where you run `pack`, but they do not read a `.grype.yaml`, a
+`.syft/config.yaml` or a similar file there. If that directory has an entry whose name starts with
+`.syft` or `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it, they
+start in a private folder in `$TMPDIR` (or in `/`, if there can be none). That includes your home
+directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
+`.syft/config.yaml` does not.
 A warning names a file that is left out. To use it, for a project that you trust, set the variable of
 the tool:
 
@@ -866,15 +869,36 @@ the tool:
 GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
-The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`. Without the variable, it reads
-`~/.grype.yaml` or `~/.syft.yaml`, and the ones in an XDG configuration directory.
+The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`, and it starts in the directory
+where you run `pack`. So a relative path inside such a file starts there, in the project, also when you
+set the variable for every project. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`,
+and the ones in an XDG configuration directory.
 
-A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
-that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work, and if
-it has a comma, one in `GRYPE_CONFIG`, `SYFT_CONFIG` or `GRYPE_VEX_DOCUMENTS` needs a writable
-`$TMPDIR`. A relative path inside a configuration file, such as `log.file`, starts at the private
-folder, which is gone after the run, so write an absolute path there. If syft starts in `/`, its search
-for licenses does not find the `vendor` directory where you run `pack`.
+One value of a grype file that is left out still counts. `pack` applies its `fail-on-severity` as if
+you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
+it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
+`fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
+It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
+file of the image that grype could not read, or could miss
+[behind a kept link](#links-in-the-sbom-and-the-scan).
+
+A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
+tools start in the private folder, some other things change:
+
+- A shim of a version manager, such as mise or asdf, does not find the `.tool-versions` or similar file
+  of your project, and the pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real
+  programs first in `PATH`.
+- A relative path inside a configuration file that you did not name, such as `log.file` in
+  `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
+  `1`. Write an absolute path there, or name the file in the variable.
+- If the path of the directory where you run `pack` has a `:`, a relative entry in `PATH`, `GOPATH` or
+  `SSL_CERT_DIR` does not work. If it has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`.
+- If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run
+  `pack`.
+
+When the tools start in the directory where you run `pack`, a shim of a version manager starts the
+program that the files of the project choose, as for any command there. For a project that you do not
+trust, put the real programs first in `PATH`.
 
 ### Compress with UPX
 
@@ -884,7 +908,9 @@ off, the warning also tells you to check the packed image with `--smoke`.
 
 Some flags do not go with `--upx`.
 
-Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`.
+Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`. A `fail-on-severity` in the grype file
+of a project does not count here: with `--upx --scan`, it still gates what grype finds, with the warning
+below.
 
 - UPX compresses the program, and syft and grype cannot read the Go modules inside it. So the gate
   can pass vulnerabilities that it never counted.
