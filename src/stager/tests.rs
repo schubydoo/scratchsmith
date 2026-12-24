@@ -1867,7 +1867,7 @@ fn a_staged_copy_that_is_gone_is_not_named_as_cleared() {
     copy();
     link_to_loader(&dest, image, Path::new("/lib/ld.so")).unwrap();
     assert_eq!(take_cleared(&dest), [""; 0], "replaced by a link");
-    refuse_staged_copy(&copy(), anyhow!("refused")).unwrap_err();
+    refuse_staged_copy(&copy(), anyhow::anyhow!("refused")).unwrap_err();
     assert_eq!(take_cleared(&dest), [""; 0], "removed");
 }
 
