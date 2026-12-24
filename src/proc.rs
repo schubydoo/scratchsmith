@@ -35,7 +35,9 @@ pub fn run_streaming(
     };
     // Dropped on every way out, which waits for the rest of the step's output.
     let relay = match output {
-        Output::Private => Some(Relay::start().context("starting the copy of the step's output")?),
+        Output::Private => {
+            Some(Relay::start(None).context("starting the copy of the step's output")?)
+        }
         Output::Step | Output::Hook => None,
     };
     if let Some(pipe) = &hook_output {
@@ -85,8 +87,9 @@ pub enum Output {
     Private,
 }
 
-// The pipe of an `Output::Private` step, with a thread that copies it to scratchsmith's stderr.
-struct Relay {
+/// The pipe of an `Output::Private` step or of a terminal tool, with a thread that copies it to
+/// scratchsmith's stderr. The drop waits for the rest of the output.
+pub(crate) struct Relay {
     writer: std::io::PipeWriter,
     state: Arc<RelayState>,
     copier: Option<std::thread::JoinHandle<()>>,
@@ -107,7 +110,8 @@ fn relays() -> MutexGuard<'static, Vec<Arc<RelayState>>> {
 }
 
 impl Relay {
-    fn start() -> std::io::Result<Self> {
+    /// With `quote`, the copy goes through it.
+    pub(crate) fn start(mut quote: Option<LiveQuote>) -> std::io::Result<Self> {
         let (reader, writer) = std::io::pipe()?;
         // What the step leaves running can take text out of the pipe between a look and a read.
         rustix::io::ioctl_fionbio(&reader, true)?;
@@ -116,7 +120,14 @@ impl Relay {
         let copier = std::thread::Builder::new()
             .name("relay".into())
             .spawn(move || {
-                copy_step_output(reader, &mut std::io::stderr(), &shared.step_ended);
+                let mut to = std::io::stderr();
+                copy_step_output(reader, &shared.step_ended, |bytes| match &mut quote {
+                    Some(quote) => write_waiting(&mut to, quote.feed(bytes).as_bytes()),
+                    None => write_waiting(&mut to, bytes),
+                });
+                if let Some(quote) = &mut quote {
+                    write_waiting(&mut to, quote.finish().as_bytes());
+                }
                 shared.copied.store(true, Ordering::SeqCst);
             })?;
         relays().push(Arc::clone(&state));
@@ -127,7 +138,7 @@ impl Relay {
         })
     }
 
-    fn stdio(&self) -> std::io::Result<(Stdio, Stdio)> {
+    pub(crate) fn stdio(&self) -> std::io::Result<(Stdio, Stdio)> {
         Ok((
             self.writer.try_clone()?.into(),
             self.writer.try_clone()?.into(),
@@ -149,13 +160,13 @@ impl Drop for Relay {
     }
 }
 
-// Copy `pipe` to `to` until its end. Once `step_ended` is set, copy only what the pipe holds then:
-// later text is from a process that the step left running, which could hold the pipe for good. A
-// failed write loses its text and stops nothing (decision-128).
+// Give what comes through `pipe` to `copy` until its end. Once `step_ended` is set, copy only what
+// the pipe holds then: later text is from a process that the step left running, which could hold the
+// pipe for good.
 fn copy_step_output(
     mut pipe: std::io::PipeReader,
-    to: &mut (impl std::io::Write + AsFd),
     step_ended: &AtomicBool,
+    mut copy: impl FnMut(&[u8]),
 ) {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
     use std::io::Read as _;
@@ -179,7 +190,7 @@ fn copy_step_output(
         match pipe.read(&mut chunk[..most]) {
             Ok(0) => return,
             Ok(len) => {
-                write_waiting(to, &chunk[..len]);
+                copy(&chunk[..len]);
                 left = left.map(|left| left - len as u64);
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -191,7 +202,7 @@ fn copy_step_output(
 
 // `write_all` that waits for a slow reader when `to` is non-blocking, as a stderr that scratchsmith
 // inherits can be. The wait has no limit, as a blocking stderr has none: `drain_relays` bounds it
-// at a signal.
+// at a signal. A failed write loses its text and stops nothing (decision-128).
 fn write_waiting(to: &mut (impl std::io::Write + AsFd), mut bytes: &[u8]) {
     use rustix::event::{poll, PollFd, PollFlags};
     while !bytes.is_empty() {
@@ -513,7 +524,7 @@ fn printed(command: &[String], until: Instant) -> bool {
 }
 
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, copy the rest of a private step's output, run the `AtSignal` commands, then end
+// left, copy the rest of what a `Relay` holds, run the `AtSignal` commands, then end
 // scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
@@ -683,6 +694,86 @@ pub fn quote_output(raw: &[u8], lines: usize) -> String {
     }
 }
 
+/// `quote_output` for output that the user has to see as it comes, such as cosign's login URL and
+/// its prompt without a line end. Each line goes behind `  | `, and only a character that breaks or
+/// reorders a line is escaped, a carriage return too. A tab stays: it can do neither. No text is
+/// left out, but a line past `LIVE_LINE_MAX` goes on behind a new bar. Public for the
+/// `workflow_commands` fuzz target.
+///
+/// It cannot see the line break that a terminal echoes when the user answers a prompt. So it depends
+/// on the tool to end the prompt's line itself, as cosign does after its code prompt.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct LiveQuote {
+    // The start of a UTF-8 character whose other bytes have not come.
+    held: Vec<u8>,
+    // The bytes of the open line so far, its `  | ` too. 0 at the start of a line.
+    line: usize,
+}
+
+/// The most bytes in a line of [`LiveQuote`]. The filter of GitHub Actions ends a line longer than
+/// `LONGEST_LINE`, and the rest would show without a bar. It counts after its own rewrite, which
+/// makes 8 bytes of the 3 in `##[`. Public for the fuzz target.
+#[doc(hidden)]
+pub const LIVE_LINE_MAX: usize = crate::actions::LONGEST_LINE / 3;
+
+impl LiveQuote {
+    /// The quote of the next `bytes`, in chunks of any size.
+    pub fn feed(&mut self, bytes: &[u8]) -> String {
+        let mut out = String::new();
+        self.held.extend_from_slice(bytes);
+        let text = std::mem::take(&mut self.held);
+        let mut chunks = text.utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            for c in chunk.valid().chars() {
+                self.show(c, &mut out);
+            }
+            let bad = chunk.invalid();
+            let cut_short = std::str::from_utf8(bad).is_err_and(|e| e.error_len().is_none());
+            if cut_short && chunks.peek().is_none() {
+                self.held = bad.to_vec();
+            } else if !bad.is_empty() {
+                self.show(char::REPLACEMENT_CHARACTER, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The end of the output, which also ends an open line.
+    pub fn finish(&mut self) -> String {
+        let mut out = String::new();
+        if !std::mem::take(&mut self.held).is_empty() {
+            self.show(char::REPLACEMENT_CHARACTER, &mut out);
+        }
+        if self.line > 0 {
+            self.show('\n', &mut out);
+        }
+        out
+    }
+
+    fn show(&mut self, c: char, out: &mut String) {
+        const BAR: &str = "  | ";
+        let mut shown = String::from(c);
+        if crate::display::breaks_a_line(c) && !matches!(c, '\n' | '\t') {
+            shown = crate::display::escape_for_display(&shown);
+        }
+        if c != '\n' && self.line + shown.len() > LIVE_LINE_MAX {
+            out.push('\n');
+            self.line = 0;
+        }
+        if self.line == 0 {
+            out.push_str(BAR);
+            self.line = BAR.len();
+        }
+        out.push_str(&shown);
+        self.line = if c == '\n' {
+            0
+        } else {
+            self.line + shown.len()
+        };
+    }
+}
+
 /// The argument bytes one exec may carry: half of what `ARG_MAX` leaves after this process's
 /// environment, which the child inherits. The kernel refuses an exec past `ARG_MAX` (E2BIG).
 pub(crate) fn exec_args_budget() -> usize {
@@ -793,6 +884,71 @@ pub(crate) mod tests {
                     buf[..bytes.len()].copy_from_slice(&bytes);
                     Ok(bytes.len())
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_live_quote_shows_each_part_at_once_and_never_breaks_a_line() {
+        let quote = |parts: &[&[u8]]| {
+            let mut quote = LiveQuote::default();
+            let mut shown: Vec<String> = parts.iter().map(|part| quote.feed(part)).collect();
+            shown.push(quote.finish());
+            shown
+        };
+        // A prompt without a line end comes out at once, and the end of the output ends its line.
+        assert_eq!(
+            quote(&[b"Go to:\n\n\t https://x/?a=1&b='2'\nEnter code: ", b"ok"]),
+            [
+                "  | Go to:\n  | \n  | \t https://x/?a=1&b='2'\n  | Enter code: ",
+                "ok",
+                "\n"
+            ]
+        );
+        assert_eq!(quote(&[b""]), ["", ""]);
+        let text = "tlog \u{e9}\u{20ac}\u{1f600}: 1\r\n\x1b[2J\u{9b}2J\u{202e}\nerror: x\n::error::y\rwarning: z"
+            .as_bytes();
+        let text = [text, b"\x9b\xe2\x82 \xf0\x9f"].concat();
+        let whole = "  | tlog \u{e9}\u{20ac}\u{1f600}: 1\\r\n  | \\u{1b}[2J\\u{9b}2J\\u{202e}\n  | error: x\n  | \
+                     ::error::y\\rwarning: z\u{fffd}\u{fffd} \u{fffd}\n";
+        for size in 1..=text.len() {
+            let parts: Vec<&[u8]> = text.chunks(size).collect();
+            assert_eq!(quote(&parts).concat(), whole, "in parts of {size}");
+        }
+    }
+
+    #[test]
+    fn a_live_quote_puts_each_part_of_a_long_line_behind_the_bar() {
+        let quote = |text: &str, size: usize| {
+            let mut quote = LiveQuote::default();
+            let mut shown: String = text
+                .as_bytes()
+                .chunks(size)
+                .map(|p| quote.feed(p))
+                .collect();
+            shown.push_str(&quote.finish());
+            shown
+        };
+        // A line that just fits stays whole, and one more byte goes behind a bar of its own.
+        let fits = "a".repeat(LIVE_LINE_MAX - 4);
+        assert_eq!(quote(&fits, 8192), format!("  | {fits}\n"));
+        assert_eq!(
+            quote(&format!("{fits}\nb"), 8192),
+            format!("  | {fits}\n  | b\n")
+        );
+        assert_eq!(
+            quote(&format!("{fits}b"), 8192),
+            format!("  | {fits}\n  | b\n")
+        );
+        // The filter's rewrite makes `##[` longer, and an escape does the same here.
+        for part in ["a", "##[", "\u{202e}", "\u{20ac}"] {
+            let text = part.repeat(2 * crate::actions::LONGEST_LINE);
+            let shown = quote(&text, 8191);
+            assert_eq!(shown, quote(&text, 1));
+            let filtered = String::from_utf8(crate::actions::neutralise(shown.as_bytes())).unwrap();
+            for line in filtered.lines() {
+                assert!(line.starts_with("  | "), "{part:?}");
+                assert!(line.len() <= crate::actions::LONGEST_LINE, "{part:?}");
             }
         }
     }
@@ -961,7 +1117,9 @@ pub(crate) mod tests {
             let text: Vec<u8> = (0..251).cycle().take(page + page / 2).collect();
             std::io::Write::write_all(&mut writer, &text).unwrap();
             let copy = std::thread::spawn(move || {
-                copy_step_output(reader, &mut to, &AtomicBool::new(true));
+                copy_step_output(reader, &AtomicBool::new(true), |bytes| {
+                    write_waiting(&mut to, bytes);
+                });
             });
             std::thread::sleep(Duration::from_millis(100));
             let mut copied = Vec::new();
