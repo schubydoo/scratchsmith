@@ -154,7 +154,8 @@ jobs:
 ```
 
 - The action installs cosign for you.
-- Pin each action to a commit SHA. The tags here are only easier to read.
+- You can pin each action to a commit SHA. The scratchsmith action then also needs `version`, as the start
+  of this page says.
 - Read the image with its digest from the field `signed` in the output `report`. The output `image`
   is empty with `--push`.
 - `smoke` does not work with `--push`. To test the image first, run the action once with

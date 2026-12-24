@@ -352,9 +352,10 @@ runs the program once, with its default arguments. If a library is missing, the 
 
 </summary>
 
-An example: you add `liba.so` with `--include`. It needs `libb.so`, which a library of the program needs
-too. `libb.so` needs `libx.so`, and only the `RPATH` of `liba.so` leads to `libx.so`. `pack` can then
-still stage `libx.so`, and `pack` and `graph` warn.
+An example: you add `liba.so` with `--include`. It needs `libb.so`. The program needs `libb.so` too, but
+through a longer chain: it needs `libk.so`, which needs `libl.so`, which needs `libb.so`. `libb.so` needs
+`libx.so`, and only the `RPATH` of `liba.so` leads to `libx.so`. `pack` then still stages `libx.so`, and
+`pack` and `graph` warn.
 
 A program loads all that it needs before it opens an `--include` library, so the loader does not search
 the `RPATH` of `liba.so` for the program. If the program needs `libb.so` at its start, and nothing else,
@@ -368,8 +369,12 @@ such as `LD_LIBRARY_PATH`, supplies `libx.so`:
 If only another `--include` library needs `libb.so`, and neither that cache nor anything else supplies
 `libx.so`, the program must first open a library that finds it.
 
-If only `liba.so` and its own libraries need `libx.so`, all is well and there is no warning. If the
-program itself needs `libx.so`, the pack fails with `unresolved dependencies`.
+If only `liba.so` and the libraries that it alone brings need `libx.so`, all is well and there is no
+warning. `pack` and `graph` fail with `unresolved dependencies` in these cases:
+
+- The program itself needs `libx.so`.
+- The program needs `libb.so` directly, or through only one library.
+- Another `--include` library needs `libb.so`, and you name it before `liba.so`.
 
 In either case, if the loader first finds a file that scratchsmith refuses, such as a text file, the
 warning names that file. The image can also hold another copy of a library than the loader's search leads

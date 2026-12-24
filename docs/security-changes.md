@@ -722,8 +722,8 @@ report on it, and where the tools write their files. Now the tools do not read s
 that the file left out. A warning names the file.
 
 One value still counts: in a pack with a scan, `pack` applies the `fail-on-severity` of a grype file as if
-you passed it to `--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file of the image that
-grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key in a form that it
+you passed it to `--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file
+of the image that grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key in a form that it
 does not read, or cannot read the configuration file, it exits `1` too. It does not see a key written
 with escapes.
 
@@ -1387,8 +1387,8 @@ config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an 
 pad one of these files, or name a large layer as its manifest, and make `unpack` hold it all in
 memory.
 
-Through 2.7.1, `unpack` read an image config only for `--platform` or beside a `manifest.json`, so any
-other config had no limit.
+Through 2.7.1, `unpack` read an image config only for `--platform` or beside a `manifest.json`.
+It did not read any other config, so a large one did not fail.
 
 Now `unpack` refuses any of these over 4 MiB, and exits `1`. It stops reading the file at the limit, and
 checks a blob's size before it reads the blob. The error names the file or the blob's digest, and the

@@ -51,7 +51,8 @@ on. The commands of this job were tested in a `debian:trixie` container with a t
 a GitLab runner.
 
 - To use your own job image, it needs `bash`, `curl`, CA certificates, `tar`, `gzip`, `sha256sum` and
-  `base64`, `ldconfig` for a glibc program, and the libraries of your program. GitLab itself needs a shell and `grep` in it.
+  `base64`, `ldconfig` for a glibc program, and the libraries of your program. GitLab itself needs a
+  shell and `grep` in it.
 - `--sbom` needs `syft` in the job image, and `--scan` needs `grype`.
 - If the login file is missing or is not valid JSON, `pack` goes on with no login and no warning. A
   registry that needs a login then refuses the push with the code `401`.
@@ -86,8 +87,9 @@ The two slashes before `.gitlab-ci.yml` are correct.
 
 The signed job was not tested. The token and the identity come from [GitLab's page on
 Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. The
-job must be in the CI file of the project itself: GitLab does not support this for a CI file from another
-repository or for a child pipeline. On your own GitLab server, push without `--sign`, or [sign with your own key](#sign-with-your-own-key).
+job must be in the CI file of the project itself: GitLab does not support this for Auto DevOps, a CI file
+from another repository or a child pipeline. On your own GitLab server, push without `--sign`, or
+[sign with your own key](#sign-with-your-own-key).
 
 ### Jenkins and others
 
