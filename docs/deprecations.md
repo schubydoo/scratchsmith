@@ -42,6 +42,8 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 | 2.6.0 | With a stored login, `--push`, `index` and `verify` fail if the token server of your registry [has only `http`, or redirects](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http`. For an identity token, this is new in 2.0.3 | Give the token server an `https` address that does not redirect |
 | 2.6.0 | In GitHub Actions, [workflow commands](ci.md#in-ci) in the output of a hook do nothing, except `::add-mask::` | Write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` or `$GITHUB_STEP_SUMMARY`, or print the command in a step of its own |
 | 2.6.0 | The text output of [`graph`](inspect.md#inspect-the-dependency-graph) starts with `binary: ` | Read `graph --format json` |
+| 2.5.0 | `--scan` with `--sbom` no longer counts Go vulnerabilities in code that the program does not link, so a `--scan-fail-on` gate can pass where it failed | To count them too, scan the saved SBOM with `grype sbom:sbom.json` |
+| 2.4.0 | `podman load` of an `--oci-archive` file names the image `docker.io/scratchsmith/<name>:packed`, not `localhost/scratchsmith/<name>:packed` | Use the short name, `scratchsmith/<name>:packed` |
 | 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 
 After the upgrade, run your pack once and read its standard error. A deprecation warning names an

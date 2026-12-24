@@ -352,12 +352,13 @@ runs the program once, with its default arguments. If a library is missing, the 
 
 </summary>
 
-An example: you add `liba.so` with `--include`. It needs `libb.so`, and only the `RPATH` of `liba.so`
-leads to `libb.so`. `pack` still stages `libb.so`, and `pack` and `graph` warn.
+An example: you add `liba.so` with `--include`. It needs `libb.so`, which a library of the program needs
+too. `libb.so` needs `libx.so`, and only the `RPATH` of `liba.so` leads to `libx.so`. `pack` can then
+still stage `libx.so`, and `pack` and `graph` warn.
 
-The warning matters if the program needs `libb.so` too. A program loads all that it needs before it
-opens an `--include` library, so the loader does not search the `RPATH` of `liba.so` for the program. If
-the program needs `libb.so` at its start, and nothing else, such as `LD_LIBRARY_PATH`, supplies it:
+A program loads all that it needs before it opens an `--include` library, so the loader does not search
+the `RPATH` of `liba.so` for the program. If the program needs `libb.so` at its start, and nothing else,
+such as `LD_LIBRARY_PATH`, supplies `libx.so`:
 
 - On musl, the program exits `127` at its start.
 - On glibc, the loader can find the copy through the image's `/etc/ld.so.cache`, so the program can
@@ -365,7 +366,10 @@ the program needs `libb.so` at its start, and nothing else, such as `LD_LIBRARY_
   needed name, such as `x.so`, the program exits `127` in the image too.
 
 If only another `--include` library needs `libb.so`, and neither that cache nor anything else supplies
-it, the program must first open a library that finds it.
+`libx.so`, the program must first open a library that finds it.
+
+If only `liba.so` and its own libraries need `libx.so`, all is well and there is no warning. If the
+program itself needs `libx.so`, the pack fails with `unresolved dependencies`.
 
 In either case, if the loader first finds a file that scratchsmith refuses, such as a text file, the
 warning names that file. The image can also hold another copy of a library than the loader's search leads
@@ -496,7 +500,7 @@ Try these in order, and test the image after each step:
    break, so check the image with `--smoke`. A scan cannot see all that is in the compressed program, so
    [some flags do not go with it](#compress-with-upx).
 
-Four small programs, as the bytes that `pack` reports. Each column adds one flag to the ones before it:
+Four small release builds, as the bytes that `pack` reports. Each column adds one flag to the ones before it:
 
 | Program | No flag | `--strip` | `--nss files` | `--nss none` | `--upx` |
 |---|---|---|---|---|---|

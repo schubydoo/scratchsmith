@@ -41,8 +41,7 @@ Other sections hold the related rules:
 Install `syft`, `grype` and, for `--sign`, `cosign`, and log in to the registry. Then run two commands:
 
 ```sh
-scratchsmith lint --fail-on no-pie --fail-on no-relro --fail-on no-nx ./app
-
+scratchsmith lint --fail-on no-pie --fail-on no-relro --fail-on no-nx ./app &&
 scratchsmith pack \
   --sbom \
   --scan-fail-on high \
@@ -59,7 +58,10 @@ scratchsmith pack \
 | [`pack --deny`](#gate-on-libraries) | the image holds that library, under any of its names |
 | [`pack --require`](#gate-on-libraries) | the image does not hold that library |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
-| [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build` |
+| [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
+
+A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so it fails `no-pie` and
+`no-relro`. For it, use only `--fail-on no-nx`.
 
 - **A failed gate exits `1`.** The gates of `pack`, except `--smoke`, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. `--smoke` runs after the load, so the image
@@ -71,7 +73,8 @@ scratchsmith pack \
 
 In the GitHub Action, use the inputs `scan-fail-on`, `deny`, `require`, `max-size` and `smoke` (see
 [Inputs](github-action.md#inputs)). Install syft and grype in an earlier step. The action has no input for
-`lint`, so run `lint` in a step of your own.
+`lint`, and it does not put scratchsmith on the `PATH`. To run `lint`, install scratchsmith with
+[`install.sh`](installation.md#one-line-install) in a step of your own.
 
 ### List the findings
 
@@ -187,7 +190,7 @@ syft and grype do not read a `.grype.yaml`, a `.syft/config.yaml` or a similar f
 where you run `pack`, because it can belong to a project that you do not trust. A warning names a file that
 is left out. Only one value of it still counts: the `fail-on-severity` of a grype file.
 
-These limits can fail the pack:
+With `--scan` or `--scan-fail-on`, these limits can fail the pack:
 
 | The limit comes from | Fails on a finding | Fails if grype could not read a file of the image |
 |---|---|---|
@@ -195,8 +198,8 @@ These limits can fail the pack:
 | `fail-on-severity` in the project's grype file | yes | yes |
 | `GRYPE_FAIL_ON_SEVERITY`, a file named in `GRYPE_CONFIG`, or your own `~/.grype.yaml` | yes | no, `pack` only warns |
 
-- The project's `fail-on-severity` works as if you passed it to `--scan-fail-on`, and the stricter of the
-  two wins.
+- The project's `fail-on-severity` does not turn the scan on. With `--scan`, it gates like the same value
+  of `--scan-fail-on`. If you pass both, the stricter of the two wins.
 - If `GRYPE_FAIL_ON_SEVERITY` is set, it replaces the project's value, also when it is empty.
 - In YAML, write the key once, on a line of its own at the top level, such as `fail-on-severity: high`. If
   `pack` finds the key in another form, or cannot read the file, it exits `1`. It does not see a key

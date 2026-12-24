@@ -168,6 +168,8 @@ docker run --rm -p 8080:8080 scratchsmith/app:packed
   image another one, run `docker tag scratchsmith/app:packed you/app:1.0`.
 - **Port:** there is no key for a port. Publish it with `-p`, as above. The image needs no `EXPOSE` for
   that.
+- **Stop:** if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
+  `docker run --init`, or set `init = true` to put [an init](configure-image.md#add-an-init) in the image.
 - **Added file:** in the image, it belongs to root and has mode `0644`, or `0755` if the source is
   executable. So your program can read it but not write it. Do not add a secret this way.
 - **Smoke run:** `smoke` runs the image once with the arguments in `cmd`. A server that still runs after

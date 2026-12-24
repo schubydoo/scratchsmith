@@ -133,6 +133,8 @@ jobs:
       id-token: write     # sign with cosign, with no key
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false        # the build cannot read the job's token from git
       - run: make                             # build ./dist/app here
       - uses: docker/login-action@v4
         with:
@@ -152,6 +154,7 @@ jobs:
 ```
 
 - The action installs cosign for you.
+- Pin each action to a commit SHA. The tags here are only easier to read.
 - Read the image with its digest from the field `signed` in the output `report`. The output `image`
   is empty with `--push`.
 - `smoke` does not work with `--push`. To test the image first, run the action once with

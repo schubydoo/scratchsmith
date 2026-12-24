@@ -50,8 +50,8 @@ GitLab sets the `CI_` variables. The `CI_REGISTRY` ones are there only if the co
 on. The commands of this job were tested in a `debian:trixie` container with a test registry, not on
 a GitLab runner.
 
-- To use your own job image, it needs `bash`, `curl`, `tar`, `sha256sum`, `base64` and
-  `ldconfig`, and the libraries of your program. GitLab itself needs a shell and `grep` in it.
+- To use your own job image, it needs `bash`, `curl`, CA certificates, `tar`, `gzip`, `sha256sum` and
+  `base64`, `ldconfig` for a glibc program, and the libraries of your program. GitLab itself needs a shell and `grep` in it.
 - `--sbom` needs `syft` in the job image, and `--scan` needs `grype`.
 - If the login file is missing or is not valid JSON, `pack` goes on with no login and no warning. A
   registry that needs a login then refuses the push with the code `401`.
@@ -85,8 +85,9 @@ scratchsmith verify registry.gitlab.com/you/app@sha256:... \
 The two slashes before `.gitlab-ci.yml` are correct.
 
 The signed job was not tested. The token and the identity come from [GitLab's page on
-Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. On your
-own GitLab server, push without `--sign`, or [sign with your own key](#sign-with-your-own-key).
+Sigstore](https://docs.gitlab.com/ci/yaml/signing_examples/), which is for gitlab.com only. The
+job must be in the CI file of the project itself: GitLab does not support this for a CI file from another
+repository or for a child pipeline. On your own GitLab server, push without `--sign`, or [sign with your own key](#sign-with-your-own-key).
 
 ### Jenkins and others
 
@@ -94,7 +95,8 @@ Use the same steps with the variables of your system, and push without `--sign`.
 
 ### Sign with your own key
 
-Push with no tag, and sign the digest that the report names:
+Install `cosign` and `jq` in the job, and give it your key file. Push with no tag, and sign the digest
+that the report names:
 
 ```sh
 scratchsmith pack --push registry.example.com/you/app --push-untagged --format json ./app > report.json

@@ -354,8 +354,9 @@ Find your message, or the nearest one.
 
 **`docker load failed`, or `running docker load (is the docker engine running?)`**
 
-`pack` cannot reach Docker. Run `docker images`. If that fails too, start Docker, or give your user
-access to it. To pack without Docker, [write an OCI archive](#write-an-oci-archive) or
+Read the end of the message, which gives the reason. Usually `pack` cannot reach Docker. Run
+`docker images`. If that fails too, install or start Docker, or give your user access to it. To pack
+without Docker, [write an OCI archive](#write-an-oci-archive) or
 [push to a registry](#push-to-a-registry). For podman or nerdctl, pass
 [`--runtime`](#load-the-image-into-a-container-engine).
 
@@ -476,7 +477,8 @@ Read the warnings of the pack:
 **`Name or service not known`**
 
 Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
-`--nss files,dns`. If the program looks up users or groups, keep `files`.
+`--nss files,dns`. If the program looks up users or groups, keep `files`. If you did not set `--nss`,
+check the host name.
 
 **A certificate error, such as `curl: (77) error setting certificate file` or `x509: certificate
 signed by unknown authority`**
@@ -486,7 +488,8 @@ The image has no CA certificates by default. Add
 
 **`exec: "sh": executable file not found in $PATH`**
 
-The image has no shell. Start the program directly, with no `sh -c`.
+The image has no shell, so `docker exec … sh` and `--entrypoint sh` cannot work. Start the program
+directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
@@ -499,7 +502,7 @@ A plugin, a configuration file or a data file is probably missing. To see which 
 **`--smoke` passed, but the image does not work**
 
 A pass normally means that the program started. A program that starts and then stops with its own
-error still passes. Run the image and test what you need.
+error usually still passes. Run the image and test what you need.
 
 If the smoke run printed a warning, read it. With exit code 125, or an unclear answer of nerdctl, the
 program may not have run. See [which results fail it](check-image.md#smoke-run-the-image).
@@ -529,7 +532,7 @@ These sections were on this page before.
 - <a id="add-a-program-with-its-libraries"></a>[Add a program with its libraries](configure-image.md#add-a-program-with-its-libraries)
 - <a id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run"></a>[An added shared library: its libc, its libraries and the smoke run](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run)
 - <a id="add-a-library-loaded-with-dlopen"></a>[Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen)
-- <a id="library-only-an-include-finds"></a>[A library that only an `--include` file finds](configure-image.md#library-only-an-include-finds)
+- <a id="library-only-an-include-finds"></a>[A library that only an `--include` library finds](configure-image.md#library-only-an-include-finds)
 - <a id="keep-a-symlink-as-a-symlink"></a>[Keep a symlink as a symlink](configure-image.md#keep-a-symlink-as-a-symlink)
 - <a id="stage-a-locale"></a>[Stage a locale](configure-image.md#stage-a-locale)
 - <a id="trim-the-nss-modules"></a>[Trim the NSS modules](configure-image.md#trim-the-nss-modules)

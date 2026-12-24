@@ -103,7 +103,7 @@ runner.
 
 - a `cosign` with `sign --signing-config`
 - `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
-- `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `setsid`, `sleep`, `syft`,
+- `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `sleep`, `syft`,
   `unshare -r` and `unshare -Urpf --mount-proc`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
@@ -231,7 +231,7 @@ A change that breaks one of these is wrong, even with every test green:
 | A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |
 | A new workflow that runs cargo | Add a `setup-rust-toolchain` step with [the Rust version of the release](#rust-versions-in-ci). | Nothing, if the step is missing. A wrong version fails `scripts/check_rust_toolchains.py`. |
 
-When the strict CI gate is on (see [Development setup](#development-setup)), each golden check
+When the strict CI gate is on (see [Tests in CI](#tests-in-ci)), each golden check
 refuses `BLESS`.
 
 Two scripts only print, for you to judge:
