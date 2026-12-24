@@ -24,7 +24,9 @@ A breaking change to any of these requires a new **major** version. No other sur
   it ships. A minor release can add a field, so a script must ignore a field that it does not know. A
   minor release can also add a new value to a field that the docs mark as open to new values. A field
   gets that mark only in the release that adds the field. For such a field, a script must expect a
-  value that it does not know.
+  value that it does not know. A field can also hold what a new accepted value of a flag, a config key
+  or an Action input puts there, such as the name of a new `--fail-on` gate in `violations`. Only a run
+  that uses that value gets it.
 - **Hook environment**: the variables that a `[hooks]` command gets beside scratchsmith's own
   environment, and what they hold. [Hooks](docs/ci.md#run-your-own-steps-before-and-after-a-pack) has
   their names.

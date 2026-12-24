@@ -37,12 +37,14 @@ report. With exit `1`, it depends on the command:
 
 This section describes what the commands do now.
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) says what stays
-the same between releases. Two of its rules matter for a parser:
+the same between releases. Three of its rules matter for a parser:
 
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
   (`verify`), and `source.ecosystem` and `source.verified` (`pack`).
+- If you use a flag value that a later release added, such as a new `--fail-on` gate, the report can name it,
+  as in `violations`.
 
 ## The `pack` JSON report
 
