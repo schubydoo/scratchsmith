@@ -559,6 +559,18 @@ pub(crate) fn is_host(root: &Path) -> bool {
     root == Path::new("/")
 }
 
+/// The default library dirs of a glibc root, in search order, relative to it.
+pub(crate) const DEFAULT_DIRS: [&str; 8] = [
+    "lib64",
+    "usr/lib64",
+    "lib",
+    "usr/lib",
+    "lib/x86_64-linux-gnu",
+    "usr/lib/x86_64-linux-gnu",
+    "lib/aarch64-linux-gnu",
+    "usr/lib/aarch64-linux-gnu",
+];
+
 /// A pinned root filesystem to resolve against, plus the loader's default search
 /// dirs under it. Pinning the root (rather than trusting the host) is what makes
 /// resolution reproducible; the host environment is never consulted.
@@ -578,17 +590,7 @@ impl Sysroot {
     /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        let rel = [
-            "lib64",
-            "usr/lib64",
-            "lib",
-            "usr/lib",
-            "lib/x86_64-linux-gnu",
-            "usr/lib/x86_64-linux-gnu",
-            "lib/aarch64-linux-gnu",
-            "usr/lib/aarch64-linux-gnu",
-        ];
-        let default_dirs = rel.iter().map(|d| root.join(d)).collect();
+        let default_dirs = DEFAULT_DIRS.iter().map(|d| root.join(d)).collect();
         Sysroot {
             root: Root::new(root),
             default_dirs,
@@ -650,6 +652,10 @@ pub struct DepEdge {
     pub as_written: bool,
     /// The `DST` of `from`, when that is an `--add-binary` file and this edge is `as_written`.
     pub placed: Option<PathBuf>,
+    /// For a bare name of a glibc object: the path on the host at which an RPATH or RUNPATH entry
+    /// that the loader searches has the file. With `None`, the image's loader takes it from its
+    /// cache.
+    pub searched: Option<PathBuf>,
 }
 
 impl DepEdge {
@@ -3309,6 +3315,9 @@ impl<'a> GlibcWalk<'a> {
         } else {
             Vec::new()
         };
+        let mut entries = object.search.dirs.iter().zip(&object.search.gaps);
+        let searched = is_bare(soname)
+            && entries.any(|(dir, gap)| gap.is_none() && dir.join(soname) == *found);
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
@@ -3321,6 +3330,7 @@ impl<'a> GlibcWalk<'a> {
             opened,
             expanded,
             placed: None,
+            searched: searched.then(|| found.clone()),
         });
         if !self.visited.insert(real.clone()) {
             return false;

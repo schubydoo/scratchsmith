@@ -3,17 +3,18 @@
 //! It scans the staged directories the way `ldconfig -r` does (glibc 2.39 `elf/ldconfig.c`
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack keeps the cache of the host's `ldconfig`, but makes the soname links here
-//! (`link_sonames`).
+//! (`link_sonames`) and corrects a type that depends on the file system (`set_types`).
+//! `search_order` picks the order of the directories for both.
 
 use crate::display::printable;
-use crate::resolver::{canonical_in, is_dso};
+use crate::resolver::{canonical_in, is_dso, DEFAULT_DIRS};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
 use goblin::elf::Elf;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -26,6 +27,7 @@ const ENTRY: usize = 24;
 const ENDIAN_LITTLE: u8 = 2;
 const FLAG_ELF_LIBC6: i32 = 0x0003;
 const FLAG_X8664_LIB64: i32 = 0x0300;
+const FLAG_X8664_LIBX32: i32 = 0x0800;
 const FLAG_AARCH64_LIB64: i32 = 0x0a00;
 
 /// One cache entry: ld.so looks up `soname` and opens `path` (an image path).
@@ -73,10 +75,12 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 /// `glibc-hwcaps` listed after the directory that holds it (glibc 2.33 or later), and one whose
 /// name `ldconfig` does not read whole, such as one with a `#`.
 ///
+/// Returns what `ldconfig` will cache, as far as this scan sees it.
+///
 /// # Errors
 ///
 /// Fails if a link cannot be made for another reason, or a wrong one not removed.
-pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<()> {
+pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Scan> {
     // The links are for this host's ldconfig, so an unlisted machine has the host's `char`.
     let (triplet, signed) = target(machine).map_or(
         (None, std::ffi::c_char::MIN != 0),
@@ -88,10 +92,12 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
         triplet,
         signed,
         // The ldconfig of x86_64 takes the three x86 ABIs. Most others do not check the machine.
-        |elf| match elf.header.e_machine {
-            _ if machine != EM_X86_64 => true,
-            EM_386 => !elf.is_64,
-            e_machine => e_machine == EM_X86_64,
+        |elf| match (elf.header.e_machine, elf.is_64) {
+            _ if machine != EM_X86_64 => Some(FLAG_ELF_LIBC6),
+            (EM_386, false) => Some(FLAG_ELF_LIBC6),
+            (EM_X86_64, true) => Some(FLAG_ELF_LIBC6 | FLAG_X8664_LIB64),
+            (EM_X86_64, false) => Some(FLAG_ELF_LIBC6 | FLAG_X8664_LIBX32),
+            _ => None,
         },
         |root, dir, name, soname| match link_soname(root, dir, name, soname) {
             Err(e)
@@ -103,7 +109,6 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
             made => made,
         },
     )
-    .map(drop)
 }
 
 /// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
@@ -120,33 +125,37 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
         conf_dirs,
         Some(triplet),
         signed,
-        |elf| elf.is_64 && elf.header.e_machine == machine,
+        |elf| (elf.is_64 && elf.header.e_machine == machine).then_some(flags),
         link_soname,
     )?
-    .into_iter()
-    .map(|(soname, path)| Entry {
-        soname,
-        path,
-        flags,
-    })
-    .collect();
+    .entries;
+    // The path leads to a file that ld.so refuses, so the entry would only hide another directory's.
+    entries.retain(|e| e.flags == flags);
     // `compare` in cache.c: descending by soname. All entries share one flags value and no
     // hwcaps, and the sort is stable, as ldconfig's insertion is.
     entries.sort_by(|a, b| libcmp(&b.soname, &a.soname, signed));
     Ok(entries)
 }
 
-// The soname and image path of each library found, in the order of the directories. `wanted` picks
-// the libraries. `link` makes the link of a soname, from the root, the directory, the library's name
-// and the soname.
+/// The libraries that a scan found.
+pub(crate) struct Scan {
+    /// In the order of the directories. The flags are those of the file that the path leads to, or 0
+    /// for a file that the scan does not take.
+    pub(crate) entries: Vec<Entry>,
+    /// Whether libraries of two types share a soname in one directory.
+    pub(crate) mixed: bool,
+}
+
+// `wanted` picks the libraries, and gives the cache flags of each. `link` makes the link of a soname,
+// from the root, the directory, the library's name and the soname.
 fn scan_with(
     root: &Path,
     conf_dirs: &[PathBuf],
     triplet: Option<&str>,
     signed: bool,
-    wanted: impl Fn(&Elf) -> bool,
+    wanted: impl Fn(&Elf) -> Option<i32>,
     link: impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+) -> Result<Scan> {
     // ldconfig's built-in directories, after the configured ones (Debian's multiarch order,
     // which matches the loader's own search on the supported targets). They are enough on any host:
     // a pack lists the directory of each library that it resolves, except one with a line break.
@@ -158,7 +167,10 @@ fn scan_with(
         .collect();
 
     let mut seen = HashSet::new();
-    let mut found = Vec::new();
+    let mut scan = Scan {
+        entries: Vec::new(),
+        mixed: false,
+    };
     for dir in conf_dirs.iter().chain(&system) {
         // ldconfig drops trailing slashes and keeps the path as written in the entry.
         let shown = dir.as_os_str().as_bytes();
@@ -178,30 +190,40 @@ fn scan_with(
         if !seen.insert((meta.dev(), meta.ino())) {
             continue;
         }
-        for soname in search_dir(root, &host, signed, &wanted, &link)? {
+        for (soname, flags, mixed) in search_dir(root, &host, signed, &wanted, &link)? {
             let mut path = shown.to_vec();
             path.push(b'/');
             path.extend_from_slice(&soname);
-            found.push((soname, path));
+            scan.entries.push(Entry {
+                soname,
+                path,
+                flags,
+            });
+            scan.mixed |= mixed;
         }
     }
-    Ok(found)
+    Ok(scan)
 }
 
 struct Dlib {
     name: Vec<u8>,
     soname: Vec<u8>,
     is_link: bool,
+    // Of the library at `name`.
+    flags: i32,
+    // Whether another library of the soname has other flags.
+    mixed: bool,
 }
 
-// The sonames that ldconfig caches for one directory, creating the soname links it would.
+// The sonames that ldconfig caches for one directory, creating the soname links it would. Each with
+// the flags of the file that its path leads to, as in `Scan`, and whether its libraries differ in them.
 fn search_dir(
     root: &Path,
     dir: &Path,
     signed: bool,
-    wanted: &impl Fn(&Elf) -> bool,
+    wanted: &impl Fn(&Elf) -> Option<i32>,
     link: &impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<Vec<(Vec<u8>, i32, bool)>> {
     let Ok(listing) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
@@ -211,6 +233,7 @@ fn search_dir(
         .collect();
     names.sort();
 
+    let mut types: HashMap<&[u8], i32> = HashMap::new();
     let mut dlibs: Vec<Dlib> = Vec::new();
     for name in &names {
         let n = name.as_bytes();
@@ -233,12 +256,13 @@ fn search_dir(
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let Some(mut soname) = std::fs::read(&real)
+        let Some((mut soname, flags)) = std::fs::read(&real)
             .ok()
             .and_then(|b| dso_soname(&b, wanted, n))
         else {
             continue;
         };
+        types.insert(n, flags);
         // DT_SONAME is read out of the file and names the link made next to it, so a name
         // that is not one plain file name would place that link outside the directory.
         if soname.is_empty() || soname.contains(&b'/') || soname == b"." || soname == b".." {
@@ -255,27 +279,39 @@ fn search_dir(
         match dlibs.iter_mut().find(|d| d.soname == soname) {
             // Prefer a file to a link, else the newer name.
             Some(d) => {
+                d.mixed |= d.flags != flags;
                 if (!is_link && d.is_link)
                     || (is_link == d.is_link && libcmp(&d.name, n, signed) == Ordering::Less)
                 {
                     d.name = n.to_vec();
                     d.is_link = is_link;
+                    d.flags = flags;
                 }
             }
             None => dlibs.push(Dlib {
                 name: n.to_vec(),
                 soname,
                 is_link,
+                flags,
+                mixed: false,
             }),
         }
     }
 
-    for d in &dlibs {
+    for d in &mut dlibs {
         if !d.is_link && d.name != d.soname {
             link(root, dir, &d.name, &d.soname)?;
+            // A file that holds the name stays, whatever it is.
+            let at = dir.join(std::ffi::OsStr::from_bytes(&d.soname));
+            if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file()) {
+                let flags = types.get(&d.soname[..]).copied().unwrap_or(0);
+                d.mixed |= d.flags != flags;
+                d.flags = flags;
+            }
         }
     }
-    Ok(dlibs.into_iter().map(|d| d.soname).collect())
+    let sonames = dlibs.into_iter().map(|d| (d.soname, d.flags, d.mixed));
+    Ok(sonames.collect())
 }
 
 // `create_links`: point the soname at the library unless a file already holds that name or
@@ -739,16 +775,137 @@ fn soname_starts<B: SonameBytes + ?Sized>(
 }
 
 // `process_elf_file`: a shared object that `wanted` takes, with a dynamic string table. Its
-// soname, or `file_name` when it has none; `None` when ldconfig would skip the file.
-fn dso_soname(bytes: &[u8], wanted: &impl Fn(&Elf) -> bool, file_name: &[u8]) -> Option<Vec<u8>> {
+// soname, or `file_name` when it has none, and its flags; `None` when ldconfig would skip the file.
+fn dso_soname(
+    bytes: &[u8],
+    wanted: &impl Fn(&Elf) -> Option<i32>,
+    file_name: &[u8],
+) -> Option<(Vec<u8>, i32)> {
     let elf = Elf::parse(bytes).ok()?;
-    if elf.header.e_type != ET_DYN || !wanted(&elf) {
+    if elf.header.e_type != ET_DYN {
         return None;
     }
+    let flags = wanted(&elf)?;
     if elf.dynamic.as_ref()?.info.strtab == 0 {
         return None;
     }
-    Some(elf.soname.map_or(file_name, str::as_bytes).to_vec())
+    let soname = elf.soname.map_or(file_name, str::as_bytes).to_vec();
+    Some((soname, flags))
+}
+
+/// `dirs` in an order in which the cache leads to the right copy of each soname that two of them
+/// hold: ld.so takes the entry of the first one. `entries` are what a scan of `dirs` found. A `wish`
+/// names the directory from which a program must get a soname, and an earlier one goes first where two
+/// conflict. With no wish, a default directory wins, as in ld.so's own search. `dirs` that are right
+/// already stay as they are, so that the image does too.
+pub(crate) fn search_order(
+    dirs: &[PathBuf],
+    entries: &[Entry],
+    wishes: &[(&str, PathBuf)],
+) -> Vec<PathBuf> {
+    let index: HashMap<&Path, usize> = dirs.iter().map(PathBuf::as_path).zip(0..).collect();
+    // ld.so passes over an entry of another type, so only libraries of one type compete.
+    let mut holders: BTreeMap<(&[u8], i32), BTreeSet<usize>> = BTreeMap::new();
+    for e in entries {
+        let dir = Path::new(std::ffi::OsStr::from_bytes(&e.path)).parent();
+        if let Some(&at) = dir.and_then(|dir| index.get(dir)) {
+            holders.entry((&e.soname, e.flags)).or_default().insert(at);
+        }
+    }
+    holders.retain(|_, at| at.len() > 1);
+    // For each such soname, the directory that goes first, then all that hold it.
+    let mut firsts: Vec<(usize, BTreeSet<usize>)> = Vec::new();
+    for (soname, dir) in wishes {
+        let Some(&at) = index.get(dir.as_path()) else {
+            continue;
+        };
+        let of_soname =
+            holders.range((soname.as_bytes(), i32::MIN)..=(soname.as_bytes(), i32::MAX));
+        let held = of_soname
+            .filter(|(_, held)| held.contains(&at))
+            .map(|(key, _)| *key)
+            .next();
+        firsts.extend(held.and_then(|key| Some((at, holders.remove(&key)?))));
+    }
+    for held in holders.into_values() {
+        let default = DEFAULT_DIRS.iter().find_map(|dir| {
+            let at = index.get(Path::new("/").join(dir).as_path())?;
+            held.contains(at).then_some(*at)
+        });
+        firsts.extend(default.or(held.first().copied()).map(|at| (at, held)));
+    }
+    if firsts.iter().all(|(at, held)| held.first() == Some(at)) {
+        return dirs.to_vec();
+    }
+    // All that must go before each directory. One with a smaller set never has to follow one with a
+    // larger set, so the sizes give an order.
+    let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); dirs.len()];
+    for (first, held) in firsts {
+        for next in held {
+            if next == first || before[next].contains(&first) || before[first].contains(&next) {
+                continue;
+            }
+            let mut head = before[first].clone();
+            head.insert(first);
+            for (at, set) in before.iter_mut().enumerate() {
+                if at == next || set.contains(&next) {
+                    set.extend(&head);
+                }
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..dirs.len()).collect();
+    order.sort_by_key(|&at| before[at].len());
+    order.into_iter().map(|at| dirs[at].clone()).collect()
+}
+
+/// Set the type of each entry of `cache`, which the host's `ldconfig` wrote, to that of the file its
+/// path leads to, as `entries` from [`link_sonames`] say it. For libraries of two types with one soname
+/// in one directory, `ldconfig` records the type of the one that the file system lists first.
+///
+/// # Errors
+///
+/// Fails if `cache` is not a new-format cache.
+pub(crate) fn set_types(cache: &mut [u8], entries: &[Entry]) -> Result<()> {
+    let known: HashMap<&[u8], (usize, i32)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.flags != 0)
+        .map(|(at, e)| (&e.path[..], (at, e.flags)))
+        .collect();
+    let written = parse(cache)?;
+    let table = &mut cache[HEADER..HEADER + written.len() * ENTRY];
+    let mut rows: Vec<_> = written
+        .into_iter()
+        .zip(table.as_chunks::<ENTRY>().0)
+        .map(|(mut e, row)| {
+            let mut row = *row;
+            let (at, flags) = known
+                .get(&e.path[..])
+                .copied()
+                .unwrap_or((usize::MAX, e.flags));
+            e.flags = flags;
+            row[..4].copy_from_slice(&flags.to_le_bytes());
+            // An entry with hwcaps goes before one without, in the order of its hwcaps.
+            let place = if row[16..] == [0; 8] {
+                (true, at)
+            } else {
+                (false, 0)
+            };
+            (e, place, row)
+        })
+        .collect();
+    // `compare` in cache.c, then the order of the directories.
+    let signed = std::ffi::c_char::MIN != 0;
+    rows.sort_by(|(a, a_at, _), (b, b_at, _)| {
+        libcmp(&b.soname, &a.soname, signed)
+            .then(b.flags.cmp(&a.flags))
+            .then(a_at.cmp(b_at))
+    });
+    for (to, (_, _, row)) in table.as_chunks_mut::<ENTRY>().0.iter_mut().zip(&rows) {
+        *to = *row;
+    }
+    Ok(())
 }
 
 // `skip_dso_based_on_name`: prelink, rpm and dpkg temporary files.
@@ -1104,12 +1261,14 @@ pub(crate) mod tests {
             put(root, "/opt/app/lib/libchain.so.1.2.3", &dso);
             link(root, "/opt/app/lib/libchain.so.1.2", "libchain.so.1.2.3");
             link(root, "/opt/app/lib/libchain.so.1", "libchain.so.1.2");
+            // Made first, with the file it leads to, so that no file system lists only these first.
+            link(root, "/opt/app/lib/libboth.so.1", "libboth.so.1.1");
             // ldconfig takes a library of each x86 ABI, by its version, and no other machine's.
             for (name, dso) in [
                 ("libsmall.so.1.0", dso32_bytes(EM_386, "libsmall.so.1")),
                 ("libx32.so.1.0", dso32_bytes(EM_X86_64, "libx32.so.1")),
-                ("libboth.so.1.0", tiny_dso(EM_X86_64, Some("libboth.so.1"))),
                 ("libboth.so.1.1", dso32_bytes(EM_386, "libboth.so.1")),
+                ("libboth.so.1.0", tiny_dso(EM_X86_64, Some("libboth.so.1"))),
                 ("libodd.so.1.0", tiny_dso(EM_386, Some("libodd.so.1"))),
                 ("libmix.so.1.0", tiny_dso(EM_X86_64, Some("libmix.so.1"))),
                 ("libmix.so.1.1", tiny_dso(EM_AARCH64, Some("libmix.so.1"))),
@@ -1126,7 +1285,8 @@ pub(crate) mod tests {
             put(root, "/etc/ld.so.conf", (CONF.join("\n") + "\n").as_bytes());
         }
         let before = links(ours.path());
-        link_sonames(ours.path(), &conf(), EM_X86_64).unwrap();
+        let found = link_sonames(ours.path(), &conf(), EM_X86_64).unwrap();
+        assert!(found.mixed);
         assert_ne!(links(ours.path()), before);
         let small = ours.path().join("opt/app/lib/libsmall.so.1");
         assert_eq!(fs::read_link(small).unwrap(), Path::new("libsmall.so.1.0"));
@@ -1141,7 +1301,13 @@ pub(crate) mod tests {
         }
         assert_eq!(links(ours.path()), links(theirs.path()));
         // For two ABIs with one soname, ldconfig records the type of the first entry in the directory,
-        // with `-X` too. Our link is one more entry, so the two runs can differ (TASK-920).
+        // with `-X` too, so `set_types` corrects ours: the link leads to the 32-bit library.
+        let at = ours.path().join("etc/ld.so.cache");
+        let mut bytes = fs::read(&at).unwrap();
+        set_types(&mut bytes, &found.entries).unwrap();
+        fs::write(&at, &bytes).unwrap();
+        let both = "libboth.so.1 0x0003 /opt/app/lib/libboth.so.1".to_string();
+        assert!(shown(&parse(&bytes).unwrap()).contains(&both));
         let cache = |root: &Path| {
             let bytes = fs::read(root.join("etc/ld.so.cache")).unwrap();
             let mut entries = shown(&parse(&bytes).unwrap());
@@ -1151,6 +1317,128 @@ pub(crate) mod tests {
             entries
         };
         assert_eq!(cache(ours.path()), cache(theirs.path()));
+    }
+
+    fn entry(soname: &str, dir: &str, flags: i32) -> Entry {
+        Entry {
+            soname: soname.into(),
+            path: format!("{dir}/{soname}").into(),
+            flags,
+        }
+    }
+
+    // Whatever types ldconfig recorded, and the order that they gave the entries, the cache is one.
+    // An entry that the scan does not know keeps its type.
+    #[test]
+    fn set_types_gives_one_cache_for_any_recorded_type() {
+        let want = [
+            entry("libz.so.1", "/unknown", 0x0803),
+            entry("libz.so.1", "/b", 0x0303),
+            entry("libz.so.1", "/a", 0x0303),
+            entry("libz.so.1", "/c", 0x0003),
+            entry("liba.so.1", "/a", 0x0003),
+        ];
+        // The directories are searched in this order, not by name.
+        let found = [&want[1], &want[2], &want[3], &want[4]].map(Entry::clone);
+        for recorded in 0..16 {
+            let mut written = want.clone();
+            for (bit, e) in written[1..].iter_mut().enumerate() {
+                e.flags = if recorded >> bit & 1 == 0 {
+                    0x0303
+                } else {
+                    0x0003
+                };
+            }
+            written.sort_by(|a, b| b.soname.cmp(&a.soname).then(b.flags.cmp(&a.flags)));
+            let mut cache = encode(&written).unwrap();
+            set_types(&mut cache, &found).unwrap();
+            assert_eq!(parse(&cache).unwrap(), want, "{recorded}");
+        }
+        assert!(set_types(&mut b"ld.so-1.7.0".to_vec(), &found).is_err());
+    }
+
+    // A file that holds the soname's name stays, so the path leads to it and not to the newer library.
+    // The loader refuses a file of another type, so such an entry would only hide the next one.
+    #[test]
+    fn a_name_held_by_a_file_of_another_type_gets_no_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root, "/a/libz.so.1", &dso32_bytes(EM_386, "libz.so.1"));
+        for at in ["/a/libz.so.1.2", "/b/libz.so.1"] {
+            put(root, at, &tiny_dso(EM_X86_64, Some("libz.so.1")));
+        }
+        let conf = ["/a", "/b"].map(PathBuf::from);
+        let entries = scan(root, &conf, EM_X86_64).unwrap();
+        assert_eq!(entries, [entry("libz.so.1", "/b", 0x0303)]);
+        // The host's ldconfig writes that entry, so it gets the type of the file.
+        let found = link_sonames(root, &conf, EM_X86_64).unwrap();
+        assert!(found.mixed);
+        assert_eq!(found.entries[0], entry("libz.so.1", "/a", 0x0003));
+    }
+
+    #[test]
+    fn search_order_puts_the_directory_of_each_resolved_copy_first() {
+        let dirs = ["/lib64", "/opt/lib", "/usr/lib", "/zz"].map(PathBuf::from);
+        let both = |dirs: &[&str]| -> Vec<Entry> {
+            let sonames = dirs.iter().map(|dir| entry("libz.so.1", dir, 0x0303));
+            sonames
+                .chain([entry("libc.so.6", "/usr/lib", 0x0303)])
+                .collect()
+        };
+        let order = |entries: &[Entry], wishes: &[(&str, &str)]| {
+            let wishes: Vec<_> = wishes.iter().map(|(s, dir)| (*s, dir.into())).collect();
+            let order = search_order(&dirs, entries, &wishes);
+            order
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let sorted = "/lib64 /opt/lib /usr/lib /zz";
+        // One copy, or one that is first already: nothing moves.
+        assert_eq!(
+            order(&both(&["/opt/lib"]), &[("libz.so.1", "/opt/lib")]),
+            sorted
+        );
+        let two = both(&["/opt/lib", "/usr/lib"]);
+        assert_eq!(order(&two, &[("libz.so.1", "/opt/lib")]), sorted);
+        assert_eq!(order(&both(&["/opt/lib", "/zz"]), &[]), sorted);
+        // The wish, else the default directory.
+        let moved = "/lib64 /usr/lib /zz /opt/lib";
+        assert_eq!(order(&two, &[("libz.so.1", "/usr/lib")]), moved);
+        assert_eq!(order(&two, &[]), moved);
+        let three = both(&["/opt/lib", "/usr/lib", "/zz"]);
+        assert_eq!(
+            order(&three, &[("libz.so.1", "/zz")]),
+            "/lib64 /zz /opt/lib /usr/lib"
+        );
+        // The first of two wishes for one soname counts, and a directory with no copy is none.
+        let wishes = [
+            ("libz.so.1", "/lib64"),
+            ("libz.so.1", "/zz"),
+            ("libz.so.1", "/usr/lib"),
+        ];
+        assert_eq!(order(&three, &wishes), "/lib64 /zz /opt/lib /usr/lib");
+        // Two sonames that want opposite orders: the first one gets it.
+        let mut crossed = two.clone();
+        crossed.extend(["/opt/lib", "/usr/lib"].map(|dir| entry("libq.so.1", dir, 0x0303)));
+        let wishes = [("libq.so.1", "/usr/lib"), ("libz.so.1", "/opt/lib")];
+        assert_eq!(order(&crossed, &wishes), moved);
+        // Two orders that fit together through a third directory.
+        let chain = [
+            entry("libq.so.1", "/zz", 0x0303),
+            entry("libq.so.1", "/usr/lib", 0x0303),
+            entry("libz.so.1", "/usr/lib", 0x0303),
+            entry("libz.so.1", "/opt/lib", 0x0303),
+        ];
+        let wishes = [("libz.so.1", "/usr/lib"), ("libq.so.1", "/zz")];
+        assert_eq!(order(&chain, &wishes), "/lib64 /zz /usr/lib /opt/lib");
+        // The loader passes over a copy of another type, so it does not compete.
+        let types = [
+            entry("libz.so.1", "/opt/lib", 0x0003),
+            entry("libz.so.1", "/usr/lib", 0x0303),
+        ];
+        assert_eq!(order(&types, &[("libz.so.1", "/usr/lib")]), sorted);
     }
 
     // ldconfig checks the machine only on x86. The links need no cache format, so a host without one

@@ -130,6 +130,54 @@ fn an_arm64_binary_packed_from_an_arm64_root_runs_under_qemu() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello from arm64\n");
 }
 
+// Two copies of libgreet in one image: the packed program finds its own over a link in RUNPATH that the
+// image lacks, so through the cache, and the added program finds the other one by RUNPATH. Each loads
+// the copy that it resolved to, whichever directory sorts first.
+#[test]
+fn each_program_loads_the_copy_it_resolved_to_from_the_arm64_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let Some(built) = build(&dir) else { return };
+    if !tool_available("qemu-aarch64") {
+        return skip_required("no qemu-aarch64 (qemu-user)");
+    }
+    let app = dir.join("app");
+    // `greet` searches lib64, which becomes a link to a directory that sorts after `aarch64`.
+    std::fs::rename(app.join("lib64"), app.join("zz")).unwrap();
+    std::os::unix::fs::symlink("zz", app.join("lib64")).unwrap();
+    let src = dir.join("other.c");
+    std::fs::write(
+        &src,
+        "const char *greet(void) { return \"the other copy\"; }\n",
+    )
+    .unwrap();
+    let made = Command::new(CROSS_CC)
+        .args(["-shared", "-fPIC", "-Wl,-soname,libgreet.so.1", "-o"])
+        .args([&app.join("aarch64/libgreet.so.1"), &src])
+        .status();
+    assert!(made.unwrap().success());
+    let rootfs = dir.join("rootfs");
+    let opts = PackOptions {
+        add_binaries: vec![
+            scratchsmith::stager::AddFile::parse(built.plat.to_str().unwrap()).unwrap(),
+        ],
+        ..opts()
+    };
+    scratchsmith::pack::stage_only(&built.greet, &rootfs, &opts).unwrap();
+    for (program, want) in [
+        (&built.greet, "hello from arm64\n"),
+        (&built.plat, "the other copy\n"),
+    ] {
+        let out = Command::new("qemu-aarch64")
+            .arg("-L")
+            .arg(&rootfs)
+            .arg(rootfs.join(program.strip_prefix("/").unwrap()))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{out:?}");
+    }
+}
+
 // `$PLATFORM` in an arm64 RUNPATH expands to `aarch64`, the loader's own value there.
 #[test]
 fn platform_in_an_arm64_runpath_expands_to_aarch64() {
