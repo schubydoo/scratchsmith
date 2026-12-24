@@ -14,14 +14,13 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 
 Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
 link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
+If `--symlinks` keeps a link of an added file, see
+[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci).
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
 Some sections are closed at first. Select the title of a section to open it.
-
-If `--symlinks` keeps a link of an added file, see
-[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 Other sections hold the related rules:
 
