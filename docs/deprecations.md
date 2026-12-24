@@ -291,10 +291,12 @@ No tolerance is listed now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 Some changes close a security hole, so they do not wait for a major version. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, fail a gate
-that would pass what it did not check, stop using a file that the user did not name, or make a result
-safe that is itself the hazard. Each case below says what the old versions did, and what scratchsmith does
-now. The cases are in
+in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, that
+scratchsmith cannot tell from the attack, or that goes past a limit that stops the attack. It also
+lets one fail a gate that would pass what it did not check, stop using a file that the user did not
+name, or make a result safe that is itself the hazard. Each case below says what the old versions did,
+and what scratchsmith does now. If a refusal can also hit rare valid input, the case names that input,
+and a way around the refusal if there is one. The cases are in
 seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
@@ -481,7 +483,7 @@ image depends on one.
 `pack` also stages the NSS modules from libc's directory
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2`, as `--nss` selects). Through 2.5.0,
 `pack` copied whatever sat at those names. Now a module that is not a regular file refuses the
-pack in the same way.
+pack in the same way. If the program needs no name lookups, leave the module out with `--nss`.
 
 A FIFO that you name with `--include` is still read, so `graph --include <(cat libplugin.so)`
 works. `pack` reads it too, but then it refuses to stage it, because it is not a regular file, and
@@ -489,7 +491,8 @@ exits `1`. Both commands open the FIFO and wait for a writer, as `cat` does. Wit
 wait until you stop them, and that is accepted behavior.
 
 Both commands read at most 256 MiB from a FIFO or device that you name with `--include`. If it
-gives more, they refuse it and exit `1`.
+gives more, they refuse it and exit `1`. For a larger library, or to pack one, write it to a regular
+file and name that.
 
 </details>
 
@@ -512,7 +515,7 @@ stages. A library deeper in the tree that names the same file then resolves to t
 An NSS module's name can point at any host file in the same way, through a link at that name.
 Through 2.5.0, `pack` followed the link and staged the file. Now `pack` refuses an NSS module
 that is not an ELF and exits `1`. glibc cannot load such a module, so name lookups through it
-never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
+never worked. If the program needs none, leave the module out with `--nss`. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
 2.5.0, any library whose name began with `libc.so` could name it.
 
 </details>
@@ -592,11 +595,13 @@ crafted file.
 Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before
 that, `pack` reads the soname of every ELF staged so far as each version of `ldconfig` does, refuses
 one with a `..` part, and exits `1`. A file that `--add-file` or `--add-binary` names comes later, so
-it gets no check, no link and no entry in the loader's cache. The loader matches a soname against the names that other files need,
-and no build tool writes `..` into one, so no working image depends on it. A soname that holds
+it gets no check, no link and no entry in the loader's cache. A build can also write
+such a soname with no harm meant, when it passes the output path of the library, such as
+`../lib/libx.so`, to the linker as the soname. `pack` cannot tell it from the attack. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
-soname, or leave the file out of the image.
+soname, leave the file out of the image, or, if the program opens it by its path, add it with
+`--add-file`.
 
 </details>
 
@@ -615,8 +620,11 @@ host in the error.
 
 Now `pack` leaves such a directory out of both files, and warns if the loader may then miss a library
 there. So a pack that failed in `ldconfig` on such a name can now succeed, with that warning.
-`ldconfig` also has a limit of 5 minutes, and a run past it fails the pack with exit `1`. Rename the
-directory.
+Rename the directory.
+
+`ldconfig` also has a limit of 5 minutes, and a run past it fails the pack with exit `1`. It takes less
+than a second for the tree of an image, so a valid pack reaches the limit only on a very slow host or
+disk. No option changes the limit. Pack again on a faster host, or with `TMPDIR` on a faster disk.
 
 </details>
 
@@ -750,7 +758,8 @@ no report and exits `1`, with or without `--fail-on`. It does not count a layout
 and has no loadable segment with an address or a size in memory, although a kernel can still start
 a process for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before.
 `lint` can also refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section
-table happens to read as fields of a 32-bit header.
+table happens to read as fields of a 32-bit header. Then run `lint` on a stripped copy, whose table is
+at another offset.
 
 </details>
 
@@ -784,8 +793,10 @@ Now each one stays in the root, as `--include` already did:
 - A relative `PT_INTERP` is an unresolved dependency (exit `1`).
 - `$ORIGIN` reads the root's own directory.
 
-A root is a tree of the target system, where a link that names a host file is broken anyway, so
-no working image depends on the old reading.
+A root is a tree of the target system, where a link that names a host file is broken anyway. But a
+link that you made by its host path, such as `/srv/root/app -> /srv/root/bin/app`, did pack before.
+Make it relative, or name the real file. For a relative `PT_INTERP`, see
+[A relative loader path](#relative-loader-path).
 
 A link swapped in after the walk: through 2.6.0, `pack` and `graph` found the loader and each
 library by that walk, and then the resolver opened the path through the host. A directory in the
@@ -875,9 +886,12 @@ missing library or loader as that, but not glibc's refusal of a library version,
 `version 'GLIBC_2.38' not found`, or a version lookup error. The binary never started, and the
 smoke run passed.
 
-Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. The
-loader refuses before the program runs, so no working image depends on the old reading. Pack on
+Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. Pack on
 a host whose glibc, libstdc++ or libgcc_s has the version that the message names.
+
+The check reads the error output of the container. So it also fails a program that runs well but prints
+such a message itself, such as one that goes on without an optional plugin that the loader refused.
+Ship the library version that the plugin needs, or pack without `--smoke`.
 
 </details>
 
@@ -1168,9 +1182,9 @@ Now the realm must be `https`, and a redirect from it is refused, not followed. 
 `--push`, `index` or `verify` fail with exit `1`. The one exception is an `http` realm on a loopback
 address, for a registry at `localhost`, `127.0.0.1` or `::1`, which scratchsmith already
 reaches over `http`. Hosted registries such as Docker Hub and GHCR name an `https` realm, and
-a local test registry keeps working, so no working push depends on the refused realm. The error
-names the realm that the registry sent. If it is your own registry, configure its token service
-to advertise an `https` realm.
+a local test registry keeps working. A private registry whose token service has only `http`, or
+redirects, worked before and is refused now. The error names the realm that the registry sent.
+Configure the token service to advertise an `https` realm that answers with no redirect.
 
 </details>
 
@@ -1192,9 +1206,9 @@ Now the trade follows the
 must be `https`, or `http` on a loopback address for a local registry, and a redirect from it is
 refused, not followed. Either one fails the command with exit `1`. A registry that asks for Basic
 auth and not for a token still gets the login directly. Hosted registries name an `https` realm, and a
-local test registry keeps working, so no working push depends on the refused realm. The error
-names the realm that the registry sent. If it is your own registry, configure its token service
-to advertise an `https` realm, or run a local test registry at `127.0.0.1`.
+local test registry keeps working. A private registry whose token service has only `http`, or
+redirects, worked before and is refused now. The error names the realm that the registry sent.
+Configure the token service to advertise an `https` realm that answers with no redirect, or run a local test registry at `127.0.0.1`.
 
 Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
 one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
@@ -1262,7 +1276,8 @@ well-formed, and RFC 7235 does not say which value a client uses. A client that 
 challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search can find
 another. So where the challenge is well-formed, the new realm read fails the login only if such a
 client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
-nothing, because it checked the realm it used.
+nothing, because it checked the realm it used. If the login fails at your own registry, configure it to
+send one well-formed Bearer challenge with one `realm`.
 
 </details>
 
@@ -1312,7 +1327,8 @@ archive, and so do two `manifest.json` files. It also refuses these entries:
 - a link or file at `blobs/` or `blobs/sha256/`
 
 A tool that follows one of the last two reads other bytes than the entry `unpack` verified. No
-OCI layout writer stores any of these.
+OCI layout writer stores any of these. But `tar --sparse` over a layout directory can store a sparse
+entry for a blob. Write that archive again without `--sparse`.
 
 Through 2.7.0, `unpack` skipped an entry beneath a link, such as `d/manifest.json` after a symlink
 `d` to `.`. With the classic image store, `docker load` extracts the whole archive before it reads
@@ -1369,8 +1385,9 @@ archives now exit `1` before `unpack` writes any file:
 - One with a PAX header, other than a global one, that Go cannot split into records. `docker load`
   fails on it too.
 
-No OCI layout writer that we know of stores any of these, so no working image depends on the old
-reading.
+No OCI layout writer that we know of stores any of these. The valid exceptions come from `tar` over a
+layout directory: a sparse entry from `--sparse`, and an attribute value from `--xattrs` as above. Write
+that archive again without the option.
 
 </details>
 
@@ -1416,7 +1433,8 @@ platform in `index.json` counts too since 2.7.2. The names are read as Docker re
 arm images on arm64, so those count as one platform. A multi-platform archive whose
 `manifest.json` lists only some of its images still unpacks. `docker save` writes both files from
 one image list, so `unpack` accepts the `manifest.json` of an archive that `docker save` wrote from
-one image.
+one image. It refuses a valid archive that `docker save` wrote from two images for one platform. Save
+each image to its own archive.
 
 Through 2.7.1, the config of the applied image could name another platform than `index.json`, or none,
 and `manifest.json` a second image for the platform in `index.json`. `docker load` loaded that one.
@@ -1425,7 +1443,8 @@ Now `unpack` refuses that too. Without such a second image, the applied image st
 Through 2.7.1, `index.json` could also give one name to two images. `docker load` with the containerd
 image store keeps only the last one. Now `unpack` refuses that too. The name is the
 `io.containerd.image.name` annotation, or else `org.opencontainers.image.ref.name`. The writers that
-we checked (`docker save` of Docker 29, BuildKit, skopeo and buildah) give each name to one image only.
+we checked (`docker save` of Docker 29, BuildKit, skopeo and buildah) give each name to one image only. If
+another tool gave one name to two images, give each its own name.
 One image listed twice under a name still unpacks.
 
 </details>
@@ -1443,8 +1462,9 @@ way. Through 2.6.0, `unpack --platform` compared the names as written. So an arc
 two.
 
 Now `unpack` reads the aliases as Docker does. It refuses such an archive for that platform and
-exits `1`. The error names the images' digests. A build tool writes one image per platform, so
-no working archive holds two that differ only by an alias.
+exits `1`. The error names the images' digests. A build tool writes one image per platform, but
+an archive of several images can hold two that Docker reads as one platform. Save the one that you
+want to its own archive.
 
 The same holds for variants and the OS. Through 2.6.0, `unpack --platform` compared variants
 as written, filled in only the `arm64/v8` default, and found no image with no OS. Now it exits
@@ -1484,7 +1504,8 @@ runtime.
 Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, image config or
 `manifest.json` item that gives a key it reads in another case, or any key twice. Other objects,
 such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
-case, so no working image depends on the old reading.
+case. Docker still runs an image from a tool that does not, and `unpack` has no way around the refusal.
+If you build the image, write each key once, in its spec case.
 
 Through 2.7.1, `unpack` did not read the `annotations` key of a descriptor, so it accepted that key in
 another case. Now it refuses that too.
@@ -1505,9 +1526,9 @@ limit.
 Now `unpack` refuses an entry larger than 2 GiB plus 2 MiB, and a pipe that yields more than
 16 GiB in all, and exits `1`. A gzip layer that decompresses past 2 GiB was already refused, so
 an uncompressed layer over 2 GiB is now refused too. An archive file on disk keeps its own size
-as the total limit.
+as the total limit, so write a larger archive to a file and not to a pipe.
 
-There is no way around this limit. `unpack` cannot read a layer over 2 GiB of either type, and
+There is no way around the limit for one entry. `unpack` cannot read a layer over 2 GiB of either type, and
 gzipping the layer does not help, because a gzip layer stops at the same limit.
 
 Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
@@ -1538,10 +1559,11 @@ memory.
 
 Now `unpack` refuses any of these over 4 MiB, and exits `1`. It stops reading the file at the
 limit, and checks a blob's size before it reads the blob. The error names the file or the blob's
-digest, and the limit. The `distribution` registry refuses a manifest or index over 4 MiB, and an
-image config is far smaller, so no working image has one. An `index.json` or `manifest.json`
+digest, and the limit. The `distribution` registry refuses a manifest or index over 4 MiB. An
+image config is far smaller, but Docker runs an image with a larger one, such as one with very large
+labels. `unpack` has no way around that refusal. An `index.json` or `manifest.json`
 takes a few hundred bytes for each image, so it needs thousands of images in one archive to
-reach the limit.
+reach the limit. Save fewer images to one archive.
 
 </details>
 
@@ -1612,7 +1634,7 @@ JSON keys apply to it without `--platform` too. If the list is wrong, or the con
 valid JSON, Docker cannot run the image on a host that does not store the layer. So no image that runs
 there depends on the old reading in these cases. Docker does run an image with a key in another case or
 given twice, or with a larger config. But image tools write each key once, in its spec case, and such a
-config is far below 4 MiB.
+config is far below 4 MiB. `unpack` has no way around these two refusals.
 
 If the list is missing or empty and the image has layers, `unpack` still exits `0`, with a warning. An
 OCI artifact that is not a container image, such as a Helm chart, has a config without the list. Docker
@@ -1655,7 +1677,8 @@ deleted a lower layer's files for a layer's whiteouts before it found that the l
 short.
 
 Now `unpack` refuses a layer with any byte other than zero after that block, and exits `1`.
-Zeros there are only padding, and still pass. A layer cut short inside an entry fails before
+Zeros there are only padding, and still pass. `cat a.tar b.tar` writes such data with no harm meant, and
+Go's tar library, with which Docker reads a layer, stops before it. Join the two with `tar -A` instead. A layer cut short inside an entry fails before
 `unpack` writes or deletes any file for that layer. The layers before it are already applied.
 
 </details>
@@ -1673,7 +1696,8 @@ wrote such an entry from a layer. It already refused a GNU one at `index.json` i
 
 Now `unpack` refuses a sparse entry in a layer, in GNU or PAX form, and exits `1`. It refuses
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
-library, which cannot write a sparse entry, so no working image has one.
+library, which cannot write a sparse entry. Another tool can use a tar from `tar --sparse` as a layer,
+and Docker reads that. Write the tar again without `--sparse`.
 
 </details>
 
@@ -1702,8 +1726,9 @@ Through 2.5.0, `unpack` also read some well-formed records differently from Dock
 
 The file then landed under another name or held other bytes than in the running container. Now
 `unpack` refuses each of these, and a `size` that differs from a non-zero size in the tar header.
-Go's tar writer, which Docker and BuildKit use, writes each record once and never empty, so no
-working image has one.
+Go's tar writer, which Docker and BuildKit use, writes each record once and never empty. Docker still
+reads a layer from another tool that repeats a record or leaves one empty. `unpack` has no way around
+that refusal, so build such a layer again with another tool.
 
 </details>
 
@@ -1737,9 +1762,10 @@ it writes or deletes any file for that layer. It skips a PAX global header, exce
 [one whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on) or one
 [between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry).
 The same checks, but not that of the global header's name, apply to the entries of the OCI archive
-itself. Each entry that this list refuses is one that a runtime reads as different files than
-`unpack` did, and Docker's and BuildKit's tar writers emit none of them, so no working image depends
-on the old reading. A prefix or mode that both readers agree on, such as a GNU header whose times
+itself. Docker's and BuildKit's tar writers emit none of the entries that this list refuses. A layer
+from another tool can hold one and still run in Docker, such as a tar from `tar --format=v7`. `unpack`
+refuses each old v7 header, also one that both read alike. Write the tar again in the GNU or PAX
+format. A prefix or mode that both readers agree on, such as a GNU header whose times
 parse, or a blank mode on an entry that is not a directory, still unpacks.
 
 Through 2.7.0, `unpack` also kept a zero byte inside a GNU long name, where Go ends the name. So it
@@ -1767,8 +1793,8 @@ Docker one file name and show another name to a check that uses such a reader. T
 Now `unpack` refuses the layer and exits `1` before it writes or deletes any file for that layer.
 The error comes from the tar library:
 `pax global extensions entry found between an extension entry and the member it describes`.
-Docker still accepts such an image. We found no tool that writes one: we looked at archives from
-Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.
+Docker still accepts such an image, and `unpack` has no way around the refusal. We found no tool that
+writes one: we looked at archives from Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.
 
 </details>
 
@@ -1807,10 +1833,11 @@ and the directory, because some container runtimes make that directory and `unpa
 prints none if the final tree has the directory, or something else in its place.
 
 `git archive` writes its header first, with the name `pax_global_header`. It passes unless a layer below
-has a file, directory or link of that name. GNU tar with `--pax-option=KEY=VALUE` writes its header
+has a file, directory or link of that name. Then archive the tree, as in `git archive 'HEAD^{tree}'`,
+which writes no such header. GNU tar with `--pax-option=KEY=VALUE` writes its header
 first too, and names it `$TMPDIR/GlobalHead.1`, in `/tmp` by default. So a layer from such a tar gets
-that warning if the image has no `/tmp`, and is refused if `/tmp` is a symlink in a layer below. Add
-`globexthdr.name=pax_global_header` to the options to avoid both.
+that warning if the image has no `/tmp`. It is refused if a layer below has a file of that name, or has
+`/tmp` as a symlink. Add `globexthdr.name=pax_global_header` to the options to avoid all three.
 
 </details>
 
@@ -1844,7 +1871,8 @@ whiteouts and earlier entries are already applied when `unpack` exits.
 Overlay storage marks a deleted file with a character device 0:0, so Docker hides the lower file at
 the path of such an entry. Through 2.7.1, `unpack` wrote an empty file there and said nothing. Now
 it exits `1` before it writes or deletes any file for that layer. It compares the bits that the
-kernel keeps. No driver uses 0:0, so no working image needs it.
+kernel keeps. No driver uses 0:0. But a tar of the upper directory of an overlay mount holds such a device
+for each deleted file. In a layer, write a `.wh.<name>` marker in its place.
 
 </details>
 
@@ -1900,7 +1928,10 @@ layer. So the whiteouts and earlier entries of the layer are already applied to 
 it exits `1`.
 
 Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a
-symlink and never both deleted and present, so no image they build holds one of these cases.
+symlink and never both deleted and present, so no image they build holds one of these cases. A tool that
+builds a layer without the layers below can write an entry beneath a lower symlink. Put the file at the
+target of the link, such as `run/app.pid` for `var/run/app.pid`. `unpack` has no way around the other
+cases.
 
 A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
 a directory over the link of a lower layer, or a symlink of its own that leads through no link of
@@ -1923,7 +1954,8 @@ wrote up to N times 2 GiB to the target.
 
 Now `unpack` refuses an image whose layers hold more than 16 GiB in all once decompressed, and
 exits `1`. A layer listed twice counts twice, and an uncompressed layer counts at its own size.
-The error names the limit. The layers before the one that crosses it are already applied.
+The error names the limit. The layers before the one that crosses it are already applied. A valid
+image can be that large, and `unpack` has no way around the limit.
 
 Through 2.5.0, a gzip layer that decompressed to almost nothing counted almost nothing, though
 `unpack` read all of it again for each listing. Now each listing counts at least the layer's
@@ -1954,7 +1986,8 @@ Now `unpack` refuses these, and exits `1`:
   names of PAX global headers to warn about, with their directories and 160 bytes for each, over
   64 MiB in all
 
-A layer whose entries alone pass the first limit is refused before it changes anything.
+A layer whose entries alone pass the first limit is refused before it changes anything. `unpack` has no
+way around these limits, also for a valid image that passes one.
 
 Through 2.7.0, the limit of 1,024 counted only the directories that `unpack` had to make, after a
 check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
