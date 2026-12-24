@@ -17,7 +17,7 @@ pub(super) enum Doc {
 // The keys `unpack` reads at the top of an index or image manifest, in each descriptor, in a
 // descriptor's platform, at the top of an image config, and in a manifest.json item.
 const MANIFEST_KEYS: &[&str] = &["mediaType", "manifests", "layers", "config"];
-const DESCRIPTOR_KEYS: &[&str] = &["mediaType", "digest", "platform"];
+const DESCRIPTOR_KEYS: &[&str] = &["mediaType", "digest", "platform", "annotations"];
 const PLATFORM_KEYS: &[&str] = &["os", "architecture", "variant"];
 const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
 

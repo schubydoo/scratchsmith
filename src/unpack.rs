@@ -78,7 +78,8 @@ fn run_within(
         hook(archive);
     }
 
-    let (manifest, warnings) = select_manifest(&blobs, &index, platform)?;
+    let mut selected = select_manifest(&blobs, &index, platform)?;
+    let manifest = &selected.manifest;
     // A multi-arch index (what `scratchsmith index` composes) has `manifests`, not `layers`.
     let Some(layers) = manifest["layers"].as_array() else {
         if manifest.get("manifests").is_some() {
@@ -90,7 +91,8 @@ fn run_within(
         bail!("image manifest has no layers");
     };
     if let Some(docker_manifest) = &docker_manifest {
-        docker_manifest_agrees(&blobs, &index, &manifest, docker_manifest)?;
+        let warning = docker_manifest_agrees(&blobs, &index, &selected, docker_manifest)?;
+        selected.warnings.extend(warning);
     }
 
     // More layers than any runtime stacks (overlay mounts stop near 500, and Docker at 128)
@@ -140,7 +142,7 @@ fn run_within(
         files,
         stripped_setid,
         privileged_paths,
-        warnings,
+        warnings: selected.warnings,
     })
 }
 

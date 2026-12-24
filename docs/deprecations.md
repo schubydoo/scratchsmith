@@ -426,6 +426,10 @@ release is under each of them, with the part that changed.
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
+- Through 2.7.1:
+    - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image):
+      an applied image whose config names another platform than `index.json` does, and one name for
+      two images in `index.json`
 
 </details>
 
@@ -1156,7 +1160,7 @@ reading.
 
 </summary>
 
-`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` reads it
+`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` can read it
 in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an archive whose
 `manifest.json` named another image showed `unpack` one image and loaded another.
 
@@ -1172,6 +1176,19 @@ variant of its arch up to its own, 386 images on amd64 and arm images on arm64, 
 one platform. A multi-platform archive whose `manifest.json` lists only some of its images still
 unpacks. `docker save` writes both files from one image list, so `unpack` accepts the
 `manifest.json` of an archive that `docker save` wrote from one image.
+
+Through 2.7.1, `unpack` used only the config for the platform of the applied image. The config can
+name another platform than `index.json` gives for that image, or none. Then `manifest.json` could name
+a second image for the platform in `index.json`, and `docker load` loaded that one. Now `unpack`
+compares with both platforms, refuses such an archive, and exits `1`. An image whose two platforms
+differ still unpacks when `manifest.json` names no such second image.
+
+Through 2.7.1, `unpack` also accepted an `index.json` that gives one name to two images. `docker load`
+with the containerd image store keeps only the last of them under that name. Now `unpack` refuses the
+archive and exits `1`. The name is the `io.containerd.image.name` annotation of the entry, or else
+`org.opencontainers.image.ref.name`. `unpack` now reads the `annotations` key of an entry, so it also
+refuses [that key in another case](#image-json-with-a-key-in-another-case-or-a-key-given-twice).
+`docker save` gives a name to one image only. It can list that image twice, and that still unpacks.
 
 </details>
 

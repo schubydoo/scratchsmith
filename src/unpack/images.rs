@@ -7,8 +7,16 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+
+// The image to apply.
+pub(super) struct Selected {
+    pub(super) manifest: serde_json::Value,
+    // The platform that its index descriptor names, or for `--platform` its config when it names none.
+    listed_as: Option<HostPlatform>,
+    pub(super) warnings: Vec<String>,
+}
 
 // The image manifest to apply: the one for `platform`, or the index's first with none given, and
 // any warnings.
@@ -16,10 +24,19 @@ pub(super) fn select_manifest(
     blobs: &Blobs,
     index: &serde_json::Value,
     platform: Option<&Platform>,
-) -> Result<(serde_json::Value, Vec<String>)> {
+) -> Result<Selected> {
+    one_image_per_name(index)?;
     let mut warnings = Vec::new();
     if let Some(platform) = platform {
-        return Ok((manifest_for(blobs, index, platform)?, warnings));
+        let (_, manifest, image) = manifest_for(blobs, index, platform)?;
+        return Ok(Selected {
+            manifest,
+            listed_as: Some(HostPlatform {
+                os: image.os,
+                architecture: image.architecture,
+            }),
+            warnings,
+        });
     }
     let manifest_digest = strip_sha256(
         index["manifests"][0]["digest"]
@@ -42,7 +59,45 @@ pub(super) fn select_manifest(
     }
     let manifest = checked_json(&blob(blobs, manifest_digest)?, Doc::Manifest)
         .context("parsing image manifest")?;
-    Ok((manifest, warnings))
+    let label = |key: &str| index["manifests"][0]["platform"][key].as_str();
+    Ok(Selected {
+        manifest,
+        listed_as: label("architecture").map(|architecture| HostPlatform {
+            os: label("os").unwrap_or_default().to_owned(),
+            architecture: architecture.to_owned(),
+        }),
+        warnings,
+    })
+}
+
+// Refuse an index.json that gives one name to two images. `docker load` with the containerd image
+// store keeps the last of them under that name, whatever platform each entry gives. It takes the
+// name from the first of these annotations that is not empty. `docker save app app` lists one image
+// twice, which is fine.
+fn one_image_per_name(index: &serde_json::Value) -> Result<()> {
+    let mut named = HashMap::new();
+    for descriptor in index["manifests"].as_array().into_iter().flatten() {
+        let name = [
+            "io.containerd.image.name",
+            "org.opencontainers.image.ref.name",
+        ]
+        .iter()
+        .filter_map(|key| descriptor["annotations"][key].as_str())
+        .find(|name| !name.is_empty());
+        let Some(name) = name else { continue };
+        let digest = descriptor["digest"].as_str().unwrap_or_default();
+        let first = *named.entry(name).or_insert(digest);
+        if first != digest {
+            bail!(
+                "index.json gives the name {} to two images, {} and {}; refusing, as docker load \
+                 keeps only the last one under that name",
+                shown(name, SHOWN_MAX),
+                shown(first, SHOWN_MAX),
+                shown(digest, SHOWN_MAX)
+            );
+        }
+    }
+    Ok(())
 }
 
 // An image that `--platform` matches: its digest, its manifest, and its platform as Docker reads
@@ -55,11 +110,7 @@ type Match = (String, serde_json::Value, crate::platform::Normalized);
 // `os`, `architecture` and `variant` otherwise, which is all an archive from 2.3.0 or earlier has.
 // Exactly one image must match. `docker save` lists each platform of an image and holds only those
 // on the host, so an absent image is skipped when its descriptor names another platform.
-fn manifest_for(
-    blobs: &Blobs,
-    index: &serde_json::Value,
-    platform: &Platform,
-) -> Result<serde_json::Value> {
+fn manifest_for(blobs: &Blobs, index: &serde_json::Value, platform: &Platform) -> Result<Match> {
     let mut level: Vec<serde_json::Value> = index["manifests"]
         .as_array()
         .context("index.json has no manifest descriptor")?
@@ -142,7 +193,7 @@ fn manifest_for(
         level = next;
     }
     match found.len() {
-        1 => Ok(found.remove(0).1),
+        1 => Ok(found.remove(0)),
         0 if seen.is_empty() && skipped => {
             bail!(
                 "the archive holds no image for {platform}: its index lists other platforms, whose \
@@ -267,26 +318,27 @@ fn several_match(platform: &Platform, found: &[Match]) -> String {
     )
 }
 
-// `docker load` reads a manifest.json in place of index.json when the archive has both, as
-// `docker save` writes it. Refuse one that lists an image index.json does not, or another image
-// for the platform `unpack` applies, so the audit and the load see one image. A multi-platform
-// archive may list fewer images than its index, and that is fine.
+// `docker load` can read a manifest.json in place of index.json: always with the classic image
+// store, and with the containerd one when the archive has no `oci-layout`. Refuse one that lists an
+// image index.json does not, or another image for the platform `unpack` applies, because Docker then
+// runs that one without a word. `docker save` of a multi-platform image lists only the one for its
+// host, so an image for another platform is fine, with the warning that this returns.
 pub(super) fn docker_manifest_agrees(
     blobs: &Blobs,
     index: &serde_json::Value,
-    applied: &serde_json::Value,
+    selected: &Selected,
     docker_manifest: &[u8],
-) -> Result<()> {
+) -> Result<Option<String>> {
     let items =
         checked_json(docker_manifest, Doc::DockerManifest).context("parsing manifest.json")?;
     let items = items
         .as_array()
         .context("manifest.json is not a list of images")?;
     let images = images_in(blobs, index)?;
-    let applied = image_in(applied)?;
+    let applied = image_in(&selected.manifest)?;
     // The platform as `docker load` reads it: from the image's own config, never from an
-    // index descriptor, which docker load does not read.
-    let config_platform = |image: &Image| -> Result<Option<ConfigPlatform>> {
+    // index descriptor, which it does not read beside a manifest.json.
+    let config_platform = |image: &Image| -> Result<Option<HostPlatform>> {
         if !blobs.contains_key(&image.config) {
             return Ok(None);
         }
@@ -295,7 +347,7 @@ pub(super) fn docker_manifest_agrees(
         let config = checked_json(&blob(blobs, &image.config)?, Doc::Config)
             .context("parsing image config")?;
         let part = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
-        Ok(Some(ConfigPlatform {
+        Ok(Some(HostPlatform {
             os: part("os"),
             architecture: part("architecture"),
         }))
@@ -304,6 +356,8 @@ pub(super) fn docker_manifest_agrees(
     // The configs found to be for another host. Many items can name one config, which can hold
     // 4 MiB, so read each once (TASK-807).
     let mut elsewhere = HashSet::new();
+    let mut others = Vec::new();
+    let mut lists_applied = false;
     for item in items {
         let path = |value: &serde_json::Value| -> Result<String> {
             let stored = value
@@ -332,6 +386,7 @@ pub(super) fn docker_manifest_agrees(
                 .collect::<Result<_>>()?,
         };
         if image == applied {
+            lists_applied = true;
             continue;
         }
         if !images.contains(&image) {
@@ -344,9 +399,17 @@ pub(super) fn docker_manifest_agrees(
         if elsewhere.contains(&image.config) {
             continue;
         }
-        // A config that the archive lacks could name any platform, so it counts as this one.
+        // A config that the archive lacks could name any platform, so it counts as this one. The
+        // applied image's descriptor can name another platform than its config, and the user takes
+        // the image to be for that one, so either counts.
         let same = match (config_platform(&image)?, &applied_platform) {
-            (Some(theirs), Some(ours)) => theirs.runs_as(ours),
+            (Some(theirs), Some(ours)) => {
+                theirs.runs_as(ours)
+                    || selected
+                        .listed_as
+                        .as_ref()
+                        .is_some_and(|label| theirs.runs_as(label))
+            }
             _ => true,
         };
         if same {
@@ -357,23 +420,35 @@ pub(super) fn docker_manifest_agrees(
                 shown(&image.config, SHOWN_MAX)
             );
         }
+        others.push(format!("sha256:{}", image.config));
         elsewhere.insert(image.config);
     }
-    Ok(())
+    Ok((!others.is_empty()).then(|| {
+        format!(
+            "docker load can load another image than the one unpack applied: {} it, manifest.json \
+             names config {}, for another platform",
+            if lists_applied {
+                "beside"
+            } else {
+                "in place of"
+            },
+            first_few(others.into_iter())
+        )
+    }))
 }
 
 // How many configs `docker_manifest_agrees` has read, for a test.
 #[cfg(test)]
 thread_local!(static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
-// An image config's `os` and `architecture`. The variant does not matter here: one host runs
-// every variant of its arch up to its own.
-struct ConfigPlatform {
+// The `os` and `architecture` of an image config or an index descriptor. The variant does not
+// matter here: one host runs every variant of its arch up to its own.
+struct HostPlatform {
     os: String,
     architecture: String,
 }
 
-impl ConfigPlatform {
+impl HostPlatform {
     // The OS and arch as Docker compares them (`platform::normalized`, which reads no OS as
     // the host's, linux, as `docker load` and `manifest_for` do).
     fn normalized(&self) -> (String, String) {
@@ -384,8 +459,8 @@ impl ConfigPlatform {
     // Whether one host could run both this and `other`, as Docker reads them. containerd's
     // `platforms.Only` lets a host run each lower variant of its own arch, and 386 on amd64
     // and arm on arm64, so any two variants of one arch, or of those pairs, share a host.
-    fn runs_as(&self, other: &ConfigPlatform) -> bool {
-        let family = |p: &ConfigPlatform| {
+    fn runs_as(&self, other: &HostPlatform) -> bool {
+        let family = |p: &HostPlatform| {
             let (os, arch) = p.normalized();
             let arch = match arch.as_str() {
                 "386" => "amd64".to_owned(),
