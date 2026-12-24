@@ -26,9 +26,13 @@ name: Release
 # docker.io/scratchsmith/scratchsmith and signs them there with the same identity (TASK-390).
 # No job or workflow waits for it. If it fails, GHCR is complete: re-run only the failed job.
 #
-# There is no manual start. To recover a failed release, re-run its failed jobs: GitHub allows
-# that for 30 days after the run started, with the same tag and the same version of this file.
-# After that, or if this file itself needs the fix, publish a new release.
+# To recover a failed release, re-run only its failed jobs. GitHub allows that for 30 days after
+# the run started, with the same tag and the same version of this file.
+# workflow_dispatch is the fallback, for a release that did not start this workflow or whose
+# 30 days are over. The Actions policy release-yml-release-event-only refuses it, so a repository
+# admin turns that policy off, starts the workflow FROM THE TAG (the "Use workflow from" picker
+# lists tags), and turns the policy on again. If this file itself needs the fix, publish a new
+# release.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard Pinned-Dependencies), and the images that build the release images (BuildKit,
@@ -38,6 +42,7 @@ name: Release
 on:
   release:
     types: [published] # also fires for a pre-release
+  workflow_dispatch: # refused while the Actions policy is on; see above
 
 permissions:
   contents: read
@@ -68,7 +73,8 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
-      # A release can have any tag name, so check it. Fail loud: a skipped job would look green.
+      # A release can have any tag name, and a manual start can come from a branch, which has no
+      # release to pack. Fail loud: a skipped job would look green.
       - name: Require a release tag
         env:
           REF: ${{ github.ref }}
@@ -77,7 +83,7 @@ jobs:
           # release or a pre-release such as v2.6.0-rc.1 (TASK-381 F85, TASK-407), so an image
           # signed from any other tag would fail every documented check.
           if ! [[ "$REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::Release runs only for a release with a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF'."
+            echo "::error::Release runs only from a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF'. Start it by hand only FROM THE TAG."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,7 +185,7 @@ jobs:
           # release or a pre-release such as v2.6.0-rc.1 (TASK-381 F85, TASK-407), so an image
           # signed from any other tag would fail every documented check.
           if ! [[ "$REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::Release runs only for a release with a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF'."
+            echo "::error::Release runs only from a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF'. Start it by hand only FROM THE TAG."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
