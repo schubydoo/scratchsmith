@@ -41,6 +41,10 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    # The checksum line of each tarball, for the attest job. Each matrix leg sets only its own.
+    outputs:
+      linux-amd64: ${{ steps.package.outputs.linux-amd64 }}
+      linux-arm64: ${{ steps.package.outputs.linux-arm64 }}
     strategy:
       # One target's failure must not cancel the others.
       fail-fast: false
@@ -68,6 +72,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
       - name: Package tarball
+        id: package
         env:
           NAME: ${{ matrix.name }}
           TARGET: ${{ matrix.target }}
@@ -86,6 +91,9 @@ jobs:
           cp "target/${TARGET}/release/scratchsmith" "dist/${pkg}/scratchsmith"
           cp LICENSE README.md "dist/${pkg}/"
           tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
+          # A job output, not a file in the artifact: no later job can change it.
+          sum="$(cd dist && sha256sum "${pkg}.tar.gz")"
+          echo "${NAME}=${sum}" >> "$GITHUB_OUTPUT"
       - name: Upload tarball artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -161,11 +169,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The only job with a signing identity: no checkout, no third-party tool, just attest the
-  # files that assemble produced and check the result.
+  # The only job with a signing identity: no checkout, no third-party tool. It checks that the
+  # tarballs are still the ones that the build job made, attests the files that assemble
+  # produced, and checks the result.
   attest:
     name: Provenance
-    needs: assemble
+    needs: [build, assemble]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -180,6 +189,19 @@ jobs:
         with:
           name: release-unattested
           path: release
+      # assemble runs syft next to the tarballs and writes checksums.txt, so compare both with the
+      # hashes from the build job before anything is signed.
+      - name: Check the tarballs are the ones the build job made
+        env:
+          AMD64: ${{ needs.build.outputs.linux-amd64 }}
+          ARM64: ${{ needs.build.outputs.linux-arm64 }}
+        run: |
+          set -euo pipefail
+          cd release
+          printf '%s\n' "$AMD64" "$ARM64" | diff - <(sha256sum scratchsmith-*.tar.gz) \
+            || { echo "::error::the tarballs are not the ones the build job made"; exit 1; }
+          sha256sum scratchsmith-*.tar.gz scratchsmith-*.cdx.json | diff - checksums.txt \
+            || { echo "::error::checksums.txt does not list exactly these tarballs and this SBOM"; exit 1; }
       - name: SLSA build provenance
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

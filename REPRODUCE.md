@@ -23,21 +23,23 @@ An x86_64 Linux machine with `git`, [rustup](https://rustup.rs) and the GNU core
 script uses GNU `realpath` and `sha256sum`). macOS and Windows aren't covered.
 
 The exact versions are part of the recipe. Read them from
-`.github/actions/release-build/action.yml` **at the release tag**:
+`.github/actions/release-build/action.yml` **at the release tag**. After v2.7.1, the zig version and
+the SHA-256 of its tarballs are in `.github/actions/install-zig/action.yml`:
 
 ```sh
 git clone https://github.com/schubydoo/scratchsmith
 cd scratchsmith
 git checkout v<ver>
-grep -E '^ +(toolchain|version): ' .github/actions/release-build/action.yml
-grep 'cargo-zigbuild@' .github/actions/release-build/action.yml
+grep -rhsE '^ +(toolchain|version|ZIG_[A-Z0-9_]+): |cargo-zigbuild@' \
+  .github/actions/release-build .github/actions/install-zig
 ```
 
 Install those three:
 
 - **Rust**, with both musl targets:
   `rustup toolchain install <rust> --profile minimal --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl`
-- **zig**, from [ziglang.org/download](https://ziglang.org/download/), on your `PATH`.
+- **zig**, from [ziglang.org/download](https://ziglang.org/download/), on your `PATH`. If the tag has
+  a `ZIG_SHA256_X86_64`, compare it with the `sha256sum` of the tarball before you unpack it.
 - **cargo-zigbuild**: `cargo install --locked cargo-zigbuild --version <cargo-zigbuild>`
 
 ## Build
