@@ -3372,10 +3372,12 @@ the SBOM as a signed attestation:</p>
 </ul>
 <p><code>index --sign</code> works the same way. Give <code>index --sign</code> its sources by digest: a tag source warns,
 as <a href="#multi-arch-images">Multi-arch images</a> explains.</p>
-<p>cosign signs and attests with your terminal's standard input and standard error. Outside CI,
-keyless signing prints a login URL there and can ask for a code, and you answer it as you would
-when you run cosign yourself. cosign's standard output stays captured, so <code>--format json</code> stays
-parseable. A failed cosign run is reported with its exit status, and its own messages are above.</p>
+<p>cosign signs and attests with your terminal's standard input, and scratchsmith shows its messages on
+standard error as they come, each line behind <code>|</code>, with <a href="#how-an-error-quotes-the-messages-of-a-tool">its
+escapes</a>. Outside CI, keyless signing prints a login
+URL there and can ask for a code, and you answer it as you would when you run cosign yourself.
+cosign's standard output stays captured, so <code>--format json</code> stays parseable. A failed cosign run is
+reported with its exit status, and its own messages are above.</p>
 <p>To check the signature later, against the signer you expect, run <code>scratchsmith verify</code>. See
 <a href="../verifying/#with-scratchsmith-verify">Verifying an image you signed with <code>pack</code></a>.</p>
 <h3 id="push-without-a-tag">Push without a tag<a class="headerlink" href="#push-without-a-tag" title="Permanent link">&para;</a></h3>
@@ -5899,13 +5901,20 @@ rules:</p>
 <li>A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
   or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's own.</li>
 </ul>
-<p><code>cosign sign</code> and <code>cosign attest</code> are the exception. They print to the terminal as they are,
-because keyless signing shows a login link there. Their error says that their messages are
-above.</p>
-<p>scratchsmith keeps only the last 64 KiB of those messages. When there were more lines than it
-quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in <code>…(+N bytes)</code>, and a
-tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that fails with only a
-warning puts the tool's lines on one line, separated by <code>|</code>.</p>
+<p><code>cosign sign</code> and <code>cosign attest</code> are the exception, because keyless signing shows a login link and
+can ask for a code. scratchsmith shows their messages as they come, also a prompt without a line
+end, and their error says that their messages are above. Every line goes behind <code>|</code>, and none is left
+out. So text that a registry gave cosign cannot pass for a line of scratchsmith's own either:</p>
+<ul>
+<li>A character that breaks or reorders a line, such as an escape character or a carriage return, is
+  escaped, but not a tab. Bytes that are not UTF-8 show as <code>�</code>.</li>
+<li>A line of more than about 21 KiB goes on in a new line behind <code>|</code>.</li>
+<li>In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.</li>
+</ul>
+<p>For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
+more lines than it quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in
+<code>…(+N bytes)</code>, and a tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that
+fails with only a warning puts the tool's lines on one line, separated by <code>|</code>.</p>
 </details>
 <h3 id="registry-connections">Registry connections<a class="headerlink" href="#registry-connections" title="Permanent link">&para;</a></h3>
 <p><a href="#push-to-a-registry">Push to a registry</a> has the login from the Docker configuration, the
