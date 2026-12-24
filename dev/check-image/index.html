@@ -471,6 +471,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#write-an-sbom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write an SBOM
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#security-gates-in-ci" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -487,6 +498,28 @@
     <span class="md-ellipsis">
       
         List the findings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#accept-a-finding-that-has-no-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accept a finding that has no fix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#security-gates-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security gates in GitHub Actions
       
     </span>
   </a>
@@ -1115,6 +1148,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#write-an-sbom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write an SBOM
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#security-gates-in-ci" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1131,6 +1175,28 @@
     <span class="md-ellipsis">
       
         List the findings
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#accept-a-finding-that-has-no-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accept a finding that has no fix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#security-gates-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security gates in GitHub Actions
       
     </span>
   </a>
@@ -1348,10 +1414,6 @@ or on the size:</p>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app<span class="w">    </span><span class="c1"># grype vuln scan; fail the build on a high+ CVE</span>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--max-size<span class="w"> </span>8MB<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail the build if the staged image exceeds 8 MB</span>
 </code></pre></div>
-<p>Without <code>--sbom-file</code>, the SBOM goes to <code>sbom.json</code> in the directory where you run <code>pack</code>. If that is a
-link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
-If <code>--symlinks</code> keeps a link of an added file, see
-<a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>.</p>
 <p>To set up all gates for a CI job, see <a href="#security-gates-in-ci">Security gates in CI</a>.
 <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a> has the units of <code>--max-size</code>.</p>
 <p>Some sections are closed at first. Select the title of a section to open it.</p>
@@ -1369,16 +1431,28 @@ If <code>--symlinks</code> keeps a link of an added file, see
 <li><a href="../reference/#the-pack-json-report">The <code>pack</code> JSON report</a> lists the fields of the report, such as <code>sbom</code>,
   <code>scan</code>, <code>smoke_ok</code> and <code>size</code>.</li>
 </ul>
+<h2 id="write-an-sbom">Write an SBOM<a class="headerlink" href="#write-an-sbom" title="Permanent link">&para;</a></h2>
+<p><code>--sbom</code> lists what is in the image. It needs <code>syft</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>./app
+</code></pre></div>
+<p>Without <code>--sbom-file</code>, the SBOM goes to <code>sbom.json</code> in the directory where you run <code>pack</code>:</p>
+<ul>
+<li>If <code>sbom.json</code> is already there as a normal file, <code>pack</code> overwrites it.</li>
+<li>If it is a symlink, <code>pack</code> replaces the link with a new file and prints a warning.</li>
+</ul>
+<p>The default format is CycloneDX. For SPDX, pass <code>--sbom-format spdx-json</code>. If <code>--symlinks</code> keeps a link of an
+added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>. To attach the SBOM to a
+pushed image, see <a href="../usage/#sign-the-pushed-image">Sign the pushed image</a>.</p>
 <h2 id="security-gates-in-ci">Security gates in CI<a class="headerlink" href="#security-gates-in-ci" title="Permanent link">&para;</a></h2>
 <p>Install <code>syft</code>, <code>grype</code> and, for <code>--sign</code>, <code>cosign</code>, and log in to the registry. Then run two commands:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app<span class="w"> </span><span class="o">&amp;&amp;</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--sbom<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">  </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app<span class="w"> </span><span class="o">&amp;&amp;</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--sbom<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--deny<span class="w"> </span>libssl.so.1.1<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>--max-size<span class="w"> </span>50M<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>--sign<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>./app
 </code></pre></div>
 <table>
 <thead>
@@ -1426,20 +1500,70 @@ If <code>--symlinks</code> keeps a link of an added file, see
   then fails.</li>
 </ul>
 <p>In the GitHub Action, use the inputs <code>scan-fail-on</code>, <code>deny</code>, <code>require</code>, <code>max-size</code> and <code>smoke</code> (see
-<a href="../github-action/#inputs">Inputs</a>). Install syft and grype in an earlier step. The action has no input for
-<code>lint</code>, and it does not put scratchsmith on the <code>PATH</code>. To run <code>lint</code>, install scratchsmith with
-<a href="../installation/#one-line-install"><code>install.sh</code></a> in a step of your own.</p>
+<a href="../github-action/#inputs">Inputs</a>). <a href="#security-gates-in-github-actions">Security gates in GitHub Actions</a>
+has the steps.</p>
 <h3 id="list-the-findings">List the findings<a class="headerlink" href="#list-the-findings" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> prints only the number of findings for each severity. The libraries of the host count too, also
 findings that have no fix yet. To see the findings, write the files of the image to a new directory and
 scan it:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--packages<span class="w"> </span>image<span class="w"> </span>-o<span class="w"> </span>rootfs<span class="w"> </span>./app
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>grype<span class="w"> </span>dir:./rootfs
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--no-build<span class="w"> </span>--packages<span class="w"> </span>image<span class="w"> </span>-o<span class="w"> </span>rootfs<span class="w"> </span>./app
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>grype<span class="w"> </span>dir:./rootfs
 </code></pre></div>
 <p><code>--packages image</code> puts the package records into the directory, so that grype can name the packages. It
 needs a host with a dpkg or an rpm database, and fails on another one. A grype that you run by hand reads
 the <code>.grype.yaml</code> of the directory where you run it, and
 <a href="#the-configuration-of-syft-and-grype">the gate does not</a>. So the two lists can differ.</p>
+<h3 id="accept-a-finding-that-has-no-fix">Accept a finding that has no fix<a class="headerlink" href="#accept-a-finding-that-has-no-fix" title="Permanent link">&para;</a></h3>
+<p>The gate also fails on a finding that the distribution does not fix. In the list of grype, <code>FIXED IN</code> then
+shows <code>(won't fix)</code> or is empty. If a fix exists, update the host and pack again. If there is none, and you
+accept the risk, name the finding in a file, such as <code>grype-accepted.yaml</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">ignore</span><span class="p">:</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="c1"># Say here why you accept it, and until when.</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">vulnerability</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">CVE-2026-146837</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="nt">package</span><span class="p">:</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">      </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">libc6</span>
+</code></pre></div>
+<p>Give the file to grype with <code>GRYPE_CONFIG</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>grype-accepted.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
+</code></pre></div>
+<p>The gate still fails on every other finding. Name each finding on its own. A rule for all findings with no
+fix, such as <code>fix-state: wont-fix</code>, also hides the next one. Have changes to this file reviewed like code.</p>
+<p>For this run, <code>GRYPE_CONFIG</code> replaces your own <code>~/.grype.yaml</code> and a <code>.grype.yaml</code> of the project. The
+<code>fail-on-severity</code> of those files then does not count, so pass <code>--scan-fail-on</code>.</p>
+<h3 id="security-gates-in-github-actions">Security gates in GitHub Actions<a class="headerlink" href="#security-gates-in-github-actions" title="Permanent link">&para;</a></h3>
+<p>A GitHub-hosted runner has no syft and no grype. Put these steps after your build. To push and sign, use
+them in the workflow of <a href="../github-action/#push-to-ghcr-and-sign">Push to GHCR and sign</a>, in place of its
+scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">anchore/sbom-action/download-syft@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># pin it, as with every action</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">anchore/scan-action/download-grype@&lt;sha&gt;</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">grype</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Put grype on the PATH</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">env</span><span class="p">:</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="nt">GRYPE_CMD</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ steps.grype.outputs.cmd }}</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">  </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">dirname "$GRYPE_CMD" &gt;&gt; "$GITHUB_PATH"</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Check the hardening</span>
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">  </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">    </span><span class="no">curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v&lt;ver&gt;/install.sh \</span>
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">      </span><span class="no">| VERSION=v&lt;ver&gt; BIN_DIR="$RUNNER_TEMP/scratchsmith" bash</span>
+<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">    </span><span class="no">"$RUNNER_TEMP/scratchsmith/scratchsmith" lint \</span>
+<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">      </span><span class="no">--fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app</span>
+<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a><span class="w">  </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pack</span>
+<a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a><span class="w">  </span><span class="c1"># env:                                   # only if you accept findings</span>
+<a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a><span class="w">  </span><span class="c1">#   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository</span>
+<a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a><span class="w">    </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
+<a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a><span class="w">    </span><span class="nt">sbom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span>
+<a id="__codelineno-6-22" name="__codelineno-6-22" href="#__codelineno-6-22"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">50MB</span>
+<a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a><span class="w">    </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
+</code></pre></div>
+<ul>
+<li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. It fails <code>no-pie</code> and <code>no-relro</code>.</li>
+<li>The action has no input for <code>lint</code> and does not put scratchsmith on the <code>PATH</code>, so the job installs it for
+  that step.</li>
+<li>The shell commands of these steps were tested on their own. The whole workflow was not run.</li>
+</ul>
 <h3 id="what-the-scan-gate-can-miss">What the scan gate can miss<a class="headerlink" href="#what-the-scan-gate-can-miss" title="Permanent link">&para;</a></h3>
 <ul>
 <li>All packages of the distribution, on a host with no dpkg or rpm database, such as Alpine or the
@@ -1558,7 +1682,7 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
 </ul>
 <p>To use a file that is left out, for a project that you trust, set the variable of the tool,
 <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>.grype.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>.grype.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
 </code></pre></div>
 <p>The tool then reads only the files in that variable, and it starts in the directory where you run <code>pack</code>.
 So a relative path inside such a file starts there, in the project, also when you set the variable for
@@ -1631,10 +1755,10 @@ pack prints a warning. The default <code>sbom</code> goes quietly. The pack does
 value and no <code>packages</code> key, drops the <code>report</code> output. It then runs the lookup only for <code>--sbom</code>
 or <code>--scan</code>. To fill the list with the text report, name the outputs on the command line or in
 the configuration file.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.packages<span class="w">       </span><span class="c1"># default: the report</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--scan<span class="w"> </span>./app<span class="w">                      </span><span class="c1"># default: the SBOM and scan see them</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>report,sbom,image<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>none<span class="w"> </span>./app<span class="w">                    </span><span class="c1"># look nothing up</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.packages<span class="w">       </span><span class="c1"># default: the report</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>--scan<span class="w"> </span>./app<span class="w">                      </span><span class="c1"># default: the SBOM and scan see them</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>report,sbom,image<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--packages<span class="w"> </span>none<span class="w"> </span>./app<span class="w">                    </span><span class="c1"># look nothing up</span>
 </code></pre></div>
 <p>The <code>sbom</code> output can make a scan gate fail. With <code>sbom</code>, the scan sees packages such as glibc
 and openssl that it did not see before. A pipeline that runs <code>--scan --scan-fail-on high</code> can
@@ -1645,18 +1769,18 @@ before. The scan did not see them.</p>
 <h3 id="the-packages-list-in-the-json-report">The <code>packages</code> list in the JSON report<a class="headerlink" href="#the-packages-list-in-the-json-report" title="Permanent link">&para;</a></h3>
 </summary>
 <p>Each entry names one package and the files in the image that it owns:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"libc6"</span><span class="p">,</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.41-12+deb13u4"</span><span class="p">,</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="nt">"arch"</span><span class="p">:</span><span class="w"> </span><span class="s2">"amd64"</span><span class="p">,</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"glibc"</span><span class="p">,</span>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"deb"</span><span class="p">,</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">  </span><span class="nt">"files"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="s2">"/lib64/ld-linux-x86-64.so.2"</span><span class="p">,</span>
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">    </span><span class="s2">"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"</span><span class="p">,</span>
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">    </span><span class="s2">"/usr/lib/x86_64-linux-gnu/libc.so.6"</span>
-<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">  </span><span class="p">]</span>
-<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p">{</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"libc6"</span><span class="p">,</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.41-12+deb13u4"</span><span class="p">,</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span><span class="nt">"arch"</span><span class="p">:</span><span class="w"> </span><span class="s2">"amd64"</span><span class="p">,</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"glibc"</span><span class="p">,</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"deb"</span><span class="p">,</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">  </span><span class="nt">"files"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">    </span><span class="s2">"/lib64/ld-linux-x86-64.so.2"</span><span class="p">,</span>
+<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">    </span><span class="s2">"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"</span><span class="p">,</span>
+<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">    </span><span class="s2">"/usr/lib/x86_64-linux-gnu/libc.so.6"</span>
+<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="w">  </span><span class="p">]</span>
+<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="p">}</span>
 </code></pre></div>
 <ul>
 <li><code>source</code> is the source package, which is the name that security advisories use. (It is not
@@ -1880,8 +2004,8 @@ another architecture runs under an emulator, as
 </ul>
 <h2 id="check-the-hardening-of-a-binary">Check the hardening of a binary<a class="headerlink" href="#check-the-hardening-of-a-binary" title="Permanent link">&para;</a></h2>
 <p><code>lint</code> reports the ELF hardening of a binary. With <code>--fail-on</code>, it is a gate for CI:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>./app<span class="w">   </span><span class="c1"># hardening gate for CI</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--fail-on<span class="w"> </span>no-fortify<span class="w"> </span>./app<span class="w">     </span><span class="c1"># the same report as JSON</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>./app<span class="w">   </span><span class="c1"># hardening gate for CI</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--fail-on<span class="w"> </span>no-fortify<span class="w"> </span>./app<span class="w">     </span><span class="c1"># the same report as JSON</span>
 </code></pre></div>
 <p><code>lint --format json</code> prints one object:</p>
 <table>
@@ -1965,8 +2089,8 @@ cannot be checked, prints the report and exits <code>1</code>. The other gates w
 <h2 id="gate-on-libraries">Gate on libraries<a class="headerlink" href="#gate-on-libraries" title="Permanent link">&para;</a></h2>
 <p>To enforce a library policy in CI, fail the pack on a forbidden library or a missing required
 one:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--deny<span class="w"> </span>libssl.so.3<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail if OpenSSL is staged</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--require<span class="w"> </span>libseccomp.so.2<span class="w"> </span>./app<span class="w">  </span><span class="c1"># fail if seccomp is missing</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--deny<span class="w"> </span>libssl.so.3<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail if OpenSSL is staged</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--require<span class="w"> </span>libseccomp.so.2<span class="w"> </span>./app<span class="w">  </span><span class="c1"># fail if seccomp is missing</span>
 </code></pre></div>
 <p>Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
 shared libraries added with <code>--add-binary</code> are all in scope. A library matches by every name it

@@ -1178,13 +1178,16 @@ updates it. Its <code>base</code> image has glibc, libssl, CA certificates and t
 <li>Use Scratchsmith if you have only a program, and want an image with only what it needs.</li>
 </ul>
 <h3 id="ko-or-scratchsmith-for-go">ko or Scratchsmith for Go<a class="headerlink" href="#ko-or-scratchsmith-for-go" title="Permanent link">&para;</a></h3>
-<p>For your own Go code without cgo, use ko. It builds from your source tree, pushes the image, and makes
-an SBOM by default.</p>
-<p><code>pack go</code> is for a published module: it builds one at an exact version, and gives it the same non-root
-image, and the same optional SBOM and scan, as any other pack. With <code>--cgo</code>, it links the program
-against the host's libc and stages its loader and libraries. On a glibc host, that is a dynamic glibc
-program with its NSS modules. On x86_64 Alpine, it is a musl program. An image for static programs
-cannot run such a program.</p>
+<ul>
+<li><strong>Your own Go code without cgo:</strong> use ko. It builds from your source tree, pushes the image, and makes an
+  SBOM by default.</li>
+<li><strong>Your own Go code with cgo:</strong> run <code>go build</code>, and <a href="../pack-go/#pack-your-own-go-code">pack the file</a> with
+  <code>pack</code>. It adds the libc and the other libraries that the program needs. A base image with no libc, such
+  as distroless <code>static</code>, cannot run such a program.</li>
+<li><strong>A published Go module:</strong> <code>pack go</code> builds it at an exact version. The image is non-root and can have an
+  SBOM and a scan, as with any other pack. With <code>--cgo</code>, <code>pack go</code> links the program against the host's
+  libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.</li>
+</ul>
 <p><sub><em>Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
 <h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <table>

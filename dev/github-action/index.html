@@ -1040,11 +1040,15 @@ Docker for the default image load. GitHub-hosted Ubuntu runners have all of them
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="nt">strip</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="nt">smoke</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                </span><span class="c1"># fail the job if the packed image can't start</span>
 </code></pre></div>
-<p><strong>Pin the action</strong> to a release tag or a commit SHA. <strong>If you pin a commit SHA, also set <code>version</code></strong>
-to the matching release, for example <code>version: v2.2.0</code>. Without it, the action downloads the latest
-release. A branch does the same. The action reads a version only from a tag that starts <code>vX.Y.Z</code>,
-such as <code>v2.2.0</code> or the pre-release <code>v2.2.0-rc.1</code>. With such a tag, <code>version</code> overrides which release
-the action runs.</p>
+<p><strong>Pin the action</strong> to a release tag or a commit SHA. The
+<a href="https://github.com/schubydoo/scratchsmith/releases">releases page</a> lists the tags. The pin decides which
+release of scratchsmith the action runs:</p>
+<ul>
+<li><strong>A release tag</strong>, such as <code>v2.2.0</code> or the pre-release <code>v2.2.0-rc.1</code>: that release.</li>
+<li><strong>A commit SHA or a branch</strong>: the latest release. So with a SHA, also set <code>version</code> to the matching
+  release, for example <code>version: v2.2.0</code>.</li>
+<li>If you set <code>version</code>, it always wins.</li>
+</ul>
 <p>To push the image to a registry, see <a href="#push-to-ghcr-and-sign">Push to GHCR and sign</a>. To fail the job
 on a vulnerability, a library or a size, see
 <a href="../check-image/#security-gates-in-ci">Security gates in CI</a>.</p>
@@ -1088,9 +1092,11 @@ the size:</p>
 <a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">      </span><span class="no">${{ github.workspace }}/dist/app</span>
 <a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">      </span><span class="no">--health</span>
 <a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">    </span><span class="nt">scan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span><span class="w">        </span><span class="c1"># needs grype on the runner</span>
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">    </span><span class="nt">scan-fail-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">high</span><span class="w">        </span><span class="c1"># needs grype on the runner, see Security gates in GitHub Actions</span>
 <a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">    </span><span class="nt">max-size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">25MB</span>
 </code></pre></div>
+<p>To install grype, see
+<a href="../check-image/#security-gates-in-github-actions">Security gates in GitHub Actions</a>.</p>
 <p>From v2.7.2, grype does not read a <code>.grype.yaml</code> of your repository. Only its <code>fail-on-severity</code> still counts, like
 <code>scan-fail-on</code>. To have grype read the whole file, set <code>GRYPE_CONFIG: .grype.yaml</code> in the <code>env</code> of the
 step. See <a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a>.</p>
@@ -1145,7 +1151,7 @@ change what the job runs.</p>
 <a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a><span class="w">          </span><span class="nt">registry</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io</span>
 <a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="w">          </span><span class="nt">username</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ github.actor }}</span>
 <a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="w">          </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.GITHUB_TOKEN }}</span>
-<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span>
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">schubydoo/scratchsmith@v&lt;ver&gt;</span><span class="w">   </span><span class="c1"># a tag from the releases page, such as v2.2.0</span>
 <a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a><span class="w">        </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pack</span>
 <a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a><span class="w">        </span><span class="nt">with</span><span class="p">:</span>
 <a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a><span class="w">          </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./dist/app</span>
@@ -1157,6 +1163,10 @@ change what the job runs.</p>
 <a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">jq -r .signed &lt;&lt;&lt; "$REPORT"</span>
 </code></pre></div>
 <ul>
+<li>Use <code>args</code> for the push, as above, and not the <code>push</code> input. The <code>push</code> input cannot sign.</li>
+<li>The program keeps its path on the runner, such as <code>/home/runner/work/app/app/dist/app</code>, and that path is
+  the entrypoint of the image. A healthcheck or an <code>entrypoint</code> must name it. In the workflow, write it as
+  <code>${{ github.workspace }}/dist/app</code>.</li>
 <li>The action installs cosign for you.</li>
 <li>You can pin each action to a commit SHA. The scratchsmith action then also needs <code>version</code>, as the start
   of this page says.</li>

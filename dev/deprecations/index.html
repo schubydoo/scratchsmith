@@ -695,6 +695,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Upgrade within 2.x">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#new-in-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New in 2.x
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1194,6 +1211,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Upgrade within 2.x">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#new-in-2x" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New in 2.x
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1530,9 +1564,29 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </thead>
 <tbody>
 <tr>
+<td>2.7.3</td>
+<td><code>pack --sbom --sign</code> fails after the push if cosign <a href="../security-changes/#sign-with-a-private-sbom">cannot read a private folder</a> in <code>$TMPDIR</code>. This can happen if your <code>cosign</code> is a script that starts a container</td>
+<td>Mount <code>$TMPDIR</code> in that container at the same path</td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td>With cosign 3 before 3.1.6, <code>verify</code> now fails for an image that has <a href="../security-changes/#an-image-with-an-attestation-and-no-signature">an attestation and no signature</a>. Other versions of cosign refused it before</td>
+<td>Sign the digest of the image with <code>cosign sign</code></td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td>In <code>verify --certificate-identity-regexp</code>, each alternative of a pattern with <code>&#124;</code> <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">matches only at the start of the identity</a></td>
+<td>Write what can come before it, as in <code>^(a&#124;.&#42;b)$</code></td>
+</tr>
+<tr>
 <td>2.7.2</td>
-<td>syft and grype <a href="../security-changes/#scanner-configuration-in-the-working-directory">no longer read their configuration</a> from the directory where <code>pack</code> runs, such as a <code>.grype.yaml</code> there. Only its <code>fail-on-severity</code> still counts. In such a project, a mise or asdf shim of syft or grype can also fail</td>
+<td>syft and grype <a href="../security-changes/#scanner-configuration-in-the-working-directory">ignore a configuration file</a> in the directory where <code>pack</code> runs, such as <code>.grype.yaml</code>. <code>pack</code> still applies the <code>fail-on-severity</code> value of a grype file there</td>
 <td>If you trust the project, set <code>GRYPE_CONFIG=.grype.yaml</code> or <code>SYFT_CONFIG=.syft.yaml</code></td>
+</tr>
+<tr>
+<td>2.7.2</td>
+<td>In a project with such a file, a <a href="../security-changes/#scanner-configuration-in-the-working-directory">mise or asdf shim</a> of syft or grype can fail</td>
+<td>Set the same variable, or put the real program first in <code>PATH</code></td>
 </tr>
 <tr>
 <td>2.7.2</td>
@@ -1556,7 +1610,7 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.7.0</td>
-<td><code>--no-build</code> fails if another user <a href="../security-changes/#output-directory-that-changes-while-pack-runs">has an entry in the output directory</a>, or can change the directory and changes the files during the pack</td>
+<td><code>--no-build</code> fails if the output directory <a href="../security-changes/#output-directory-that-changes-while-pack-runs">holds a file or directory of another user</a>, or if another user adds, replaces or removes files there while <code>pack</code> runs</td>
 <td>Use a new directory that only you can change</td>
 </tr>
 <tr>
@@ -1635,6 +1689,25 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 input that 3.0 refuses or reads in another way. <a href="#deprecated-input-shapes">Deprecated input shapes</a>
 says what to write instead.</p>
 <p>To go from 1.x to 2.x, read <a href="#removed-in-200">Removed in 2.0.0</a> too.</p>
+<h3 id="new-in-2x">New in 2.x<a class="headerlink" href="#new-in-2x" title="Permanent link">&para;</a></h3>
+<p>The main new features, newest first. The <a href="https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md">changelog</a>
+has all of them.</p>
+<ul>
+<li><strong>2.7:</strong> <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>pack github</code></a> packs a file of a GitHub release.
+  <a href="../pack-go/#build-with-cgo"><code>--cgo-confine</code></a> limits what a cgo build can read. The container images are
+  also on Docker Hub.</li>
+<li><strong>2.5:</strong> <a href="../pack-go/#fetch-and-pack-a-go-module"><code>pack go</code></a> builds a Go module and packs it, with
+  <code>--cgo</code> if it needs cgo. <a href="../ci/#run-your-own-steps-before-and-after-a-pack">Hooks</a> run your commands
+  before and after a pack.</li>
+<li><strong>2.4:</strong> <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> reads the libraries under another root, also
+  for another architecture. <code>unpack --platform</code> picks one image of a multi-arch archive.</li>
+<li><strong>2.3:</strong> <code>pack</code> takes <a href="../platforms/#pack-a-musl-binary">musl programs</a> on x86_64.
+  <a href="../verifying/#with-scratchsmith-verify"><code>verify</code></a> checks the signature that <code>--sign</code> made.</li>
+<li><strong>2.1:</strong> <a href="../configure-image/#add-a-program-with-its-libraries"><code>--add-binary</code></a> adds a second program with
+  its libraries, and <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a> adds a writable <code>/tmp</code>.
+  <a href="../usage/#push-without-a-tag"><code>--push-untagged</code></a> pushes without a tag. <code>lint --format json</code> prints the
+  report as JSON.</li>
+</ul>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
 standard error, and exits with the same code as before. The table says what 3.0 does instead.</p>

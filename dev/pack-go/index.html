@@ -1084,8 +1084,10 @@ pack a file of a GitHub release.</p>
 </code></pre></div>
 <p>With <code>CGO_ENABLED=0</code> the program is static, so the image holds no libraries. The pack prints a warning that
 it staged no NSS modules. That is expected.</p>
-<p>If your program needs cgo, build it with cgo on. Pack it on the host that built it, because the image gets
-the libc of the host where you run <code>pack</code>:</p>
+<p>Does your program need cgo? Build it with <code>CGO_ENABLED=0</code> first and test it. The packages <code>net</code> and <code>os/user</code>
+alone do not need cgo. Use cgo if the build fails, or if a feature fails when you run the program (some
+packages, such as SQLite drivers, say so only then). Pack a cgo program on the host that built it, because
+the image gets the libc of the host where you run <code>pack</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">CGO_ENABLED</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>go<span class="w"> </span>build<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>.
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>

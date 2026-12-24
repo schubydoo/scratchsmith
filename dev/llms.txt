@@ -8,7 +8,7 @@
 - [Installation](https://schubydoo.github.io/scratchsmith/dev/installation/): One-line install; Homebrew; Cargo; Release binary; Container image; Build from source; Shell completions
 - [Usage](https://schubydoo.github.io/scratchsmith/dev/usage/): Quick start; Choose where the image goes; Troubleshooting; Moved sections
 - [Configure the image](https://schubydoo.github.io/scratchsmith/dev/configure-image/): Image metadata and entrypoint; Add CA certificates or the time zone; Add a writable /tmp; Add an init; Add a host file; Add a program with its libraries; Add a library loaded with dlopen; Keep a symlink as a symlink; Stage a locale; Trim the NSS modules; Make the image smaller; Limit the size of the image
-- [Check the image](https://schubydoo.github.io/scratchsmith/dev/check-image/): Security gates in CI; Scan for vulnerabilities; Name the packages behind the bundled files; Smoke-run the image; Check the hardening of a binary; Gate on libraries
+- [Check the image](https://schubydoo.github.io/scratchsmith/dev/check-image/): Write an SBOM; Security gates in CI; Scan for vulnerabilities; Name the packages behind the bundled files; Smoke-run the image; Check the hardening of a binary; Gate on libraries
 - [Go and GitHub sources](https://schubydoo.github.io/scratchsmith/dev/pack-go/): Pack your own Go code; Fetch and pack a Go module; Fetch and pack a GitHub release file
 - [Platforms](https://schubydoo.github.io/scratchsmith/dev/platforms/): Pack a musl binary; Pack against a sysroot; Pack for another architecture; Multi-arch images
 - [Inspect and compare](https://schubydoo.github.io/scratchsmith/dev/inspect/): Inspect the dependency graph; See each decision with the verbose flag; Diff two builds; Unpack an image

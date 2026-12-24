@@ -1591,7 +1591,7 @@ the end is dropped. If no letter or digit is left, <code>&lt;name&gt;</code> is 
 </tr>
 <tr>
 <td>Write an SBOM, or scan the image</td>
-<td><a href="../check-image/">Check the image</a></td>
+<td><a href="../check-image/#write-an-sbom">Write an SBOM</a>, <a href="../check-image/#scan-for-vulnerabilities">Scan for vulnerabilities</a></td>
 </tr>
 <tr>
 <td>Fail a CI job on a vulnerability, a library or a size</td>
@@ -1888,21 +1888,38 @@ without Docker, <a href="#write-an-oci-archive">write an OCI archive</a> or
 the compiled program.</p>
 <p><strong><code>cannot pack: unresolved dependencies:</code></strong></p>
 <p><code>pack</code> did not find a library that the program needs. The program can still run on your host, because
-<code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>. Do one of these:</p>
+<code>pack</code> does not read <code>LD_LIBRARY_PATH</code> or the host's <code>/etc/ld.so.cache</code>.</p>
+<p>If you did not build the program:</p>
 <ul>
-<li>Install the library in a default library directory: <code>/lib</code>, <code>/usr/lib</code>, <code>/lib64</code>, <code>/usr/lib64</code>, or
-  the multiarch directory below <code>/lib</code> or <code>/usr/lib</code>, such as <code>/usr/lib/x86_64-linux-gnu</code>. For a
-  glibc program, <code>/usr/local/lib</code> does not count. For a musl program, the defaults are <code>/lib</code>,
-  <code>/usr/local/lib</code> and <code>/usr/lib</code>.</li>
-<li>Link the program again with a search path. For a library beside the program, use
-  <code>-Wl,-rpath,'$ORIGIN'</code>.</li>
-<li>Pack a glibc program against a root that has the library, with
-  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</li>
+<li><strong>A package has the library.</strong> Install that package on the host. The library must be in a default
+  directory: <code>/lib</code>, <code>/usr/lib</code>, <code>/lib64</code>, <code>/usr/lib64</code>, or the multiarch directory below <code>/lib</code> or
+  <code>/usr/lib</code>, such as <code>/usr/lib/x86_64-linux-gnu</code>. For a glibc program, <code>/usr/local/lib</code> does not count.
+  For a musl program, the defaults are <code>/lib</code>, <code>/usr/local/lib</code> and <code>/usr/lib</code>.</li>
+<li>
+<p><strong>The program has its own library directory, and a start script sets <code>LD_LIBRARY_PATH</code>.</strong> Write that
+  directory into a copy of the program with <code>patchelf</code>. For the directory <code>lib</code> beside a glibc program:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
+</code></pre></div>
+<p>Keep <code>--force-rpath</code>. Without it, the loader does not use the directory for a library that another
+library needs. <code>--set-rpath</code> replaces a search path that the program already has. The start script is
+not in the image, so set its other variables with <code>--env</code>. A program that checks its own file can
+refuse the changed copy.</p>
+</li>
+<li>
+<p><strong>You have a root directory with the library.</strong> Pack a glibc program against it, with
+  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
+</li>
 </ul>
+<p>If you build the program yourself, you can also link it again with a search path. For a library beside the
+program:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>main.o<span class="w"> </span>-L.<span class="w"> </span>-lfoo<span class="w"> </span>-Wl,-rpath,<span class="s1">'$ORIGIN'</span>
+</code></pre></div>
 <p><code>--include</code> does not help here. It is for a library that the program opens later.</p>
 <p>To see where <code>pack</code> looked, run <code>graph</code> with the same <code>--include</code> and <code>--sysroot</code> as the pack. It
 marks each library that it did not find <code>(missing)</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
 <p>See <a href="../inspect/#inspect-the-dependency-graph">Inspect the dependency graph</a> and
 <a href="../inspect/#see-each-decision-with-the-verbose-flag">See each decision with the verbose flag</a>.</p>
@@ -1933,14 +1950,21 @@ the file that needs the library, with links followed, and not at the current dir
 <li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
 <li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
    valid JSON. A file that <code>pack</code> cannot read counts as no login, with no warning.</li>
-<li>Run the push again with <code>--verbose</code>.</li>
-<li>For your own registry, see <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.</li>
+<li>Test the stored login: run <code>docker login &lt;host&gt;</code> again, with the same <code>DOCKER_CONFIG</code> as the pack. If the
+   login is good, Docker prints <code>Login Succeeded</code> and asks for nothing. If it asks for a user or a
+   password, or in a CI job prints <code>cannot perform an interactive login from a non-TTY device</code>, there is no
+   login for that host, or the registry refused it. A good login does not prove that you may push. For that,
+   see step 2.</li>
+<li>For your own registry, run the push with <code>--verbose</code>. If a line says <code>asks for no login at /v2/, so the
+   stored login for it is not used</code>, configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code>
+   header. For other causes, see <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.
+   Without that line, <code>--verbose</code> does not say whether <code>pack</code> found your login.</li>
 </ol>
 <p><strong>The scan fails, or finds nothing</strong></p>
 <p>See <a href="../check-image/#security-gates-in-ci">Security gates in CI</a>, which shows how to list the findings, and
 for an empty result <a href="../check-image/#hosts-with-no-package-database">Hosts with no package database</a>.</p>
-<p><strong>A script needs the exit code</strong></p>
-<p>See <a href="../reference/#exit-codes">Exit codes</a>.</p>
+<p><strong>A script needs the exit code or the JSON report</strong></p>
+<p>See <a href="../reference/#for-scripts">For scripts</a> and <a href="../reference/#exit-codes">Exit codes</a>.</p>
 <h3 id="the-container-does-not-start-or-stops">The container does not start, or stops<a class="headerlink" href="#the-container-does-not-start-or-stops" title="Permanent link">&para;</a></h3>
 <p><strong><code>version `GLIBC_2.38' not found</code> or <code>version `GLIBCXX_3.4.32' not found</code></strong></p>
 <p>The program was built against a newer library than the one in the image. The libraries in the image
@@ -1970,10 +1994,14 @@ succeeded</strong></p>
 <li>Otherwise the program probably opens the library while it runs. See
   <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</li>
 </ul>
-<p><strong><code>Name or service not known</code></strong></p>
-<p>Check <code>--nss</code> and the <code>nss</code> key. <code>--nss files</code> leaves DNS out. Remove it, or write
-<code>--nss files,dns</code>. If the program looks up users or groups, keep <code>files</code>. If you did not set <code>--nss</code>,
-check the host name.</p>
+<p><strong><code>Name or service not known</code>, or <code>Temporary failure in name resolution</code></strong></p>
+<ul>
+<li>Check <code>--nss</code> and the <code>nss</code> key. <code>--nss files</code> leaves DNS out. Remove it, or write
+  <code>--nss files,dns</code>. If the program looks up users or groups, keep <code>files</code>.</li>
+<li>If you did not set <code>--nss</code>, check the host name, and the network and the DNS server of the container. To
+  test them without your image, run <code>docker run --rm busybox nslookup example.com</code>, with the same
+  <code>--network</code> and <code>--dns</code> options.</li>
+</ul>
 <p><strong>A certificate error, such as <code>curl: (77) error setting certificate file</code> or <code>x509: certificate
 signed by unknown authority</code></strong></p>
 <p>The image has no CA certificates by default. Add
@@ -1982,7 +2010,14 @@ signed by unknown authority</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
 <p><strong>The program starts, then stops with its own error</strong></p>
-<p>A plugin, a configuration file or a data file is probably missing. To see which files it opens, see
+<p>A plugin, a configuration file or a data file is probably missing. For a glibc program, the loader can show
+which library it looks for in the image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
+</code></pre></div>
+<p>Look for the last <code>find library=</code> before the error. If no <code>calling init:</code> line names that library, the
+loader could not load it. It is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
+A library that the program opens by a path has no <code>find library=</code> line. musl has no <code>LD_DEBUG</code>.</p>
+<p>To see all files that the program opens on the host, see
 <a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>. Add a library with
 <a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a>, and any other file with
 <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a>. If the program needs a <code>/tmp</code>, add
@@ -1994,7 +2029,7 @@ error usually still passes. Run the image and test what you need.</p>
 program may not have run. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <h2 id="moved-sections">Moved sections<a class="headerlink" href="#moved-sections" title="Permanent link">&para;</a></h2>
 <p>These sections were on this page before.</p>

@@ -3098,9 +3098,9 @@ report on it, and where the tools write their files. Now the tools do not read s
 that the file left out. A warning names the file.</p>
 <p>One value still counts: in a pack with a scan, <code>pack</code> applies the <code>fail-on-severity</code> of a grype file as if
 you passed it to <code>--scan-fail-on</code>, and the stricter of the two wins. So the pack also exits <code>1</code> on a file
-of the image that grype could not read, where 2.7.1 only warned or said nothing. If <code>pack</code> finds the key in a form that it
-does not read, or cannot read the configuration file, it exits <code>1</code> too. It does not see a key written
-with escapes.</p>
+of the image that grype could not read, where 2.7.1 only warned or said nothing. If <code>pack</code> finds the key
+in a form that it does not read, or cannot read the configuration file, it exits <code>1</code> too. It does not see
+a key written with escapes.</p>
 <p>To use the file of a project that you trust, name it in <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>. The tool then
 starts in the directory where you run <code>pack</code>, as before. A relative path inside that file starts there
 too, in the project, also when you set the variable for every project.</p>
