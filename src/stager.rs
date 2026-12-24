@@ -707,8 +707,8 @@ fn stage_added_files_with(
     Ok(warnings)
 }
 
-/// A warning for each `--add-file` link in the tree that leads to nothing there. Ask once all files
-/// are staged, because any of them can be a link's target.
+/// The warnings for the `--add-file` links in the tree that lead to nothing there. Ask once all
+/// files are staged, because any of them can be a link's target.
 pub(crate) fn dangling_links(dest: &Path, files: &[AddFile]) -> Vec<String> {
     let warning = |file: &AddFile| {
         let value = std::fs::read_link(staged_path(dest, &file.dst, false).ok()?).ok()?;
