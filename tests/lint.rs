@@ -327,6 +327,18 @@ fn a_file_that_loads_by_another_layout_fails_each_gate() {
         // ET_EXEC, so no-pie would fail it too and is left out.
         let mut declared_only = both.clone();
         declared_only[54..56].fill(0);
+        // With a PT_INTERP in place of the PT_LOAD, the kernel runs the interpreter with this
+        // file's stack permission.
+        let mut interp = both.clone();
+        let entry = if little { 0x2000 } else { 0x2_0000 } + 56;
+        let path = b"/lib64/ld-linux-x86-64.so.2\0";
+        interp[0x900..0x900 + path.len()].copy_from_slice(path);
+        interp[entry..entry + 8].copy_from_slice(&[3, 0, 0, 0, 4, 0, 0, 0]);
+        let len = path.len() as u64;
+        for (i, v) in [0x900, 0, 0, len, len, 1].into_iter().enumerate() {
+            let at = entry + 8 + i * 8;
+            interp[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
         for gate in [
             "no-nx",
             "no-relro",
@@ -334,10 +346,12 @@ fn a_file_that_loads_by_another_layout_fails_each_gate() {
             "no-canary",
             "no-fortify",
         ] {
-            let (code, stderr) = lint(&both, gate);
-            assert_eq!(code, Some(1), "{order} {gate}: {stderr}");
-            let want = format!("declare a 32-bit {order}-endian ELF");
-            assert!(stderr.contains(&want), "want {want:?} in {stderr}");
+            for bytes in [&both, &interp] {
+                let (code, stderr) = lint(bytes, gate);
+                assert_eq!(code, Some(1), "{order} {gate}: {stderr}");
+                let want = format!("declare a 32-bit {order}-endian ELF");
+                assert!(stderr.contains(&want), "want {want:?} in {stderr}");
+            }
             let (code, stderr) = lint(&declared_only, gate);
             assert_eq!(code, Some(0), "{order} {gate}: {stderr}");
         }

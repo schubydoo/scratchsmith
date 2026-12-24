@@ -107,11 +107,13 @@ fn loads_by_another_layout(declared: (bool, bool), bytes: &[u8]) -> bool {
         .any(|layout| layout != declared && loads_as(layout, bytes).unwrap_or(false))
 }
 
-/// Whether the headers hold what the kernel's ELF loader needs in this layout. If one condition
-/// fails, the kernel refuses the file or maps none of its bytes, so a program that runs by this
-/// layout meets them all. The header fields alone are not enough: in a 64-bit file over 4 GiB,
-/// `e_shoff` can hold the 32-bit `e_phentsize` and `e_phnum`. `None` if a header lies outside the
-/// file.
+/// Whether the header fields fit this layout, and the program header table lies inside the file
+/// and holds a `PT_INTERP`, or a `PT_LOAD` with an address or a size in memory. `None` if a header
+/// lies outside the file. The fields alone are not enough: in a 64-bit file over 4 GiB, `e_shoff`
+/// can hold the 32-bit `e_phentsize` and `e_phnum`. A known limit: a genuine little-endian
+/// 64-bit file is refused if bits 16 to 31 of `e_shoff` are 0x20 and that table reaches a counted
+/// entry. That takes an `e_shoff` of about 12 GiB if `PT_INTERP` is the first program header, and
+/// about 40 GiB in the usual order.
 fn loads_as((is_64, little_endian): (bool, bool), bytes: &[u8]) -> Option<bool> {
     let int = |at: usize, len: usize| {
         let raw = bytes.get(at..at.checked_add(len)?)?;
@@ -137,17 +139,20 @@ fn loads_as((is_64, little_endian): (bool, bool), bytes: &[u8]) -> Option<bool> 
     let phnum = usize::try_from(int(phentsize + 2, 2)?).ok()?;
     let table = usize::try_from(int(phoff, word)?).ok()?;
     bytes.get(table..table.checked_add(phnum * size)?)?;
-    let mut maps = false;
+    let mut loads = false;
     for at in (0..phnum).map(|i| table + i * size) {
-        if int(at, 4)? != u64::from(program_header::PT_LOAD) {
-            continue;
-        }
         // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz follow each other in both classes.
         let field = |i: usize| int(at + word + i * word, word);
-        // An address inside a page counts too: the kernel can map from the start of that page.
-        maps |= field(4)? != 0 || field(1)? % 4096 != 0;
+        loads |= match u32::try_from(int(at, 4)?).ok()? {
+            // The interpreter runs with the stack that this file's PT_GNU_STACK asks for.
+            program_header::PT_INTERP => true,
+            // With no size, the kernel can still map from the start of the address's page. The
+            // size of a page differs between kernels, so any address counts.
+            program_header::PT_LOAD => field(4)? != 0 || field(1)? != 0,
+            _ => false,
+        };
     }
-    Some(maps)
+    Some(loads)
 }
 
 fn analyze_elf(elf: &Elf) -> Hardening {
@@ -556,18 +561,35 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_that_the_kernel_cannot_map_does_not_count() {
-        // Declared 64-bit, with 32-bit headers that each lack one thing the kernel needs.
+    fn a_layout_that_cannot_start_a_program_does_not_count() {
+        // Declared 64-bit, with 32-bit headers that each fail one condition.
         for (what, at, value) in [
             ("e_type", 16, 1),
             ("e_phoff past the end", 28, 53),
             ("e_phentsize", 42, 56),
             ("e_phnum", 44, 0),
-            ("no PT_LOAD", 52, 4),
+            ("neither a PT_LOAD nor a PT_INTERP", 52, 4),
         ] {
             let mut b = loadable((false, true), 0x40_0000);
             b[at] = value;
             assert!(!loads_by_another_layout((true, true), &b), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_can_start_a_program_counts() {
+        // Declared 64-bit, with 32-bit headers: p_type is at 52, p_filesz at 68, p_memsz at 72.
+        let interp: &[(usize, u8)] = &[(52, 3)];
+        let no_size: &[(usize, u8)] = &[(68, 0), (72, 0)];
+        for (what, vaddr, bytes) in [
+            ("PT_INTERP and no PT_LOAD", 0, interp),
+            ("PT_LOAD with only an address", 0x1000, no_size),
+        ] {
+            let mut b = loadable((false, true), vaddr);
+            for &(at, value) in bytes {
+                b[at] = value;
+            }
+            assert!(loads_by_another_layout((true, true), &b), "{what}");
         }
     }
 
