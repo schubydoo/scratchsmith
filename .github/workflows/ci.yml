@@ -405,6 +405,8 @@ jobs:
           cat > "$work/tools/cosign" <<'EOF'
           #!/bin/sh
           [ "$1 $2" = "verify-blob checksums.txt" ] || exit 1
+          # cosign takes options from these, so none may reach the check.
+          ! env | grep -qE '^(COSIGN|SIGSTORE)_' || exit 1
           shift 2
           while [ "$#" -gt 0 ]; do
             case "$1" in
@@ -446,6 +448,9 @@ jobs:
           opt_out=INSECURE_ALLOW_MISSING_SIGNATURE=1
           echo good > "$bundle"
           check "a good bundle" installs "cosign signature verified"
+          for var in COSIGN_KEY COSIGN_TRUSTED_ROOT SIGSTORE_ROOT_FILE; do
+            check "a good bundle and $var" installs "cosign signature verified" "$var=x"
+          done
           echo bad > "$bundle"
           check "a bad bundle" stops "cosign signature verification FAILED"
           check "a bad bundle and the opt-out" stops "cosign signature verification FAILED" "$opt_out"

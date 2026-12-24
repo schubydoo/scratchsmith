@@ -290,7 +290,9 @@ runs:
         # (bound to the release workflow's identity). THEN integrity: the tarball hash
         # against the now-trusted manifest. A signature alone doesn't tie to this
         # tarball; a checksum alone trusts an unverified manifest — both is the guarantee.
-        ( cd "$tmp" && cosign verify-blob checksums.txt \
+        # The unset is the one of install.sh: a caller's COSIGN_* and SIGSTORE_* settings are for
+        # its own signing, and cosign would apply them to this check.
+        ( cd "$tmp" && unset "${!COSIGN_@}" "${!SIGSTORE_@}" && cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
             --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com )
