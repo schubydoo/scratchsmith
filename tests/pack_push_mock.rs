@@ -351,7 +351,8 @@ fn a_digest_header_that_differs_fails_sign_and_an_unreadable_one_warns() {
 // base64("u:s3cret")
 const LOGIN: &str = "Basic dTpzM2NyZXQ=";
 
-// Run scratchsmith with `args` and a stored login (`LOGIN`) for `server`. Returns the exit code,
+// Run scratchsmith with `args`, a stored login (`LOGIN`) for `server`, and a `cosign` that accepts
+// everything. Returns the exit code,
 // stderr, and the path and `Authorization` header of each request that `server` ever got.
 fn run_with_login(
     rt: &tokio::runtime::Runtime,
@@ -370,6 +371,7 @@ fn run_with_login(
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(args)
         .env("HOME", tmp.path())
+        .env("PATH", fake_tools(tmp.path(), &[("cosign", "exit 0")]))
         .env("DOCKER_CONFIG", tmp.path())
         .output()
         .unwrap();
@@ -500,6 +502,201 @@ fn a_login_works_at_a_registry_that_redirects_its_challenge() {
         assert!(!pulls.is_empty(), "{seen:?}");
         assert!(pulls.iter().all(|(_, auth)| auth == want), "{seen:?}");
     }
+}
+
+// Mount a blob store for repository `app` on `server`, which takes any path under `/2`, and one
+// redirect of `/1` to it. Uploads go to the registry's own `/upload`.
+fn mount_store(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use wiremock::matchers::path_regex;
+    use wiremock::{Mock, ResponseTemplate};
+    // What a PATCH sent, and each blob and manifest by the last part of its path.
+    let part: Mutex<Vec<u8>> = Mutex::default();
+    let stored: Mutex<HashMap<String, Vec<u8>>> = Mutex::default();
+    let store = move |req: &wiremock::Request| {
+        let (mut part, mut stored) = (part.lock().unwrap(), stored.lock().unwrap());
+        let path = req.url.path();
+        let name = path.rsplit('/').next().unwrap().to_string();
+        let put = |status, at: &str| ResponseTemplate::new(status).insert_header("Location", at);
+        match (req.method.as_str(), name.as_str()) {
+            ("POST", _) => put(202, "/upload"),
+            ("PATCH", _) => {
+                part.clone_from(&req.body);
+                put(202, "/upload")
+            }
+            ("PUT", "upload") => {
+                let digest = req.url.query_pairs().find(|(k, _)| k == "digest").unwrap();
+                stored.insert(digest.1.into_owned(), std::mem::take(&mut *part));
+                put(201, "/v2/app/blobs/x")
+            }
+            ("PUT", _) => {
+                let digest = format!("sha256:{}", common::sha256_hex(&req.body));
+                stored.insert(name, req.body.clone());
+                stored.insert(digest.clone(), req.body.clone());
+                put(201, &format!("/v2/app/manifests/{digest}"))
+            }
+            _ => match stored.get(&name) {
+                Some(bytes) => ResponseTemplate::new(200).set_body_bytes(bytes.clone()),
+                None => ResponseTemplate::new(404),
+            },
+        }
+    };
+    let on = |req: &wiremock::Request| {
+        let query = req.url.query().unwrap_or_default();
+        let to = format!("/2{}?{query}", &req.url.path()[2..]);
+        ResponseTemplate::new(307).insert_header("Location", to.as_str())
+    };
+    rt.block_on(async {
+        Mock::given(path_regex("^/1/"))
+            .respond_with(on)
+            .mount(server)
+            .await;
+        Mock::given(path_regex("^/2/"))
+            .respond_with(store)
+            .mount(server)
+            .await;
+    });
+}
+
+#[test]
+fn a_login_stays_at_the_registry_when_every_request_is_redirected_twice() {
+    // TASK-871. The registry sends each request on to a store, which sends it on once more. The
+    // commands work, and the store sees the login only if it is the registry itself.
+    use wiremock::matchers::path_regex;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    for (bearer, foreign) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (rt, server) = common::mock_server();
+        let other = rt.block_on(wiremock::MockServer::start());
+        let store = if foreign { &other } else { &server };
+        mount_store(&rt, store);
+        let challenge = if bearer {
+            BEARER.replace("{realm}", &format!("{}/token", server.uri()))
+        } else {
+            BASIC.to_string()
+        };
+        let asks = Some(("WWW-Authenticate", challenge.as_str()));
+        mount_get(&rt, &server, "/v2/", u64::MAX, 401, asks);
+        mount_get(&rt, &server, "/token", u64::MAX, 200, None);
+        let to = store.uri();
+        let on = move |req: &wiremock::Request| {
+            let query = req.url.query().unwrap_or_default();
+            let to = format!("{to}/1{}?{query}&sig=a%2Fb%2B", req.url.path());
+            wiremock::ResponseTemplate::new(307).insert_header("Location", to.as_str())
+        };
+        rt.block_on(
+            wiremock::Mock::given(path_regex("^/(v2/app|upload)"))
+                .respond_with(on)
+                .mount(&server),
+        );
+
+        let image = |tag: &str| format!("{}/app:{tag}", server.address());
+        let (one, all) = (image("one"), image("all"));
+        let identity = ["--certificate-identity", "x"];
+        let issuer = ["--certificate-oidc-issuer", "https://example.com"];
+        for args in [
+            vec!["pack", "--packages", "none", "--push", &one, bin],
+            // This one finds its blobs in the store.
+            vec!["pack", "--packages", "none", "--push", &one, bin],
+            vec!["index", &all, &one],
+            [&["verify", &all][..], &identity, &issuer].concat(),
+        ] {
+            let what = format!("bearer {bearer}, foreign {foreign}, {args:?}");
+            let (code, stderr, seen) = run_with_login(&rt, &server, &args);
+            assert_eq!(code, Some(0), "{what}: {stderr}");
+            let want = if bearer { "Bearer tok" } else { LOGIN };
+            let at_registry: Vec<_> = seen
+                .iter()
+                .filter(|(at, _)| at != "/v2/" && at != "/token")
+                .collect();
+            assert!(!at_registry.is_empty(), "{what}");
+            assert!(
+                at_registry.iter().all(|(_, auth)| auth == want),
+                "{what}: {seen:?}"
+            );
+        }
+        let at_other = rt.block_on(other.received_requests()).unwrap();
+        let sent = |verb: &str| at_other.iter().any(|r| r.method.as_str() == verb);
+        for verb in ["HEAD", "POST", "PATCH", "PUT", "GET"] {
+            assert_eq!(sent(verb), foreign, "{verb}");
+        }
+        for r in at_other {
+            assert!(!r.headers.contains_key("authorization"), "{r:?}");
+            assert!(r.url.query().unwrap().ends_with("&sig=a%2Fb%2B"), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn an_anonymous_push_follows_a_redirect_of_the_token_endpoint() {
+    // As in 2.7.2, wherever the realm is: at the registry, where oci-client asks for the token, or
+    // on another host, where scratchsmith does.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for at_registry in [true, false] {
+        let (rt, server) = mock_registry();
+        let tokens = rt.block_on(wiremock::MockServer::start());
+        let realm = if at_registry { &server } else { &tokens };
+        let moved = format!("{}/moved", tokens.uri());
+        mount_get(
+            &rt,
+            realm,
+            "/token",
+            u64::MAX,
+            302,
+            Some(("Location", &moved)),
+        );
+        mount_get(&rt, &tokens, "/moved", u64::MAX, 200, None);
+        need_token(&rt, &server, &format!("{}/token", realm.uri()), "tok");
+        let (code, stderr) = push_anonymously(&server, bin);
+        assert_eq!(code, Some(0), "at the registry: {at_registry}: {stderr}");
+    }
+}
+
+#[test]
+fn an_anonymous_token_redirect_that_leads_nowhere_is_named_without_its_query() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let away = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let tokens_say = |to: &str| {
+        let (rt, server) = mock_registry();
+        let tokens = rt.block_on(wiremock::MockServer::start());
+        let realm = format!("{}/token", tokens.uri());
+        mount_get(
+            &rt,
+            &tokens,
+            "/token",
+            u64::MAX,
+            307,
+            Some(("Location", to)),
+        );
+        need_token(&rt, &server, &realm, "tok");
+        let (code, stderr) = push_anonymously(&server, bin);
+        assert_eq!(code, Some(1), "{to}: {stderr}");
+        assert!(!stderr.contains("registry credential"), "{to}: {stderr}");
+        assert!(!stderr.contains("s3cret"), "{to}: {stderr}");
+        let warning = stderr.lines().find(|l| l.contains("without a token for"));
+        (tokens.uri(), warning.unwrap_or_default().to_string())
+    };
+    let (_, said) = tokens_say(&format!("{away}/x?sig=s3cret"));
+    assert!(said.contains(&away) && said.contains("refused"), "{said}");
+    let (host, said) = tokens_say("/token?sig=s3cret");
+    let many = format!("too many redirects, the last from {host};");
+    assert!(said.contains(&many), "{said}");
+    let (_, said) = tokens_say("http://[");
+    let unread =
+        "answered with a redirect (307 Temporary Redirect) that scratchsmith cannot follow";
+    assert!(said.contains(unread), "{said}");
 }
 
 // A status and one header.

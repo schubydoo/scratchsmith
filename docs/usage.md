@@ -3092,6 +3092,12 @@ answer decides what happens to the login, and no later one sends it to another a
 
 An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.
 
+A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
+redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
+and port of the registry. The first redirect to another address drops it for the rest of that
+request, even if a later one leads back to the registry. See
+[Deprecations](deprecations.md#login-after-a-second-redirect).
+
 A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with

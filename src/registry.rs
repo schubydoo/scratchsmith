@@ -7,13 +7,13 @@ use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use oci_client::client::{
-    Certificate, CertificateEncoding, ClientConfig, ClientProtocol, Config as OciConfig,
-    ImageLayer, ManifestPushResponse,
+    ClientConfig, ClientProtocol, Config as OciConfig, ImageLayer, ManifestPushResponse,
 };
 use oci_client::errors::{DigestError, OciDistributionError};
 use oci_client::manifest::{OciDescriptor, OciImageIndex, OciImageManifest, OciManifest};
 use oci_client::secrets::RegistryAuth;
 use oci_client::token_cache::RegistryTokenType;
+use oci_client::transport::{self, BoxError, EffectiveUrl, NoRedirect};
 use oci_client::{Client, Reference, RegistryOperation};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -153,6 +153,9 @@ fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
         // that one, these arms are all that blob_exists returns in oci-client 0.20.0: re-read them
         // on a bump.
         E::GenericError(Some(s)) if s == "failed to parse header value" => (s, None),
+        E::TransportError(e) if e.to_string().starts_with(TOO_MANY_REDIRECTS) => {
+            (e.to_string(), None)
+        }
         // A variant that reaches here after a bump may hold a URL or a token.
         _ => (
             "a registry client error that scratchsmith does not show; report it with the \
@@ -1067,7 +1070,8 @@ async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) 
 /// token to oci-client: for Docker Hub and for a realm at the registry, where it also gets a new one
 /// when the first expires, and when the registry names no realm that can be asked. An error is a
 /// token server that gave no token. The caller must show it: oci-client then says only that it does
-/// not trust the realm.
+/// not trust the realm. A redirect of the realm is followed, as `registry_transport` follows one for
+/// oci-client's own request.
 async fn anonymous_token(
     http: &reqwest::Client,
     endpoint: &str,
@@ -1096,12 +1100,33 @@ async fn anonymous_token(
     }
     url.query_pairs_mut().append_pair("scope", scope);
     let shown = crate::display::escape_for_display(url.as_str());
-    let res = http
-        .get(url.clone())
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
+    let request = http.get(url).build().map_err(BoxError::from);
+    let res = match request {
+        Ok(request) => follow(http, request).await,
+        Err(e) => Err(e),
+    };
+    let res = res
+        .map_err(|e| match e.downcast::<reqwest::Error>() {
+            Ok(mut e) => {
+                // A redirect can lead to another host, so name it, but not a secret in the query.
+                if let Some(url) = e.url_mut() {
+                    if let Ok(origin) = reqwest::Url::parse(&url.origin().ascii_serialization()) {
+                        *url = origin;
+                    }
+                }
+                anyhow::Error::new(*e)
+            }
+            Err(e) => anyhow::Error::from_boxed(e),
+        })
         .with_context(|| format!("asking {shown} for an anonymous token"))?;
+    let url = res.url().clone();
+    if res.status().is_redirection() {
+        bail!(
+            "the token endpoint {} answered with a redirect ({}) that scratchsmith cannot follow",
+            crate::display::escape_for_display(url.as_str()),
+            res.status()
+        );
+    }
     read_token(res, &url, "anonymous login").await.map(Some)
 }
 
@@ -1626,13 +1651,17 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 // request, so on the registry client it would cut off a slow upload.
 const TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
+// The client under oci-client. It follows no redirect: `follow` does.
+fn registry_client(connect: Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 // The plain client for the token exchanges, with its limits.
 // It follows no redirect: one would resend the refresh token to whatever address it names.
 fn token_client(connect: Duration, read: Duration) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .connect_timeout(connect)
-        .read_timeout(read)
-        .redirect(reqwest::redirect::Policy::none())
+    registry_client(connect).read_timeout(read)
 }
 
 /// What one registry command works with: the registry client, a runtime to drive it, and the
@@ -1694,6 +1723,102 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
     Ok(Session { client, rt, auth })
 }
 
+// The most redirects of one request, as many as reqwest follows by itself.
+const REDIRECTS: usize = 10;
+// How the error for more starts. The rest names a host with no path or query, so it can be shown.
+const TOO_MANY_REDIRECTS: &str = "too many redirects, the last from ";
+
+/// Send `request` with a client that follows no redirect, and follow its redirects here, as
+/// `redirected` says. A redirect that cannot be followed is the answer: one with no `Location` that
+/// parses, or for a streamed body, which scratchsmith never sends.
+async fn follow(
+    client: &reqwest::Client,
+    mut request: reqwest::Request,
+) -> std::result::Result<reqwest::Response, BoxError> {
+    let home = request.url().clone();
+    let mut followed = 0;
+    loop {
+        let again = request.try_clone();
+        let answer = client.execute(request).await?;
+        let status = answer.status().as_u16();
+        let to = answer
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|l| std::str::from_utf8(l.as_bytes()).ok())
+            .and_then(|l| answer.url().join(l).ok());
+        let (301 | 302 | 303 | 307 | 308, Some(to), Some(again)) = (status, to, again) else {
+            return Ok(answer);
+        };
+        if followed == REDIRECTS {
+            let last = answer.url().origin().ascii_serialization();
+            return Err(format!("{TOO_MANY_REDIRECTS}{last}").into());
+        }
+        followed += 1;
+        request = redirected(again, status, to, &home);
+    }
+}
+
+/// The next request after `request` got a redirect with `status` to `to`, by reqwest's rules for the
+/// method and the body. The login goes only to the origin of `home`, the first request: a redirect
+/// to another scheme, host or port drops it for good, even if a later one leads back, because the
+/// other server chose that address. reqwest compares only neighbors, so its own redirects bring the
+/// login back on the second hop at the other address.
+fn redirected(
+    mut request: reqwest::Request,
+    status: u16,
+    to: reqwest::Url,
+    home: &reqwest::Url,
+) -> reqwest::Request {
+    use reqwest::{header, Method};
+    let post = request.method() == Method::POST;
+    if status == 303 || (post && matches!(status, 301 | 302)) {
+        if request.method() != Method::HEAD {
+            *request.method_mut() = Method::GET;
+        }
+        *request.body_mut() = None;
+        for name in [
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::CONTENT_ENCODING,
+            header::TRANSFER_ENCODING,
+        ] {
+            request.headers_mut().remove(name);
+        }
+    }
+    if to.origin() != home.origin() {
+        request.headers_mut().remove(header::AUTHORIZATION);
+    }
+    *request.url_mut() = to;
+    request
+}
+
+/// The transport of oci-client over `client`, which follows no redirect. `follow` does that.
+/// oci-client marks its token requests `NoRedirect` to protect a login. One with no login is
+/// followed, because an anonymous token endpoint can redirect.
+///
+/// `EffectiveUrl` is what oci-client needs to answer a 401 of the registry.
+async fn registry_transport(
+    client: reqwest::Client,
+    request: transport::Request,
+) -> std::result::Result<transport::Response, BoxError> {
+    let stay = request.extensions().get::<NoRedirect>().is_some()
+        && request
+            .headers()
+            .contains_key(reqwest::header::AUTHORIZATION);
+    let request = reqwest::Request::try_from(request)?;
+    let answer = if stay {
+        client.execute(request).await?
+    } else {
+        follow(&client, request).await?
+    };
+    let url = answer.url().as_str().parse();
+    let mut answer = http::Response::from(answer).map(transport::Body::wrap);
+    if let Ok(url) = url {
+        answer.extensions_mut().insert(EffectiveUrl(url));
+    }
+    Ok(answer)
+}
+
 /// The two HTTP clients a registry command uses: oci-client for the registry protocol, and a
 /// plain one for the token exchanges that scratchsmith makes itself: for an identity token, for a
 /// password, and for no login at a token server on another host.
@@ -1704,10 +1829,10 @@ struct Clients {
 
 /// Build both clients for `endpoint`, reporting a failure instead of dying on it.
 ///
-/// NOT `Client::new`. That swallows the builder error, logs it through `log` (which this CLI
-/// installs no subscriber for, so it goes nowhere), and falls back to `Client::default()`, which
-/// PANICS on the very failure it just caught: a host with no CA certificate store, which is most
-/// minimal containers and every `FROM scratch` image. `try_from` hands the error back.
+/// NOT `Client::new`: its redirects can send the login to another address (`follow`), and it
+/// PANICS on a host with no CA certificate store, which is most minimal containers and every
+/// `FROM scratch` image. With a transport of our own, oci-client ignores the TLS, proxy and timeout
+/// fields of `ClientConfig`, so they are set on the client under it.
 ///
 /// The system trust store comes first, so a corporate CA and `SSL_CERT_FILE` keep working and
 /// a host that has a store sees no change. Only when that store cannot be used do the clients
@@ -1716,26 +1841,25 @@ fn registry_clients(endpoint: &str) -> Result<Clients> {
     // `roots`: the only roots to trust, or none for the system's store.
     let build = |roots: &[&[u8]]| -> Result<Clients> {
         let mut http = token_client(CONNECT_TIMEOUT, TOKEN_READ_TIMEOUT);
+        let mut registry = registry_client(CONNECT_TIMEOUT);
         if !roots.is_empty() {
             let certs = roots
                 .iter()
                 .map(|der| reqwest::Certificate::from_der(der))
                 .collect::<reqwest::Result<Vec<_>>>()?;
-            http = http.tls_certs_only(certs);
+            http = http.tls_certs_only(certs.clone());
+            registry = registry.tls_certs_only(certs);
         }
+        let registry = registry.build()?;
+        let config = ClientConfig {
+            protocol: registry_protocol(endpoint),
+            ..Default::default()
+        };
         Ok(Clients {
-            registry: Client::try_from(ClientConfig {
-                protocol: registry_protocol(endpoint),
-                connect_timeout: Some(CONNECT_TIMEOUT),
-                tls_certs_only: roots
-                    .iter()
-                    .map(|der| Certificate {
-                        encoding: CertificateEncoding::Der,
-                        data: der.to_vec(),
-                    })
-                    .collect(),
-                ..Default::default()
-            })?,
+            registry: Client::new_with_transport(
+                config,
+                tower::service_fn(move |request| registry_transport(registry.clone(), request)),
+            ),
             http: http.build()?,
         })
     };
@@ -3139,6 +3263,260 @@ mod tests {
             )
             .await
         })
+    }
+
+    const LOGINS: [&str; 2] = ["Basic dTpw", "Bearer tok"];
+
+    // Send `method` to `start` through oci-client's transport, with `login` and a body, as an upload.
+    fn send_via_transport(
+        method: &str,
+        start: &str,
+        login: &str,
+        extra: impl Fn(&mut transport::Request),
+    ) -> std::result::Result<transport::Response, BoxError> {
+        let body = transport::Body::from(if method == "HEAD" { "" } else { "blob" });
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(start)
+            .header("Authorization", login)
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Range", "0-3")
+            .body(body)
+            .unwrap();
+        extra(&mut request);
+        let client = registry_client(Duration::from_secs(5)).build().unwrap();
+        block_on(registry_transport(client, request))
+    }
+
+    // Two servers. Each answers every path of `hops` with a redirect of this status to its address,
+    // where "{home}" and "{away}" are the servers, and any other path with 200.
+    fn two_origins(status: u16, hops: &[(&'static str, &str)]) -> (MockServer, MockServer) {
+        block_on(async {
+            let (home, away) = (MockServer::start().await, MockServer::start().await);
+            for server in [&home, &away] {
+                for (at, to) in hops {
+                    let to = to
+                        .replace("{home}", &home.address().to_string())
+                        .replace("{away}", &away.address().to_string());
+                    Mock::given(path(*at))
+                        .respond_with(
+                            ResponseTemplate::new(status).insert_header("Location", to.as_str()),
+                        )
+                        .mount(server)
+                        .await;
+                }
+                Mock::given(wiremock::matchers::any())
+                    .respond_with(ResponseTemplate::new(200))
+                    .with_priority(9)
+                    .mount(server)
+                    .await;
+            }
+            (home, away)
+        })
+    }
+
+    // The path and query of each request, and its login.
+    fn logins_at(server: &MockServer) -> Vec<(String, Option<String>)> {
+        block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let login = r.headers.get("authorization");
+                let query = r.url.query().map_or(String::new(), |q| format!("?{q}"));
+                let at = format!("{}{query}", r.url.path());
+                (at, login.map(|l| l.to_str().unwrap().into()))
+            })
+            .collect()
+    }
+
+    // TASK-871: the second hop at another address has no login either.
+    #[test]
+    fn a_login_never_reaches_another_origin_through_redirects() {
+        for login in LOGINS {
+            for verb in ["GET", "HEAD", "POST", "PATCH", "PUT"] {
+                for status in [301, 302, 303, 307, 308] {
+                    let (home, away) = two_origins(
+                        status,
+                        &[
+                            ("/start", "http://{away}/one?sig=a%2Fb%2B=&x"),
+                            ("/one", "two"),
+                            ("/two", "http://v:w@{away}/three"),
+                            ("/three", "http://{home}/back"),
+                            ("/back", "/end?q=%7e"),
+                        ],
+                    );
+                    let start = format!("{}/start", home.uri());
+                    let answer = send_via_transport(verb, &start, login, |_| {}).unwrap();
+                    assert_eq!(answer.status(), 200);
+                    let what = format!("{login} {verb} {status}");
+                    let none = |at: &str| (at.to_string(), None);
+                    assert_eq!(
+                        logins_at(&away),
+                        [none("/one?sig=a%2Fb%2B=&x"), none("/two"), none("/three")],
+                        "{what}"
+                    );
+                    // The other server chose the way back, so the login stays away there too.
+                    let sent = ("/start".to_string(), Some(login.to_string()));
+                    assert_eq!(
+                        logins_at(&home),
+                        [sent, none("/back"), none("/end?q=%7e")],
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_redirect_on_the_registry_keeps_the_login() {
+        for login in LOGINS {
+            let hops = [
+                ("/start", "http://{home}/one"),
+                ("/one", "two"),
+                ("/two", "http://v:w@{home}/end"),
+            ];
+            let (home, _away) = two_origins(307, &hops);
+            let start = format!("{}/start", home.uri());
+            let answer = send_via_transport("PUT", &start, login, |_| {}).unwrap();
+            let end: http::Uri = format!("http://v:w@{}/end", home.address())
+                .parse()
+                .unwrap();
+            assert_eq!(answer.extensions().get(), Some(&EffectiveUrl(end)));
+            let seen = logins_at(&home);
+            assert_eq!(seen.len(), 4, "{seen:?}");
+            assert!(seen.iter().all(|(_, l)| l.as_deref() == Some(login)));
+        }
+    }
+
+    #[test]
+    fn a_redirect_to_another_scheme_host_or_port_drops_the_login() {
+        let home = reqwest::Url::parse("https://r.example/v2/").unwrap();
+        for (to, keeps) in [
+            ("https://r.example:443/x", true),
+            ("https://R.example/x", true),
+            ("http://r.example/x", false),
+            ("http://r.example:443/x", false),
+            ("https://r.example:444/x", false),
+            ("https://r.example./x", false),
+            ("https://a.r.example/x", false),
+            ("https://r.example@evil.example/x", false),
+        ] {
+            let mut request = reqwest::Request::new(reqwest::Method::GET, home.clone());
+            let login = reqwest::header::HeaderValue::from_static(LOGINS[0]);
+            let auth = reqwest::header::AUTHORIZATION;
+            request.headers_mut().insert(&auth, login);
+            let next = redirected(request, 307, reqwest::Url::parse(to).unwrap(), &home);
+            assert_eq!(next.headers().contains_key(&auth), keeps, "{to}");
+        }
+    }
+
+    // `follow` replaces reqwest's own redirects, so each request must be the one that reqwest sends,
+    // but for the login and the `Referer`.
+    #[test]
+    fn a_redirect_has_the_method_and_the_body_that_reqwest_gives_it() {
+        type Sent = (String, String, Vec<u8>, Vec<Option<String>>);
+        let sent = |server: &MockServer| -> Vec<Sent> {
+            let kept = [
+                "accept",
+                "content-type",
+                "content-length",
+                "content-range",
+                "transfer-encoding",
+            ];
+            let requests = block_on(server.received_requests()).unwrap();
+            let of = |r: &wiremock::Request| {
+                let header = |n| r.headers.get(n).map(|v| v.to_str().unwrap().to_string());
+                let at = r.url.path().to_string();
+                (
+                    r.method.to_string(),
+                    at,
+                    r.body.clone(),
+                    kept.map(header).to_vec(),
+                )
+            };
+            requests.iter().map(of).collect()
+        };
+        for verb in ["GET", "HEAD", "POST", "PATCH", "PUT"] {
+            for status in [300, 301, 302, 303, 304, 307, 308] {
+                let run = |ours: bool| {
+                    let hops = [("/start", "http://{away}/one"), ("/one", "/end")];
+                    let (home, away) = two_origins(status, &hops);
+                    let start = format!("{}/start", home.uri());
+                    let answer = if ours {
+                        let answer = send_via_transport(verb, &start, LOGINS[0], |_| {});
+                        answer.unwrap().status()
+                    } else {
+                        let mut request = reqwest::Client::new()
+                            .request(verb.parse().unwrap(), &start)
+                            .header("Content-Type", "application/octet-stream")
+                            .header("Content-Range", "0-3");
+                        if verb != "HEAD" {
+                            request = request.body("blob");
+                        }
+                        block_on(request.send()).unwrap().status()
+                    };
+                    (answer, sent(&home), sent(&away))
+                };
+                assert_eq!(run(true), run(false), "{verb} {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn ten_redirects_are_followed_and_eleven_are_an_error() {
+        let paths: Vec<String> = (0..=11).map(|n| format!("/{n}")).collect();
+        let home = block_on(async {
+            let home = MockServer::start().await;
+            for pair in paths.windows(2) {
+                let to = ResponseTemplate::new(307).insert_header("Location", pair[1].as_str());
+                Mock::given(path(pair[0].as_str()))
+                    .respond_with(to)
+                    .mount(&home)
+                    .await;
+            }
+            home
+        });
+        let send = |start: &str| {
+            let start = format!("{}{start}", home.uri());
+            let ours = send_via_transport("GET", &start, LOGINS[0], |_| {});
+            let theirs = block_on(reqwest::Client::new().get(&start).send());
+            assert_eq!(ours.is_ok(), theirs.is_ok(), "{start}");
+            ours.map(|a| a.status().as_u16())
+        };
+        // No answer is mounted at the last path.
+        assert_eq!(send("/1").unwrap(), 404);
+        let e = send("/0").unwrap_err();
+        let text = format!("too many redirects, the last from {}", home.uri());
+        assert_eq!(e.to_string(), text);
+        let failure = blob_check_failure(OciDistributionError::TransportError(e));
+        assert_eq!(failure.shown, text);
+    }
+
+    #[test]
+    fn a_redirect_with_no_readable_location_is_the_answer() {
+        for to in ["http://[", "http://{home}:bad/"] {
+            let (home, _away) = two_origins(307, &[("/start", to)]);
+            let start = format!("{}/start", home.uri());
+            let answer = send_via_transport("GET", &start, LOGINS[0], |_| {}).unwrap();
+            assert_eq!(answer.status(), 307, "{to}");
+        }
+    }
+
+    // oci-client marks its token requests `NoRedirect`. Only one that has a login needs that.
+    #[test]
+    fn a_token_request_is_redirected_only_without_a_login() {
+        for (login, want) in [(true, 307), (false, 200)] {
+            let (home, away) = two_origins(307, &[("/token", "http://{away}/other")]);
+            let start = format!("{}/token", home.uri());
+            let answer = send_via_transport("GET", &start, LOGINS[0], |request| {
+                request.extensions_mut().insert(NoRedirect);
+                if !login {
+                    request.headers_mut().remove("authorization");
+                }
+            });
+            assert_eq!(answer.unwrap().status(), want);
+            assert_eq!(logins_at(&away).is_empty(), login);
+        }
     }
 
     // The client the commands build, with short limits.
