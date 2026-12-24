@@ -283,8 +283,8 @@ fn pack(base: &Path, root: &Path, app: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-// TASK-313: `ldconfig` makes a link named for each library's soname, so one with a `..` part is
-// refused before it runs. For another architecture `ldconfig` never runs, and scratchsmith's own
+// TASK-313: `pack` makes a link named for each library's soname and then runs `ldconfig -X`. It
+// refuses a soname with a `..` part before both. For another architecture `ldconfig` never runs, and scratchsmith's own
 // cache writer makes no link for such a name.
 #[test]
 fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
