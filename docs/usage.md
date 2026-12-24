@@ -351,10 +351,12 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
 as [Multi-arch images](#multi-arch-images) explains.
 
-cosign signs and attests with your terminal's standard input and standard error. Outside CI,
-keyless signing prints a login URL there and can ask for a code, and you answer it as you would
-when you run cosign yourself. cosign's standard output stays captured, so `--format json` stays
-parseable. A failed cosign run is reported with its exit status, and its own messages are above.
+cosign signs and attests with your terminal's standard input, and scratchsmith shows its messages on
+standard error as they come, each line behind `|`, with [its
+escapes](#how-an-error-quotes-the-messages-of-a-tool). Outside CI, keyless signing prints a login
+URL there and can ask for a code, and you answer it as you would when you run cosign yourself.
+cosign's standard output stays captured, so `--format json` stays parseable. A failed cosign run is
+reported with its exit status, and its own messages are above.
 
 To check the signature later, against the signer you expect, run `scratchsmith verify`. See
 [Verifying an image you signed with `pack`](verifying.md#with-scratchsmith-verify).
@@ -3034,14 +3036,20 @@ rules:
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
   or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's own.
 
-`cosign sign` and `cosign attest` are the exception. They print to the terminal as they are,
-because keyless signing shows a login link there. Their error says that their messages are
-above.
+`cosign sign` and `cosign attest` are the exception, because keyless signing shows a login link and
+can ask for a code. scratchsmith shows their messages as they come, also a prompt without a line
+end, and their error says that their messages are above. Every line goes behind `|`, and none is left
+out. So text that a registry gave cosign cannot pass for a line of scratchsmith's own either:
 
-scratchsmith keeps only the last 64 KiB of those messages. When there were more lines than it
-quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in `…(+N bytes)`, and a
-tool that printed nothing shows `(no messages)`. A `--packages` lookup that fails with only a
-warning puts the tool's lines on one line, separated by ` | `.
+- A character that breaks or reorders a line, such as an escape character or a carriage return, is
+  escaped, but not a tab. Bytes that are not UTF-8 show as `�`.
+- A line of more than about 21 KiB goes on in a new line behind `|`.
+- In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.
+
+For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
+more lines than it quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in
+`…(+N bytes)`, and a tool that printed nothing shows `(no messages)`. A `--packages` lookup that
+fails with only a warning puts the tool's lines on one line, separated by ` | `.
 
 </details>
 

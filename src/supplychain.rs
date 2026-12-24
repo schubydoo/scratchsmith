@@ -452,8 +452,9 @@ fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
 enum Io {
     // stdin closed, stderr captured and quoted in the error on a failure.
     Captured,
-    // stdin and stderr are scratchsmith's own. Keyless cosign prints a login URL on stderr and
-    // can read a code from stdin, so outside CI the user has to see it and answer it.
+    // stdin is scratchsmith's own, and stderr is quoted to it as it comes. Keyless cosign prints a
+    // login URL on stderr and can read a code from stdin, so outside CI the user has to see it and
+    // answer it. A registry's words reach that stderr too.
     Terminal,
 }
 
@@ -939,10 +940,23 @@ fn run_to_end(
     temp: Option<&Path>,
 ) -> Result<(Vec<u8>, Option<Loss>)> {
     command.stdout(Stdio::piped());
-    match io {
-        Io::Captured => command.stdin(Stdio::null()).stderr(Stdio::piped()),
-        Io::Terminal => command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
+    // Dropped on every way out, so the tool's messages are out before the error that follows. It
+    // does not wait for the end of the pipe: a browser that cosign started can hold it.
+    let relay = match io {
+        Io::Captured => None,
+        Io::Terminal => {
+            let relay = crate::proc::Relay::start(Some(crate::proc::LiveQuote::default()));
+            Some(relay.with_context(|| format!("starting the copy of the output of {tool}"))?)
+        }
     };
+    if let Some(relay) = &relay {
+        let (_, stderr) = relay
+            .stdio()
+            .with_context(|| format!("duplicating the pipe of {tool}"))?;
+        command.stdin(Stdio::inherit()).stderr(stderr);
+    } else {
+        command.stdin(Stdio::null()).stderr(Stdio::piped());
+    }
     // A captured tool gets a group of its own, so the limit stops every process in it. A
     // terminal tool stays in scratchsmith's group: in its own it would be a background job, and
     // its read of cosign's login code would stop it (SIGTTIN). So the limit stops it alone, and
@@ -2001,10 +2015,11 @@ sleep 30";
     }
 
     #[test]
-    fn a_terminal_tool_shares_stdin_and_stderr_and_a_captured_one_does_not() {
-        // TASK-233. cosign's login URL and code prompt have to reach the user.
+    fn a_terminal_tool_shares_stdin_and_a_captured_one_does_not() {
+        // TASK-233. The answer to cosign's code prompt has to reach it.
         assert_eq!(child_fd(0, Io::Terminal), own_fd(0));
-        assert_eq!(child_fd(2, Io::Terminal), own_fd(2));
+        // Its stderr goes through the escaper, never straight to scratchsmith's own.
+        assert_ne!(child_fd(2, Io::Terminal), own_fd(2));
         assert_eq!(child_fd(0, Io::Captured), "/dev/null");
         assert_ne!(child_fd(2, Io::Captured), own_fd(2));
         // stdout is captured either way, so the JSON report on stdout stays clean.
