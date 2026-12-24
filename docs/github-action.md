@@ -73,9 +73,12 @@ the size:
       ${{ github.workspace }}/dist/app
       --health
     scan: true
-    scan-fail-on: high        # needs grype on the runner
+    scan-fail-on: high        # needs grype on the runner, see Security gates in GitHub Actions
     max-size: 25MB
 ```
+
+To install grype, see
+[Security gates in GitHub Actions](check-image.md#security-gates-in-github-actions).
 
 From v2.7.2, grype does not read a `.grype.yaml` of your repository. Only its `fail-on-severity` still counts, like
 `scan-fail-on`. To have grype read the whole file, set `GRYPE_CONFIG: .grype.yaml` in the `env` of the

@@ -72,9 +72,8 @@ A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so
   then fails.
 
 In the GitHub Action, use the inputs `scan-fail-on`, `deny`, `require`, `max-size` and `smoke` (see
-[Inputs](github-action.md#inputs)). Install syft and grype in an earlier step. The action has no input for
-`lint`, and it does not put scratchsmith on the `PATH`. To run `lint`, install scratchsmith with
-[`install.sh`](installation.md#one-line-install) in a step of your own.
+[Inputs](github-action.md#inputs)). [Security gates in GitHub Actions](#security-gates-in-github-actions)
+has the steps.
 
 ### List the findings
 
@@ -91,6 +90,69 @@ grype dir:./rootfs
 needs a host with a dpkg or an rpm database, and fails on another one. A grype that you run by hand reads
 the `.grype.yaml` of the directory where you run it, and
 [the gate does not](#the-configuration-of-syft-and-grype). So the two lists can differ.
+
+### Accept a finding that has no fix
+
+The gate also fails on a finding that the distribution does not fix. In the list of grype, `FIXED IN` then
+shows `(won't fix)` or is empty. If a fix exists, update the host and pack again. If there is none, and you
+accept the risk, name the finding in a file, such as `grype-accepted.yaml`:
+
+```yaml
+ignore:
+  # Say here why you accept it, and until when.
+  - vulnerability: CVE-2026-146837
+    package:
+      name: libc6
+```
+
+Give the file to grype with `GRYPE_CONFIG`:
+
+```sh
+GRYPE_CONFIG=grype-accepted.yaml scratchsmith pack --scan-fail-on high ./app
+```
+
+The gate still fails on every other finding. Name each finding on its own. A rule for all findings with no
+fix, such as `fix-state: wont-fix`, also hides the next one. Have changes to this file reviewed like code.
+
+For this run, `GRYPE_CONFIG` replaces your own `~/.grype.yaml` and a `.grype.yaml` of the project. The
+`fail-on-severity` of those files then does not count, so pass `--scan-fail-on`.
+
+### Security gates in GitHub Actions
+
+A GitHub-hosted runner has no syft and no grype. Put these steps after your build. To push and sign, use
+them in the workflow of [Push to GHCR and sign](github-action.md#push-to-ghcr-and-sign), in place of its
+scratchsmith step:
+
+```yaml
+- uses: anchore/sbom-action/download-syft@<sha>    # pin it, as with every action
+- uses: anchore/scan-action/download-grype@<sha>
+  id: grype
+- name: Put grype on the PATH
+  env:
+    GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
+  run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
+- name: Check the hardening
+  run: |
+    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \
+      | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
+    "$RUNNER_TEMP/scratchsmith/scratchsmith" lint \
+      --fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app
+- uses: schubydoo/scratchsmith@v<ver>
+  id: pack
+  env:
+    GRYPE_CONFIG: grype-accepted.yaml    # only if you accept findings
+  with:
+    binary: ./dist/app
+    sbom: true
+    scan-fail-on: high
+    max-size: 50MB
+    args: --push ghcr.io/you/app:${{ github.ref_name }} --sign
+```
+
+- For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`. It fails `no-pie` and `no-relro`.
+- The action has no input for `lint` and does not put scratchsmith on the `PATH`, so the job installs it for
+  that step.
+- The shell commands of these steps were tested on their own. The whole workflow was not run.
 
 ### What the scan gate can miss
 
