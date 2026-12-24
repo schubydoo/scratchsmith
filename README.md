@@ -101,7 +101,7 @@ scratchsmith pack --push ghcr.io/you/app:latest ./app     # straight to a regist
 
 ### In GitHub Actions
 
-The [GitHub Action](docs/github-action.md) installs scratchsmith and packs in a workflow. For another CI system, or to run `pack` inside a container, read [CI and automation](docs/ci.md).
+The [GitHub Action](docs/github-action.md) installs scratchsmith and packs in a workflow. For GitLab CI, Jenkins and others, see [Other CI systems](docs/ci.md#other-ci-systems-gitlab-ci-jenkins).
 
 ### More recipes
 
@@ -209,6 +209,7 @@ Look up:
 
 Upgrade:
 
+- [Upgrade within 2.x](docs/deprecations.md#upgrade-within-2x): what can stop a job that worked before.
 - [Deprecations](docs/deprecations.md): what a warning means, what 2.0 removed, and what to write instead.
 - [Security changes](docs/security-changes.md): what a minor or patch release refuses for security, case by case.
 

@@ -5,8 +5,8 @@ on macOS or native Windows. Use a Linux container or WSL2 there.
 
 ## One-line install
 
-Downloads the signed release binary, verifies it against the cosign-signed `checksums.txt`, and
-installs it to `~/.local/bin` (or `/usr/local/bin` as root):
+Downloads the release binary, checks it against `checksums.txt`, and installs it to `~/.local/bin` (or
+`/usr/local/bin` as root). If `cosign` is installed, it also checks the signature of `checksums.txt`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh | bash
@@ -130,6 +130,8 @@ It also checks for `go`, which `pack go` uses to build a Go program from its mod
 for `gcc` too, the C compiler that `pack go --cgo` runs on the program's cgo code, Go's own
 included. If `CC`
 names another compiler, `pack go --cgo` runs that one instead, but `doctor` checks only `gcc`.
+
+[Tools that some flags need](reference.md#tools-that-some-flags-need) says which flag needs which tool.
 
 `doctor` exits `0` whatever tools are missing, so it cannot gate a CI job. A failed write of its
 report to standard output exits `1` (see [When output cannot be

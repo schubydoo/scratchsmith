@@ -55,15 +55,18 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 |---|---|
 | Add CA certificates, for a program that uses HTTPS (`--ca-certs`) | [Add CA certificates or the time zone](configure-image.md#add-ca-certificates-or-the-time-zone) |
 | Add a file, a program or a `/tmp` | [Configure the image](configure-image.md) |
-| Add a plugin that the program opens (`--include`) | [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen) |
+| Find and add a plugin that the program opens (`--include`) | [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen) |
 | Set the entrypoint, the arguments, the environment or the user | [Image metadata and entrypoint](configure-image.md#image-metadata-and-entrypoint) |
 | Keep the settings in a file | [Configuration](configuration.md) |
-| Make the image smaller (`--strip`, `--upx`), or limit its size | [Compress with UPX](configure-image.md#compress-with-upx), [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) |
+| Pack a service that listens on a port | [Pack a service](configuration.md#pack-a-service) |
+| Make the image smaller (`--strip`, `--upx`), or limit its size | [Make the image smaller](configure-image.md#make-the-image-smaller), [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) |
 | Load with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
 | Write a directory or an archive, with no Docker (`--no-build`, `--oci-archive`) | [Stage a rootfs directory](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
 | Push and sign (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
 | Check that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
-| Write an SBOM, scan, or fail the build on a finding | [Check the image](check-image.md) |
+| Write an SBOM, or scan the image | [Check the image](check-image.md) |
+| Fail a CI job on a vulnerability, a library or a size | [Security gates in CI](check-image.md#security-gates-in-ci) |
+| Pack your own Go code | [Pack your own Go code](pack-go.md#pack-your-own-go-code) |
 | Build a published Go module and pack it | [Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module) |
 | Pack a program from a GitHub release | [Fetch and pack a GitHub release file](pack-go.md#fetch-and-pack-a-github-release-file) |
 | Pack a program from Alpine | [Pack a musl binary](platforms.md#pack-a-musl-binary) |
@@ -71,8 +74,9 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 | Publish two architectures under one tag | [Multi-arch images](platforms.md#multi-arch-images) |
 | See which libraries go into the image, or compare two builds | [Inspect and compare](inspect.md) |
 | Look into an image that you did not build | [Unpack an image](inspect.md#unpack-an-image) |
-| Pack in GitHub Actions | [GitHub Action](github-action.md) |
-| Pack in another CI system or in a container, pack again on each change, or run your own commands | [Automate the pack](ci.md) |
+| Pack in GitHub Actions | [GitHub Action](github-action.md), [Push to GHCR and sign](github-action.md#push-to-ghcr-and-sign) |
+| Pack in GitLab CI, Jenkins or another CI system | [Other CI systems](ci.md#other-ci-systems-gitlab-ci-jenkins) |
+| Pack in a container, pack again on each change, or run your own commands | [CI and automation](ci.md) |
 | Read the JSON report or the exit code in a script | [Reference](reference.md) |
 | Move the temporary files of a pack (`$TMPDIR`) | [Temporary directories](reference.md#temporary-directories) |
 
@@ -423,8 +427,8 @@ the file that needs the library, with links followed, and not at the current dir
 
 **The scan fails, or finds nothing**
 
-See [Scan for vulnerabilities](check-image.md#scan-for-vulnerabilities), and for an empty result
-[Hosts with no package database](check-image.md#hosts-with-no-package-database).
+See [Security gates in CI](check-image.md#security-gates-in-ci), which shows how to list the findings, and
+for an empty result [Hosts with no package database](check-image.md#hosts-with-no-package-database).
 
 **A script needs the exit code**
 
@@ -486,7 +490,8 @@ The image has no shell. Start the program directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-A plugin, a configuration file or a data file is probably missing. Add a library with
+A plugin, a configuration file or a data file is probably missing. To see which files it opens, see
+[Find what the program opens](configure-image.md#find-what-the-program-opens). Add a library with
 [`--include`](configure-image.md#add-a-library-loaded-with-dlopen), and any other file with
 [`--add-file`](configure-image.md#add-a-host-file). If the program needs a `/tmp`, add
 [`--tmp`](configure-image.md#add-a-writable-tmp).

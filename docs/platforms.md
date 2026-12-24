@@ -1,4 +1,4 @@
-# Other programs and platforms
+# Platforms
 
 This page shows how to pack a musl program, how to take the libraries from another root than `/`, how to
 pack for another architecture, and how to publish one image for several architectures.

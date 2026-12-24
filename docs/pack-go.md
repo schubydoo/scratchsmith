@@ -1,4 +1,4 @@
-# Go modules and GitHub release files
+# Go and GitHub sources
 
 This page shows how to pack a Go program, from your own code or from a published module, and how to
 pack a file of a GitHub release.

@@ -1,8 +1,9 @@
-# Automate the pack
+# CI and automation
 
 - On GitHub, start with the [GitHub Action](github-action.md).
 - For GitLab CI, Jenkins and others, see [Other CI systems](#other-ci-systems-gitlab-ci-jenkins).
-- To fail a job on a vulnerability, a library or a size, see [Check the image](check-image.md).
+- To fail a job on a vulnerability, a library or a size, see
+  [Security gates in CI](check-image.md#security-gates-in-ci).
 - For a pack after each build on your own machine, see
   [Pack again on every change](#pack-again-on-every-change).
 

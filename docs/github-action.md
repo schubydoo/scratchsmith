@@ -20,7 +20,8 @@ such as `v2.2.0` or the pre-release `v2.2.0-rc.1`. With such a tag, `version` ov
 the action runs.
 
 To push the image to a registry, see [Push to GHCR and sign](#push-to-ghcr-and-sign). To fail the job
-on a vulnerability, a library or a size, see [Check the image](check-image.md).
+on a vulnerability, a library or a size, see
+[Security gates in CI](check-image.md#security-gates-in-ci).
 
 `sbom: true` needs syft, which a GitHub-hosted runner does not have. Install it in an earlier step:
 

@@ -474,7 +474,7 @@ module that is missing there is a warning. A module that is there must be a shar
 libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
 link to a host file that is not a library, refuses the pack with exit `1`. To pack anyway, leave
 that module out with `--nss`. For the reason, see
-[Refused without a deprecation cycle](security-changes.md#the-binary-its-libraries-and-the-nss-modules).
+[Security changes](security-changes.md#the-binary-its-libraries-and-the-nss-modules).
 
 ## Make the image smaller
 
