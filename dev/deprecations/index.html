@@ -903,6 +903,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A configuration of syft or grype in the directory where pack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-link-at-the-default-sbom-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A link at the default SBOM path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1962,6 +1984,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A configuration of syft or grype in the directory where pack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-link-at-the-default-sbom-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A link at the default SBOM path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2751,7 +2795,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack or copy, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
+<td><code>--smoke</code>, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="#a-registry-login">A registry login</a></td>
@@ -2929,6 +2973,8 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a>:
   a soname that only <code>ldconfig</code> of glibc 2.31 or later reads</li>
 <li><a href="#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
+<li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
+<li><a href="#link-at-the-default-sbom-path">A link at the default SBOM path</a></li>
 </ul>
 </li>
 </ul>
@@ -3216,8 +3262,9 @@ left out of the copy and not refused.</p>
 </details>
 <h3 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h3>
 <p>These cases are about <code>--smoke</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or with a file that grype
-could not unpack or copy, about <code>--oci-archive</code> to a stream, and about the <code>--output</code> directory of
-<code>--no-build</code> and the files in it.</p>
+could not unpack or copy, about a configuration of syft or grype in the directory where <code>pack</code> runs,
+about a link at the default SBOM path, about <code>--oci-archive</code> to a stream, and about the <code>--output</code>
+directory of <code>--no-build</code> and the files in it.</p>
 <details id="smoke-run-whose-loader-refused-a-library-version">
 <summary>
 <h4 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h4>
@@ -3264,6 +3311,34 @@ it cannot copy there, such as the package database of an RPM system. It still ex
 when <code>$TMPDIR</code> has too little room, when it is missing or read-only with <code>--no-build</code>, or when
 another error stops the write, such as a file size limit. Set <code>TMPDIR</code> to a writable directory with
 more room.</p>
+</details>
+<details id="scanner-configuration-in-the-working-directory">
+<summary>
+<h4 id="a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs">A configuration of syft or grype in the directory where <code>pack</code> runs<a class="headerlink" href="#a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Through 2.7.1, syft and grype read a configuration file, such as <code>.grype.yaml</code> or <code>.syft/config.yaml</code>,
+from the directory where you run <code>pack</code>, so a project could change what <code>--scan-fail-on</code> and <code>--sbom</code>
+report on it, and where the tools write their files. Now the tools start in another directory, and such
+a file has no effect. Only a <code>.grype.yaml</code> or <code>.syft.yaml</code> in your home directory still applies. The
+gate can then fail on a finding that the file left out. A warning names the file.</p>
+<p>To use the file of a project that you trust, name it in <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>. With a
+relative path from a directory whose path has a comma, the pack exits <code>1</code> if <code>$TMPDIR</code> is not writable.
+<a href="../usage/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a> says what still
+applies, and where a relative path starts now.</p>
+<p>A script in place of syft or grype starts in the other directory too, so it
+<a href="../usage/#stage-a-rootfs-directory-and-build-no-image">must not pass on <code>$PWD</code></a>.</p>
+</details>
+<details id="link-at-the-default-sbom-path">
+<summary>
+<h4 id="a-link-at-the-default-sbom-path">A link at the default SBOM path<a class="headerlink" href="#a-link-at-the-default-sbom-path" title="Permanent link">&para;</a></h4>
+</summary>
+<p><code>--sbom</code> without a path writes <code>sbom.json</code> in the directory where you run <code>pack</code>. Through 2.7.1, it
+followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
+takes the place of the link, or of a hard link, a pipe or a device.</p>
+<p>If you placed it yourself, name it: <code>--sbom-file sbom.json</code> writes through it as before. Do the same
+if the pack fails with exit <code>1</code> because it cannot create files in that directory, because
+<code>sbom.json</code> is a mount of its own, or because a <code>--no-build</code> pack in place finds no private directory
+for the new file.</p>
 </details>
 <details>
 <summary>
