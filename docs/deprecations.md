@@ -925,12 +925,18 @@ the report has a warning. Give the owner of the source file read access, or leav
 
 Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
 from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
-report on it, and where the tools write their files. Now the tools start in another directory, and such
-a file has no effect. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
+report on it, and where the tools write their files. Now the tools start in another directory, and do
+not read such a file. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
 gate can then fail on a finding that the file left out. A warning names the file.
 
-To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. With a
-relative path from a directory whose path has a comma, the pack exits `1` if `$TMPDIR` is not writable.
+One value still counts: `pack` applies the `fail-on-severity` of a grype file as if you passed it to
+`--scan-fail-on`, and the stricter of the two wins. If `pack` cannot read that value, it exits `1`.
+
+To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. The tool then
+starts in the directory where you run `pack`, as before.
+
+A relative path inside a configuration file in your home directory or an XDG directory now starts at a
+private folder. Write an absolute path there, or name that file in the variable.
 [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
 applies, and where a relative path starts now.
 
@@ -948,12 +954,10 @@ A script in place of syft or grype starts in the other directory too, so it
 
 `--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
 followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
-takes the place of the link, or of a hard link, a pipe or a device.
+takes the place of the link, and a warning says so. The pack exits `1` if it cannot replace the link,
+because the directory takes no new file. Anything else at that path gets the SBOM in place, as before.
 
-If you placed it yourself, name it: `--sbom-file sbom.json` writes through it as before. Do the same
-if the pack fails with exit `1` because it cannot create files in that directory, because
-`sbom.json` is a mount of its own, or because a `--no-build` pack in place finds no private directory
-for the new file.
+If you placed the link yourself, name it: `--sbom-file sbom.json` writes through it as before.
 
 </details>
 

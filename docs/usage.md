@@ -758,8 +758,8 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where you run `pack`, in
-place of an old one or a link.
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
+link, a new file takes its place, with a warning.
 
 Other sections hold the related rules:
 
@@ -842,15 +842,24 @@ the tool:
 GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
-The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`. Without the variable, it reads
-`~/.grype.yaml` or `~/.syft.yaml`, and the ones in an XDG configuration directory.
+The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`, and it starts in the directory
+where you run `pack`. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`, and the ones in
+an XDG configuration directory.
+
+One value of a grype file that is left out still counts. `pack` applies its `fail-on-severity` as if
+you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
+it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
+`fail-on-severity: high`. If `pack` cannot read the value, it exits `1`.
 
 A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
-that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work, and if
-it has a comma, one in `GRYPE_CONFIG`, `SYFT_CONFIG` or `GRYPE_VEX_DOCUMENTS` needs a writable
-`$TMPDIR`. A relative path inside a configuration file, such as `log.file`, starts at the private
-folder, which is gone after the run, so write an absolute path there. If syft starts in `/`, its search
-for licenses does not find the `vendor` directory where you run `pack`.
+that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work. If it
+has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`. Neither holds for a tool with a named
+configuration.
+
+A relative path inside a configuration file that you did not name, such as `log.file` in
+`~/.grype.yaml`, starts at the private folder, which is gone after the run. Write an absolute path there,
+or name the file in the variable. If syft starts in `/`, its search for licenses does not find the
+`vendor` directory where you run `pack`.
 
 ### Compress with UPX
 

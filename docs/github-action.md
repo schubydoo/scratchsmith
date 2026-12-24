@@ -72,6 +72,10 @@ the size:
     max-size: 25MB
 ```
 
+grype does not read a `.grype.yaml` of your repository. Only its `fail-on-severity` still counts, like
+`scan-fail-on`. To have grype read the whole file, set `GRYPE_CONFIG: .grype.yaml` in the `env` of the
+step. See [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype).
+
 The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short one like `/app`.
 

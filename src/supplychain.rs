@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod project;
+pub(crate) use project::project_configuration;
+
 /// SBOM output format. `CycloneDX` is the default (better security-tool support);
 /// SPDX is offered for license/compliance consumers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
@@ -29,8 +32,8 @@ pub enum SbomFormat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SbomRequest {
     pub path: PathBuf,
-    /// The user named no path. What is at `path` can then come with the project, so the SBOM takes
-    /// its place and follows no link.
+    /// The user named no path. A link at `path` can then come with the project, so the SBOM takes its
+    /// place and does not follow it.
     pub default_path: bool,
     pub format: SbomFormat,
 }
@@ -474,12 +477,11 @@ const UNUSABLE: [(&str, &str); 3] = [
 
 // The variables that name a path for syft or grype, each with what separates the paths in it. The
 // tools run in another directory than scratchsmith, so a relative path here must not be theirs to
-// resolve. No `XDG_*`: the tools ignore a relative one.
-const PATH_VARIABLES: [(&str, Option<u8>); 18] = [
+// resolve. No `XDG_*`: the tools ignore a relative one. No `*_CONFIG`: a tool with a named
+// configuration runs where scratchsmith does.
+const PATH_VARIABLES: [(&str, Option<u8>); 16] = [
     ("PATH", Some(b':')),
     ("HOME", None),
-    ("GRYPE_CONFIG", Some(b',')),
-    ("SYFT_CONFIG", Some(b',')),
     ("GRYPE_LOG_FILE", None),
     ("SYFT_LOG_FILE", None),
     ("GRYPE_DB_CACHE_DIR", None),
@@ -496,12 +498,7 @@ const PATH_VARIABLES: [(&str, Option<u8>); 18] = [
     ("SSL_CERT_DIR", Some(b':')),
 ];
 // The ones in which the tools read a leading `~` as the home directory.
-const HOME_VARIABLES: [&str; 4] = [
-    "GRYPE_CONFIG",
-    "SYFT_CONFIG",
-    "GRYPE_DB_CACHE_DIR",
-    "SYFT_CACHE_DIR",
-];
+const HOME_VARIABLES: [&str; 2] = ["GRYPE_DB_CACHE_DIR", "SYFT_CACHE_DIR"];
 
 // `path` from the root. Without a working directory it stays as it is.
 fn absolute(path: &Path) -> PathBuf {
@@ -516,14 +513,20 @@ fn from_here(path: &Path) -> PathBuf {
     absolute(path)
 }
 
+// The relative `path` as another process can name it without the path of this directory, which has a
+// comma. Without `/proc` it stays as it is.
+fn through_proc(path: &Path) -> PathBuf {
+    let here = PathBuf::from(format!("/proc/{}/cwd", std::process::id()));
+    let seen = std::fs::read_link(&here).ok();
+    if seen.is_some() && seen == std::env::current_dir().ok() {
+        return here.join(path);
+    }
+    path.to_path_buf()
+}
+
 // `value` of the variable `name` with each relative path in it made absolute. The tools split a list at
-// each comma, so a path with one goes through `link`.
-fn paths_from_here(
-    name: &str,
-    value: &OsStr,
-    separator: Option<u8>,
-    mut link: impl FnMut(&Path) -> Result<PathBuf>,
-) -> Result<OsString> {
+// each comma, so a path with one goes through `/proc`.
+fn paths_from_here(name: &str, value: &OsStr, separator: Option<u8>) -> OsString {
     let parts = value.as_bytes().split(|b| Some(*b) == separator);
     let parts = parts.map(|part| {
         let part = match separator {
@@ -537,58 +540,25 @@ fn paths_from_here(
         } else {
             part
         };
-        let path = Path::new(OsStr::from_bytes(part));
+        let given = Path::new(OsStr::from_bytes(part));
         let mut path = if HOME_VARIABLES.contains(&name) {
-            from_here(path)
+            from_here(given)
         } else {
-            absolute(path)
+            absolute(given)
         };
         if separator == Some(b',') && path.as_os_str().as_bytes().contains(&b',') {
-            path = link(&path)?;
+            path = through_proc(given);
         }
-        Ok(path.into_os_string().into_vec())
+        path.into_os_string().into_vec()
     });
-    let parts = parts.collect::<Result<Vec<_>>>()?;
-    Ok(OsString::from_vec(
-        parts.join(&separator.unwrap_or_default()),
-    ))
-}
-
-// The configuration files in the working directory that syft or grype read when they started there, in
-// their order. With the other names that they look for, they failed.
-fn unread_configuration(tool: &str) -> Vec<String> {
-    let set = std::env::var_os(format!("{}_CONFIG", tool.to_ascii_uppercase()));
-    if set.is_some_and(|value| !value.is_empty()) {
-        return Vec::new();
-    }
-    let real = |dir: PathBuf| std::fs::canonicalize(dir).ok();
-    let home = std::env::home_dir().and_then(real);
-    let at_home = home.is_some() && home == real(".".into());
-    // In the home directory, the tools still find the first kind.
-    let kinds = [
-        (!at_home).then(|| format!(".{tool}")),
-        Some(format!(".{tool}/config")),
-    ];
-    let names = kinds.into_iter().flatten().flat_map(|kind| {
-        ["json", "toml", "yaml", "yml", "dotenv", "env"].map(|ext| format!("{kind}.{ext}"))
-    });
-    let there = |name: &String| std::fs::metadata(name).is_ok_and(|m| !m.is_dir());
-    names.filter(there).collect()
+    let parts: Vec<_> = parts.collect();
+    OsString::from_vec(parts.join(&separator.unwrap_or_default()))
 }
 
 // Run syft or grype. Returns its stdout, and what it could not write.
 fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>)> {
     let limit = limit_for(tool);
-    let name = tool.name();
-    let unread = unread_configuration(name).join(",");
-    if !unread.is_empty() {
-        crate::stderr::line(format_args!(
-            "warning: {name} does not read {unread} in {} unless you set {}_CONFIG={unread}",
-            crate::display::printable(&absolute(Path::new("."))),
-            name.to_ascii_uppercase()
-        ));
-    }
-    run_traced(name, args, &tool.install_hint(), limit)
+    run_traced(tool.name(), args, &tool.install_hint(), limit)
 }
 
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
@@ -597,7 +567,9 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
 // errors and a crash.
 //
 // Both tools also take a configuration from their working directory, which can be a project of
-// someone else, so they run in a private one (TASK-857). `args` hold no relative path.
+// someone else, so they run in a private one (TASK-857). With a configuration that the user named,
+// they search for no other. They then run in the directory of the pack, where a relative path in that
+// file starts. `args` hold no relative path.
 fn run_traced(
     tool: &str,
     args: &[OsString],
@@ -618,57 +590,28 @@ fn run_traced(
         std::fs::canonicalize(&temp).unwrap_or_else(|_| absolute(&temp).components().collect());
     let mut command = Command::new(tool);
     command.args(args).arg("-vvv");
-    // Beside `own`, and named from there: `$TMPDIR` can have a comma too.
-    let mut links = Vec::new();
-    for (name, separator) in PATH_VARIABLES {
-        // A list with commas is a setting of one tool, and the other must not fail for it.
-        if separator == Some(b',') && !name.starts_with(&tool.to_ascii_uppercase()) {
-            continue;
-        }
-        let Some(value) = std::env::var_os(name) else {
-            continue;
-        };
-        let value = paths_from_here(name, &value, separator, |path| {
-            let linked = own.as_ref().ok_or_else(|| anyhow!("no private directory"));
-            let linked = linked.and_then(|_| link_beside(path, &mut links));
-            linked.with_context(|| {
-                format!(
-                    "{tool} cannot read the relative path in {name}: the path of this directory, \
-                     {}, has a comma, and `$TMPDIR` cannot hold a link to the file. Set TMPDIR to \
-                     a writable directory",
-                    crate::display::printable(&absolute(Path::new(".")))
-                )
-            })
-        })?;
-        command.env(name, value);
-    }
-    // syft looks for `vendor` in its working directory if the user turned the search for licenses
-    // there on and named no directory.
-    if let Some(own) = own
-        .as_ref()
-        .filter(|_| tool == "syft" && Path::new("vendor").is_dir())
-    {
-        let _ =
-            std::os::unix::fs::symlink(absolute(Path::new("vendor")), own.path().join("vendor"));
-    }
     command.env("TMPDIR", &temp);
-    // Without a private folder, only root can put a configuration in `/`.
-    command.current_dir(own.as_ref().map_or(Path::new("/"), |dir| dir.path()));
+    if !project::names_configuration(tool) {
+        for (name, separator) in PATH_VARIABLES {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, paths_from_here(name, &value, separator));
+            }
+        }
+        // syft looks for `vendor` in its working directory if the user turned the search for
+        // licenses there on and named no directory.
+        if let Some(own) = own
+            .as_ref()
+            .filter(|_| tool == "syft" && Path::new("vendor").is_dir())
+        {
+            let vendor = own.path().join("vendor");
+            let _ = std::os::unix::fs::symlink(absolute(Path::new("vendor")), vendor);
+        }
+        // Without a private folder, only root can put a configuration in `/`.
+        command.current_dir(own.as_ref().map_or(Path::new("/"), |dir| dir.path()));
+    }
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
     run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp))
-}
-
-// A link to `path` in a new private directory of `$TMPDIR`, as named from another one there. It keeps the
-// extension, which tells the tools the format.
-fn link_beside(path: &Path, links: &mut Vec<tempfile::TempDir>) -> Result<PathBuf> {
-    let dir = crate::tempdir::private_tempdir(".tmp")?;
-    let link = Path::new("link").with_extension(path.extension().unwrap_or_default());
-    std::os::unix::fs::symlink(path, dir.path().join(&link))?;
-    let name = dir.path().file_name().unwrap_or_default();
-    let named = Path::new("..").join(name).join(link);
-    links.push(dir);
-    Ok(named)
 }
 
 // The trace log of syft or grype on its way through. It finds a loss in `temp`, and lets only the
@@ -1450,7 +1393,7 @@ mod tests {
             ("VCPKG_ROOT", "~/c", None, format!("{here}/~/c")),
             ("GRYPE_LOG_FILE", "a,b:c", None, format!("{here}/a,b:c")),
             (
-                "GRYPE_CONFIG",
+                "GRYPE_VEX_DOCUMENTS",
                 "a, /b,",
                 Some(b','),
                 format!("{here}/a,/b,"),
@@ -1458,9 +1401,8 @@ mod tests {
             ("GOPATH", "/a:~/b:", Some(b':'), format!("/a:{here}/~/b:")),
             ("PATH", ":/a:b", Some(b':'), format!("{here}:/a:{here}/b")),
         ] {
-            let link = |path: &Path| bail!("a comma in {}", path.display());
-            let got = paths_from_here(name, OsStr::new(value), separator, link);
-            assert_eq!(got.unwrap(), OsString::from(want), "{name}={value}");
+            let got = paths_from_here(name, OsStr::new(value), separator);
+            assert_eq!(got, OsString::from(want), "{name}={value}");
         }
     }
 

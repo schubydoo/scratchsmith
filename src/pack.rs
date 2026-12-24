@@ -957,20 +957,48 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
     }
+    let (mut warnings, gate) =
+        supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some())?;
+    let opts = &with_gate(opts, gate);
+    let default = opts.sbom.as_ref().filter(|req| req.default_path);
+    let link = default.filter(|req| req.path.is_symlink());
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
     let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
-    let (delivered, common) = match sink {
+    let packed = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
         Sink::EngineLoad => to_engine(binary, opts),
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
-    }?;
+    };
+    if let Some(req) = link.filter(|req| !req.path.is_symlink()) {
+        let path = display::printable(&req.path);
+        warnings.push(format!(
+            "{path} was a link, and the SBOM took its place. To write through a link, name the path: \
+             --sbom-file {path}"
+        ));
+    }
+    let (delivered, mut common) = packed.inspect_err(|_| {
+        // No report holds them then, and the next pack finds no link.
+        for warning in &warnings {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+    })?;
+    common.warnings.append(&mut warnings);
     Ok(report(
         delivered,
         common,
         &opts.sysroot,
         opts.source.as_ref(),
     ))
+}
+
+// `opts` with the scan gate `gate` of a project. The stricter of the two wins.
+fn with_gate(opts: &PackOptions, gate: Option<supplychain::Severity>) -> PackOptions {
+    let mut opts = opts.clone();
+    if let Some(scan) = &mut opts.scan {
+        scan.fail_on = scan.fail_on.into_iter().chain(gate).min();
+    }
+    opts
 }
 
 /// What a sink delivered, with only the fields that sink sets. The report's four delivery
