@@ -1244,11 +1244,17 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
 <li><strong>The loader cache</strong>, <code>ld.so.cache</code>, is regenerated. For a binary of the host's architecture, the
   host's <code>ldconfig</code> writes it. For <a href="../usage/#pack-for-another-architecture">another architecture</a>,
   Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load.</li>
+<li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
+  <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
+  directory whose name holds a line break out of both, and warns if the loader may then not find a
+  library there. The cache that Scratchsmith writes for another architecture still holds it.</li>
 <li><strong>No loader cache.</strong> A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, and
   an <code>--add-binary</code> library that brings libraries of its own.</li>
-<li><strong>Soname check.</strong> <code>ldconfig</code> names a link after each library's soname. So before it runs,
-  Scratchsmith checks every ELF in the tree. It refuses one whose soname has
+<li><strong>Soname links.</strong> For a glibc image, Scratchsmith makes a link named for each library's soname
+  next to the library, as <code>ldconfig</code> would. The host's <code>ldconfig</code> runs with <code>-X</code>, so it makes no link.</li>
+<li><strong>Soname check.</strong> Before <code>ldconfig</code> runs, Scratchsmith also checks every ELF in the tree. It
+  refuses one whose soname has
   <a href="../deprecations/#soname-with-a-dot-dot-part">a <code>..</code> part</a>, or that has
   <a href="../deprecations/#an-elf-with-more-than-65536-dt_soname-entries-to-check">more than 65536 <code>DT_SONAME</code> entries to check</a>.</li>
 </ul>

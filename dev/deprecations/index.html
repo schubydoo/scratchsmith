@@ -2904,6 +2904,8 @@ release is under each of them, with the part that changed.</p>
   the <code>annotations</code> key</li>
 <li><a href="#an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data</a></li>
 <li><a href="#a-layer-that-the-image-config-does-not-name">A layer that the image config does not name</a></li>
+<li><a href="#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a>:
+  a soname that only <code>ldconfig</code> of glibc 2.31 or later reads</li>
 </ul>
 </li>
 </ul>
@@ -2995,15 +2997,18 @@ as for a glibc binary.</p>
 <summary>
 <h4 id="a-library-whose-soname-has-a-part">A library whose soname has a <code>..</code> part<a class="headerlink" href="#a-library-whose-soname-has-a-part" title="Permanent link">&para;</a></h4>
 </summary>
-<p><code>ldconfig</code>, which builds the image's loader cache for a binary of the host's architecture, makes
-a link named for each library's soname (<code>DT_SONAME</code>) next to the library. The soname comes from
-the file. Through 2.5.0, a soname with a <code>..</code> part, such as <code>../../../bin/sh</code>, had <code>ldconfig</code>
-make that link elsewhere in the image, or replace a link staged there. An older <code>ldconfig</code> may
-make it outside the staging directory, on the host.</p>
-<p>Now <code>pack</code> reads the soname of every ELF in the image before <code>ldconfig</code> runs, refuses one with a
-<code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
+<p><code>ldconfig</code> builds the image's loader cache for a binary of the host's architecture. Through 2.7.1,
+it also made a link named for each library's soname (<code>DT_SONAME</code>) next to the library. The soname
+comes from the file. Through 2.5.0, a soname with a <code>..</code> part, such as <code>../../../bin/sh</code>, had
+<code>ldconfig</code> make that link elsewhere in the image or, in a pack without root, outside the staging
+directory, on the host. It could also replace a file there. From 2.6.0 through 2.7.1, <code>pack</code> refused
+such a soname, but it did not see each one that <code>ldconfig</code> of glibc 2.31 or later reads from a
+crafted file.</p>
+<p>Now <code>pack</code> makes these links itself, only next to the library, and <code>ldconfig</code> makes none. Before
+that, <code>pack</code> reads the soname of every ELF in the image as each version of <code>ldconfig</code> does, refuses
+one with a <code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
 and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
-<code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
+<code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.</p>
 </details>
