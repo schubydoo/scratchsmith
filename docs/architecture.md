@@ -206,8 +206,9 @@ only. With no such `libc.so.6`, the old value is the only one.
   host's `ldconfig` writes it. For [another architecture](usage.md#pack-for-another-architecture),
   Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load.
 - **A line break in a directory name.** `/etc/ld.so.conf` lists the library directories for
-  `ldconfig`, one per line, and so does musl's search path file. `pack` leaves out a directory whose
-  name holds a line break, and warns.
+  `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
+  directory whose name holds a line break out of both, and warns if the loader may then not find a
+  library there. The cache that Scratchsmith writes for another architecture still holds it.
 - **No loader cache.** A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
   an `--add-binary` library that brings libraries of its own.

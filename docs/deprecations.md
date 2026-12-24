@@ -566,7 +566,7 @@ Now `pack` makes these links itself, only next to the library, and `ldconfig` ma
 that, `pack` reads the soname of every ELF in the image as each version of `ldconfig` does, refuses
 one with a `..` part, and exits `1`. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
-`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs. The error names the file and its
+`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.
 

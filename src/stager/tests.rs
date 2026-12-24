@@ -3396,7 +3396,8 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
     assert!(!warning.contains('\n'), "{warning}");
 }
 
-// For a foreign image, the cache is written with no list between, so it keeps such a directory.
+// For a foreign image, the cache is written with no list between, so it keeps such a directory, and
+// there is nothing to warn about.
 #[test]
 fn a_foreign_cache_keeps_a_directory_name_with_a_line_break() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3415,7 +3416,7 @@ fn a_foreign_cache_keeps_a_directory_name_with_a_line_break() {
         }],
         ..Default::default()
     };
-    assert_eq!(generate_ld_cache(&dest, &res).unwrap().len(), 1);
+    assert_eq!(generate_ld_cache(&dest, &res).unwrap(), [] as [String; 0]);
     assert_eq!(fs::read(dest.join("etc/ld.so.conf")).unwrap(), b"/lib\n");
     let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
     let entries = crate::ldcache::parse(&cache).unwrap();

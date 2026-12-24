@@ -2230,7 +2230,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // image skips the cache before any `ldconfig` call. A static binary has no loader to read
 // either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
 // cache, so it skips both: on Alpine, where `ldconfig` is a stub that writes no cache, it still
-// packs. Returns the warnings of `listable`.
+// packs. Returns warnings for the report.
 fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     match &resolution.musl {
         Some(search) => write_musl_path_file(dest, search),
@@ -2325,29 +2325,33 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
 
     let all: Vec<PathBuf> = dirs.iter().cloned().collect();
     let conf = Path::new("/etc/ld.so.conf");
-    let (dirs, warnings) = listable(dirs, conf);
+    let (listed, mut warnings) = listable(dirs, conf);
     let mut body = String::new();
-    for dir in &dirs {
+    for dir in &listed {
         let _ = writeln!(body, "{}", dir.display());
     }
     write_into(dest, conf, body.as_bytes())?;
 
-    if let Some(machine) = foreign_loader(resolution) {
-        // This cache takes a directory of any name.
+    let cached = if let Some(machine) = foreign_loader(resolution) {
+        // This cache takes a directory of any name, so the loader misses nothing.
+        warnings.clear();
         let cache = crate::ldcache::build(dest, &all, machine)?;
         write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
+        all
     } else {
         refuse_climbing_sonames(dest)?;
-        crate::ldcache::link_sonames(dest, &dirs, crate::resolver::host_machine())?;
+        let host = crate::resolver::host_machine();
+        warnings.extend(crate::ldcache::link_sonames(dest, &listed, host)?);
         run_ldconfig(dest, LDCONFIG_LIMIT)?;
-    }
+        listed
+    };
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
     if !cache.exists() {
         bail!("ldconfig produced no cache at {}", printable(&cache));
     }
     crate::verbose::line(|| {
-        let shown: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
+        let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
     Ok(warnings)

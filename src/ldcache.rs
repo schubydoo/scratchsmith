@@ -63,15 +63,23 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 
 /// Make the soname links that `ldconfig -r root` would make for the same directories, each in the
 /// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X`
-/// and makes no link. A name too long for a file gets no link, as with `ldconfig`.
+/// and makes no link. A name too long for a file gets no link, as with `ldconfig`. Returns a
+/// warning when it makes none at all, on a host of another architecture than the supported two.
 ///
 /// # Errors
 ///
 /// Fails if a link cannot be made for another reason, or a wrong one not removed.
-pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<()> {
+pub(crate) fn link_sonames(
+    root: &Path,
+    conf_dirs: &[PathBuf],
+    machine: u16,
+) -> Result<Option<String>> {
     if target(machine).is_none() {
-        // No supported host: `scan` does not know its libraries.
-        return Ok(());
+        return Ok(Some(
+            "the pack makes no soname links on a host that is not x86_64 or aarch64, so the loader \
+             may not find a library whose file name is not its soname"
+                .into(),
+        ));
     }
     scan_with(
         root,
@@ -87,7 +95,7 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
             made => made,
         },
     )
-    .map(drop)
+    .map(|_| None)
 }
 
 /// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
@@ -275,7 +283,8 @@ fn link_soname(root: &Path, dir: &Path, name: &[u8], soname: &[u8]) -> Result<()
 /// the dynamic entries at the last PT_DYNAMIC, walked to DT_NULL, and the string table at the
 /// first DT_STRTAB less a load address. Up to glibc 2.30, that is the first PT_LOAD's
 /// `p_vaddr - p_offset`. From 2.31 on, it is that of the first PT_LOAD whose bytes hold the
-/// table, or 0 when none does. The names are read both ways. Each name runs to its NUL or
+/// table, or 0 when none does or when that difference is -1, glibc's mark for none. The names
+/// are read both ways. Each name runs to its NUL or
 /// to the end of the file, since ldconfig maps the file and the rest of the page reads as zeros.
 /// ldconfig reads the fields in the host's byte order, so the names are read in that order and
 /// in the file's. The bytes are untrusted. The list errs wide: a caller refuses a name, and a
@@ -683,9 +692,11 @@ fn soname_starts<B: SonameBytes + ?Sized>(
         .find_map(|ph| {
             let vaddr = field(ph + vaddr_at, addr);
             let held = table.checked_sub(vaddr)? < field(ph + filesz_at, addr);
-            held.then(|| vaddr.wrapping_sub(field(ph + off_at, addr)))
+            held.then(|| vaddr.wrapping_sub(field(ph + off_at, addr)) & mask)
         });
-    let holding = Some(table.wrapping_sub(holding.unwrap_or(0)) & mask);
+    // glibc marks "none holds it" with -1, so a real difference of -1 counts as none too.
+    let holding = holding.filter(|&o| o != mask).unwrap_or(0);
+    let holding = Some(table.wrapping_sub(holding) & mask);
     for strings in [first, holding.filter(|_| holding != first)]
         .into_iter()
         .flatten()
@@ -1099,6 +1110,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn link_sonames_warns_on_a_host_that_it_does_not_know() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unknown = goblin::elf::header::EM_NONE;
+        let warning = link_sonames(tmp.path(), &conf(), unknown).unwrap();
+        assert!(warning.unwrap().contains("no soname links"));
+        assert_eq!(link_sonames(tmp.path(), &conf(), EM_X86_64).unwrap(), None);
+    }
+
+    #[test]
     fn an_arm64_tree_gets_arm64_flags_and_its_triplet_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         tree(tmp.path(), EM_AARCH64);
@@ -1155,8 +1175,8 @@ pub(crate) mod tests {
     }
 
     // The review of F4: ldconfig reads a name with no NUL to the end of the file, takes the
-    // string table's address less the first PT_LOAD's `p_vaddr - p_offset`, and keeps the last
-    // DT_SONAME. Each reading is one `raw_sonames` returns.
+    // string table's address less the first PT_LOAD's `p_vaddr - p_offset` (up to glibc 2.30; the
+    // test below has the later rule), and keeps the last DT_SONAME. Each reading is one `raw_sonames` returns.
     #[test]
     fn raw_sonames_reads_names_where_ldconfig_finds_them() {
         // No NUL before the end of the file.
@@ -1591,29 +1611,35 @@ pub(crate) mod tests {
     }
 
     // glibc up to 2.30 takes the load address from the first PT_LOAD, and later versions from the
-    // one that holds the string table, or 0 when none does. Each rule finds another name here.
+    // one that holds the string table, or 0 when none does or its difference is -1. Each rule finds
+    // another name here.
     #[test]
     fn raw_sonames_takes_the_load_address_as_each_glibc_does() {
         for wide in [false, true] {
             let class = if wide { 2 } else { 1 };
-            for held in [true, false] {
+            // The second PT_LOAD's offset and size, and how far past the first name its name is.
+            // Its address is 0x1000.
+            for (offset, size, further) in [
+                (0x600, 0x1000, 0x600),
+                (0x600, 0, 0x1000),
+                (0x1001, 0x1000, 0x1000),
+            ] {
                 let l = Layout {
                     loads: &[(0, 0x1000), (0x600, 0x1000)],
                     ..plain(wide, 0x100, b"libfirst.so")
                 };
                 let mut file = elf(class, 1, &[l]);
-                let (phsize, filesz_at, word) = if wide { (56, 32, 8) } else { (32, 16, 4) };
+                let (phsize, off_at, filesz_at, word) =
+                    if wide { (56, 8, 32, 8) } else { (32, 4, 16, 4) };
                 // After three program headers and three dynamic entries, at offset 1.
                 let name = 0x100 + 3 * phsize + 3 * 2 * word + 1;
                 assert!(file[name..].starts_with(b"libfirst.so"));
-                if held {
-                    let filesz = 0x100 + phsize + filesz_at;
-                    put_word(&mut file, filesz, word, true, 0x1000);
-                }
-                let second = name + if held { 0x600 } else { 0x1000 };
-                file.resize(second, 0);
+                let load = 0x100 + phsize;
+                put_word(&mut file, load + off_at, word, true, offset);
+                put_word(&mut file, load + filesz_at, word, true, size);
+                file.resize(name + further, 0);
                 file.extend(b"../x.so\0");
-                let case = format!("wide {wide}, held {held}");
+                let case = format!("wide {wide}, offset {offset:#x}, size {size:#x}");
                 let want = [b"libfirst.so".to_vec(), b"../x.so".to_vec()];
                 assert_eq!(raw_sonames(&file), want, "{case}");
                 assert_eq!(climbing_soname(&file), Some(b"../x.so".to_vec()), "{case}");
