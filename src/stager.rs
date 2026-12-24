@@ -2419,14 +2419,17 @@ fn is_staged(dest: &Path, image: &Path) -> bool {
 
 /// Whether the image opens a regular file at `image`, each staged link read inside the image.
 pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
+    opened_file(dest, image).is_some()
+}
+
+/// The regular file that the image opens at `image`, on the host and with no link on its path.
+pub(crate) fn opened_file(dest: &Path, image: &Path) -> Option<PathBuf> {
     let mut at = image.to_path_buf();
     // The kernel's own limit before ELOOP.
     for _ in 0..40 {
-        let Ok(host) = staged_path(dest, &at, false) else {
-            return false;
-        };
+        let host = staged_path(dest, &at, false).ok()?;
         let Ok(value) = std::fs::read_link(&host) else {
-            return host.is_file();
+            return host.is_file().then_some(host);
         };
         // A relative value starts at the link's own directory, which `staged_path` resolved.
         let dir = host.strip_prefix(dest).ok().and_then(Path::parent);
@@ -2434,7 +2437,7 @@ pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
             .join(dir.unwrap_or(Path::new("")))
             .join(value);
     }
-    false
+    None
 }
 
 // Write a generated file at an image path, replacing whatever is there by a rename, as

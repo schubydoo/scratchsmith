@@ -13,7 +13,7 @@ use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
 use goblin::elf::Elf;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -846,17 +846,54 @@ pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Read back the entries of a cache's new format, which `ldconfig` before glibc 2.32 writes after
-/// an old one. `pack` asks it what the image's loader finds. The tests compare a cache the host's
-/// `ldconfig` wrote with ours, and the fuzz target reads back what `build` wrote.
+/// The paths that a cache lists for each soname, in its order. The new format can follow an old one,
+/// as `ldconfig` before glibc 2.32 writes it. The file can be the user's own, so nothing is copied:
+/// many entries can share one long string. A name or path too long to open is left out.
 ///
 /// # Errors
 ///
-/// Fails if `bytes` holds no new-format cache, or if an entry or its strings run past the end.
-pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
+/// Fails if `bytes` holds no new-format cache, or if its entries run past the end.
+pub fn index(bytes: &[u8]) -> Result<HashMap<&[u8], Vec<&[u8]>>> {
+    const NAME_MAX: usize = 255;
+    const PATH_MAX: usize = 4096;
     let start = bytes.windows(MAGIC.len()).position(|at| at == MAGIC);
     // Its offsets count from its own header.
     let bytes = &bytes[start.context("not a new-format ld.so.cache")?..];
+    let u32_at = |b: &[u8], o: usize| {
+        let word = b.get(o..o + 4).and_then(|word| word.try_into().ok());
+        word.map(|word| u32::from_le_bytes(word) as usize)
+    };
+    let cstr = |at: usize, max: usize| {
+        let rest = bytes.get(at..)?;
+        let end = rest.iter().take(max + 1).position(|&b| b == 0)?;
+        Some(&rest[..end])
+    };
+    let table = u32_at(bytes, 20)
+        .and_then(|n| n.checked_mul(ENTRY)?.checked_add(HEADER))
+        .and_then(|end| bytes.get(HEADER..end))
+        .context("truncated ld.so.cache")?;
+    let mut paths: HashMap<&[u8], Vec<&[u8]>> = HashMap::new();
+    for entry in table.as_chunks::<ENTRY>().0 {
+        let name = u32_at(entry, 4).and_then(|at| cstr(at, NAME_MAX));
+        let path = u32_at(entry, 8).and_then(|at| cstr(at, PATH_MAX));
+        if let (Some(name), Some(path)) = (name, path) {
+            let listed = paths.entry(name).or_default();
+            if listed.last() != Some(&path) {
+                listed.push(path);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// Read back a new-format cache's entries. The tests compare a cache the host's `ldconfig`
+/// wrote with ours, and the fuzz target reads back what `build` wrote.
+///
+/// # Errors
+///
+/// Fails if `bytes` is not a new-format cache, or if an entry or its strings run past the end.
+pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
+    use anyhow::bail;
     let u32_at = |o: usize| -> Result<u32> {
         Ok(u32::from_le_bytes(
             bytes.get(o..o + 4).context("truncated")?.try_into()?,
@@ -867,6 +904,9 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         let end = rest.iter().position(|&b| b == 0).context("unterminated")?;
         Ok(rest[..end].to_vec())
     };
+    if !bytes.starts_with(MAGIC) {
+        bail!("not a new-format ld.so.cache");
+    }
     let n = u32_at(20)? as usize;
     (0..n)
         .map(|i| {
@@ -1940,16 +1980,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn parse_reads_the_new_format_after_an_old_one() {
-        let entries = [Entry {
-            soname: b"liba.so".to_vec(),
-            path: b"/opt/liba.so".to_vec(),
+    fn index_reads_the_new_format_after_an_old_one_and_copies_no_string() {
+        let entry = |soname: &[u8], path: &[u8]| Entry {
+            soname: soname.to_vec(),
+            path: path.to_vec(),
             flags: FLAG_ELF_LIBC6,
-        }];
+        };
+        let entries = [
+            entry(b"liba.so", b"/opt/liba.so"),
+            entry(b"liba.so", b"/lib/liba.so"),
+            entry(&[b'n'; 256], b"/lib/n"),
+            entry(b"libp.so", &[b'/'; 4097]),
+        ];
+        let new = encode(&entries).unwrap();
         // `ldconfig -c compat`, the default before glibc 2.32.
-        let old = [b"ld.so-1.7.0\0\0\0\0\0", &encode(&entries).unwrap()[..]].concat();
-        assert_eq!(parse(&old).unwrap(), entries);
-        assert!(parse(b"ld.so-1.7.0").is_err());
+        let old = [b"ld.so-1.7.0\0\0\0\0\0", &new[..]].concat();
+        let want: &[&[u8]] = &[b"/opt/liba.so", b"/lib/liba.so"];
+        for bytes in [&new, &old] {
+            let paths = index(bytes).unwrap();
+            assert_eq!((paths.len(), &paths[&b"liba.so"[..]][..]), (1, want));
+        }
+        assert!(index(b"ld.so-1.7.0").is_err());
+        assert!(index(&new[..HEADER + ENTRY]).is_err());
     }
 
     #[test]

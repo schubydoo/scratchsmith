@@ -58,8 +58,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   [How scratchsmith reads paths under the root](#how-scratchsmith-reads-paths-under-the-root) has
   the rule for each kind of path.
 - **A library that the loader misses.** A program can name a library or its directory by a path with
-  the `DIR` prefix, which the image does not have. If the image's loader cannot find a library,
-  `pack` warns and names the `--add-file` to add.
+  the `DIR` prefix, which the image does not have. If the image's loader then finds no copy of the
+  library, `pack` warns and names the `--add-file` to add.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release

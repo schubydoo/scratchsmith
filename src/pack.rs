@@ -215,7 +215,7 @@ struct StagedRootfs {
     relative_needs: Vec<(PathBuf, String)>,
     /// See `token_needs`. Every sink checks them once everything is staged.
     token_needs: Vec<TokenNeed>,
-    /// Every sink checks it once everything is staged.
+    /// See `Loads`.
     loads: Option<Loads>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
