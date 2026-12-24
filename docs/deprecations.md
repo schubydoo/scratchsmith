@@ -825,7 +825,7 @@ The lookup also fails if neither `$TMPDIR` nor
 ### Other flags of `pack`
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
-could not unpack or copy, about a configuration of syft or grype in the directory where `pack` runs,
+could not unpack, copy or read, about a configuration of syft or grype in the directory where `pack` runs,
 about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output`
 directory of `--no-build` and the files in it.
 

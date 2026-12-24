@@ -818,13 +818,17 @@ The pack cannot see a loss in these cases:
 
 A staged file keeps the read, write and execute bits of its source. If they give the owner no read
 access, as in mode `0055`, syft and grype would leave the file out. So `pack` gives the owner that
-access while the two tools run, and then sets the mode back. A pack
-changes the mode in the `--output` directory only if it
+access while the two tools run, and then sets the mode back. A pack changes the mode in the
+`--output` directory only if it
 [stages in that directory itself](#stage-a-rootfs-directory-and-build-no-image). If such a pack is
 killed while a tool runs, the file keeps the added read access.
 
-If `pack` cannot make a file readable, a pack with `--scan-fail-on` fails with exit code 1. Without
-that gate, the report has a warning that names the file.
+If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
+fails with exit code 1. Without that gate, the report has a warning that names the first such file and
+counts the others.
+
+An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
+such a file when it builds the layer, so give the owner of the source file read access.
 
 #### The configuration of syft and grype
 
