@@ -1122,9 +1122,9 @@ If you want an alternative to match further in, say so in the pattern. For examp
 </summary>
 
 cosign reads an option that is not on its command line from an environment variable, such as
-`COSIGN_KEY` for `--key`. Through 2.7.3, `verify` passed all of them on. Some replace the identity, the
-issuer or the image that `verify` gives to cosign. `verify` could then exit `0` and report a signer or
-an image that cosign had not checked.
+`COSIGN_KEY` for `--key`. Through 2.7.3, `verify` passed all these variables on. Some replace the
+identity, the issuer or the image to check, so `verify` could exit `0` for a signer or an image that
+cosign had not checked.
 
 Now `verify` runs cosign without these variables, for the signature and for the `--sbom` attestation:
 

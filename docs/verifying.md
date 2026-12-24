@@ -6,9 +6,9 @@ To check an image that you made, see
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), and `gh` 2.68.0 or
 newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
-an image that has an attestation and no signature. Run the `cosign` commands with no `COSIGN_*` variable set
-that you do not need: cosign reads its options from them too, and `COSIGN_KEY`, for example, can replace the
-check of the identity.
+an image that has an attestation and no signature. Unset the `COSIGN_*` variables that you
+do not need: cosign reads them as options, and `COSIGN_KEY`, for example, can replace the check of the
+identity.
 
 ```sh
 # The archive (or linux-arm64), the checksums and their signature
@@ -146,8 +146,8 @@ The commands above verify Scratchsmith's own **release artifacts**. To sign an i
 an image in a registry. See [Sign the pushed image](usage.md#sign-the-pushed-image). For a program from
 `pack go` or `pack github`, see also [what the signature does not say](#a-program-from-pack-go-or-pack-github).
 
-Scratchsmith runs `cosign sign` and `cosign attest` with no key, so the signature carries the
-OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of that signer:
+Unless a variable such as `COSIGN_KEY` names a key, `cosign sign` and `cosign attest` run with no key, so
+the signature carries the OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of that signer:
 
 | Where `--sign` ran | `--certificate-identity` | `--certificate-oidc-issuer` |
 |---|---|---|
@@ -224,8 +224,7 @@ the SBOM is complete.
 
 ### With cosign directly
 
-If you use cosign 3, use 3.1.6 or later, and set no `COSIGN_*` variable that you do not need, as for
-[a release](#verifying-releases).
+What [Verifying releases](#verifying-releases) says about cosign applies here too.
 
 ```sh
 IMAGE=ghcr.io/you/app:latest   # or the @sha256:... reference that the pack printed

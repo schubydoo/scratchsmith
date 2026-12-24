@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod common;
-use common::{fake_tools, LOG_SETTINGS};
+use common::{fake_tools, without_settings, LOG_SETTINGS};
 
 const IMAGE_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":2},"layers":[]}"#;
 const INDEX_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":2,"platform":{"architecture":"amd64","os":"linux"}}]}"#;
@@ -123,7 +123,7 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
         asked(tmp.path()),
         format!(
             "version\nverify {by_digest} --certificate-identity-regexp ^(?:{PATTERN}) \
-             --certificate-oidc-issuer {ISSUER}\n"
+             --certificate-oidc-issuer {ISSUER} --output json\n"
         ),
         "cosign gets the digest, never the tag"
     );
@@ -199,7 +199,7 @@ fn sbom_checks_the_attestation_of_the_chosen_type() {
         assert_eq!(
             asked(tmp.path()),
             format!(
-                "version\nverify {by_digest} {ids}\nverify-attestation {by_digest} --type {kind} \
+                "version\nverify {by_digest} {ids} --output json\nverify-attestation {by_digest} --type {kind} \
                  {ids}\n"
             )
         );
@@ -407,8 +407,8 @@ fn no_cosign_exits_1_with_the_install_hint() {
     );
 }
 
-// cosign takes an option that is not on its command line from `COSIGN_<OPTION>`, with `_` or `-` for
-// each dash of the option. A fake cosign cannot show what each one does, only which ones it gets.
+// cosign takes an option that is not on its command line from `COSIGN_<OPTION>`, with every dash of
+// the option as `_` or every dash kept. A fake cosign cannot show what each one does, only which ones it gets.
 #[test]
 fn cosign_gets_no_setting_that_contradicts_the_report() {
     let (_rt, server) = mock_registry();
@@ -435,7 +435,7 @@ fn cosign_gets_no_setting_that_contradicts_the_report() {
         "COSIGN_TRUSTED_ROOT",
         "SIGSTORE_ROOT_FILE",
     ];
-    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+    let out = without_settings(&mut Command::new(env!("CARGO_BIN_EXE_scratchsmith")))
         .args(["verify", &image, "--certificate-identity", "x", "--sbom"])
         .args(["--certificate-oidc-issuer", ISSUER])
         .env("PATH", fake_tools(tmp.path(), &[("cosign", &cosign)]))

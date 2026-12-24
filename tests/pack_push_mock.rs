@@ -10,7 +10,7 @@
 use std::process::Command;
 
 mod common;
-use common::{fake_tools, skip_required, small_fixture, FAKE_SYFT, LOG_SETTINGS};
+use common::{fake_tools, skip_required, small_fixture, without_settings, FAKE_SYFT, LOG_SETTINGS};
 
 // A mock registry for repository `app` that accepts any blob and manifest, so a push
 // succeeds with no Docker daemon. A manifest PUT answers with its own digest.
@@ -1298,7 +1298,8 @@ fn a_signed_push_ignores_the_settings_that_leave_the_digest_unsigned() {
         ("attest", &["NO_UPLOAD"]),
     ];
     for (command, options) in ignored {
-        let out = signed_push(tmp.path(), &host, [LOG_SETTINGS, FAKE_SYFT], &[])
+        let mut pack = signed_push(tmp.path(), &host, [LOG_SETTINGS, FAKE_SYFT], &[]);
+        let out = without_settings(&mut pack)
             .arg(bin)
             .env("ASKED", tmp.path().join("asked"))
             .envs(kept.map(|name| (name, "x")))

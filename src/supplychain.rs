@@ -121,8 +121,8 @@ fn cosign_runs() -> Result<()> {
 }
 
 // cosign reads each option that its command line does not set from `COSIGN_<OPTION>`. These would make
-// a check or a signature something else than scratchsmith reports. A setting that only says which keys,
-// roots, logs or registry to trust or use stays the user's.
+// a check or a signature something else than scratchsmith reports. Settings for roots, logs and
+// registries stay the user's, and for a signature its key too.
 //
 // Another signer than the identity and issuer on the command line (a pattern wins over an exact value),
 // another image, or no comparison with the digest.
@@ -307,6 +307,8 @@ fn cosign_verify_args(
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["verify".into(), image_ref.into()];
     args.extend(identity_args(identity, issuer));
+    // `COSIGN_OUTPUT` can ask for text, which `require_signature` cannot read.
+    args.extend(["--output".into(), "json".into()]);
     args
 }
 
@@ -1262,6 +1264,8 @@ mod tests {
                 "me@example.com",
                 "--certificate-oidc-issuer",
                 "https://accounts.example.com",
+                "--output",
+                "json",
             ]
         );
         let pattern = CertificateIdentity::Regexp("^https://github\\.com/you/".into());

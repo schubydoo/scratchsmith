@@ -534,7 +534,7 @@ This list has one line for each group and each case of
 - <a id="the-checks-of-verify"></a>[The checks of `verify`](security-changes.md#the-checks-of-verify)
     - <a id="an-image-with-an-attestation-and-no-signature"></a>[An image with an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature)
     - <a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a>[An identity pattern with an alternative that is not anchored](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored)
-    - <a id="cosign-variable-in-verify"></a><a id="a-cosign-variable-that-replaces-what-verify-checks"></a>[A cosign variable that replaces what `verify` checks](security-changes.md#cosign-variable-in-verify)
+    - <a id="cosign-variable-in-verify"></a>[A cosign variable that replaces what `verify` checks](security-changes.md#cosign-variable-in-verify)
 - <a id="the-archive-that-unpack-reads"></a>[The archive that `unpack` reads](security-changes.md#the-archive-that-unpack-reads)
     - <a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a>[An OCI archive with a PAX global header after an extension header](security-changes.md#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - <a id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way"></a>[An OCI archive with two `index.json` files, or a name image tools read another way](security-changes.md#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way)
