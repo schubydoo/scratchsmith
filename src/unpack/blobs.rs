@@ -297,12 +297,13 @@ pub(super) fn copy_layer(mut layer: impl Read, out: &std::fs::File) -> Result<()
 // read let a second member carry files the runtime installs and the audit never saw. Bytes
 // after the last member that are not another gzip header fail, as they do in Go. `left` is what
 // the total budget still allows: decoding stops one byte past it, and the caller refuses. The
-// layer goes to the spool file `out`, and its length comes back.
-pub(super) fn gunzip(data: impl Read, left: u64, out: &std::fs::File) -> Result<u64> {
+// layer goes to the spool file `out`, and its length and sha256 come back.
+pub(super) fn gunzip(data: impl Read, left: u64, out: &std::fs::File) -> Result<(u64, String)> {
     let mut gz = flate2::read::MultiGzDecoder::new(data).take(MAX_LAYER_BYTES.min(left) + 1);
     let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, out);
     let mut chunk = vec![0u8; SPOOL_BUF];
     let mut len = 0u64;
+    let mut hash = Sha256::new();
     loop {
         let n = match gz.read(&mut chunk) {
             Ok(0) => break,
@@ -311,13 +312,14 @@ pub(super) fn gunzip(data: impl Read, left: u64, out: &std::fs::File) -> Result<
             Err(e) => return Err(anyhow::Error::from(e).context("decompressing layer")),
         };
         out.write_all(&chunk[..n]).map_err(spool_err)?;
+        hash.update(&chunk[..n]);
         len += n as u64;
     }
     out.flush().map_err(spool_err)?;
     if len > MAX_LAYER_BYTES {
         bail!("layer decompresses past {MAX_LAYER_BYTES} bytes; refusing (possible decompression bomb)");
     }
-    Ok(len)
+    Ok((len, hex(hash.finalize())))
 }
 
 #[cfg(test)]

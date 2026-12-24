@@ -2104,6 +2104,8 @@ It refuses these too:
 
 - a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes
+- an image whose config does not name each layer by its digest once decompressed, in order, in
+  `rootfs.diff_ids`, because Docker can take a layer that it already stores by that digest
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 

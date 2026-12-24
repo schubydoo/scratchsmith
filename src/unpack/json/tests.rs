@@ -47,6 +47,9 @@ fn json_keys_that_go_reads_another_way_are_refused() {
             Doc::Config,
             r#"{"architecture":"amd64","Architecture":"arm64"}"#,
         ),
+        (Doc::Config, r#"{"RootFS":{"diff_ids":[]}}"#),
+        (Doc::Config, r#"{"rootfs":{"Diff_IDs":[]}}"#),
+        (Doc::Config, r#"{"rootfs":{"diff_ids":[],"diff_ids":[]}}"#),
         (Doc::DockerManifest, r#"[{"Config":"a","config":"b"}]"#),
     ] {
         let err = checked_json(json.as_bytes(), doc).unwrap_err();

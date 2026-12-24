@@ -1,7 +1,7 @@
 use super::*;
 use crate::unpack::fixtures::{
-    assert_escaped, blob_path, digest_of, hex_of, layer_descriptor, loads, oci_archive, padded,
-    tar_of, test_image, test_image_with, TestImage, EVIL, TAR,
+    assert_escaped, blob_path, config_of, digest_of, hex_of, layer_descriptor, loads, oci_archive,
+    padded, tar_of, test_image, test_image_with, TestImage, EVIL, TAR,
 };
 use crate::unpack::limits::MAX_JSON_BYTES;
 use crate::unpack::{run, run_for};
@@ -45,7 +45,7 @@ fn multi_platform_archive(dir: &Path) -> PathBuf {
     let mut blobs: Vec<Vec<u8>> = Vec::new();
     let image = |name: &str, config: serde_json::Value| -> (String, Vec<Vec<u8>>) {
         let layer = tar_of(&[(name, name.as_bytes())]);
-        let config = serde_json::to_vec(&config).unwrap();
+        let config = config_of(config, &[&layer]);
         let manifest = serde_json::to_vec(&serde_json::json!({
             "config": { "digest": digest_of(&config) },
             "layers": [layer_descriptor(TAR, &layer)],
@@ -172,7 +172,7 @@ fn a_platform_that_no_image_or_several_images_match_is_refused() {
 // unpacked. Returns its manifest, then the blobs it needs.
 fn named_image(name: &str, config: &serde_json::Value) -> (Vec<u8>, [Vec<u8>; 2]) {
     let layer = tar_of(&[(name, name.as_bytes())]);
-    let config = serde_json::to_vec(config).unwrap();
+    let config = config_of(config.clone(), &[&layer]);
     let manifest = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest_of(&config) },
         "layers": [layer_descriptor(TAR, &layer)],
@@ -987,7 +987,9 @@ fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
     // TASK-240. Only the first manifest is applied, so say which.
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
+    let config = config_of(serde_json::json!({}), &[&layer]);
     let manifest = serde_json::to_vec(&serde_json::json!({
+        "config": { "digest": digest_of(&config) },
         "layers": [layer_descriptor(TAR, &layer)],
     }))
     .unwrap();
@@ -998,7 +1000,7 @@ fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
         { "digest": format!("sha256:{digest}"),
           "platform": { "os": "linux", "architecture": "amd64" } },
     ]});
-    let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
+    let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
     let report = run(&archive, &tmp.path().join("out")).unwrap();
     let [warning] = &report.warnings[..] else {
         panic!("one warning: {:?}", report.warnings);
@@ -1013,7 +1015,7 @@ fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
 
     // One manifest, as `pack --oci-archive` writes: no warning. No platform: no `for`.
     let one = serde_json::json!({ "manifests": [{ "digest": format!("sha256:{digest}") }] });
-    let archive = oci_archive(tmp.path(), &one, &[&manifest, &layer]);
+    let archive = oci_archive(tmp.path(), &one, &[&manifest, &config, &layer]);
     let report = run(&archive, &tmp.path().join("one")).unwrap();
     assert_eq!(report.warnings, Vec::<String>::new());
     assert_eq!(platform_of(&one["manifests"][0]), "");

@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -63,6 +63,17 @@ fn digest_of(blob: &[u8]) -> String {
     format!("sha256:{}", sha256_hex(blob))
 }
 
+// The digest of a layer that is gzip or not compressed, once decompressed.
+fn diff_id(layer: &[u8]) -> String {
+    let mut tar = Vec::new();
+    if layer.starts_with(&[0x1f, 0x8b]) {
+        let mut gz = flate2::read::MultiGzDecoder::new(layer);
+        gz.read_to_end(&mut tar).unwrap();
+        return digest_of(&tar);
+    }
+    digest_of(layer)
+}
+
 fn blob_path(blob: &[u8]) -> String {
     format!("blobs/sha256/{}", sha256_hex(blob))
 }
@@ -75,7 +86,15 @@ struct Image {
 }
 
 impl Image {
+    // The config gets the diff IDs of `layers`.
     fn new(config: &Value, media: &str, layers: Vec<Vec<u8>>) -> Self {
+        let mut config = config.clone();
+        let ids: Vec<_> = layers.iter().map(|layer| diff_id(layer)).collect();
+        config["rootfs"] = json!({ "type": "layers", "diff_ids": ids });
+        Image::with_config(&config, media, layers)
+    }
+
+    fn with_config(config: &Value, media: &str, layers: Vec<Vec<u8>>) -> Self {
         let config = serde_json::to_vec(config).unwrap();
         let descriptors: Vec<_> = layers
             .iter()
@@ -467,5 +486,113 @@ fn an_archive_whose_first_bytes_are_compressed_data_is_refused() {
             assert!(out.status.success(), "{source:?}: {out:?}");
             assert_eq!(std::fs::read(dest.join("who")).unwrap(), b"shown");
         }
+    }
+}
+
+// TASK-861: Docker takes a layer that it already stores by its diff ID, not the archive's.
+#[test]
+fn a_layer_that_the_image_config_does_not_name_is_refused() {
+    let (a, b) = (tar_of(&[file("a", "a")]), tar_of(&[file("b", "b")]));
+    let (id_a, id_b) = (diff_id(&a), diff_id(&b));
+    let other = digest_of(b"another layer");
+    let upper = id_a.to_uppercase().replace("SHA256", "sha256");
+    let rootfs = |ids: Value| json!({ "rootfs": { "type": "layers", "diff_ids": ids } });
+    let count = "Each layer needs one";
+    let list = "is not a list of strings";
+    // The config, the refusal, and whether `unpack` applied the first layer before it.
+    let cases = [
+        ("right", rootfs(json!([id_a, id_b])), None, true),
+        (
+            "wrong first",
+            rootfs(json!([other, id_b])),
+            Some("names \"sha256:"),
+            false,
+        ),
+        (
+            "wrong second",
+            rootfs(json!([id_a, other])),
+            Some("names \"sha256:"),
+            true,
+        ),
+        (
+            "swapped",
+            rootfs(json!([id_b, id_a])),
+            Some("names \"sha256:"),
+            false,
+        ),
+        (
+            "upper case",
+            rootfs(json!([upper, id_b])),
+            Some("names \"sha256:"),
+            false,
+        ),
+        ("too few", rootfs(json!([id_a])), Some(count), false),
+        (
+            "too many",
+            rootfs(json!([id_a, id_b, id_b])),
+            Some(count),
+            false,
+        ),
+        ("empty", rootfs(json!([])), Some(count), false),
+        ("null", rootfs(Value::Null), Some(count), false),
+        (
+            "no diff_ids",
+            json!({ "rootfs": { "type": "layers" } }),
+            Some(count),
+            false,
+        ),
+        ("no rootfs", json!({}), Some(count), false),
+        ("not a list", rootfs(json!(id_a)), Some(list), false),
+        ("not strings", rootfs(json!([id_a, 1])), Some(list), false),
+        (
+            "RootFS",
+            json!({ "RootFS": { "diff_ids": [id_a, id_b] } }),
+            Some("read as `rootfs`"),
+            false,
+        ),
+        (
+            "Diff_IDs",
+            json!({ "rootfs": { "diff_ids": [id_a, id_b], "Diff_IDs": [other, other] } }),
+            Some("read as `diff_ids`"),
+            false,
+        ),
+    ];
+    for (case, config, want, first) in &cases {
+        for (media, layers) in [
+            (TAR, vec![a.clone(), b.clone()]),
+            (GZIP, vec![gzip_of(&a), gzip_of(&b)]),
+        ] {
+            let image = Image::with_config(config, media, layers);
+            let docker = json!([image.docker_item()]);
+            let archive = layout(&index_of(&[&image]), Some(&docker), &[&image]);
+            for source in [File, Pipe] {
+                let tmp = tempfile::tempdir().unwrap();
+                let dest = tmp.path().join("out");
+                let out = unpack(&archive, source, &dest, &[]);
+                let case = format!("{case} ({source:?}, {media})");
+                match want {
+                    Some(want) => assert_refused(&out, &[want], &case),
+                    None => assert!(out.status.success(), "{case}: {out:?}"),
+                }
+                assert_eq!(dest.join("a").exists(), *first, "{case}");
+                assert_eq!(dest.join("b").exists(), want.is_none(), "{case}");
+            }
+        }
+    }
+}
+
+// TASK-861: Docker leaves `diff_ids` out of the config of an image with no layers.
+#[test]
+fn an_image_with_no_layers_needs_no_diff_ids() {
+    for rootfs in [
+        json!({ "type": "layers" }),
+        json!({ "type": "layers", "diff_ids": null }),
+        json!({ "type": "layers", "diff_ids": [] }),
+    ] {
+        let image = Image::with_config(&json!({ "rootfs": rootfs }), TAR, Vec::new());
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = layout(&index_of(&[&image]), None, &[&image]);
+        let out = unpack(&archive, File, &tmp.path().join("out"), &[]);
+        assert!(out.status.success(), "{rootfs}: {out:?}");
     }
 }

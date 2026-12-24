@@ -301,7 +301,7 @@ seven groups, by what the case is about:
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
-| [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
+| [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
 To find a case by its version, open the list below.
@@ -428,6 +428,7 @@ release is under each of them, with the part that changed.
       than 4 GiB, and a copy for which no private place is usable
 - Through 2.7.1:
     - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
+    - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
 
 </details>
 
@@ -1328,8 +1329,9 @@ once, as before.
 
 ### The layers that `unpack` applies
 
-These cases are about the layers of the image: their compression, their tar entries, their
-whiteouts (entries that delete a file from the layers below), and how much they hold.
+These cases are about the layers of the image: their compression, their digests in the image config,
+their tar entries, their whiteouts (entries that delete a file from the layers below), and how much
+they hold.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1345,6 +1347,35 @@ gzip, zstd, bzip2 or xz data showed `unpack` one tree and a runtime another.
 Now `unpack` refuses, and exits `1`, a layer whose first bytes are a compression format that its
 media type does not name. Docker would also misread a tar that starts with those bytes, so no
 working image depends on the old reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### A layer that the image config does not name
+
+</summary>
+
+An image config lists the diff ID of each layer in `rootfs.diff_ids`. That is the digest of the layer
+once decompressed. Docker does not read a layer from the archive when it already stores one with that
+diff ID. Through 2.7.1, `unpack` did not read this list, so it could show another layer than the one
+that Docker runs.
+
+Now `unpack` compares each layer with the list, and exits `1` for these:
+
+- a layer whose diff ID differs from the one in the list. `unpack` refuses it before it applies any
+  of it, and the layers before it are already applied
+- a list that is missing or has another length than the list of layers in the manifest. An image with
+  no layers needs no list
+- a manifest that names no config, or a config that is not in the archive
+- `rootfs` or `diff_ids` in another case, or given twice
+
+`unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
+JSON keys apply to it without `--platform` too. On a host that does not store the layer,
+`docker load` already fails when a diff ID is wrong, so no working image depends on the old reading.
+Image tools write the list from the layers themselves. An OCI artifact that is not a container image,
+such as a Helm chart, has no such list, so `unpack` refuses it too.
 
 </details>
 

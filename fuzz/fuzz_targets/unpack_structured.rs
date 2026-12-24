@@ -10,15 +10,16 @@
 //! entry or a hard link with a `..` part, rarely a second `index.json`, rarely a `docker save`
 //! manifest.json that agrees or names another image, gzip layers split into
 //! two members, bytes after a layer's end marker, chosen media types, an optional digest tamper,
+//! rarely an image config with a wrong list of diff IDs,
 //! an optional image-index manifest, and more images in the index: some the archive does not hold,
 //! some in a nested index, some with the platform in the config — so the fuzzer reaches the layer
 //! application, whiteout deletion, path-containment, digest verification, media dispatch and
 //! platform pick that the raw target cannot. It asserts no panic, and that no error it returns can
 //! break a line of output. A run that succeeds must have extracted every entry it was given, and
-//! must have been given no sparse or `..` entry, no bytes after a layer's end and no second
-//! `index.json`. A pick with a platform must apply the one image that matches it, and fail when none
-//! or several do. When that one is the first image, any error passes, and after a success only the
-//! number of files is compared. Some inputs go through a pipe, so `read_archive` also takes its pipe
+//! must have been given no sparse or `..` entry, no bytes after a layer's end, no wrong diff ID and
+//! no second `index.json`. A pick with a platform must apply the one image that matches it, and
+//! fail when none or several do. When that one is the first image, any error passes, and after a
+//! success only the number of files is compared. Some inputs go through a pipe, so `read_archive` also takes its pipe
 //! path: the blob spool, and a layer read back from it.
 
 use arbitrary::Arbitrary;
@@ -37,7 +38,9 @@ use std::path::{Path, PathBuf};
 struct Spec {
     layers: Vec<LayerSpec>,
     // Rare on purpose: a tampered blob makes `read_archive` bail before any layer runs, so
-    // keep it to ~1 in 32 inputs and let the rest reach the layer/whiteout code.
+    // keep it to ~1 in 32 inputs and let the rest reach the layer/whiteout code. As rarely, the
+    // first image's config names another diff ID for its last layer, or one too few, which unpack
+    // must refuse.
     tamper: u8,
     include_dir_entry: bool,
     // Make the top manifest an image index (no `layers`) — exercises the index-detect branch.
@@ -517,6 +520,16 @@ fn images(spec: &Spec) -> impl Iterator<Item = (usize, &ImageSpec)> {
     spec.images.iter().take(MAX_IMAGES).enumerate()
 }
 
+// The image config `config` with the diff IDs of the image's layers.
+fn config_of(
+    mut config: serde_json::Map<String, serde_json::Value>,
+    diff_ids: &[String],
+) -> Vec<u8> {
+    let rootfs = serde_json::json!({ "type": "layers", "diff_ids": diff_ids });
+    config.insert("rootfs".into(), rootfs);
+    serde_json::Value::Object(config).to_string().into()
+}
+
 // What `Spec::images` adds to the index, with the blobs that the archive holds for them.
 fn more_images(spec: &Spec, blobs: &mut Vec<(String, Vec<u8>)>) -> Vec<serde_json::Value> {
     let mut store = |bytes: Vec<u8>| {
@@ -542,7 +555,8 @@ fn more_images(spec: &Spec, blobs: &mut Vec<(String, Vec<u8>)>) -> Vec<serde_jso
                     config = image.platform_json();
                 }
                 config.insert("n".into(), i.into());
-                let config = store(serde_json::Value::Object(config).to_string().into());
+                // The layer is not compressed, so its digest is its diff ID.
+                let config = store(config_of(config, std::slice::from_ref(&layer)));
                 let media = "application/vnd.oci.image.layer.v1.tar";
                 store(
                     serde_json::json!({
@@ -653,12 +667,14 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     // Each layer: (blob bytes, media type string).
     let mut blobs: Vec<(String, Vec<u8>)> = Vec::new(); // (digest_name, bytes) to write
     let mut layer_descs: Vec<serde_json::Value> = Vec::new();
+    let mut diff_ids: Vec<String> = Vec::new();
 
     for (i, layer) in spec.layers.iter().take(4).enumerate() {
         let built = layer_tar(layer);
         expect.extracted += built.extracted;
         expect.refused |= built.sparse || built.dotdot || layer.trail % 16 == 3;
         let tar = built.tar;
+        diff_ids.push(format!("sha256:{}", hex(Sha256::digest(&tar))));
         let (bytes, media) = match layer.media {
             Media::Gzip => {
                 // Two members, as `cat a.gz b.gz` writes: Docker reads both, and so must unpack.
@@ -684,8 +700,17 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         blobs.push((digest, bytes));
     }
 
-    // A dummy config blob.
-    let config_bytes = b"{}".to_vec();
+    // The config names the diff ID of each layer, or a wrong list of them. Non-zero residues, for
+    // the reason `drop_first_digest` gives.
+    let wrong = match spec.tamper % 32 {
+        9 => diff_ids
+            .last_mut()
+            .map(|id| *id = format!("sha256:{}", "0".repeat(64))),
+        10 => diff_ids.pop().map(|_| ()),
+        _ => None,
+    };
+    expect.refused |= wrong.is_some();
+    let config_bytes = config_of(serde_json::Map::new(), &diff_ids);
     let config_digest = hex(Sha256::digest(&config_bytes));
     blobs.push((config_digest.clone(), config_bytes.clone()));
 
@@ -820,8 +845,8 @@ fuzz_target!(|spec: Spec| {
         Ok(report) => {
             assert!(
                 !expect.refused && !expect.layout_refused,
-                "unpack accepted a sparse or `..` entry, bytes after a layer's end, a second \
-                 index.json, or `repositories` without a manifest.json"
+                "unpack accepted a sparse or `..` entry, bytes after a layer's end, a wrong diff ID, \
+                 a second index.json, or `repositories` without a manifest.json"
             );
             assert_eq!(
                 report.files, expect.extracted,
