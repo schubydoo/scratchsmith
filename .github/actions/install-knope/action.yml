@@ -1,0 +1,36 @@
+name: Install knope
+description: >-
+  Download the pinned knope release, check its sha256, and put knope on the PATH.
+  knope-prepare.yml and knope-release.yml run knope with the release App token, so both use
+  this one pin.
+
+# This replaces knope-dev/action, which has no checksum input and deletes the archive, so
+# nothing after it could check the download. knope publishes no attestation, so the sha256 is
+# the whole check. The download needs no token: a release asset URL is not an API call, so it
+# does not use up the rate limit of github.token either.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        # Keep the annotation directly above the VERSION line, and the SHA256 line right after
+        # it. Renovate bumps the version, and its postUpgradeTask runs
+        # `scripts/check_binary_dep_pins.py --fix`, which writes the digest that GitHub
+        # publishes for the asset. binary-dep-pins.yml verifies it and runs this action.
+        # renovate: datasource=github-releases depName=knope-dev/knope extractVersion=^knope/v(?<version>.+)$
+        KNOPE_VERSION: "0.24.0"
+        KNOPE_SHA256: "256a1e8bfafb63f49e8b649243767aae0f43c1a8f109a69a251993dcbd6a0c38" # for 0.24.0
+      run: |
+        set -euo pipefail
+        name=knope-x86_64-unknown-linux-musl
+        dir="$RUNNER_TEMP/knope"
+        mkdir -p "$dir"
+        cd "$dir"
+        curl -fsSL --retry 5 --retry-all-errors -o "$name.tgz" \
+          "https://github.com/knope-dev/knope/releases/download/knope/v${KNOPE_VERSION}/$name.tgz"
+        # Nothing from the archive may run before this line passes.
+        echo "$KNOPE_SHA256  $name.tgz" | sha256sum -c --strict -
+        tar -xzf "$name.tgz" --strip-components=1 "$name/knope"
+        ./knope --version | grep -qx "knope ${KNOPE_VERSION}"
+        echo "$dir" >> "$GITHUB_PATH"
