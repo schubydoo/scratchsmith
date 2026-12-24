@@ -881,8 +881,8 @@ it counts instead. In YAML, write the key once, on a line of its own at the top 
 `fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
 It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
 file of the image that grype could not read, or could miss
-[behind a kept link](#links-in-the-sbom-and-the-scan). A limit from `GRYPE_FAIL_ON_SEVERITY` or from a file
-named in `GRYPE_CONFIG` is a gate of grype itself, so for such a file the pack only warns. Pass
+[behind a kept link](#links-in-the-sbom-and-the-scan). A limit from `GRYPE_FAIL_ON_SEVERITY`, from a file
+named in `GRYPE_CONFIG` or from your own `~/.grype.yaml` is a gate of grype itself, so for such a file the pack only warns. Pass
 `--scan-fail-on` to fail on it too.
 
 A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
@@ -2234,7 +2234,8 @@ It refuses these too:
   than the manifest lists, because Docker can take a layer that it already stores by that digest, on
   the same lower layers
 - an image whose manifest names no config, or whose config the archive lacks
-- a config that starts with `{` but is not valid JSON, or whose `diff_ids` is not a list of strings
+- a config that starts with `{` but is not valid JSON, or whose `diff_ids` is there, not `null`, and not a list of
+  strings
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
@@ -3111,7 +3112,8 @@ fails.
 ### Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the default `sbom.json` until it is whole, the rpm database for `--packages`, the copy of the package
+rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
+directory and it can), the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack

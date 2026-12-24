@@ -590,8 +590,8 @@ crafted file.
 
 Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before
 that, `pack` reads the soname of every ELF staged so far as each version of `ldconfig` does, refuses
-one with a `..` part, and exits `1`. A file from `--add-file` comes later, so it gets no check, no link
-and no entry in the loader's cache. The loader matches a soname against the names that other files need,
+one with a `..` part, and exits `1`. A file that `--add-file` or `--add-binary` names comes later, so
+it gets no check, no link and no entry in the loader's cache. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
