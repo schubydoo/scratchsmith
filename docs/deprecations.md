@@ -694,7 +694,7 @@ that the two agree. So for a crafted binary it could report hardening that the r
 not have, and `--fail-on` passed.
 
 Now `lint` refuses a binary that a kernel can load by a layout other than the declared one. It prints
-no report and exits `1`, with or without `--fail-on`. Linkers write a header that loads by one layout
+no report and exits `1`, with or without `--fail-on`. Linkers write headers that load by one layout
 only, so no working gate depends on the old reading. An x32 program, which is a 32-bit file for
 x86_64, gets its report as before.
 

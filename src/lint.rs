@@ -77,7 +77,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
     let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
-    if loads_by_another_layout(&elf, bytes) {
+    if loads_by_another_layout((elf.is_64, elf.little_endian), bytes) {
         bail!(
             "cannot judge the hardening of {}: its first bytes declare a {}-bit {}-endian ELF, but \
              a kernel can load it by another layout",
@@ -94,36 +94,60 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
 #[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
     let elf = Elf::parse(bytes).ok()?;
-    (!loads_by_another_layout(&elf, bytes)).then(|| analyze_elf(&elf))
+    (!loads_by_another_layout((elf.is_64, elf.little_endian), bytes)).then(|| analyze_elf(&elf))
 }
 
-/// Whether a kernel could load the file by a layout (class and byte order) other than the one
-/// goblin read. goblin takes the layout from `EI_CLASS` and `EI_DATA`. A kernel need not read
-/// those bytes, and on x86 and arm64 it does not: it applies its own layout, and goes on if
-/// `e_type`, `e_phentsize` and `e_phnum` hold up there. The machine cannot decide the class,
-/// because an x32 program is a true 32-bit `EM_X86_64` file. No linker's output passes in two
-/// layouts: the other class reads its two fields from the first program header or from the
-/// section table's offset.
-fn loads_by_another_layout(elf: &Elf, bytes: &[u8]) -> bool {
-    let layouts = [(true, true), (true, false), (false, true), (false, false)];
-    layouts
+/// Whether a kernel could load the file by a layout other than the declared one, which is the one
+/// goblin reads. A layout is (64-bit, little-endian). A kernel need not read `EI_CLASS` and
+/// `EI_DATA`, and on x86 and arm64 it does not. `e_machine` is left out on purpose: an x32 program
+/// is a true 32-bit `EM_X86_64` file, and without it the check covers every architecture.
+fn loads_by_another_layout(declared: (bool, bool), bytes: &[u8]) -> bool {
+    [(true, true), (true, false), (false, true), (false, false)]
         .into_iter()
-        .filter(|&layout| layout != (elf.is_64, elf.little_endian))
-        .any(|(is_64, little_endian)| {
-            let half = |at: usize| {
-                let raw = [*bytes.get(at)?, *bytes.get(at + 1)?];
-                Some(if little_endian {
-                    u16::from_le_bytes(raw)
-                } else {
-                    u16::from_be_bytes(raw)
-                })
-            };
-            // e_phnum follows e_phentsize in both classes.
-            let (phentsize_at, phentsize) = if is_64 { (54, 56) } else { (42, 32) };
-            matches!(half(16), Some(header::ET_EXEC | header::ET_DYN))
-                && half(phentsize_at) == Some(phentsize)
-                && half(phentsize_at + 2).is_some_and(|phnum| phnum > 0)
+        .any(|layout| layout != declared && loads_as(layout, bytes).unwrap_or(false))
+}
+
+/// Whether the headers hold what the kernel's ELF loader needs in this layout. If one condition
+/// fails, the kernel refuses the file or maps none of its bytes, so a program that runs by this
+/// layout meets them all. The header fields alone are not enough: in a 64-bit file over 4 GiB,
+/// `e_shoff` can hold the 32-bit `e_phentsize` and `e_phnum`. `None` if a header lies outside the
+/// file.
+fn loads_as((is_64, little_endian): (bool, bool), bytes: &[u8]) -> Option<bool> {
+    let int = |at: usize, len: usize| {
+        let raw = bytes.get(at..at.checked_add(len)?)?;
+        let push = |n: u64, b: &u8| n << 8 | u64::from(*b);
+        Some(if little_endian {
+            raw.iter().rev().fold(0, push)
+        } else {
+            raw.iter().fold(0, push)
         })
+    };
+    // Where e_phoff, e_phentsize and the fields of a program header are, and the size of a word.
+    let (phoff, phentsize, size, word) = if is_64 {
+        (32, 54, 56, 8)
+    } else {
+        (28, 42, 32, 4)
+    };
+    let e_type = int(16, 2)?;
+    if e_type != u64::from(header::ET_EXEC) && e_type != u64::from(header::ET_DYN)
+        || int(phentsize, 2)? != size as u64
+    {
+        return Some(false);
+    }
+    let phnum = usize::try_from(int(phentsize + 2, 2)?).ok()?;
+    let table = usize::try_from(int(phoff, word)?).ok()?;
+    bytes.get(table..table.checked_add(phnum * size)?)?;
+    let mut maps = false;
+    for at in (0..phnum).map(|i| table + i * size) {
+        if int(at, 4)? != u64::from(program_header::PT_LOAD) {
+            continue;
+        }
+        // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz follow each other in both classes.
+        let field = |i: usize| int(at + word + i * word, word);
+        // An address inside a page counts too: the kernel can map from the start of that page.
+        maps |= field(4)? != 0 || field(1)? % 4096 != 0;
+    }
+    Some(maps)
 }
 
 fn analyze_elf(elf: &Elf) -> Hardening {
@@ -493,6 +517,74 @@ mod tests {
         // A real dynamic ELF from the host exercises the Some path.
         let bytes = required!(std::fs::read("/usr/bin/id").ok(), "no /usr/bin/id to parse");
         assert!(hardening_from_bytes(&bytes).is_some());
+    }
+
+    // The headers of the smallest file that loads by one layout: one PT_LOAD of the whole file.
+    fn loadable((is_64, little): (bool, bool), vaddr: u64) -> Vec<u8> {
+        let (ehsize, size, word) = if is_64 { (64, 56, 8) } else { (52, 32, 4) };
+        let mut b = vec![0u8; ehsize + size];
+        let len = b.len() as u64;
+        let mut put = |at: usize, len: usize, v: u64| {
+            let (le, be) = (v.to_le_bytes(), v.to_be_bytes());
+            b[at..at + len].copy_from_slice(if little { &le[..len] } else { &be[8 - len..] });
+        };
+        put(16, 2, 2); // ET_EXEC
+        put(24 + word, word, ehsize as u64); // e_phoff
+        put(if is_64 { 54 } else { 42 }, 2, size as u64); // e_phentsize
+        put(if is_64 { 56 } else { 44 }, 2, 1); // e_phnum
+        put(ehsize, 4, 1); // PT_LOAD
+        put(ehsize + if is_64 { 4 } else { 24 }, 4, 5); // p_flags
+        for (i, v) in [0, vaddr, vaddr, len, len].into_iter().enumerate() {
+            put(ehsize + word + i * word, word, v);
+        }
+        b
+    }
+
+    #[test]
+    fn only_a_layout_that_is_not_declared_counts() {
+        let layouts = [(true, true), (true, false), (false, true), (false, false)];
+        for declared in layouts {
+            for loads in layouts {
+                let another = loads_by_another_layout(declared, &loadable(loads, 0x40_0000));
+                assert_eq!(
+                    another,
+                    declared != loads,
+                    "{declared:?}, loads as {loads:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_layout_that_the_kernel_cannot_map_does_not_count() {
+        // Declared 64-bit, with 32-bit headers that each lack one thing the kernel needs.
+        for (what, at, value) in [
+            ("e_type", 16, 1),
+            ("e_phoff past the end", 28, 53),
+            ("e_phentsize", 42, 56),
+            ("e_phnum", 44, 0),
+            ("no PT_LOAD", 52, 4),
+        ] {
+            let mut b = loadable((false, true), 0x40_0000);
+            b[at] = value;
+            assert!(!loads_by_another_layout((true, true), &b), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_large_64_bit_file_loads_by_one_layout() {
+        // Bits 16 to 31 of e_shoff are the 32-bit e_phentsize, and bits 32 to 47 its e_phnum. From
+        // three entries on, that table reaches the PT_LOAD of a file with or without PIE.
+        for vaddr in [0x40_0000, 0] {
+            for phnum in 1..=3u64 {
+                let mut b = loadable((true, true), vaddr);
+                b[40..48].copy_from_slice(&(phnum << 32 | 0x20_8000).to_le_bytes());
+                assert!(
+                    !loads_by_another_layout((true, true), &b),
+                    "{vaddr:#x} {phnum}"
+                );
+            }
+        }
     }
 
     #[test]

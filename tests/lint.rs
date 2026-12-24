@@ -214,7 +214,7 @@ fn an_elf_the_resolver_refuses_keeps_the_glibc_report() {
 
 // An x86_64 program that the kernel loads by its 64-bit little-endian header, with an executable
 // stack and nothing else. Its ident bytes declare a 32-bit file of the given byte order, and the
-// headers of that layout describe a fully hardened program.
+// headers of that layout describe a program with every mitigation but PIE.
 fn two_layouts(little: bool) -> Vec<u8> {
     let half = |v: u16| {
         if little {
@@ -323,7 +323,8 @@ fn a_file_that_loads_by_another_layout_fails_each_gate() {
     };
     for (little, order) in [(true, "little"), (false, "big")] {
         let both = two_layouts(little);
-        // The control: with no 64-bit e_phentsize, only the declared layout loads.
+        // The control: with no 64-bit e_phentsize, no layout but the declared one can load. It is
+        // ET_EXEC, so no-pie would fail it too and is left out.
         let mut declared_only = both.clone();
         declared_only[54..56].fill(0);
         for gate in [
@@ -343,17 +344,28 @@ fn a_file_that_loads_by_another_layout_fails_each_gate() {
     }
 }
 
+// A real x32 program, exit(0): `as --x32`, then `ld -m elf32_x86_64 -z noseparate-code -s`. Kept
+// as text, because not every host has a linker with that target.
+const X32: &str = "\
+7f454c4601010100000000000000000002003e00010000007400400034000000900000000000000034002000\
+0200280003000200010000000000000000004000000040007d0000007d000000050000000010000051e57464\
+00000000000000000000000000000000000000000600000010000000b83c00000031ff0f05002e7368737472\
+746162002e746578740000000000000000000000000000000000000000000000000000000000000000000000\
+00000000000000000b0000000100000006000000740040007400000009000000000000000000000001000000\
+00000000010000000300000000000000000000007d0000001100000000000000000000000100000000000000\
+";
+
 #[test]
 fn an_x32_program_keeps_its_report() {
-    // x32 is a 32-bit EM_X86_64 file. Linkers put its program headers at byte 52, where the
-    // 64-bit layout has e_ehsize and e_phentsize.
-    let mut x32 = two_layouts(true);
-    x32.copy_within(0x1000..0x1000 + 4 * 32, 52);
-    x32[28..32].copy_from_slice(&52u32.to_le_bytes());
+    let bytes: Vec<u8> = (0..X32.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&X32[i..i + 2], 16).unwrap())
+        .collect();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("x32");
-    std::fs::write(&path, x32).unwrap();
+    std::fs::write(&path, bytes).unwrap();
     let h = analyze(&path).unwrap();
-    assert_eq!(h.relro, Relro::Full);
-    assert!(h.nx && h.canary && h.fortify, "{h:?}");
+    assert!(h.nx, "{h:?}");
+    assert_eq!(h.relro, Relro::None);
+    assert!(!h.pie && !h.canary && !h.fortify, "{h:?}");
 }
