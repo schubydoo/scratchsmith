@@ -2,9 +2,9 @@
 
 What does this change and why?
 
-## Related issue
+## Related issue (optional)
 
-Fixes #(issue number)
+A small fix needs no issue. If there is one: Fixes #(issue number)
 
 ## Type of change
 
