@@ -1503,7 +1503,7 @@ fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
 // cut to `REGISTRY_TEXT_SHOWN` and escaped. Text that went through it must not do so again, which
 // would double each backslash.
 fn shown(text: &str) -> String {
-    let text = without_url_secrets(text);
+    let text = without_queries(&without_url_secrets(text));
     let mut end = text.len().min(REGISTRY_TEXT_SHOWN);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -1521,12 +1521,9 @@ fn shown(text: &str) -> String {
 // info or after its `?`, so only there it ends the part to cut. A query can hold `,` and `;`, so in
 // `url=https://h/?a=b,code=1` all after the `?` goes. JSON can write each `/` as `\/`.
 fn without_url_secrets(text: &str) -> String {
-    let ends = |c: char| c.is_whitespace() || matches!(c, '<' | '>');
-    // What closes the URL in the text stays, such as the `)` of reqwest's `for url (...)`.
-    let closes = |c: char| ends(c) || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.');
     let text = text.replace(r"\/", "/");
     let mut out = String::with_capacity(text.len());
-    for word in text.split_inclusive(ends) {
+    for word in text.split_inclusive(ends_url) {
         let mut rest = word;
         while let Some(at) = rest.find("://") {
             let (before, url) = rest.split_at(at + 3);
@@ -1538,10 +1535,47 @@ fn without_url_secrets(text: &str) -> String {
                 out.push_str(&rest[..query]);
                 rest = &rest[query..];
                 let cut = &rest[..rest.find('"').unwrap_or(rest.len())];
-                rest = &rest[cut.trim_end_matches(closes).len()..];
+                rest = &rest[cut.trim_end_matches(closes_url).len()..];
             }
         }
         out.push_str(rest);
+    }
+    out
+}
+
+fn ends_url(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '<' | '>')
+}
+
+// What closes a URL in the text stays, such as the `)` of reqwest's `for url (...)`.
+fn closes_url(c: char) -> bool {
+    ends_url(c) || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.')
+}
+
+// `text` without the query of an address that does not show itself by `://`: one with no scheme, or a
+// percent-encoded one. A `?` or `%3F` starts one if a letter or digit follows it in the same word, so
+// the `?` at the end of a question stays.
+fn without_queries(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(|c| ends_url(c) || c == '"') {
+        // Once per word: a host can send a word of 1 MiB that is all `?`.
+        let last = word.rfind(char::is_alphanumeric).unwrap_or(0);
+        let query = word.char_indices().find_map(|(at, c)| {
+            let after = &word[at + c.len_utf8()..];
+            let after = match c {
+                '?' => after,
+                // `%253F` in an address that was encoded twice.
+                '%' => {
+                    let code = after.trim_start_matches("25");
+                    code.strip_prefix("3F").or(code.strip_prefix("3f"))?
+                }
+                _ => return None,
+            };
+            (word.len() - after.len() <= last).then_some(at)
+        });
+        let (kept, query) = word.split_at(query.unwrap_or(word.len()));
+        out.push_str(kept);
+        out.push_str(&query[query.trim_end_matches(|c| closes_url(c) || c == '"').len()..]);
     }
     out
 }
@@ -2130,7 +2164,28 @@ mod tests {
                 "url=https://s3/b?sig=SECRET,code=Denied",
                 "url=https://s3/b",
             ),
+            // An address with no scheme, or percent-encoded, also twice.
+            ("at //s3/b?X-Sig=SEC,RET&a=b, no", "at //s3/b, no"),
+            ("(s3.example/b?SECRET): no", "(s3.example/b): no"),
+            (
+                r#"{"a":"/b?sig=SECRET","b":"\/c?&SECRET","c":1}"#,
+                r#"{\"a\":\"/b\",\"b\":\"/c\",\"c\":1}"#,
+            ),
+            ("<Key>b?SECRET</Key>", "<Key>b</Key>"),
+            (
+                "to=https%3A%2F%2Fs3%2Fb%3FX-Sig%3DSECRET no",
+                "to=https%3A%2F%2Fs3%2Fb no",
+            ),
+            ("s3%2fb%3fSECRET. s3%252Fb%253FSECRET", "s3%2fb. s3%252Fb"),
+            ("https://h/s3%2Fb%3FSECRET", "https://h/s3%2Fb"),
             // Not a URL: nothing goes.
+            (
+                "Did you log in? See the docs",
+                "Did you log in? See the docs",
+            ),
+            (r#"{"a":"why?","b":1}"#, r#"{\"a\":\"why?\",\"b\":1}"#),
+            ("(really?), what?! 100%", "(really?), what?! 100%"),
+            ("? ?! there%3F", "? ?! there%3F"),
             ("really? #1 at 5:30, a@b", "really? #1 at 5:30, a@b"),
             ("http://a/b is there?", "http://a/b is there?"),
         ] {
