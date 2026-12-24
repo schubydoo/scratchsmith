@@ -656,6 +656,9 @@ pub struct DepEdge {
     /// that the loader searches has the file. With `None`, the image's loader takes it from its
     /// cache.
     pub searched: Option<PathBuf>,
+    /// The real path of the packed binary or the `--add-binary` file whose walk found a file of
+    /// a glibc image under the name.
+    pub program: PathBuf,
 }
 
 impl DepEdge {
@@ -3331,6 +3334,7 @@ impl<'a> GlibcWalk<'a> {
             expanded,
             placed: None,
             searched: searched.then(|| found.clone()),
+            program: self.root_path.to_path_buf(),
         });
         if !self.visited.insert(real.clone()) {
             return false;

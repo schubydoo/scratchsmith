@@ -859,6 +859,30 @@ pub(crate) fn search_order(
     order.into_iter().map(|at| dirs[at].clone()).collect()
 }
 
+/// The path that a loader for `machine` takes for each soname of `entries`, if the cache lists the
+/// directories as in `dirs`.
+pub(crate) fn taken<'a>(
+    dirs: &[PathBuf],
+    entries: &'a [Entry],
+    machine: u16,
+) -> HashMap<&'a [u8], &'a Path> {
+    let index: HashMap<&Path, usize> = dirs.iter().map(PathBuf::as_path).zip(0..).collect();
+    // Only a scan for x86_64 can hold another type, which the loader passes over.
+    let fits = |e: &&Entry| machine != EM_X86_64 || e.flags == FLAG_ELF_LIBC6 | FLAG_X8664_LIB64;
+    let mut first: HashMap<&[u8], (usize, &Path)> = HashMap::new();
+    for e in entries.iter().filter(fits) {
+        let path = Path::new(std::ffi::OsStr::from_bytes(&e.path));
+        if let Some(&at) = path.parent().and_then(|dir| index.get(dir)) {
+            let hit = first.entry(&e.soname).or_insert((at, path));
+            *hit = (*hit).min((at, path));
+        }
+    }
+    first
+        .into_iter()
+        .map(|(name, (_, path))| (name, path))
+        .collect()
+}
+
 /// Set the type of each entry of `cache`, which the host's `ldconfig` wrote, to that of the file its
 /// path leads to, as `entries` from [`link_sonames`] say it. For libraries of two types with one soname
 /// in one directory, `ldconfig` records the type of the one that the file system lists first.

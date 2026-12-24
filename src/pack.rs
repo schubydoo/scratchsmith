@@ -230,6 +230,8 @@ struct Added {
     binaries: Vec<StartFile>,
     /// See `loadable_dsts`.
     loadable: HashSet<PathBuf>,
+    /// See `stager::copy_warnings`.
+    other_copies: Vec<stager::OtherCopy>,
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
@@ -320,7 +322,7 @@ fn build_rootfs(
     let pin = Some(start.pin.clone());
     resolution.pins.insert(real.clone(), pin);
     let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
-    let added = added_files(&start, added, &resolution, opts);
+    let mut added = added_files(&start, added, &resolution, opts);
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -339,6 +341,7 @@ fn build_rootfs(
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
+    added.other_copies = default_includes.other_copies;
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
     // default-includes or an added binary.
@@ -363,7 +366,6 @@ fn build_rootfs(
     )?;
     warnings.extend(warn_of_linked_name(&tree, opts, builds_image));
     let interpreter = resolution.interpreter_path();
-    let libc = resolution.libc();
     let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
     clock.timings.stage_ms = millis(staging);
     Ok(StagedRootfs {
@@ -374,7 +376,7 @@ fn build_rootfs(
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
         interpreter,
-        libc,
+        libc: resolution.libc(),
         bundled,
         added,
         clock,
@@ -653,7 +655,11 @@ fn added_files(
         let lib = resolver::lib_value(&opts.sysroot(), &start.object.info);
         loadable = loadable_dsts(programs, &dsts, resolution, &lib);
     }
-    Added { binaries, loadable }
+    Added {
+        binaries,
+        loadable,
+        other_copies: Vec::new(),
+    }
 }
 
 // A warning for each symbol version that the image lacks, from the one read of each file.
@@ -1274,6 +1280,7 @@ fn stage_requested_files(
         root,
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, &added.binaries, root)?;
+    warnings.extend(stager::copy_warnings(dest, &added.other_copies));
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which

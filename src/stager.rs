@@ -2,11 +2,13 @@
 //! at the paths the runtime expects, recreate soname symlinks, and regenerate the
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
-use crate::display::printable;
+use crate::display::{escape_for_display, printable};
 use crate::error::{tool_failed, ToolMissing};
-use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
+use crate::resolver::{
+    DepEdge, MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS,
+};
 use anyhow::{bail, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1119,6 +1121,18 @@ pub struct IncludeReport {
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
+    pub(crate) other_copies: Vec<OtherCopy>,
+}
+
+/// A name that the cache leads to another copy of the library than the resolver found. See
+/// [`copy_warnings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OtherCopy {
+    // The program and the name.
+    need: (PathBuf, String),
+    // The path in the image at which a search entry of the program would have the file.
+    searched: Option<PathBuf>,
+    warning: String,
 }
 
 // A scratch image has no name-service config, so glibc name lookups fail before they
@@ -1317,8 +1331,9 @@ pub fn stage_with_includes(
 ) -> Result<(StagedTree, IncludeReport)> {
     let tree = stage_files_at(binary, resolution, dest, opts.place)?;
     let mut includes = stage_default_includes(resolution, dest, opts.nss)?;
-    let unlisted = configure_loader(dest, resolution)?;
+    let (unlisted, other_copies) = configure_loader(dest, resolution)?;
     includes.warnings.extend(unlisted);
+    includes.other_copies = other_copies;
     Ok((tree, includes))
 }
 
@@ -2256,13 +2271,13 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // image skips the cache before any `ldconfig` call. A static binary has no loader to read
 // either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
 // cache, so it skips both: on Alpine, where `ldconfig` is a stub that writes no cache, it still
-// packs. Returns warnings for the report.
-fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
+// packs. Returns warnings for the report, and what the cache cannot give a program.
+fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<(Vec<String>, Vec<OtherCopy>)> {
     match &resolution.musl {
-        Some(search) => write_musl_path_file(dest, search),
+        Some(search) => Ok((write_musl_path_file(dest, search)?, Vec::new())),
         None if is_static(resolution) => {
             crate::verbose::line(|| "no loader cache: the binary is static".to_string());
-            Ok(Vec::new())
+            Ok((Vec::new(), Vec::new()))
         }
         None => generate_ld_cache(dest, resolution),
     }
@@ -2339,7 +2354,10 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<Vec<String>>
 // ldconfig skips libraries of another architecture, so for a loader of another
 // architecture the cache is built in Rust instead (`ldcache`). The dirs are sorted, unless the
 // loader would then take another copy of a library than the resolver (`ldcache::search_order`).
-fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
+fn generate_ld_cache(
+    dest: &Path,
+    resolution: &Resolution,
+) -> Result<(Vec<String>, Vec<OtherCopy>)> {
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
         if let Some(dir) = resolution.image_path(&lib.path).parent() {
@@ -2352,10 +2370,14 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
         }
     }
 
-    let wishes = cache_wishes(dest, resolution);
+    let needs = cache_needs(dest, resolution);
+    let wishes: Vec<_> = needs
+        .iter()
+        .map(|(e, dir)| (&e.soname[..], dir.clone()))
+        .collect();
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
-    let (cached, warnings) = if let Some(machine) = foreign_loader(resolution) {
+    let (cached, warnings, copies) = if let Some(machine) = foreign_loader(resolution) {
         let all: Vec<PathBuf> = dirs.into_iter().collect();
         let entries = crate::ldcache::scan(dest, &all, machine)?;
         let ordered = crate::ldcache::search_order(&all, &entries, &wishes);
@@ -2368,7 +2390,8 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
             crate::ldcache::build(dest, &ordered, machine)?
         };
         write_into(dest, cache, &body)?;
-        (ordered, Vec::new())
+        let copies = other_copies(&needs, resolution, &ordered, &entries, machine);
+        (ordered, Vec::new(), copies)
     } else {
         let (listed, warnings) = listable(dirs, conf);
         refuse_climbing_sonames(dest)?;
@@ -2390,7 +2413,8 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
         } else {
             run_ldconfig(dest, &[], LDCONFIG_LIMIT)?;
         }
-        (ordered, warnings)
+        let copies = other_copies(&needs, resolution, &ordered, &scan.entries, host);
+        (ordered, warnings, copies)
     };
 
     let cache = staged_path(dest, cache, false)?;
@@ -2401,19 +2425,20 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
         let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
-    Ok(warnings)
+    Ok((warnings, copies))
 }
 
-// The directory in the image from which the loader must get each needed name that it looks up in the
-// cache. That is each name that no search entry finds in the staged tree: an entry can lead there
-// over a link of the host that the image lacks. What an ELF itself needs goes before an `--include`.
-fn cache_wishes<'a>(dest: &Path, resolution: &'a Resolution) -> Vec<(&'a str, PathBuf)> {
+// Each needed name that the loader looks up in the cache, with the directory in the image from which
+// it must get it. That is each name that no search entry finds in the staged tree: an entry can lead
+// there over a link of the host that the image lacks. What an ELF itself needs goes before an
+// `--include`.
+fn cache_needs<'a>(dest: &Path, resolution: &'a Resolution) -> Vec<(&'a DepEdge, PathBuf)> {
     let staged = |host: &Path| {
         crate::resolver::canonical_in(dest, &under(dest, &resolution.image_path(host)))
     };
     let mut edges: Vec<_> = resolution.edges.iter().filter(|e| e.beside_file).collect();
     edges.sort_by_key(|e| !e.declared);
-    let wish = |e: &'a crate::resolver::DepEdge| {
+    let need = |e: &'a DepEdge| {
         let to =
             e.to.as_deref()
                 .filter(|_| crate::resolver::is_bare(&e.soname))?;
@@ -2421,12 +2446,51 @@ fn cache_wishes<'a>(dest: &Path, resolution: &'a Resolution) -> Vec<(&'a str, Pa
         if entry.is_some() && entry == staged(to) {
             return None;
         }
-        Some((
-            &e.soname[..],
-            resolution.image_path(to).parent()?.to_path_buf(),
-        ))
+        Some((e, resolution.image_path(to).parent()?.to_path_buf()))
     };
-    edges.into_iter().filter_map(wish).collect()
+    edges.into_iter().filter_map(need).collect()
+}
+
+// Each of `needs` that the cache leads to a copy in another directory: programs can need different
+// copies, and the cache has one order for all of them.
+fn other_copies(
+    needs: &[(&DepEdge, PathBuf)],
+    resolution: &Resolution,
+    dirs: &[PathBuf],
+    entries: &[crate::ldcache::Entry],
+    machine: u16,
+) -> Vec<OtherCopy> {
+    let taken = crate::ldcache::taken(dirs, entries, machine);
+    let other = |(e, dir): &(&DepEdge, PathBuf)| {
+        let path = taken.get(e.soname.as_bytes())?;
+        (path.parent() != Some(dir)).then(|| OtherCopy {
+            need: (e.program.clone(), e.soname.clone()),
+            searched: e.searched.as_deref().map(|at| resolution.image_path(at)),
+            warning: format!(
+                "in the image, {} loads {} for `{}`, not {}, which `pack` found for it, because \
+                 the programs there share one loader cache. Give {} a RUNPATH that lists {}.",
+                printable(&e.program),
+                printable(path),
+                escape_for_display(&e.soname),
+                printable(&dir.join(&e.soname)),
+                printable(&e.from),
+                printable(dir)
+            ),
+        })
+    };
+    needs.iter().filter_map(other).collect()
+}
+
+/// One warning for each program and name of `copies`, once everything is staged: an `--add-file` can
+/// put the library where the program searches before the cache.
+pub(crate) fn copy_warnings(dest: &Path, copies: &[OtherCopy]) -> Vec<String> {
+    let mut warned = HashSet::new();
+    let from_cache = |c: &&OtherCopy| !c.searched.as_ref().is_some_and(|at| opens_file(dest, at));
+    let copies = copies.iter().filter(from_cache);
+    copies
+        .filter(|c| warned.insert(&c.need))
+        .map(|c| c.warning.clone())
+        .collect()
 }
 
 // The staged loader's ELF machine when it is not this host's. The loader names the image's
