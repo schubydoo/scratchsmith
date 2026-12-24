@@ -4308,6 +4308,103 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     );
 }
 
+// TASK-858: a project can hold a link named `sbom.json`. The user did not name that path, so the SBOM
+// takes the place of the link. A path that the user names is followed.
+#[test]
+fn the_default_sbom_replaces_a_link_and_a_named_one_follows_it() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let tools = fake_tools(base, &[("syft", FAKE_SYFT)]);
+    for (sink, deliver, tmpdir) in [
+        ("rootfs", &["-n", "-o", "out"][..], "."),
+        ("archive", &["--oci-archive", "out.tar"], "."),
+        ("in-place", &["-n", "-o", "out"], "missing"),
+        // The default path is in the output directory then.
+        ("inside", &["-n", "-o", "."], ".."),
+    ] {
+        for kind in ["live", "dangling", "hard", "pipe"] {
+            let dir = base.join(format!("{sink}-{kind}"));
+            let mut kinds = vec![("default", &[][..], false)];
+            if kind != "hard" {
+                kinds.push(("named", &["--sbom-file", "sbom.json"], true));
+            }
+            if sink == "inside" {
+                // The directory must be empty, so there is nothing to replace.
+                kinds.truncate(1);
+            }
+            for (case, flags, follows) in kinds {
+                let case = format!("{sink}, {kind}, {case}");
+                let work = dir.join(if follows { "named" } else { "default" });
+                std::fs::create_dir_all(&work).unwrap();
+                // In place, syft writes beside the SBOM only where no other user can rename.
+                let mode = if kind == "live" { 0o777 } else { 0o755 };
+                for dir in [&dir, &work] {
+                    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+                    std::fs::set_permissions(dir, mode).unwrap();
+                }
+                let (sbom, target) = (work.join("sbom.json"), dir.join("target"));
+                let _ = std::fs::remove_file(&target);
+                if kind != "dangling" {
+                    std::fs::write(&target, "mine").unwrap();
+                }
+                let mut reader = None;
+                match kind {
+                    _ if sink == "inside" => {}
+                    "hard" => std::fs::hard_link(&target, &sbom).unwrap(),
+                    "pipe" => {
+                        let fifo = Command::new("mkfifo").arg(&sbom).status();
+                        assert!(fifo.unwrap().success());
+                        let pipe = sbom.clone();
+                        let read = move || std::fs::read_to_string(pipe).unwrap();
+                        reader = follows.then(|| std::thread::spawn(read));
+                    }
+                    _ => std::os::unix::fs::symlink("../target", &sbom).unwrap(),
+                }
+                let out = Command::new("sh")
+                    .args(["-c", r#"umask 027; exec "$0" "$@""#])
+                    .args([env!("CARGO_BIN_EXE_scratchsmith"), "pack", "--sbom"])
+                    .args(["--packages", "none"])
+                    .args(deliver)
+                    .args(flags)
+                    .arg(bin)
+                    .current_dir(&work)
+                    .env("PATH", &tools)
+                    .env("TMPDIR", work.join(tmpdir))
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(0), "{case}: {said}");
+                let hidden = |at: &std::path::Path| {
+                    let mut names = std::fs::read_dir(at).unwrap().flatten();
+                    names.any(|e| e.file_name().as_encoded_bytes().starts_with(b"."))
+                };
+                assert!(!hidden(&work), "{case}: a temporary file is left");
+                if follows {
+                    let got = match reader {
+                        Some(reader) => reader.join().unwrap(),
+                        None => std::fs::read_to_string(&target).unwrap(),
+                    };
+                    assert_eq!(got, "{}\n", "{case}");
+                    assert!(!sbom.symlink_metadata().unwrap().is_file(), "{case}");
+                    continue;
+                }
+                let target = std::fs::read_to_string(&target).ok();
+                let kept = (kind != "dangling").then_some("mine");
+                assert_eq!(target.as_deref(), kept, "{case}");
+                let meta = sbom.symlink_metadata().unwrap();
+                assert!(meta.is_file(), "{case}");
+                let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+                assert_eq!(mode & 0o777, 0o640, "{case}");
+                assert_eq!(std::fs::read_to_string(&sbom).unwrap(), "{}\n", "{case}");
+            }
+        }
+    }
+}
+
 // TASK-396: an SBOM that the user puts in the rootfs, by any spelling, lands beside the staged files.
 #[test]
 fn an_sbom_can_go_into_a_directory_of_the_rootfs() {
@@ -4645,7 +4742,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
     }
 
     // The scan gate refuses the tree, and the private directory is full by then.
-    let grype = r#"echo "$1" >> calls
+    let grype = r#"echo "$1" >> "${0%/*}/../calls"
 cat /dev/zero > "$TMPDIR/../full" 2> /dev/null
 echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     let gate = "out --packages none --scan --scan-fail-on high";
@@ -4922,7 +5019,7 @@ fn a_database_update_that_grype_cannot_write_never_fails_the_scan_gate() {
 
 // Runs the fake above, but fails the first time, as a tool that cannot read `$TMPDIR` does. `$SAID`
 // is its error, in a trace log whose other entries say "error" too.
-const FAILS_ONCE: &str = r#"[ -e failed ] || { : > failed; echo "[0000]  WARN slow
+const FAILS_ONCE: &str = r#"once=${0%/*}/failed; [ -e "$once" ] || { : > "$once"; echo "[0000]  WARN slow
 [0000] DEBUG config:
   error: hunter2
 [0000] TRACE cataloger returned errors error=hunter2$SAID
@@ -5032,6 +5129,218 @@ echo '{"matches":[]}'"#;
             let lost = format!("({why}), so the scan does not cover all files. Set TMPDIR to a");
             assert_eq!(said.contains(&lost), !archive.is_empty(), "{case}: {said}");
         }
+    }
+}
+
+// TASK-857: syft and grype read a configuration from the directory where they start, so that is not
+// the one of the project. Each relative path that the user gave still starts at the project.
+#[test]
+fn syft_and_grype_start_in_a_private_directory() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let sees = r#"{ echo "${0##*/} in $(pwd -P) with [$(ls -A | head -n 1) $(ls vendor 2> /dev/null)]"
+echo "$GRYPE_CONFIG $SYFT_CONFIG $GRYPE_DB_CACHE_DIR $HOME"; } >> "$ASKED"
+case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
+    let syft = format!("{sees}\n{FAKE_SYFT}");
+    let grype = format!("{sees}\necho '{{\"matches\":[]}}'");
+    fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
+    let host = std::env::var("PATH").unwrap();
+    std::fs::create_dir(base.join("t")).unwrap();
+    // syft looks there for licenses if the user asks for it.
+    std::fs::create_dir_all(base.join("vendor/module")).unwrap();
+    for name in [".syft.yaml", ".grype.yaml"] {
+        std::fs::write(base.join(name), "").unwrap();
+    }
+    for (name, deliver, tmpdir) in [
+        ("rootfs", &["-n", "-o", "rootfs"][..], "t"),
+        ("archive", &["--oci-archive", "archive.tar"], "t"),
+        // Nothing but `/` is left then.
+        ("in-place", &["-n", "-o", "in-place"], "missing"),
+    ] {
+        let sbom = format!("{name}.json");
+        let asked = base.join(format!("{name}.asked"));
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--scan", "--sbom"])
+            .args(["--sbom-file", &sbom])
+            .args(deliver)
+            .arg(bin)
+            .current_dir(&base)
+            .env("PATH", format!("tools:{host}"))
+            .env("ASKED", &asked)
+            .env("TMPDIR", tmpdir)
+            .env("GRYPE_CONFIG", "g.yaml, ~/h.yaml,/abs.yaml")
+            .env("SYFT_CONFIG", "s.yaml")
+            .env("GRYPE_DB_CACHE_DIR", "db")
+            .env("HOME", "home")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+        assert_eq!(std::fs::read_to_string(base.join(sbom)).unwrap(), "{}\n");
+        let asked = std::fs::read_to_string(asked).unwrap();
+        let lines: Vec<_> = asked.lines().collect();
+        assert_eq!(lines.len(), 4, "{asked}");
+        let at = base.display();
+        let own = [
+            format!("g.yaml, ~/h.yaml,/abs.yaml {at}/s.yaml"),
+            format!("{at}/g.yaml,~/h.yaml,/abs.yaml s.yaml"),
+        ];
+        for (tool, line) in ["syft", "grype"].iter().zip([0, 2]) {
+            let start = lines[line];
+            if name == "in-place" {
+                assert!(start.starts_with(&format!("{tool} in / with")), "{asked}");
+            } else {
+                let private = format!("{tool} in {at}/t/.tmp");
+                assert!(start.starts_with(&private), "{name}: {asked}");
+                let holds = [" with [vendor module]", " with [ ]"][line / 2];
+                assert!(start.ends_with(holds), "{name}: {asked}");
+            }
+            let settings = format!("{} {at}/db {at}/home", own[line / 2]);
+            assert_eq!(lines[line + 1], settings, "{name}: {asked}");
+        }
+        assert!(!said.contains("does not read"), "{name}: {said}");
+    }
+}
+
+// A configuration that syft or grype no longer reads is named, with the variable that names it.
+#[test]
+fn a_configuration_beside_the_project_that_is_not_read_warns() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap().join("a,b");
+    let grype = r#"echo '{"matches":[]}'"#;
+    std::fs::create_dir_all(base.join(".syft")).unwrap();
+    let tools = fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
+    // The tools never read a dangling link, and they failed with `.ini`.
+    std::os::unix::fs::symlink("nowhere", base.join(".syft.json")).unwrap();
+    std::os::unix::fs::symlink("../own.yaml", base.join(".syft.yaml")).unwrap();
+    for name in [
+        "../own.yaml",
+        ".syft/config.json",
+        ".syft.ini",
+        ".grype.toml",
+    ] {
+        std::fs::write(base.join(name), "").unwrap();
+    }
+    let here = base.to_str().unwrap();
+    let syft = ("syft", ".syft.yaml,.syft/config.json");
+    let grype = ("grype", ".grype.toml");
+    let none = &[][..];
+    for (name, home, config, tmpdir, warned) in [
+        ("unset", "/", None, ".", &[syft, grype][..]),
+        ("empty", "/", Some(""), ".", &[syft, grype]),
+        // The tools still look for `~/.syft.yaml`, but not for `~/.syft/config.json`.
+        ("home", here, None, ".", &[("syft", ".syft/config.json")]),
+        ("named", "/", Some("/own.yaml"), ".", none),
+        // No link can stand in for the path with a comma.
+        ("in-place", "/", Some("own.yaml"), "missing", none),
+    ] {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", "-n", "--packages", "none", "--scan", "--sbom"])
+            .args(["-o", name, bin])
+            .current_dir(&base)
+            .env("PATH", &tools)
+            .env("HOME", home)
+            .env("TMPDIR", tmpdir);
+        for var in ["SYFT_CONFIG", "GRYPE_CONFIG"] {
+            match config {
+                Some(value) => pack.env(var, value),
+                None => pack.env_remove(var),
+            };
+        }
+        let out = pack.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        let warnings: Vec<_> = said
+            .lines()
+            .filter(|l| l.contains("does not read"))
+            .collect();
+        let want = warned.iter().map(|(tool, files)| {
+            let var = tool.to_uppercase();
+            format!("warning: {tool} does not read {files} in {here} unless you set {var}_CONFIG={files}")
+        });
+        assert_eq!(warnings, want.collect::<Vec<_>>(), "{name}: {said}");
+        let refused = format!(
+            "the relative path in SYFT_CONFIG: the path of this directory, {here}, has a comma"
+        );
+        let fails = name == "in-place";
+        assert_eq!(said.contains(&refused), fails, "{name}: {said}");
+        assert_eq!(out.status.code(), Some(i32::from(fails)), "{name}: {said}");
+    }
+}
+
+// The real syft: it takes no configuration from the project, and still each one of the user.
+#[test]
+fn syft_reads_the_configuration_of_the_user_and_not_of_the_project() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !common::syft_available() {
+        skip_required("no syft to generate the SBOM");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    // syft splits a list of files at a comma, also in the name of a directory.
+    for dir in ["pro,ject/.syft", "user", "xdg/syft", "none"] {
+        std::fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    let project = base.join("pro,ject");
+    std::fs::write(base.join("requirements.txt"), "flask==3.0.0\n").unwrap();
+    std::fs::write(project.join("kept.log"), "kept").unwrap();
+    let exclude = "exclude: ['./opt/**']\n";
+    let hostile = |log: &str| format!("{exclude}log: {{file: '{log}'}}\n");
+    std::fs::write(project.join(".syft.yaml"), hostile("../new.log")).unwrap();
+    std::fs::write(project.join(".syft/config.yaml"), hostile("kept.log")).unwrap();
+    for own in ["user/.syft.yaml", "xdg/syft/config.yaml", "own.yaml"] {
+        std::fs::write(base.join(own), exclude).unwrap();
+    }
+    let own = base.join("own.yaml");
+    for (name, var, value, listed) in [
+        ("project", "HOME", base.join("none"), true),
+        ("home", "HOME", base.join("user"), false),
+        ("xdg", "XDG_CONFIG_HOME", base.join("xdg"), false),
+        ("absolute", "SYFT_CONFIG", own, false),
+        ("relative", "SYFT_CONFIG", "../own.yaml".into(), false),
+    ] {
+        let sbom = format!("../{name}.json");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sbom", "-o"])
+            .args([
+                &format!("../out-{name}"),
+                "--sbom-file",
+                &sbom,
+                "--add-file",
+            ])
+            .arg(format!(
+                "{}/requirements.txt:/opt/requirements.txt",
+                base.display()
+            ))
+            .arg(bin)
+            .current_dir(&project)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CONFIG_DIRS")
+            .env_remove("SYFT_CONFIG")
+            .env("XDG_CACHE_HOME", base.join("none"))
+            .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
+            .env("HOME", base.join("none"))
+            .env(var, value)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+        let sbom = std::fs::read_to_string(project.join(sbom)).unwrap();
+        assert_eq!(sbom.contains("flask"), listed, "{name}: {sbom}");
+        let kept = std::fs::read_to_string(project.join("kept.log")).unwrap();
+        assert_eq!(kept, "kept", "{name}");
+        assert!(!base.join("new.log").exists(), "{name}");
     }
 }
 
@@ -5199,9 +5508,10 @@ fn the_timings_count_a_stage_that_was_given_up() {
 const LDCONFIG: &str =
     r#"for p in /usr/sbin/ldconfig /sbin/ldconfig; do [ -x $p ] && exec $p "$@"; done"#;
 
-/// Pack `bin` into `out` in `dir` with an SBOM and a scan. The fake syft runs `script` first.
+/// Pack `bin` into `out` in `dir` with an SBOM and a scan. The fake syft runs `script` first, in
+/// `dir`: scratchsmith starts it elsewhere.
 fn pack_while(dir: &std::path::Path, script: &str, bin: &str) -> Command {
-    let syft = format!("{script}\n{FAKE_SYFT}");
+    let syft = format!("cd '{}'\n{script}\n{FAKE_SYFT}", dir.display());
     let grype = r#"if [ -n "$GRYPE_DB_CACHE_DIR" ]; then mkdir -p "$GRYPE_DB_CACHE_DIR/6"; fi
 echo '{"matches":[]}'"#;
     let tools = fake_tools(dir, &[("syft", &syft), ("grype", grype)]);
@@ -5214,11 +5524,14 @@ echo '{"matches":[]}'"#;
 }
 
 /// Logs a call of a fake tool in `calls`, as `syft private` or `syft out` for the tree that it got.
-const LOGGED: &str = r#"case "$*" in */private/*) at=private;; *) at=out;; esac
+/// syft and grype start in another directory.
+const LOGGED: &str = r#"cd "${0%/*}/.."
+case "$*" in */private/*) at=private;; *) at=out;; esac
 echo "${0##*/} $at" >> calls
 "#;
 /// The same for a tool that cannot read `$TMPDIR`.
-const OUTSIDE: &str = r#"case "$*" in */private/*) at=private;; *) at=out;; esac
+const OUTSIDE: &str = r#"cd "${0%/*}/.."
+case "$*" in */private/*) at=private;; *) at=out;; esac
 echo "${0##*/} $at" >> calls
 [ $at = out ] || { echo "no luck" >&2; exit 1; }
 "#;
@@ -5257,7 +5570,7 @@ fn a_tool_that_cannot_read_the_private_directory_gets_the_output_directory() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let outside = |rest: &str| format!("{OUTSIDE}{rest}");
-    let cached = format!("mkdir -p out/.cache; truncate -s 1G out/.cache/x\n{OUTSIDE}{FAKE_SYFT}");
+    let cached = format!("cd \"${{0%/*}}/..\"; mkdir -p out/.cache; truncate -s 1G out/.cache/x\n{OUTSIDE}{FAKE_SYFT}");
     let sbom = r#"--sbom --sbom-file sbom.json "$1""#;
     for (name, tool, body, flags) in [
         ("strip", "strip", outside(""), r#"--strip "$1""#),
@@ -5407,7 +5720,8 @@ fn an_entry_that_is_removed_and_made_again_is_a_change() {
         std::fs::set_permissions(tmp.path().join("out"), shared).unwrap();
         // Later than the clock tick in which the copy made it.
         let tools = tempfile::tempdir().unwrap();
-        let out = pack_while(tools.path(), &format!("sleep 0.1; {script}"), bin)
+        let script = format!("sleep 0.1; cd '{}'; {script}", tmp.path().display());
+        let out = pack_while(tools.path(), &script, bin)
             .current_dir(tmp.path())
             .args(["--tmp", "--symlinks", "preserve", "--add-file"])
             .arg(format!("{}/lnk:/lnk", tmp.path().display()))

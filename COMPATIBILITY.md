@@ -235,7 +235,11 @@ library that `pack go --cgo` finds through the temporary directory of its build,
 holds for a flag combination whose gate passes what it never checked, such as `--upx` with
 `--scan-fail-on` on a Go program: no working gate depends on it. It also holds for a
 `--scan-fail-on` gate when grype's own log shows that it could not unpack an archive, or copy
-another file of the image, in `$TMPDIR`: the gate never checked that file. The same rule lets a
+another file of the image, in `$TMPDIR`: the gate never checked that file. And it holds for a
+configuration file of syft or grype in the directory where `pack` runs, except `.grype.*` and
+`.syft.*` in your home directory: with it, the project under test decided what its own gate counts.
+The same goes for a link named `sbom.json` there, which led the default SBOM to a file that the user
+did not name. The same rule lets a
 minor or patch make a result safe in place of a refusal, with a warning and the same exit code,
 where the result itself is the hazard: `pack --no-build` clears the setuid, setgid and sticky bits
 of the files it stages, because each staged file belongs to the user who packs. A deployed tree that

@@ -139,7 +139,8 @@ staged. Remove the directory before you run the pack again.
 
 Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
-only some folders, set `TMPDIR` to one of them, or the pack runs twice.
+only some folders, set `TMPDIR` to one of them, or the pack runs twice. Name such a folder by its path,
+not by `$PWD`: they [start in another directory](#the-configuration-of-syft-and-grype).
 
 If something else changes the output directory while the pack runs, the pack
 [can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
@@ -757,6 +758,9 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
+Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where you run `pack`, in
+place of an old one or a link.
+
 Other sections hold the related rules:
 
 - [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
@@ -809,6 +813,28 @@ The pack cannot see a loss in these cases:
 - syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
   does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
   standard error, before the scan, tells you.
+
+#### The configuration of syft and grype
+
+syft and grype start in a private folder in `$TMPDIR` (or in `/`, if there can be none), so they do not
+read a `.grype.yaml`, a `.syft/config.yaml` or a similar file in the directory where you run `pack`. In
+your home directory, a `.grype.yaml` or `.syft.yaml` still applies, but a `.syft/config.yaml` does not.
+A warning names a file that is left out. To use it, for a project that you trust, set the variable of
+the tool:
+
+```sh
+GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
+```
+
+The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`. Without the variable, it reads
+`~/.grype.yaml` or `~/.syft.yaml`, and the ones in an XDG configuration directory.
+
+A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
+that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work, and if
+it has a comma, one in `GRYPE_CONFIG`, `SYFT_CONFIG` or `GRYPE_VEX_DOCUMENTS` needs a writable
+`$TMPDIR`. A relative path inside a configuration file, such as `log.file`, starts at the private
+folder, which is gone after the run, so write an absolute path there. If syft starts in `/`, its search
+for licenses does not find the `vendor` directory where you run `pack`.
 
 ### Compress with UPX
 
@@ -1114,6 +1140,10 @@ flag. The report prints in full before a failing gate exits `1`. The six gates a
 
 `canary` and `fortify` mean the binary imports the guard or a `*_chk` wrapper, so a static binary
 reads `false`.
+
+`lint` refuses a binary that a kernel can load by [another layout than the binary
+declares](deprecations.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
+report and exits `1`.
 
 The report also carries `libc` (`"glibc"`, `"musl"`, or null for a binary with no loader) and
 `fortify_detectable`. musl's `fortify-headers` check in inline code and leave no `*_chk` symbol,
@@ -2820,10 +2850,11 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 
 ### The tools that scratchsmith runs
 
-syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
-10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
-and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify` and
-`cosign verify-attestation`), the stop also ends every process in the tool's process group.
+syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
+10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
+error that names the tool and the limit. For syft, grype, ldconfig and the cosign checks of
+`verify` (`cosign verify` and `cosign verify-attestation`), the stop also ends every process in the
+tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
@@ -2844,7 +2875,7 @@ names and that configuration, which can include a secret, such as a database URL
 
 </summary>
 
-If scratchsmith ends early, the running tool ends too. syft, grype, the cosign checks of
+If scratchsmith ends early, the running tool ends too. syft, grype, ldconfig, the cosign checks of
 `verify`, `rpmdb --exportdb` (for the rpm package records), the `go install` of `pack go` and each
 hook run in a process group of their own. So a terminal's Ctrl-C does not reach them directly.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
@@ -2910,8 +2941,8 @@ rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
   [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
-- For syft, grype, `cosign version`, `cosign verify`, `cosign verify-attestation` or `go install -n`
-  stopped at its time limit, it holds the last 10 lines.
+- For syft, grype, `ldconfig`, `cosign version`, `cosign verify`, `cosign verify-attestation` or
+  `go install -n` stopped at its time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -3022,8 +3053,9 @@ so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
 If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
-that is empty, partly filled, or complete but not yet scanned. Remove the output directory before
-you pack again. The directory of the program is `scratchsmith-go-*` or `scratchsmith-github-*`. The
-second holds up to 2 GB. The copy of a package database is `scratchsmith-db-*`, and it can also be in
+that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
+default `sbom.json`. Remove the output directory before you pack again. The directory of the program
+is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. The copy of a package
+database is `scratchsmith-db-*`, and it can also be in
 [one of the other places](#packages-from-the-database-of-the-root). You can remove that copy and the
 directories under `$TMPDIR` too.

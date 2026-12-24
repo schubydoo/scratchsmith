@@ -1201,6 +1201,7 @@ fn sbom_request(
     format: Option<crate::supplychain::SbomFormat>,
 ) -> Option<crate::supplychain::SbomRequest> {
     on.then(|| crate::supplychain::SbomRequest {
+        default_path: path.is_none(),
         path: path.unwrap_or_else(|| PathBuf::from("sbom.json")),
         format: format.unwrap_or(crate::supplychain::SbomFormat::CyclonedxJson),
     })

@@ -1867,7 +1867,7 @@ fn a_staged_copy_that_is_gone_is_not_named_as_cleared() {
     copy();
     link_to_loader(&dest, image, Path::new("/lib/ld.so")).unwrap();
     assert_eq!(take_cleared(&dest), [""; 0], "replaced by a link");
-    refuse_staged_copy(&copy(), anyhow!("refused")).unwrap_err();
+    refuse_staged_copy(&copy(), anyhow::anyhow!("refused")).unwrap_err();
     assert_eq!(take_cleared(&dest), [""; 0], "removed");
 }
 
@@ -3258,9 +3258,8 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-// F4: the host's ldconfig makes a link named for a library's DT_SONAME. With `..` in it,
-// glibc 2.39's ldconfig put that link at the root of the image (and an older one may walk
-// out of it). The soname is refused before ldconfig runs, so no link is made.
+// F4: a link named for a library's DT_SONAME with `..` in it would leave the library's
+// directory. The soname is refused before any link is made and before ldconfig runs.
 #[test]
 fn a_soname_with_a_dotdot_part_is_refused_before_ldconfig_runs() {
     use crate::ldcache::tests::tiny_dso_bytes;
@@ -3316,6 +3315,168 @@ fn a_soname_with_a_dotdot_part_is_refused_before_ldconfig_runs() {
         );
         refuse_climbing_sonames(&dest).unwrap();
     }
+}
+
+// A library whose DT_SONAME reads as `soname` by the rule of glibc 2.31 and later, and as a plain
+// name by the older one: its only PT_LOAD holds no bytes, and its offset moves the string table.
+fn two_soname_dso(soname: &[u8]) -> Vec<u8> {
+    let mut bytes =
+        crate::ldcache::tests::tiny_dso_bytes(crate::resolver::host_machine(), Some(soname));
+    let moved = bytes.len() - (soname.len() + 2);
+    let at = bytes.len() - (soname.len() + 1);
+    bytes.extend(b"libplain.so.1\0");
+    let plain = bytes.len() - b"libplain.so.1\0".len();
+    assert_eq!(bytes[moved], 0, "the string table starts there");
+    let p_offset = (plain - at) as u64;
+    bytes[64 + 8..64 + 16].copy_from_slice(&p_offset.to_le_bytes());
+    bytes[64 + 32..64 + 40].copy_from_slice(&0u64.to_le_bytes()); // p_filesz
+    bytes
+}
+
+// `ldconfig -X` makes no link, so the cache step does: a library whose file name is not its soname.
+#[test]
+fn the_cache_step_makes_the_soname_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let lib = "/usr/lib/libfoo.so.1.0";
+    let res = Resolution {
+        libs: vec![ResolvedLib {
+            soname: "libfoo.so.1.0".into(),
+            path: PathBuf::from(lib),
+        }],
+        ..Default::default()
+    };
+    let machine = crate::resolver::host_machine();
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libfoo.so.1"));
+    make_file(&under(&dest, Path::new(lib)), &bytes);
+    generate_ld_cache(&dest, &res).unwrap();
+    let link = fs::read_link(dest.join("usr/lib/libfoo.so.1")).unwrap();
+    assert_eq!(link, Path::new("libfoo.so.1.0"));
+}
+
+// The soname of such a library is refused, and ldconfig makes no link even for a name that the
+// check does not see: nothing beside the staging root is made, replaced or removed.
+#[test]
+fn ldconfig_changes_nothing_outside_the_staging_root() {
+    let machine = crate::resolver::host_machine();
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let kept = make_file(&tmp.path().join("kept"), b"KEPT");
+    for name in ["kept", "made"] {
+        let _ = fs::remove_dir_all(&dest);
+        let soname = format!("../../../{name}");
+        let lib = under(&dest, Path::new("/usr/lib/libfoo.so.1.0"));
+        make_file(&lib, &two_soname_dso(soname.as_bytes()));
+        make_file(&dest.join("etc/ld.so.conf"), b"/usr/lib\n");
+        let err = refuse_climbing_sonames(&dest).unwrap_err().to_string();
+        assert!(err.contains(&format!("has the soname {soname},")), "{err}");
+
+        crate::ldcache::link_sonames(&dest, &["/usr/lib".into()], machine).unwrap();
+        run_ldconfig(&dest, LDCONFIG_LIMIT).unwrap();
+        assert!(dest.join("etc/ld.so.cache").exists());
+        assert!(!kept.is_symlink(), "{name}");
+        assert_eq!(fs::read(&kept).unwrap(), b"KEPT", "{name}");
+        let beside = fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(beside, 2, "{name}: only dest and kept");
+    }
+}
+
+// TASK-856: each line of ld.so.conf is one directory that was staged into. A name with a line
+// break is left out with a warning, so ldconfig never sees the `include` lines in it, which here
+// lead to a pipe that nothing writes to. Other names stay, even those that ldconfig cuts.
+#[test]
+fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
+    let machine = crate::resolver::host_machine();
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let broken = "/opt/x\ninclude /etc/ld.so.conf\ninclude /pipe\n/lib";
+    let lib = |dir: &str| ResolvedLib {
+        soname: "libfoo.so.1".into(),
+        path: Path::new(dir).join("libfoo.so.1"),
+    };
+    let res = Resolution {
+        libs: ["/opt/c#/lib", "/opt/a=b", "/opt/a b", broken]
+            .map(lib)
+            .into(),
+        ..Default::default()
+    };
+    for lib in &res.libs {
+        let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libfoo.so.1"));
+        make_file(&under(&dest, &lib.path), &bytes);
+    }
+    let made = Command::new("mkfifo").arg(dest.join("pipe")).status();
+    assert!(made.unwrap().success());
+    let warnings = generate_ld_cache(&dest, &res).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap(),
+        "/opt/a b\n/opt/a=b\n/opt/c#/lib\n"
+    );
+    let [warning] = &warnings[..] else {
+        panic!("{warnings:?}");
+    };
+    assert!(
+        warning.contains("so /etc/ld.so.conf leaves it out"),
+        "{warning}"
+    );
+    assert!(!warning.contains('\n'), "{warning}");
+}
+
+// For a foreign image, the cache is written with no list between, so it keeps such a directory, and
+// there is nothing to warn about.
+#[test]
+fn a_foreign_cache_keeps_a_directory_name_with_a_line_break() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(foreign_machine(), Some(b"libfoo.so.1"));
+    let lib = "/opt/x\ny/libfoo.so.1";
+    make_file(&under(&dest, Path::new(lib)), &bytes);
+    let res = Resolution {
+        interpreter: Some(ResolvedInterp {
+            image_path: PathBuf::from("/lib/ld.so"),
+            source: make_file(&tmp.path().join("ld.so"), &bytes),
+        }),
+        libs: vec![ResolvedLib {
+            soname: "libfoo.so.1".into(),
+            path: PathBuf::from(lib),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(generate_ld_cache(&dest, &res).unwrap(), [] as [String; 0]);
+    assert_eq!(fs::read(dest.join("etc/ld.so.conf")).unwrap(), b"/lib\n");
+    let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+    let entries = crate::ldcache::parse(&cache).unwrap();
+    assert!(entries.iter().any(|e| e.path == lib.as_bytes()));
+}
+
+// The same for the search path file of musl.
+#[test]
+fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let res = musl_res(tmp.path(), &["/opt/sys", "/opt/x\n/evil"]);
+    let warnings = configure_loader(&dest, &res).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap(),
+        "/lib\n/opt/sys\n/usr/lib\n/usr/local/lib\n"
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+// TASK-856: an ldconfig that does not end is stopped, and the pack does not try it again.
+#[test]
+fn ldconfig_is_stopped_at_its_time_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    make_file(&tmp.path().join("etc/ld.so.conf"), b"include /pipe\n");
+    let made = Command::new("mkfifo").arg(tmp.path().join("pipe")).status();
+    assert!(made.unwrap().success());
+    let err = run_ldconfig(tmp.path(), Duration::from_secs(1)).unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("ldconfig did not finish within 1 second"),
+        "{err}"
+    );
+    let failed: &crate::error::ToolFailed = err.downcast_ref().unwrap();
+    assert!(failed.retry.is_none());
 }
 
 // TASK-605: a file with more DT_SONAME entries than the soname check holds is refused, by

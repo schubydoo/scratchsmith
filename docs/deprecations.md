@@ -298,9 +298,9 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -437,6 +437,11 @@ release is under each of them, with the part that changed.
       the `annotations` key
     - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
     - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
+    - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
+      a soname that only `ldconfig` of glibc 2.31 or later reads
+    - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
+    - [A link at the default SBOM path](#link-at-the-default-sbom-path)
     - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
     - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
     - [A character device with the number 0:0](#a-character-device-with-the-number-00)
@@ -565,16 +570,19 @@ as for a glibc binary.
 
 </summary>
 
-`ldconfig`, which builds the image's loader cache for a binary of the host's architecture, makes
-a link named for each library's soname (`DT_SONAME`) next to the library. The soname comes from
-the file. Through 2.5.0, a soname with a `..` part, such as `../../../bin/sh`, had `ldconfig`
-make that link elsewhere in the image, or replace a link staged there. An older `ldconfig` may
-make it outside the staging directory, on the host.
+`ldconfig` builds the image's loader cache for a binary of the host's architecture. Through 2.7.1,
+it also made a link named for each library's soname (`DT_SONAME`) next to the library. The soname
+comes from the file. Through 2.5.0, a soname with a `..` part, such as `../../../bin/sh`, had
+`ldconfig` make that link elsewhere in the image or, in a pack without root, outside the staging
+directory, on the host. It could also replace a file there. From 2.6.0 through 2.7.1, `pack` refused
+such a soname, but it did not see each one that `ldconfig` of glibc 2.31 or later reads from a
+crafted file.
 
-Now `pack` reads the soname of every ELF in the image before `ldconfig` runs, refuses one with a
-`..` part, and exits `1`. The loader matches a soname against the names that other files need,
+Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before
+that, `pack` reads the soname of every ELF in the image as each version of `ldconfig` does, refuses
+one with a `..` part, and exits `1`. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
-`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs. The error names the file and its
+`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.
 
@@ -693,6 +701,27 @@ depends on the old reading.
 
 </details>
 
+<details markdown="1">
+<summary markdown="block">
+
+#### A binary that loads by another layout than it declares
+
+</summary>
+
+The first bytes of an ELF declare its layout: 32-bit or 64-bit, and the byte order. `lint` reads the
+file by them, but a kernel can ignore them and use its own layout. Through 2.7.1, `lint` did not check
+that the two agree. So for a crafted binary it could report hardening that the running program does
+not have, and `--fail-on` passed.
+
+Now `lint` refuses a binary that a kernel can load by a layout other than the declared one. It prints
+no report and exits `1`, with or without `--fail-on`. It does not count a layout that names no loader
+and has no loadable segment with an address or a size in memory, although a kernel can still start
+a process for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before.
+`lint` can also refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section
+table happens to read as fields of a 32-bit header.
+
+</details>
+
 ### A sysroot
 
 These cases are about the root that you name with `--sysroot`.
@@ -798,8 +827,9 @@ The lookup also fails if neither `$TMPDIR` nor
 ### Other flags of `pack`
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
-could not unpack or copy, about `--oci-archive` to a stream, and about the `--output` directory of
-`--no-build` and the files in it.
+could not unpack or copy, about a configuration of syft or grype in the directory where `pack` runs,
+about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output`
+directory of `--no-build` and the files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -863,6 +893,47 @@ it cannot copy there, such as the package database of an RPM system. It still ex
 when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
 another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
 more room.
+
+</details>
+
+<details markdown="1" id="scanner-configuration-in-the-working-directory">
+<summary markdown="block">
+
+#### A configuration of syft or grype in the directory where `pack` runs
+
+</summary>
+
+Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
+from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
+report on it, and where the tools write their files. Now the tools start in another directory, and such
+a file has no effect. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
+gate can then fail on a finding that the file left out. A warning names the file.
+
+To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. With a
+relative path from a directory whose path has a comma, the pack exits `1` if `$TMPDIR` is not writable.
+[The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
+applies, and where a relative path starts now.
+
+A script in place of syft or grype starts in the other directory too, so it
+[must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+
+</details>
+
+<details markdown="1" id="link-at-the-default-sbom-path">
+<summary markdown="block">
+
+#### A link at the default SBOM path
+
+</summary>
+
+`--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
+followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
+takes the place of the link, or of a hard link, a pipe or a device.
+
+If you placed it yourself, name it: `--sbom-file sbom.json` writes through it as before. Do the same
+if the pack fails with exit `1` because it cannot create files in that directory, because
+`sbom.json` is a mount of its own, or because a `--no-build` pack in place finds no private directory
+for the new file.
 
 </details>
 

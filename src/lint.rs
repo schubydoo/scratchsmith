@@ -63,7 +63,8 @@ pub struct Hardening {
 ///
 /// # Errors
 ///
-/// Fails if the file cannot be read or is not an ELF.
+/// Fails if the file cannot be read, is not an ELF, or loads by another layout than its
+/// identification bytes declare.
 pub fn analyze(path: &Path) -> Result<Hardening> {
     analyze_read(path, &read(path)?)
 }
@@ -76,14 +77,86 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
     let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
+    if loads_by_another_layout((elf.is_64, elf.little_endian), bytes) {
+        bail!(
+            "cannot judge the hardening of {}: its first bytes declare a {}-bit {}-endian ELF, but \
+             a kernel can load it by another layout",
+            crate::display::printable(path),
+            if elf.is_64 { 64 } else { 32 },
+            if elf.little_endian { "little" } else { "big" },
+        );
+    }
     Ok(analyze_elf(&elf))
 }
 
-/// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF.
-/// A byte-level entry point for fuzzing.
+/// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF, or
+/// load by another layout than they declare. A byte-level entry point for fuzzing.
 #[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
-    Elf::parse(bytes).ok().map(|elf| analyze_elf(&elf))
+    let elf = Elf::parse(bytes).ok()?;
+    (!loads_by_another_layout((elf.is_64, elf.little_endian), bytes)).then(|| analyze_elf(&elf))
+}
+
+/// Whether a kernel could load the file by a layout other than the declared one, which is the one
+/// goblin reads. A layout is (64-bit, little-endian). A kernel need not read `EI_CLASS` and
+/// `EI_DATA`, and on x86 and arm64 it does not. `e_machine` is left out on purpose: an x32 program
+/// is a true 32-bit `EM_X86_64` file, and without it the check covers every architecture.
+fn loads_by_another_layout(declared: (bool, bool), bytes: &[u8]) -> bool {
+    [(true, true), (true, false), (false, true), (false, false)]
+        .into_iter()
+        .any(|layout| layout != declared && loads_as(layout, bytes).unwrap_or(false))
+}
+
+/// Whether the header fields fit this layout, and the program header table lies inside the file
+/// and holds a `PT_INTERP`, or a `PT_LOAD` with an address or a size in memory. `None` if a header
+/// lies outside the file. The fields alone are not enough: in a 64-bit file over 4 GiB, `e_shoff`
+/// can hold the 32-bit `e_phentsize` and `e_phnum`. A known limit: a genuine little-endian
+/// 64-bit file is refused if bits 16 to 31 of `e_shoff` are 0x20 and that table reaches a counted
+/// entry. That takes an `e_shoff` of about 12 GiB if `PT_INTERP` is the first program header, and
+/// about 40 GiB in the usual order. A big-endian one can meet it from about 128 GiB, if bits 32 to
+/// 47 are 0x20.
+///
+/// A table with neither entry can still start a process. No byte of the file is mapped, so none
+/// of its code runs, and lint does not count it.
+fn loads_as((is_64, little_endian): (bool, bool), bytes: &[u8]) -> Option<bool> {
+    let int = |at: usize, len: usize| {
+        let raw = bytes.get(at..at.checked_add(len)?)?;
+        let push = |n: u64, b: &u8| n << 8 | u64::from(*b);
+        Some(if little_endian {
+            raw.iter().rev().fold(0, push)
+        } else {
+            raw.iter().fold(0, push)
+        })
+    };
+    // Where e_phoff, e_phentsize and the fields of a program header are, and the size of a word.
+    let (phoff, phentsize, size, word) = if is_64 {
+        (32, 54, 56, 8)
+    } else {
+        (28, 42, 32, 4)
+    };
+    let e_type = int(16, 2)?;
+    if e_type != u64::from(header::ET_EXEC) && e_type != u64::from(header::ET_DYN)
+        || int(phentsize, 2)? != size as u64
+    {
+        return Some(false);
+    }
+    let phnum = usize::try_from(int(phentsize + 2, 2)?).ok()?;
+    let table = usize::try_from(int(phoff, word)?).ok()?;
+    bytes.get(table..table.checked_add(phnum * size)?)?;
+    let mut loads = false;
+    for at in (0..phnum).map(|i| table + i * size) {
+        // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz follow each other in both classes.
+        let field = |i: usize| int(at + word + i * word, word);
+        loads |= match u32::try_from(int(at, 4)?).ok()? {
+            // The interpreter runs with the stack that this file's PT_GNU_STACK asks for.
+            program_header::PT_INTERP => true,
+            // With no size, the kernel can still map from the start of the address's page. The
+            // size of a page differs between kernels, so any address counts.
+            program_header::PT_LOAD => field(4)? != 0 || field(1)? != 0,
+            _ => false,
+        };
+    }
+    Some(loads)
 }
 
 fn analyze_elf(elf: &Elf) -> Hardening {
@@ -206,7 +279,7 @@ fn write_rows(
 ///
 /// # Errors
 ///
-/// Fails if the binary cannot be read or is not an ELF. A failing gate is not an error here.
+/// Fails if [`analyze`] would. A failing gate is not an error here.
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
@@ -453,6 +526,94 @@ mod tests {
         // A real dynamic ELF from the host exercises the Some path.
         let bytes = required!(std::fs::read("/usr/bin/id").ok(), "no /usr/bin/id to parse");
         assert!(hardening_from_bytes(&bytes).is_some());
+    }
+
+    // The headers of the smallest file that loads by one layout: one PT_LOAD of the whole file.
+    fn loadable((is_64, little): (bool, bool), vaddr: u64) -> Vec<u8> {
+        let (ehsize, size, word) = if is_64 { (64, 56, 8) } else { (52, 32, 4) };
+        let mut b = vec![0u8; ehsize + size];
+        let len = b.len() as u64;
+        let mut put = |at: usize, len: usize, v: u64| {
+            let (le, be) = (v.to_le_bytes(), v.to_be_bytes());
+            b[at..at + len].copy_from_slice(if little { &le[..len] } else { &be[8 - len..] });
+        };
+        put(16, 2, 2); // ET_EXEC
+        put(24 + word, word, ehsize as u64); // e_phoff
+        put(if is_64 { 54 } else { 42 }, 2, size as u64); // e_phentsize
+        put(if is_64 { 56 } else { 44 }, 2, 1); // e_phnum
+        put(ehsize, 4, 1); // PT_LOAD
+        put(ehsize + if is_64 { 4 } else { 24 }, 4, 5); // p_flags
+        for (i, v) in [0, vaddr, vaddr, len, len].into_iter().enumerate() {
+            put(ehsize + word + i * word, word, v);
+        }
+        b
+    }
+
+    #[test]
+    fn only_a_layout_that_is_not_declared_counts() {
+        let layouts = [(true, true), (true, false), (false, true), (false, false)];
+        for declared in layouts {
+            for loads in layouts {
+                let another = loads_by_another_layout(declared, &loadable(loads, 0x40_0000));
+                assert_eq!(
+                    another,
+                    declared != loads,
+                    "{declared:?}, loads as {loads:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_layout_that_maps_nothing_of_the_file_does_not_count() {
+        // Declared 64-bit, with 32-bit headers that each fail one condition.
+        for (what, at, value) in [
+            ("e_type", 16, 1),
+            ("e_phoff past the end", 28, 53),
+            ("e_phentsize", 42, 56),
+            ("e_phnum", 44, 0),
+            ("neither a PT_LOAD nor a PT_INTERP", 52, 4),
+        ] {
+            let mut b = loadable((false, true), 0x40_0000);
+            b[at] = value;
+            assert!(!loads_by_another_layout((true, true), &b), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_interpreter_counts_in_each_layout() {
+        for (is_64, little) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut b = loadable((is_64, little), 0);
+            // The low byte of p_type, in the first program header.
+            b[if is_64 { 64 } else { 52 } + if little { 0 } else { 3 }] = 3;
+            assert!(
+                loads_by_another_layout((!is_64, little), &b),
+                "{is_64} {little}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_load_with_only_an_address_counts() {
+        let mut b = loadable((false, true), 0x1000);
+        b[68..76].fill(0); // p_filesz and p_memsz
+        assert!(loads_by_another_layout((true, true), &b));
+    }
+
+    #[test]
+    fn a_large_64_bit_file_loads_by_one_layout() {
+        // Bits 16 to 31 of e_shoff are the 32-bit e_phentsize, and bits 32 to 47 its e_phnum. From
+        // three entries on, that table reaches the PT_LOAD of a file with or without PIE.
+        for vaddr in [0x40_0000, 0] {
+            for phnum in 1..=3u64 {
+                let mut b = loadable((true, true), vaddr);
+                b[40..48].copy_from_slice(&(phnum << 32 | 0x20_8000).to_le_bytes());
+                assert!(
+                    !loads_by_another_layout((true, true), &b),
+                    "{vaddr:#x} {phnum}"
+                );
+            }
+        }
     }
 
     #[test]
