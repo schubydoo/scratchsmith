@@ -349,7 +349,8 @@ runs the program once, with its default arguments. If a library is missing, the 
 - A relative path, such as `--include plugins/libplugin.so.1`, is read from the directory of the binary's
   real file, not from the current directory. For `pack github`, it is read from `/usr/local/bin`. For
   `pack go`, it is read from the temporary directory of the build, which is
-  [deprecated](deprecations.md#go-relative-include), so write an absolute path there.
+  [deprecated](deprecations.md#go-relative-include), so write an absolute path there. The same holds if
+  `[fetch]` in `scratchsmith.toml` names the source.
 - For a glibc program, a path can also start with `$ORIGIN/`, which here always names the directory of
   the binary (`/usr/local/bin` for `pack go` and `pack github`). Put it in single quotes in a shell.
 

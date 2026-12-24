@@ -65,9 +65,8 @@ A key that is not in this table, a value of the wrong type, or a `[fetch]` table
 ecosystem, such as `cgo = true` with `github`, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is `include`: a relative path there starts at the directory of
-the binary's real file. Whether `[fetch]` or the command line names the source, that is
-`/usr/local/bin` for `github`, and for `go` the temporary directory of the build
-[until 3.0](deprecations.md#go-relative-include).
+the binary's real file. For a program from `[fetch]`, `pack go` or `pack github`, see the closed
+section under [Add what you found](configure-image.md#add-what-you-found).
 
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 
@@ -151,7 +150,7 @@ This file packs a server that listens on port 8080:
 binary = "./dist/app"
 cmd = ["serve", "--port", "8080"]
 user = "65532:65532"              # the default, which is not root
-add-file = ["./app.conf:/etc/app.conf"]
+add-file = ["./app.conf:/etc/app.conf"]   # to the path where your program looks for it
 ca-certs = true                   # so that the program can check https servers
 sbom = true                       # writes sbom.json, needs syft
 smoke = true
@@ -165,16 +164,19 @@ docker run --rm -p 8080:8080 scratchsmith/app:packed
 ```
 
 - **Config file:** scratchsmith reads the file only if you pass `--config`.
+- **Paths:** `./dist/app` and `./app.conf` start at the directory where you run the command.
 - **Image name:** the image is `scratchsmith/<binary name>:packed`. No key changes that name. To give the
   image another one, run `docker tag scratchsmith/app:packed you/app:1.0`.
 - **Port:** there is no key for a port. Publish it with `-p`, as above. The image needs no `EXPOSE` for
-  that.
+  that. The server must listen on all interfaces (`0.0.0.0`), not only on `127.0.0.1`.
 - **Stop:** if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
   `docker run --init`, or set `init = true` to put [an init](configure-image.md#add-an-init) in the image.
 - **Added file:** in the image, it belongs to root and has mode `0644`, or `0755` if the source is
   executable. So your program can read it but not write it. Do not add a secret this way.
 - **Smoke run:** `smoke` runs the image once with the arguments in `cmd`. A server that still runs after
-  15 seconds passes, so the pack takes that much longer.
+  15 seconds passes, so the pack takes that much longer. A server that starts and then stops with its own
+  error, such as a bad config file, [usually passes too](check-image.md#smoke-run-the-image). So also run
+  the image yourself, as above.
 
 ## Profiles
 
