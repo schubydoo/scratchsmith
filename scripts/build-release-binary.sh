@@ -3,7 +3,7 @@
 # reproduces it (REPRODUCE.md). Usage: scripts/build-release-binary.sh <rust-target>
 #
 # Run it from a clean checkout of the release tag, with the Rust, zig and cargo-zigbuild
-# versions that .github/actions/release-build/action.yml pins at that tag.
+# versions that .github/actions/release-build/action.yml and install-zig/action.yml pin at that tag.
 set -euo pipefail
 
 target="${1:?usage: $0 <rust-target>, e.g. x86_64-unknown-linux-musl}"
