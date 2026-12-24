@@ -423,12 +423,12 @@ release is under each of them, with the part that changed.
       a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
     - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
       a Bearer challenge that the first answer of `/v2/` does not name
-- Through 2.7.1:
-    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
-    - [A link at the default SBOM path](#link-at-the-default-sbom-path)
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
+- Through 2.7.1:
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
+    - [A link at the default SBOM path](#link-at-the-default-sbom-path)
 
 </details>
 
@@ -788,7 +788,8 @@ The lookup also fails if neither `$TMPDIR` nor
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
 could not unpack or copy, about a configuration of syft or grype in the directory where `pack` runs,
-about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output` directory of `--no-build`.
+about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output`
+directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -863,22 +864,18 @@ more room.
 </summary>
 
 syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`, from the
-directory where they start. Through 2.7.1, that was the directory where you run `pack`. So whoever
-wrote a project could change what `--scan-fail-on` and `--sbom` report on it, and where the tools
-write their files. Now the tools start in a private folder, and a configuration file in the directory
-where you run `pack` has no effect. The gate can then fail on a finding that such a file left out.
+directory where they start. Through 2.7.1, that was the directory where you run `pack`, so a project
+could change what `--scan-fail-on` and `--sbom` report on it, and where the tools write their files.
+Now the tools start in another directory, and such a file has no effect unless you run `pack` in
+your home directory. The gate can then fail on a finding that the file left out. A warning names the
+file.
 
-A configuration in your home directory, in an XDG configuration directory or in the environment
-applies as before. To use the file of a project that you trust, name it in `GRYPE_CONFIG` or
-`SYFT_CONFIG`. [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype)
-has an example, and says where a relative path starts now.
+To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`.
+[The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
+applies, and where a relative path starts now.
 
-`--scan-fail-on` now also exits `1` if `$TMPDIR` can hold no private folder for grype. Through 2.7.1,
-a `--no-build` pack then passed if grype had no archive to unpack. Set `TMPDIR` to a writable
-directory.
-
-A script in place of syft or grype starts in the private folder too. If it passes its working directory
-on, such as with `docker run -v "$PWD:$PWD"`, name the directories by their paths instead.
+A script in place of syft or grype starts in the other directory too. If it passes its working
+directory on, such as with `docker run -v "$PWD:$PWD"`, name the directories by their paths instead.
 
 </details>
 
@@ -889,16 +886,14 @@ on, such as with `docker run -v "$PWD:$PWD"`, name the directories by their path
 
 </summary>
 
-`--sbom` without `--sbom-file` (or the `sbom-file` key) writes `sbom.json` in the directory where you
-run `pack`. Through 2.7.1, it followed a link of that name, so a link that came with a project led the
-SBOM to another file, which it overwrote or created. Now the SBOM is a new file that takes the place of
-the link, and what the link leads to stays as it is. The same goes for a hard link, a pipe or a device
-of that name.
+`--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
+followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
+takes the place of the link, or of a hard link, a pipe or a device.
 
-If you placed the link or the pipe yourself, name it: `--sbom-file sbom.json` writes through it as
-before. Do the same if `pack` cannot create files in that directory, or if `sbom.json` is a mount of
-its own, such as a file that you gave to a container. The pack then fails with exit `1` without
-`--sbom-file`.
+If you placed it yourself, name it: `--sbom-file sbom.json` writes through it as before. Do the same
+if the pack fails with exit `1` because it cannot create files in that directory, because
+`sbom.json` is a mount of its own, or because a `--no-build` pack in place finds no private directory
+for the new file.
 
 </details>
 

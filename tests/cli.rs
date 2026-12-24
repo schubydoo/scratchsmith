@@ -4960,7 +4960,7 @@ fn a_database_update_that_grype_cannot_write_never_fails_the_scan_gate() {
     let cases = [
         (gate, full, &base, "", 0),
         (gate, "read-only file system", &base, "", 0),
-        ("--scan", "no such file or directory", &missing, "", 0),
+        (gate, "no such file or directory", &missing, "", 0),
         ("--scan", full, &base, "", 0),
         (gate, full, &base, "grype", 1),
     ];
@@ -5056,11 +5056,10 @@ fn an_archive_that_the_second_run_left_out_fails_the_scan_gate() {
     }
 }
 
-// TASK-857: no folder for grype in `$TMPDIR` fails the gate, with an archive to unpack or not. Without
-// the gate, the scan warns if grype had one (decision-155). However `$TMPDIR` spells the path, the
-// log of the tool is understood.
+// decision-155: no folder for the tools in `$TMPDIR` fails the gate too, but only when grype had an
+// archive to unpack. However `$TMPDIR` spells the path, the log of the tool is understood.
 #[test]
-fn an_unusable_tmpdir_fails_the_scan_gate() {
+fn an_unusable_tmpdir_fails_the_scan_gate_only_with_an_archive() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -5096,8 +5095,7 @@ echo '{"matches":[]}'"#;
         for (archive, flag, code) in [
             (why, "--scan-fail-on=high", 1),
             (why, "--scan", 0),
-            ("", "--scan-fail-on=high", 1),
-            ("", "--scan", 0),
+            ("", "--scan-fail-on=high", 0),
         ] {
             run += 1;
             let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -5114,10 +5112,7 @@ echo '{"matches":[]}'"#;
             assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
             let said = format!("{stderr}{}", String::from_utf8_lossy(&out.stdout));
             let lost = format!("({why}), so the scan does not cover all files. Set TMPDIR to a");
-            let warns = code == 0 && !archive.is_empty();
-            assert_eq!(said.contains(&lost), warns, "{case}: {said}");
-            let refused = "--scan-fail-on needs a private directory for grype in ";
-            assert_eq!(said.contains(refused), code == 1, "{case}: {said}");
+            assert_eq!(said.contains(&lost), !archive.is_empty(), "{case}: {said}");
         }
     }
 }
@@ -5125,14 +5120,14 @@ echo '{"matches":[]}'"#;
 // TASK-857: syft and grype read a configuration from the directory where they start, so that is not
 // the one of the project. Each relative path that the user gave still starts at the project.
 #[test]
-fn syft_and_grype_start_in_an_empty_private_directory() {
+fn syft_and_grype_start_in_a_private_directory() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let sees = r#"{ echo "${0##*/} in $(pwd -P) with [$(ls -A | head -n 1)]"
+    let sees = r#"{ echo "${0##*/} in $(pwd -P) with [$(ls -A | head -n 1) $(ls vendor 2> /dev/null)]"
 echo "$GRYPE_CONFIG $SYFT_CONFIG $GRYPE_DB_CACHE_DIR $HOME"; } >> "$ASKED"
 case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
     let syft = format!("{sees}\n{FAKE_SYFT}");
@@ -5140,6 +5135,8 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
     fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
     let host = std::env::var("PATH").unwrap();
     std::fs::create_dir(base.join("t")).unwrap();
+    // syft looks there for licenses if the user asks for it.
+    std::fs::create_dir_all(base.join("vendor/module")).unwrap();
     for name in [".syft.yaml", ".grype.yaml"] {
         std::fs::write(base.join(name), "").unwrap();
     }
@@ -5173,7 +5170,10 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
         let lines: Vec<_> = asked.lines().collect();
         assert_eq!(lines.len(), 4, "{asked}");
         let at = base.display();
-        let settings = format!("{at}/g.yaml,~/h.yaml,/abs.yaml {at}/s.yaml {at}/db {at}/home");
+        let own = [
+            format!("g.yaml, ~/h.yaml,/abs.yaml {at}/s.yaml"),
+            format!("{at}/g.yaml,~/h.yaml,/abs.yaml s.yaml"),
+        ];
         for (tool, line) in ["syft", "grype"].iter().zip([0, 2]) {
             let start = lines[line];
             if name == "in-place" {
@@ -5181,10 +5181,75 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
             } else {
                 let private = format!("{tool} in {at}/t/.tmp");
                 assert!(start.starts_with(&private), "{name}: {asked}");
-                assert!(start.ends_with(" with []"), "{name}: {asked}");
+                assert!(start.ends_with(" with [vendor module]"), "{name}: {asked}");
             }
+            let settings = format!("{} {at}/db {at}/home", own[line / 2]);
+            assert_eq!(lines[line + 1], settings, "{name}: {asked}");
         }
-        assert_eq!(asked.matches(&settings).count(), 2, "{name}: {asked}");
+        assert!(!said.contains("does not read"), "{name}: {said}");
+    }
+}
+
+// A configuration that syft or grype no longer reads is named, with the variable that names it.
+#[test]
+fn a_configuration_beside_the_project_that_is_not_read_warns() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap().join("a,b");
+    let grype = r#"echo '{"matches":[]}'"#;
+    std::fs::create_dir_all(base.join(".syft")).unwrap();
+    let tools = fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
+    // Never opened, and with `.ini` the tool failed.
+    std::os::unix::fs::symlink("nowhere", base.join(".syft.yaml")).unwrap();
+    for name in [".syft/config.json", ".syft.ini", ".grype.toml"] {
+        std::fs::write(base.join(name), "").unwrap();
+    }
+    let here = base.to_str().unwrap();
+    let syft = ("syft", ".syft.yaml,.syft/config.json");
+    let grype = ("grype", ".grype.toml");
+    let none = &[][..];
+    for (name, home, config, tmpdir, warned) in [
+        ("unset", "/", None, ".", &[syft, grype][..]),
+        ("empty", "/", Some(""), ".", &[syft, grype]),
+        // The tools still look for `~/.syft.yaml`, but not for `~/.syft/config.json`.
+        ("home", here, None, ".", &[("syft", ".syft/config.json")]),
+        ("named", "/", Some("/own.yaml"), ".", none),
+        // No link can stand in for the path with a comma.
+        ("in-place", "/", Some("own.yaml"), "missing", none),
+    ] {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", "-n", "--packages", "none", "--scan", "--sbom"])
+            .args(["-o", name, bin])
+            .current_dir(&base)
+            .env("PATH", &tools)
+            .env("HOME", home)
+            .env("TMPDIR", tmpdir);
+        for var in ["SYFT_CONFIG", "GRYPE_CONFIG"] {
+            match config {
+                Some(value) => pack.env(var, value),
+                None => pack.env_remove(var),
+            };
+        }
+        let out = pack.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        let warnings: Vec<_> = said
+            .lines()
+            .filter(|l| l.contains("does not read"))
+            .collect();
+        let want = warned.iter().map(|(tool, files)| {
+            let var = tool.to_uppercase();
+            format!("warning: {tool} does not read {files} in {here} unless you set {var}_CONFIG={files}")
+        });
+        assert_eq!(warnings, want.collect::<Vec<_>>(), "{name}: {said}");
+        let refused = format!(
+            "the relative path in SYFT_CONFIG: the path of this directory, {here}, has a comma"
+        );
+        let fails = name == "in-place";
+        assert_eq!(said.contains(&refused), fails, "{name}: {said}");
+        assert_eq!(out.status.code(), Some(i32::from(fails)), "{name}: {said}");
     }
 }
 
@@ -5201,10 +5266,11 @@ fn syft_reads_the_configuration_of_the_user_and_not_of_the_project() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    for dir in ["project/.syft", "user", "xdg/syft", "none"] {
+    // syft splits a list of files at a comma, also in the name of a directory.
+    for dir in ["pro,ject/.syft", "user", "xdg/syft", "none"] {
         std::fs::create_dir_all(base.join(dir)).unwrap();
     }
-    let project = base.join("project");
+    let project = base.join("pro,ject");
     std::fs::write(base.join("requirements.txt"), "flask==3.0.0\n").unwrap();
     std::fs::write(project.join("kept.log"), "kept").unwrap();
     let exclude = "exclude: ['./opt/**']\n";

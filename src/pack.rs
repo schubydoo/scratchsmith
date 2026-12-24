@@ -68,7 +68,7 @@ fn maybe_scan(
     let Some(req) = scan else {
         return Ok((None, None));
     };
-    let (summary, loss) = supplychain::run_grype(rootfs, req.fail_on.is_some())?;
+    let (summary, loss) = supplychain::run_grype(rootfs)?;
     if let Some(threshold) = req.fail_on {
         let n = summary.at_or_above(threshold);
         if n > 0 {

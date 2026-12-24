@@ -236,9 +236,9 @@ holds for a flag combination whose gate passes what it never checked, such as `-
 `--scan-fail-on` on a Go program: no working gate depends on it. It also holds for a
 `--scan-fail-on` gate when grype's own log shows that it could not unpack an archive, or copy
 another file of the image, in `$TMPDIR`: the gate never checked that file. And it holds for a
-configuration file of syft or grype in the directory where `pack` runs, which had the project under
-test decide what its own gate counts. The tools read one only if the user names it. The same goes
-for a link named `sbom.json` there, which led the default SBOM to a file that the user did not name.
+configuration file of syft or grype in the directory where `pack` runs, unless it is your home
+directory: with it, the project under test decided what its own gate counts. The same goes for a link
+named `sbom.json` there, which led the default SBOM to a file that the user did not name.
 
 ## How this is enforced
 
