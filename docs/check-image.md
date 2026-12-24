@@ -20,9 +20,7 @@ To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-
 
 Some sections are closed at first. Select the title of a section to open it.
 
-For the SBOM and the scan, a link that [`--symlinks` keeps](configure-image.md#keep-a-symlink-as-a-symlink) is read as
-the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
-report has a warning, or a pack with `--scan-fail-on` can fail. See
+If `--symlinks` keeps a link of an added file, see
 [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 Other sections hold the related rules:
@@ -163,7 +161,9 @@ such a file when it builds the layer, so give the owner of the source file read 
 
 ### Links in the SBOM and the scan
 
-If `--symlinks` keeps an `--add-file` link, syft and grype read a second tree of the staged files. Its
+You need this section only if [`--symlinks`](configure-image.md#keep-a-symlink-as-a-symlink) keeps an
+`--add-file` link. syft and grype then read such a link as the image reads it, so it does not lead to a
+file of the host. For that, they read a second tree of the staged files. Its
 files are hard links, or copies where a hard link is not possible, such as on another file system, and
 each of its links leads where the image's own link leads. The delivered image and `--output` tree do
 not hold it. [Temporary directories](reference.md#temporary-directories) says where it is.
@@ -182,40 +182,64 @@ or use a link with no `..` in its value.
 
 ### The configuration of syft and grype
 
-syft and grype start in the directory where you run `pack`, but they do not read a `.grype.yaml`, a
-`.syft/config.yaml` or a similar file there. If that directory has an entry whose name starts with
-`.syft` or `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it, they
-start in a private folder in `$TMPDIR` (or in `/`, if there can be none). That includes your home
-directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
-`.syft/config.yaml` does not.
-A warning names a file that is left out. To use it, for a project that you trust, set the variable of
-the tool:
+To fail on findings, pass `--scan-fail-on`. You need no grype file.
+
+syft and grype do not read a `.grype.yaml`, a `.syft/config.yaml` or a similar file in the directory
+where you run `pack`, because it can belong to a project that you do not trust. A warning names a file that
+is left out. Only one value of it still counts: the `fail-on-severity` of a grype file.
+
+These limits can fail the pack:
+
+| The limit comes from | Fails on a finding | Fails if grype could not read a file of the image |
+|---|---|---|
+| `--scan-fail-on` | yes | yes |
+| `fail-on-severity` in the project's grype file | yes | yes |
+| `GRYPE_FAIL_ON_SEVERITY`, a file named in `GRYPE_CONFIG`, or your own `~/.grype.yaml` | yes | no, `pack` only warns |
+
+- The project's `fail-on-severity` works as if you passed it to `--scan-fail-on`, and the stricter of the
+  two wins.
+- If `GRYPE_FAIL_ON_SEVERITY` is set, it replaces the project's value, also when it is empty.
+- In YAML, write the key once, on a line of its own at the top level, such as `fail-on-severity: high`. If
+  `pack` finds the key in another form, or cannot read the file, it exits `1`. It does not see a key
+  written with escapes.
+- The last column also holds for a file that grype could miss
+  [behind a kept link](#links-in-the-sbom-and-the-scan). To fail on such a file too, pass `--scan-fail-on`.
+
+To use a file that is left out, for a project that you trust, set the variable of the tool,
+`GRYPE_CONFIG` or `SYFT_CONFIG`:
 
 ```sh
 GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
-The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`, and it starts in the directory
-where you run `pack`. So a relative path inside such a file starts there, in the project, also when you
-set the variable for every project. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`,
-and the ones in an XDG configuration directory.
+The tool then reads only the files in that variable, and it starts in the directory where you run `pack`.
+So a relative path inside such a file starts there, in the project, also when you set the variable for
+every project. Without the variable, the tool reads `~/.grype.yaml` or `~/.syft.yaml`, and the ones in an
+XDG configuration directory.
 
-One value of a grype file that is left out still counts. `pack` applies its `fail-on-severity` as if
-you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
-it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
-`fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
-It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
-file of the image that grype could not read, or could miss
-[behind a kept link](#links-in-the-sbom-and-the-scan). A limit from `GRYPE_FAIL_ON_SEVERITY`, from a file
-named in `GRYPE_CONFIG` or from your own `~/.grype.yaml` is a gate of grype itself, so for such a file the pack only warns. Pass
-`--scan-fail-on` to fail on it too.
+When the tools start in the directory where you run `pack`, a shim of a version manager, such as mise or
+asdf, starts the program that the files of the project choose, as for any command there. For a project that
+you do not trust, put the real programs first in `PATH`.
+
+<details markdown="1">
+<summary markdown="block">
+
+### Where syft and grype start: version managers and relative paths
+
+</summary>
+
+syft and grype start in the directory where you run `pack`. They start in a private folder in `$TMPDIR`
+instead (or in `/`, if there can be none) if that directory has an entry whose name starts with `.syft` or
+`.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it. That includes your home
+directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
+`.syft/config.yaml` does not. If you set the variable of a tool, that tool starts in the directory where
+you run `pack`.
 
 A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
 tools start in the private folder, some other things change:
 
-- A shim of a version manager, such as mise or asdf, does not find the `.tool-versions` or similar file
-  of your project, and the pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real
-  programs first in `PATH`.
+- A shim of a version manager does not find the `.tool-versions` or similar file of your project, and the
+  pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real programs first in `PATH`.
 - A relative path inside a configuration file that you did not name, such as `log.file` in
   `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
   `1`. Write an absolute path there, or name the file in the variable.
@@ -224,9 +248,7 @@ tools start in the private folder, some other things change:
 - If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run
   `pack`.
 
-When the tools start in the directory where you run `pack`, a shim of a version manager starts the
-program that the files of the project choose, as for any command there. For a project that you do not
-trust, put the real programs first in `PATH`.
+</details>
 
 ## Name the packages behind the bundled files
 
