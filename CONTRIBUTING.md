@@ -21,18 +21,57 @@ or build programs from source beyond that one Go path. Please check a proposal a
 
 ## Development setup
 
-You need a stable Rust toolchain (the crate builds on MSRV **1.96**). **One** external tool is
-required for `cargo test` to pass. The suite *fails* (not skips) without it:
+You need Linux, the current stable Rust, a C compiler (`cc`) and `ldconfig`. A glibc system normally
+has `ldconfig`. The crate builds on Rust **1.96** (the MSRV) and later, but run the tests on the
+current stable.
 
-- **`ldconfig`** (glibc `libc-bin`): the glibc stager/pack tests regenerate the loader cache
-  and bail without it. It is normally already present on any glibc system, so this rarely
-  bites. A stripped container image is one place it can be missing. A musl pack never calls
-  it, since musl reads no loader cache.
+```sh
+git clone https://github.com/schubydoo/scratchsmith
+cd scratchsmith
+cargo build
+cargo test            # a test whose tool is missing is skipped
+cargo run -- doctor   # shows which external tools you have
+```
 
-On your own machine, everything else is optional. If the tool is absent, these tests **skip**
-and `cargo test` still passes:
+Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and the other tools are optional on your
+machine. CI has most of them, and there a missing one fails the test. A few, such as `tini`, `grype`
+and `skopeo`, stay optional in CI too. If the variable `CI` is set on your machine, a missing tool
+fails the test there too. See [Tests in CI](#tests-in-ci).
 
-- a C compiler (`cc`) and `musl-gcc`: build the resolver / lint / musl fixtures
+### Where the code is
+
+| You want to change | Start here | Tests |
+|---|---|---|
+| A flag or a subcommand | `src/cli.rs` | `tests/cli.rs`, and the golden file of `tests/cli_surface.rs` |
+| A key of `scratchsmith.toml` | `src/config.rs` | unit tests in the same file |
+| The steps of a pack and their order | `src/pack.rs`, `src/pack/` | `tests/pack.rs`, `tests/cli.rs` |
+| Which libraries the image gets | `src/resolver.rs` (glibc), `src/resolver/musl.rs` | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
+| How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
+| The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
+| Push, `index` and the registry login | `src/registry.rs` | unit tests in the same file, `tests/pack_push_mock.rs` |
+| SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
+
+`--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
+`strip` in `src/config.rs`. `merge_pack_options` in `src/cli.rs` joins the two. `src/pack.rs` reads the
+result, and `strip_program` in `src/pack/target.rs` chooses the `strip` program. `strip_all` in
+`src/stager.rs` runs it. `strip_reduces_payload_size` in `tests/stager.rs` tests it.
+
+The [architecture map in AGENTS.md](AGENTS.md#architecture-map) has an entry for each file.
+
+### Tools for the tests
+
+`cargo test` *fails* (not skips) without **`ldconfig`** (glibc `libc-bin`). The glibc stager and pack
+tests regenerate the loader cache with it. A stripped container image is one place where it can be
+missing. A musl pack never calls it, since musl reads no loader cache.
+
+In such an image, the program `kill` (package `procps`) can be missing too, and a few tests fail
+without it. If tests fail with `Too many open files`, run `ulimit -n 4096` in the same shell first.
+
+On your own machine, the tools in this list are optional. If one is absent, its tests **skip** and
+`cargo test` still passes:
+
+- a C compiler (`cc`) and `musl-gcc`: build the resolver / lint / musl fixtures. The build of
+  scratchsmith itself needs `cc` too.
 - Docker: the end-to-end pack/run tests
 - `strip` (binutils): the `--strip` test
 - `upx`: the compression tests
@@ -49,10 +88,18 @@ and `cargo test` still passes:
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
   fast-path tests, and the resolver tests that compare its in-root walk with `openat2`
 
-**In CI, some of those stop being optional.** A skipped test is recorded as a pass. A runner
-that loses a tool then reports a green suite having run nothing.
+### Tests in CI
 
-These are strict in CI:
+You need this section only if a test fails in CI, if `CI` is set on your machine, or if you change a
+workflow.
+
+A skipped test is recorded as a pass. A runner that loses a tool then reports a green suite having run
+nothing. So in CI, a missing tool from the list below **fails** the test instead of skipping it. This is
+the strict gate. The workflow installs or guarantees everything on the list, so a miss there is a broken
+runner.
+
+<details>
+<summary>What must be present in CI</summary>
 
 - a `cosign` with `sign --signing-config`
 - `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
@@ -73,11 +120,7 @@ These are strict in CI:
 - a `/proc/<pid>/wchan` that names what a process waits for
 - Landlock with TCP rules (Linux 6.7 or later)
 
-A missing one **fails** the
-test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
-is a broken runner. If the `CI` environment variable holds anything other than an opt-out word,
-the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
-in any case.
+</details>
 
 `tini`, `grype`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host locale
 sources and the host's `os-release` stay optional everywhere. So do the other host libraries that
@@ -85,15 +128,19 @@ some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only `$PLATFO
 skips on other architectures. `skopeo` is optional in the PR suite, but the ignored distro-image
 tests (below) fail without it when the strict gate is on.
 
-If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
-get the local behavior back. That variable reads by the same opt-out words, so an empty value
-does not turn the gate off. The gate lives in `src/test_support.rs`, which the unit tests,
-`tests/common` and the golden tests share.
+The strict gate is on if `CI` is set to anything except `0`, `false`, `no`, `off` or an empty value,
+in upper or lower case. If `CI` is set on your machine for another reason, set
+`SCRATCHSMITH_NO_CI_GATE=1` to turn the gate off. An empty value or one of those four words does not
+turn it off. The gate lives in `src/test_support.rs`, which the unit tests, `tests/common` and the
+golden tests share.
 
 The `--sbom` test is a special case. It runs with `syft` and without it. With `syft` present,
 the test asserts success. With `syft` absent, it asserts a clean "missing syft must fail"
 error. On your own machine the suite is green either way. The other tests that write a real
 SBOM, such as those of `--packages` and of kept links, need `syft`, so in CI a missing `syft` fails them.
+
+<details>
+<summary>The differential tests, which compare with the real loaders</summary>
 
 `tests/differential.rs` uses the real glibc loader as the reference. It compiles random library
 layouts with `cc`, packs each one, and runs the packed rootfs in a chroot. If `pack` exits 0, the
@@ -108,6 +155,8 @@ alias like `libpthread.so.0`, and a search path dropped for a `$LIB` token. On e
 musl runs, `graph` must also resolve exactly the files that `ld-musl-x86_64.so.1 --list` maps.
 The nightly workflow sweeps it too, and the same two variables repeat a case.
 
+</details>
+
 The three `a_root_from_a_distro_image` tests in `tests/pack.rs` follow the distro-image recipes in
 `docs/platforms.md`. They need `skopeo` and the network, and one needs `gcc-aarch64-linux-gnu`, so
 they are ignored in the PR suite. `distro-image.yml` runs them weekly and on a PR that changes
@@ -117,15 +166,6 @@ they are ignored in the PR suite. `distro-image.yml` runs them weekly and on a P
 `arm64.yml` packs and runs images on a native arm64 runner each week. On a PR, arm64
 programs run only under qemu, in `tests/cross_arch.rs`. So if you change arm64 behavior, ask a
 maintainer for a run of `arm64.yml`.
-
-```sh
-git clone https://github.com/schubydoo/scratchsmith
-cd scratchsmith
-cargo build
-cargo test            # ldconfig required; other tool-specific tests skip if absent
-                      # (in CI they fail instead — see above)
-cargo run -- doctor   # shows which external tools are present
-```
 
 ## The invariants
 
@@ -152,21 +192,28 @@ A change that breaks one of these is wrong, even with every test green:
 
 ## Making a change
 
-1. **Branch from `main`.** All PRs target `main`. Use a short prefixed name
-   (`feat/…`, `fix/…`, `docs/…`, `ci/…`). External contributors: **fork** the repo and
-   branch there. You do not have push access here. The `no-changelog` label needs
-   triage rights, so a maintainer applies it for you.
-2. **Run the checks** before you push:
+1. **Fork the repo and branch from `main`.** All PRs target `main`. Use a short prefixed name
+   (`feat/…`, `fix/…`, `docs/…`, `ci/…`). A maintainer branches in this repo, with no fork.
+2. **Run these checks** before you push:
+
    ```sh
    cargo fmt --all --check
    cargo clippy --all-targets --all-features -- -D warnings
-   RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --document-private-items
    cargo test --all-features
+   ```
+
+   CI also runs the checks below. Run them too, or wait for CI:
+
+   ```sh
+   RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --document-private-items
+   cargo install --locked typos-cli cargo-deny   # once
    typos                 # spelling; false positives go in _typos.toml
    cargo deny check      # licenses/advisories
-   # when you change a workflow or a composite action (CI adds --online=strict):
+   # when you change a workflow or a composite action (CI adds --online=strict).
+   # It needs uv and ShellCheck:
    uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck
    ```
+
    Some changes need one more step. See [Extra steps for some changes](#extra-steps-for-some-changes).
 3. **Add a changeset** for any user-facing change (see [Changesets](#changesets-release-notes)).
 4. **Open the PR** and fill in the template.
@@ -175,7 +222,7 @@ A change that breaks one of these is wrong, even with every test green:
 
 | You change | Do this in the same PR | What fails without it |
 |---|---|---|
-| A long flag, a `scratchsmith.toml` key, or an action input or output | Document it. The test says where. | `tests/docs_coverage.rs` |
+| A long flag, a `scratchsmith.toml` key, or an action input or output | Document it: a flag in `README.md` or on a page in `docs/`, a key in `docs/configuration.md`, an action input or output in `docs/github-action.md`. | `tests/docs_coverage.rs` |
 | The CLI surface | After a review of the change, run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
 | A `--format json` report or `scratchsmith.toml` | After a review of the change, run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). | the schema golden tests |
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
@@ -272,18 +319,29 @@ Releases are **changesets-only**, driven by [knope][knope]: every user-facing ch
 ships a `.changeset/*.md` fragment, and those fragments (not commit messages) drive both
 the version bump and `CHANGELOG.md`.
 
-```sh
-knope document-change    # scaffolds .changeset/<slug>.md
+Write the file by hand. Give it any name that ends in `.md`, except `README.md`:
+
+```markdown
+---
+default: patch
+---
+
+#### `pack` names the missing file in its error
+
+Before, the error named only the directory.
 ```
 
-…or hand-write a fragment with front-matter `default: patch|minor|major|perf|security|deprecated`
-and a one-line summary as a heading. A `major` fragment bumps the major version, so read
-[COMPATIBILITY.md](COMPATIBILITY.md) before you write one. A deprecation ships two fragments:
-one `minor` for the warning that it adds, and one `deprecated` for the notice.
+`default` is `patch`, `minor`, `major`, `perf`, `security` or `deprecated`. The heading is a one-line
+summary. If you have knope, `knope document-change` makes the file for you.
+
+A `major` fragment bumps the major version, so read [COMPATIBILITY.md](COMPATIBILITY.md) before you
+write one. A deprecation ships two fragments: one `minor` for the warning that it adds, and one
+`deprecated` for the notice.
 
 Internal-only PRs (CI, refactor, tests, docs with no behavior change) need no fragment.
-A docs-only PR needs none even when users read those docs (`README.md`, `docs/`). Apply the
-**`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
+A docs-only PR needs none even when users read those docs (`README.md`, `docs/`). Such a PR gets the
+**`no-changelog`** label instead. It needs triage rights, so a maintainer adds it for you. Never
+hand-edit `CHANGELOG.md`. It is generated.
 
 > Releases are **live** (the `KNOPE_ENABLED` flow is on). The `chore: prepare release …` PR
 > picks up a merged fragment, and that fragment ships once the PR merges. The check for a

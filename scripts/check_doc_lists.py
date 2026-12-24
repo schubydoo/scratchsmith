@@ -89,7 +89,7 @@ def limits() -> list[str]:
     first = f"| {next(iter(LIMITS))} |"
     table = next((text for text in read("docs/inspect.md").split("\n\n") if first in text), "")
     rows = re.findall(r"^\| (.+?) \| (.+?) \|$", table, re.M)[1:]  # without the header
-    found = []
+    found = [] if rows else [f'docs/inspect.md has no limits table with a row "{next(iter(LIMITS))}"']
     for text, _ in rows:
         if not text.startswith(tuple(LIMITS)):
             note(f'scripts/check_doc_lists.py does not compare the limit "{text}" of docs/inspect.md')
