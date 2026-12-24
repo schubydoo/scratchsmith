@@ -471,7 +471,7 @@ fn a_pax_global_header_beneath_a_link_a_file_or_a_deleted_directory_refuses_the_
 
 // A runtime acts on a header before every entry when it has written nothing of the layer yet.
 #[test]
-fn a_leading_pax_global_header_is_checked_against_the_lower_layers_only() {
+fn a_leading_pax_global_header_is_not_checked_against_what_its_layer_adds() {
     use tar::EntryType::Symlink;
     const DIR: &str = "some container runtimes make the directory";
     const USED: &str = "has a file or directory of that name";

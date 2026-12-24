@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use tar::EntryType::{Regular, Symlink};
+use tar::EntryType::{Regular, Symlink, XGlobalHeader};
 
 mod common;
 use common::sha256_hex;
@@ -267,6 +267,25 @@ fn a_layer_that_runtimes_place_another_way_is_refused_on_every_route() {
             }
             assert!(!dest.join("run/app.pid").exists(), "{case}");
         }
+    }
+}
+
+// TASK-911: GNU tar writes its global header first, in `/tmp`, which can be a link in the same tar. A
+// runtime acts on the header before it writes the link.
+#[test]
+fn a_leading_global_header_over_a_link_of_its_layer_unpacks_on_every_route() {
+    let upper = tar_of(&[
+        entry("tmp/GlobalHead.1", XGlobalHeader, "13 comment=a\n"),
+        entry("tmp", Symlink, "var"),
+        file("var/f", "f"),
+    ]);
+    for (route, source, archive) in layer_routes(&[tar_of(&[file("keep", "")]), upper]) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let out = unpack(&archive, source, &dest, &[]);
+        assert_eq!(out.status.code(), Some(0), "{route}: {out:?}");
+        assert!(out.stderr.is_empty(), "{route}: {out:?}");
+        assert_eq!(std::fs::read(dest.join("tmp/f")).unwrap(), b"f", "{route}");
     }
 }
 

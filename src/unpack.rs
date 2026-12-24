@@ -124,9 +124,11 @@ fn run_within(
         left: total,
     };
     for (i, layer) in layers.iter().enumerate() {
-        // `diff_ids` checked the length.
-        let diff_id = diff_ids.as_ref().map(|ids| ids[i].as_str());
-        files += stored.apply(layer, diff_id, dest, &mut applied)?;
+        let diff_id = diff_ids
+            .as_ref()
+            .map(|ids| ids.get(i).context("a layer has no diff ID"))
+            .transpose()?;
+        files += stored.apply(layer, diff_id.map(String::as_str), dest, &mut applied)?;
     }
     let dest_canon =
         std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
@@ -163,7 +165,8 @@ fn run_within(
 // the digest of each layer once decompressed. Docker takes a layer that it already stores with that
 // diff ID on the same lower layers, and then does not read the archive's. So `StoredLayers::apply`
 // compares the two (TASK-861). `None` if the config names none, as that of an OCI artifact such as a
-// Helm chart, which can be other data than a JSON object. No runtime then has a layer to take instead.
+// Helm chart, which can be other data than a JSON object. That is safe to unpack: Docker does not run
+// such an image, and podman runs it with the archive's own layers.
 fn diff_ids(
     blobs: &Blobs,
     manifest: &serde_json::Value,

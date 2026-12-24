@@ -1511,19 +1511,25 @@ Now `unpack` compares each layer with the list, and exits `1` for these:
 - a layer whose diff ID differs from the one in the list. `unpack` refuses it before it applies any
   of it, and the layers before it are already applied
 - a list that is not empty and has another length than the list of layers in the manifest
+- a `diff_ids` that is not a list of strings
 - a manifest that names no config, or a config that is not in the archive
 - a config that starts with `{` and is not valid JSON
 - `rootfs` or `diff_ids` in another case, or given twice
 
 `unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
-JSON keys apply to it without `--platform` too. On a host that does not store the layer, Docker cannot
-unpack or run such an image, so no working image depends on the old reading. Image tools write the
-list from the layers themselves.
+JSON keys apply to it without `--platform` too. If the list is wrong, or the config is missing or is not
+valid JSON, Docker cannot run the image on a host that does not store the layer. So no image that runs
+there depends on the old reading. Docker does run an image with a key in another case or given twice,
+but image tools write each key once, in its spec case.
 
-If the list is missing or empty and the image has layers, `unpack` still exits `0`, with a warning. It
-does the same for a config that is not a JSON object. An OCI artifact that is not a container image,
-such as a Helm chart, has such a config. Docker does not run an image without the list, so it has no
-other layer to run.
+If the list is missing or empty and the image has layers, `unpack` still exits `0`, with a warning. An
+OCI artifact that is not a container image, such as a Helm chart, has a config without the list. Docker
+does not run such an image, and podman runs the layers of the archive. `unpack` gives the same warning
+for a config that does not start with `{`, such as plain text.
+
+It still exits `1`, as before, if it cannot read the platform from such a config when it needs it. That
+is with `--platform` when the index gives no platform. Beside a `manifest.json`, it exits `1` if the
+config is not valid JSON.
 
 </details>
 
@@ -1696,9 +1702,9 @@ use in the image, or cannot be looked up there. It does the same if the name lie
 - that this layer adds as a file or link
 - that is absent and is the name of another such header
 
-A header before every entry and whiteout of its layer is compared only with the layers below, because
-a runtime acts on it before it writes anything of that layer. So `unpack` does not refuse it for a file,
-directory or link that the same layer adds.
+A header before every entry and whiteout of its layer is not compared with the files, directories and
+links that the same layer adds, because a runtime acts on it before it writes any of them. It is still
+compared with the layers below, the whiteouts of its layer and the other headers.
 
 It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through a link
 of the same layer is found after the layer's first writes.
@@ -1708,9 +1714,9 @@ and the directory, because some container runtimes make that directory and `unpa
 prints none if the final tree has the directory, or something else in its place.
 
 `git archive` writes its header first, with the name `pax_global_header`. It passes unless a layer below
-has a file of that name. GNU tar with `--pax-option=KEY=VALUE` writes its header first too, and names
-it `$TMPDIR/GlobalHead.1`, in `/tmp` by default. So a layer from such a tar gets that warning if the
-image has no `/tmp`, and is refused if `/tmp` is a symlink in a layer below. Add
+has a file, directory or link of that name. GNU tar with `--pax-option=KEY=VALUE` writes its header
+first too, and names it `$TMPDIR/GlobalHead.1`, in `/tmp` by default. So a layer from such a tar gets
+that warning if the image has no `/tmp`, and is refused if `/tmp` is a symlink in a layer below. Add
 `globexthdr.name=pax_global_header` to the options to avoid both.
 
 </details>

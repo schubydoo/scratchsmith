@@ -2113,8 +2113,8 @@ names what it refused. Two of them can hit honest input:
 
 - an archive that somebody compressed. Decompress it first.
 - [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
-  the latter with `--pax-option`, if a layer below has a file of its name, or if `/tmp` (or the
-  `$TMPDIR` of the tar run) is a symlink in a layer below.
+  the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
+  `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in a layer below.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2180,6 +2180,7 @@ It refuses these too:
 - an image whose config names other layers in `rootfs.diff_ids`, by their digests once decompressed,
   than the manifest lists, because Docker can take a layer that it already stores by that digest, on
   the same lower layers
+- an image whose manifest names no config, or whose config the archive lacks
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 

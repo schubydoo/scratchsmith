@@ -64,8 +64,8 @@ pub(super) struct LayerScan {
     pub(super) entries: HashMap<PathBuf, LayerEntry>,
     // The names of its PAX global headers after an entry or whiteout, as `global_name` cleans them.
     pub(super) globals: BTreeSet<PathBuf>,
-    // The names of those before every entry and whiteout. A runtime acts on them
-    // before it writes anything of this layer, so only the layers below count.
+    // The names of those before every entry and whiteout. A runtime acts on them before it writes
+    // anything of this layer, so what the layer adds does not count.
     pub(super) leading: BTreeSet<PathBuf>,
 }
 
@@ -350,8 +350,8 @@ pub(super) fn still_absent<'a>(
 // - a symlink in a layer below, or a file there that this layer does not replace with a directory,
 // - a file or link of this layer, or
 // - absent, and the name of another such header, which some runtimes delete again.
-// For a `leading` header, a path, file or link of this layer refuses nothing, since a runtime writes
-// it later, over what it made for the header.
+// For a `leading` header, a file, directory or link that this layer adds refuses nothing, since a
+// runtime writes it later, over what it made for the header.
 // Any other absent directory only gets a warning, since all that differs is that directory. Each
 // such name comes back with the first directory that is absent. An entry beneath a directory makes
 // it in the same way, so it is then not absent. Where a header that is not `leading` stands in the tar
