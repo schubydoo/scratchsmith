@@ -763,7 +763,8 @@ place of an old one or a link.
 
 For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
 the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
-report has a warning. See [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
+report has a warning, or a pack with `--scan-fail-on` can fail. See
+[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 Other sections hold the related rules:
 
