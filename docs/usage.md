@@ -2775,9 +2775,9 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 
 ### The tools that scratchsmith runs
 
-syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
-10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
-and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify` and
+syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
+10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
+error that names the tool and the limit. For syft, grype, ldconfig and the cosign checks of `verify` (`cosign verify` and
 `cosign verify-attestation`), the stop also ends every process in the tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
@@ -2865,8 +2865,8 @@ rules:
 
 - It holds the last 20 lines of the messages. For syft and grype, these are the
   [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
-- For syft, grype, `cosign version`, `cosign verify`, `cosign verify-attestation` or `go install -n`
-  stopped at its time limit, it holds the last 10 lines.
+- For syft, grype, `ldconfig`, `cosign version`, `cosign verify`, `cosign verify-attestation` or
+  `go install -n` stopped at its time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,

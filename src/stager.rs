@@ -3,14 +3,15 @@
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
 use crate::display::printable;
-use crate::error::tool_failed;
+use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// A staged rootfs ready to become an image layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1243,7 +1244,8 @@ pub fn stage(
     symlinks: SymlinkMode,
 ) -> Result<StagedTree> {
     let tree = stage_files(binary, resolution, dest, symlinks)?;
-    configure_loader(dest, resolution)?;
+    // This entry point has no report for the warnings.
+    let _ = configure_loader(dest, resolution)?;
     Ok(tree)
 }
 
@@ -1289,8 +1291,9 @@ pub fn stage_with_includes(
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
     let tree = stage_files_at(binary, resolution, dest, opts.place)?;
-    let includes = stage_default_includes(resolution, dest, opts.nss)?;
-    configure_loader(dest, resolution)?;
+    let mut includes = stage_default_includes(resolution, dest, opts.nss)?;
+    let unlisted = configure_loader(dest, resolution)?;
+    includes.warnings.extend(unlisted);
     Ok((tree, includes))
 }
 
@@ -2227,13 +2230,13 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // image skips the cache before any `ldconfig` call. A static binary has no loader to read
 // either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
 // cache, so it skips both: on Alpine, where `ldconfig` is a stub that writes no cache, it still
-// packs.
-fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<()> {
+// packs. Returns the warnings of `listable`.
+fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     match &resolution.musl {
         Some(search) => write_musl_path_file(dest, search),
         None if is_static(resolution) => {
             crate::verbose::line(|| "no loader cache: the binary is static".to_string());
-            Ok(())
+            Ok(Vec::new())
         }
         None => generate_ld_cache(dest, resolution),
     }
@@ -2244,16 +2247,43 @@ fn is_static(resolution: &Resolution) -> bool {
     resolution.interpreter.is_none() && resolution.libs.is_empty()
 }
 
+// `dirs` without those whose name holds a line break, and a warning for each of these. `list`
+// holds one directory per line, so such a name would add lines of its own, and glibc's ldconfig
+// reads an `include` line there as an instruction.
+fn listable(dirs: BTreeSet<PathBuf>, list: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let (left_out, listed): (Vec<_>, Vec<_>) = dirs
+        .into_iter()
+        .partition(|dir| dir.as_os_str().as_bytes().contains(&b'\n'));
+    let warnings = left_out
+        .iter()
+        .map(|dir| {
+            format!(
+                "the name of the directory {} holds a line break, so {} leaves it out, and the \
+                 loader may not find a library there. Rename the directory.",
+                printable(dir),
+                printable(list)
+            )
+        })
+        .collect();
+    (listed, warnings)
+}
+
 // Write musl's search path file only when the system search found a library outside musl's
 // default directories. Once the file exists, musl searches only what it lists, so it lists
 // those directories and the defaults, sorted, one per line. A library found through the
 // binary's own search path needs no entry, because that search path works in the image too.
-fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
+fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<Vec<String>> {
     let defaults: Vec<PathBuf> = MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
     if search.system_dirs.iter().all(|dir| defaults.contains(dir)) {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let dirs: BTreeSet<&PathBuf> = search.system_dirs.iter().chain(&defaults).collect();
+    let dirs = search
+        .system_dirs
+        .iter()
+        .chain(&defaults)
+        .cloned()
+        .collect();
+    let (dirs, warnings) = listable(dirs, &search.path_file);
     // The raw bytes, as musl reads them: `display()` would turn a non-UTF-8 name into U+FFFD.
     let body: Vec<u8> = dirs
         .iter()
@@ -2271,7 +2301,7 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
                 .join(", ")
         )
     });
-    Ok(())
+    Ok(warnings)
 }
 
 // Regenerate /etc/ld.so.cache inside the staged root. A fresh root has no
@@ -2279,7 +2309,7 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
 // ldconfig (which knows the glibc cache format) build the cache against that root. The host's
 // ldconfig skips libraries of another architecture, so for a loader of another
 // architecture the cache is built in Rust instead (`ldcache`).
-fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
+fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     use std::fmt::Write;
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
@@ -2293,20 +2323,23 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         }
     }
 
+    let all: Vec<PathBuf> = dirs.iter().cloned().collect();
+    let conf = Path::new("/etc/ld.so.conf");
+    let (dirs, warnings) = listable(dirs, conf);
     let mut body = String::new();
     for dir in &dirs {
         let _ = writeln!(body, "{}", dir.display());
     }
-    write_into(dest, Path::new("/etc/ld.so.conf"), body.as_bytes())?;
+    write_into(dest, conf, body.as_bytes())?;
 
-    let dirs: Vec<PathBuf> = dirs.into_iter().collect();
     if let Some(machine) = foreign_loader(resolution) {
-        let cache = crate::ldcache::build(dest, &dirs, machine)?;
+        // This cache takes a directory of any name.
+        let cache = crate::ldcache::build(dest, &all, machine)?;
         write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
     } else {
         refuse_climbing_sonames(dest)?;
         crate::ldcache::link_sonames(dest, &dirs, crate::resolver::host_machine())?;
-        run_ldconfig(dest)?;
+        run_ldconfig(dest, LDCONFIG_LIMIT)?;
     }
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
@@ -2317,7 +2350,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         let shown: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
-    Ok(())
+    Ok(warnings)
 }
 
 // The staged loader's ELF machine when it is not this host's. The loader names the image's
@@ -2703,25 +2736,23 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     Ok(())
 }
 
+// ldconfig takes less than a second for the tree of an image.
+const LDCONFIG_LIMIT: Duration = Duration::from_mins(5);
+
 // Run ldconfig against `root`. It makes no soname link (`-X`): see `refuse_climbing_sonames`.
 // ldconfig lives in a system sbin that is not always on PATH, so try the usual locations; a
 // genuine failure is reported, not skipped.
-fn run_ldconfig(root: &Path) -> Result<()> {
+fn run_ldconfig(root: &Path, limit: Duration) -> Result<()> {
+    let hint = "install glibc tools (libc-bin) to build the loader cache";
     for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
-        match Command::new(prog).arg("-r").arg(root).arg("-X").output() {
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => {
-                let said = crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES);
-                return Err(tool_failed(
-                    Some("ldconfig"),
-                    anyhow!("ldconfig failed:{said}"),
-                ));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).context("running ldconfig"),
+        let mut command = Command::new(prog);
+        command.arg("-r").arg(root).arg("-X");
+        match crate::supplychain::run_captured(command, "ldconfig", hint, limit) {
+            Err(e) if e.is::<ToolMissing>() => {}
+            ran => return ran.map(drop),
         }
     }
-    bail!("ldconfig not found; install glibc tools (libc-bin) to build the loader cache")
+    bail!("ldconfig not found; {hint}")
 }
 
 #[cfg(test)]
