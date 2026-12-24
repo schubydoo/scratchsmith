@@ -49,7 +49,11 @@ impl Readable {
     // Make the directory `at` and the files in it readable. Returns the directories in it.
     fn look(&mut self, at: &Path) -> rustix::io::Result<Vec<PathBuf>> {
         let (up, name) = self.above(at)?;
-        let open = || open_dir(&up, &*name, OFlags::NOFOLLOW);
+        let open = || {
+            let dir = open_dir(&up, &*name, OFlags::NOFOLLOW)?;
+            // Refused without search access, which the list of names does not need.
+            hold(&dir, c".").map(|_| dir)
+        };
         let dir = self.readable(&up, &name, at, Mode::RUSR | Mode::XUSR, open)?;
         let mut dirs = Vec::new();
         for name in names_in(&dir)? {
@@ -173,10 +177,13 @@ fn hold(dir: &OwnedFd, name: &CStr) -> rustix::io::Result<OwnedFd> {
 }
 
 // By the descriptor, because a chmod by name follows a link that takes the name. fchmod refuses an
-// `O_PATH` descriptor.
+// `O_PATH` descriptor. Without `/proc` the path is missing, which must not read as a file that is gone.
 fn set_mode(held: &OwnedFd, mode: Mode) -> rustix::io::Result<()> {
     let path = format!("/proc/self/fd/{}", held.as_raw_fd());
-    rustix::fs::chmod(path, mode)
+    rustix::fs::chmod(path, mode).map_err(|e| match e {
+        Errno::NOENT | Errno::NOTDIR | Errno::LOOP => Errno::OPNOTSUPP,
+        e => e,
+    })
 }
 
 #[cfg(test)]
@@ -215,7 +222,8 @@ mod tests {
         let root = tmp.path().join("rootfs");
         std::fs::create_dir_all(root.join("dir/sub")).unwrap();
         let outside = tmp.path().join("outside");
-        for file in ["dir/sub/file", "one", "plain"] {
+        std::fs::create_dir(root.join("listed")).unwrap();
+        for file in ["dir/sub/file", "listed/file", "one", "plain"] {
             std::fs::write(root.join(file), "x").unwrap();
         }
         std::fs::write(&outside, "x").unwrap();
@@ -227,13 +235,15 @@ mod tests {
         chmod(&root.join("dir/sub/file"), 0);
         chmod(&root.join("dir/sub"), 0o1300);
         chmod(&root.join("dir"), 0o055);
+        // Its names can be read, but no file in it.
+        chmod(&root.join("listed"), 0o644);
         let refused = std::fs::read(root.join("one")).is_err().then_some(());
         required!(refused, "cannot make a file unreadable (running as root?)");
         // The last way is a panic or an early return, which only drops it.
         for by_drop in [false, true] {
             let tree = Readable::make(&root).unwrap();
             assert_eq!(tree.warning(true, true), None);
-            for file in ["dir/sub/file", "one", "two", "plain"] {
+            for file in ["dir/sub/file", "listed/file", "one", "two", "plain"] {
                 assert_eq!(std::fs::read(root.join(file)).unwrap(), b"x", "{file}");
             }
             assert_eq!(std::fs::read_dir(root.join("dir/sub")).unwrap().count(), 1);
@@ -247,12 +257,14 @@ mod tests {
             }
             assert_eq!(mode(&root.join("one")), 0o055);
             assert_eq!(mode(&root.join("dir")), 0o055);
+            assert_eq!(mode(&root.join("listed")), 0o644);
             chmod(&root.join("dir"), 0o755);
             assert_eq!(mode(&root.join("dir/sub")), 0o1300);
             assert_eq!(mode(&root.join("dir/sub/file")), 0);
             chmod(&root.join("dir"), 0o055);
         }
         // For the removal of the directory.
+        chmod(&root.join("listed"), 0o755);
         chmod(&root.join("dir"), 0o755);
         chmod(&root.join("dir/sub"), 0o755);
     }
@@ -304,7 +316,9 @@ mod tests {
         let text = r#"{"name":"app","version":"1.0.0","lockfileVersion":3,"packages":{
             "node_modules/lodash":{"version":"4.17.4"}}}"#;
         std::fs::write(&lock, text).unwrap();
-        chmod(&lock, 0o755);
+        // By fchmod too: chmod is fchmodat on aarch64.
+        let open = std::fs::File::open(&lock).unwrap();
+        open.set_permissions(Permissions::from_mode(0o755)).unwrap();
         let sbom = sbom.then(|| SbomRequest {
             path: base.join(format!("{name}.json")),
             default_path: false,
@@ -397,11 +411,12 @@ mod tests {
         );
     }
 
-    // Lets this thread and its children set no mode by a path, only by an open file as the stage does.
-    fn refuse_chmod() {
+    // Fails fchmodat, which `set_mode` calls, with `errno` in this thread and its children. fchmod, by
+    // which the stage sets a mode, still works.
+    fn refuse_fchmodat(errno: i32) {
         let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
         let call = u32::try_from(libc::SYS_fchmodat).unwrap();
-        let errno = libc::EPERM.cast_unsigned();
+        let errno = errno.cast_unsigned();
         let mut filter = [
             filter(0x20, 0, 0),
             filter(0x15, 1, call),
@@ -425,22 +440,29 @@ mod tests {
     #[test]
     fn a_file_that_stays_unreadable_fails_the_gate_and_else_warns() {
         const CHILD: &str = "SCRATCHSMITH_TEST_STAYS_UNREAD";
+        const ERRNO: &str = "SCRATCHSMITH_TEST_STAYS_UNREAD_ERRNO";
         const LEFT_OUT: &str = "cannot make /app/package-lock.json readable for";
         required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
         if let Some(base) = std::env::var_os(CHILD) {
             let base = Path::new(&base);
-            refuse_chmod();
+            // Without `/proc` it is ENOENT.
+            let errno = std::env::var(ERRNO).unwrap().parse().unwrap();
+            refuse_fchmodat(errno);
+            let why = match errno {
+                libc::ENOENT => "Operation not supported (os error 95)",
+                _ => "Operation not permitted (os error 1)",
+            };
             let report = packed(base, "sbom", true, true, None).unwrap();
             let said = report.warnings.join("\n");
-            let so = "syft (Operation not permitted (os error 1)), so the SBOM does not cover all";
-            assert!(said.contains(&format!("{LEFT_OUT} {so}")), "{said}");
+            let so = "so the SBOM does not cover all files";
+            let left_out = format!("{LEFT_OUT} syft ({why}), {so}");
+            assert!(said.contains(&left_out), "{said}");
             let fail_on = Some(Severity::Critical);
             let err = packed(base, "gate", true, false, Some(ScanRequest { fail_on }));
             let err = err.unwrap_err().to_string();
             let gate = "--scan-fail-on cannot pass this pack: ";
             assert!(err.starts_with(&format!("{gate}{LEFT_OUT} grype")), "{err}");
-            assert_eq!(mode(&base.join("sbom").join(LOCK)), 0o055);
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -451,14 +473,19 @@ mod tests {
             std::fs::read(&file).is_err().then_some(())
         };
         required!(refused, "cannot make a file unreadable (running as root?)");
-        rerun(
-            "pack::readable::tests::a_file_that_stays_unreadable_fails_the_gate_and_else_warns",
-            [
-                (CHILD, tmp.path().to_path_buf()),
-                ("TMPDIR", "/no/such/directory".into()),
-            ],
-        )
-        .unwrap();
+        for errno in [libc::EPERM, libc::ENOENT] {
+            let base = tmp.path().join(errno.to_string());
+            std::fs::create_dir(&base).unwrap();
+            rerun(
+                "pack::readable::tests::a_file_that_stays_unreadable_fails_the_gate_and_else_warns",
+                [
+                    (CHILD, base),
+                    (ERRNO, errno.to_string().into()),
+                    ("TMPDIR", "/no/such/directory".into()),
+                ],
+            )
+            .unwrap();
+        }
     }
 
     #[test]

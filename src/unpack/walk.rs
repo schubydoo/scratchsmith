@@ -207,7 +207,7 @@ fn walk_in_root(
 }
 
 // Open the extraction root as the walk starts from it: O_PATH, never through a final symlink.
-fn open_root(root: &Path) -> rustix::io::Result<OwnedFd> {
+pub(super) fn open_root(root: &Path) -> rustix::io::Result<OwnedFd> {
     use rustix::fs::{Mode, OFlags};
     rustix::fs::openat(
         rustix::fs::CWD,

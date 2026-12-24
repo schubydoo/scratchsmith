@@ -821,13 +821,17 @@ The pack cannot see a loss in these cases:
 
 A staged file keeps the read, write and execute bits of its source. If they give the owner no read
 access, as in mode `0055`, syft and grype would leave the file out. So `pack` gives the owner that
-access while the two tools run, and then sets the mode back. A pack
-changes the mode in the `--output` directory only if it
+access while the two tools run, and then sets the mode back. A pack changes the mode in the
+`--output` directory only if it
 [stages in that directory itself](#stage-a-rootfs-directory-and-build-no-image). If such a pack is
 killed while a tool runs, the file keeps the added read access.
 
-If `pack` cannot make a file readable, a pack with `--scan-fail-on` fails with exit code 1. Without
-that gate, the report has a warning that names the file.
+If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
+fails with exit code 1. Without that gate, the report has a warning that names the first such file and
+counts the others.
+
+An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
+such a file when it builds the layer, so give the owner of the source file read access.
 
 #### The configuration of syft and grype
 
@@ -2099,12 +2103,19 @@ bits, with the mode and the owner that the image gives it. The `privileged_paths
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
+`unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
+error for each one in the final image, with its path and type. It also warns about
+[a PAX global header](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
+container runtimes make a directory that the unpacked tree lacks.
+
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. Two of them can hit honest input:
+names what it refused. Three of them can hit honest input:
 
 - an archive that somebody compressed. Decompress it first.
 - an OCI artifact that is not a container image, such as a Helm chart. `unpack` cannot read it.
+- [a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
+  `--pax-option`, if `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in the image.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2149,6 +2160,11 @@ It also refuses an entry that a container runtime reads another way:
 - an empty GNU long name or link
 - in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
+- in a layer, a PAX global header that is malformed, is over 1 MiB, or has
+  [a name that a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on)
+- in a layer,
+  [a hard link that differs from its AUFS file](deprecations.md#a-hard-link-that-differs-from-its-aufs-file)
+  (found only as `unpack` writes the layer)
 
 It refuses these whiteouts:
 
@@ -2156,6 +2172,7 @@ It refuses these whiteouts:
 - a whiteout and an entry for the same path or beneath it
 - a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
   directory at that path
+- a character device with the number 0:0, which the overlay storage of Docker reads as a whiteout
 
 It refuses these too:
 
@@ -2199,9 +2216,9 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
 | The path of one entry, before or after its symlinks resolve | 64 KiB |
-| The paths of one layer's entries and whiteouts, in all | 256 MiB |
-| Parent directories that one entry makes, or that its path in a layer names | 1,024 |
-| The setuid, setgid and restricted directory paths and the hard link names that `unpack` records, in all | 64 MiB |
+| The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
+| Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
+| The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
@@ -2347,9 +2364,11 @@ These cases are fine or need care:
   layer. `unpack` finds this case only as it writes the layer. So the whiteouts and earlier
   entries of the layer are already applied when it exits `1`.
 
-`unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
-Docker does. It refuses one between an extension header and the entry that it describes, because
-some tar readers apply the extension header to that entry and Docker drops it.
+`unpack` reads every gzip member of a layer, as Docker does. A PAX global header describes
+no file, so `unpack` skips each one that it does not refuse. It finds a name in use through a link of
+the same layer only as it writes the layer. It also refuses a PAX global header between an extension
+header and the entry that it describes, because some tar readers apply the extension header to that
+entry and Docker drops it.
 
 </details>
 

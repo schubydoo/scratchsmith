@@ -1180,7 +1180,7 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
     let setid = tar_with_modes(&[("bin", tar::EntryType::Regular, 0o4755)]);
     let err = apply_layer(Cursor::new(&setid), &dest, &mut near(3)).unwrap_err();
     assert!(
-        format!("{err:#}").contains(&format!("run past {MAX_RECORD_BYTES} bytes")),
+        format!("{err:#}").contains(&format!("take more than {MAX_RECORD_BYTES} bytes")),
         "{err:#}"
     );
     apply_layer(Cursor::new(&setid), &dest, &mut near(4)).unwrap();
@@ -1191,6 +1191,35 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
         "{err:#}"
     );
     apply_layer(Cursor::new(&held), &dest, &mut near(4)).unwrap();
+    let kept = tar_with_modes(&[(".wh..wh.plnk/a", tar::EntryType::Regular, 0o644)]);
+    apply_layer(Cursor::new(&kept), &dest, &mut near(14)).unwrap_err();
+    apply_layer(Cursor::new(&kept), &dest, &mut near(15)).unwrap();
+    // The name `q/g`, its directory `q`, and what the record takes beside them.
+    let header = || {
+        let mut header = raw_name(b"q/g", &pax(&[("comment", "a")]).1);
+        header.0.set_entry_type(tar::EntryType::XGlobalHeader);
+        Cursor::new(tar_raw(vec![header]))
+    };
+    let err = apply_layer(header(), &dest, &mut near(HEADER_COST + 3)).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("PAX global header names"),
+        "{err:#}"
+    );
+    let mut last = near(HEADER_COST + 4);
+    apply_layer(header(), &dest, &mut last).unwrap();
+    apply_layer(header(), &dest, &mut last).unwrap();
+}
+
+// The tree is read before the image's modes can close a directory of it.
+#[test]
+fn a_closed_directory_does_not_hide_a_header_warning() {
+    let mut header = raw_name(b"q/a/g", &pax(&[("comment", "a")]).1);
+    header.0.set_entry_type(tar::EntryType::XGlobalHeader);
+    let mut closed = owned("q", 0, 0, 0);
+    closed.0.set_entry_type(tar::EntryType::Directory);
+    let report = report_of(vec![vec![header], vec![closed]]);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("the directory \"q/a\" for"));
 }
 
 // TASK-514: a whiteout's errors name the directory as the user gave it, not its canonical path.
@@ -1249,7 +1278,278 @@ fn an_entry_drops_the_link_record_of_its_inode_number() {
     let id = DirId::of(&rustix::fs::stat(&dir).unwrap());
     let mut applied = Applied::default();
     applied.linked.insert(id, None);
+    applied.aufs_files.insert(id);
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
-    assert!(applied.linked.is_empty());
+    assert!(applied.linked.is_empty() && applied.aufs_files.is_empty());
+}
+
+// An entry of `owned` that holds `body`.
+fn kept(name: &str, body: &[u8], mode: u32, uid: u64) -> (tar::Header, Vec<u8>) {
+    let (mut h, _) = owned(name, mode, uid, 0);
+    h.set_size(body.len() as u64);
+    (h, body.to_vec())
+}
+
+// A hard link to `target` whose entry gives `mode` and `uid`.
+fn link_to(name: &str, target: &str, mode: u32, uid: u64) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, mode, uid, 0);
+    e.0.set_entry_type(tar::EntryType::Link);
+    e.0.set_link_name(target).unwrap();
+    e
+}
+
+fn dir(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, 0o700, 0, 0);
+    e.0.set_entry_type(tar::EntryType::Directory);
+    e
+}
+
+// TASK-862: some runtimes make a file of its own from the one kept in the AUFS link directory.
+#[test]
+fn a_hard_link_that_differs_from_its_aufs_file_refuses_the_layer() {
+    const FILE: &str = ".wh..wh.plnk/1.2";
+    let first = || kept(FILE, b"first", 0o4755, 0);
+    let mut rooted = raw_name(b"/.wh..wh.plnk/1.2", b"second");
+    rooted.0.set_mode(0o755);
+    let symlink = |name: &str, target: &str| {
+        let mut e = owned(name, 0o777, 0, 0);
+        e.0.set_entry_type(tar::EntryType::Symlink);
+        e.0.set_link_name(target).unwrap();
+        e
+    };
+    for (case, layer) in [
+        ("mode", vec![first(), link_to("tool", FILE, 0o755, 0)]),
+        ("owner", vec![first(), link_to("tool", FILE, 0o4755, 7)]),
+        (
+            "text of the link",
+            vec![
+                first(),
+                link_to("tool", "x/.././.wh..wh.plnk//1.2", 0o755, 0),
+            ],
+        ),
+        (
+            "a second link",
+            vec![
+                first(),
+                link_to("a", FILE, 0o4755, 0),
+                link_to(".wh..wh.plnk/b", FILE, 0o755, 0),
+            ],
+        ),
+        (
+            "the last part alone",
+            vec![
+                first(),
+                kept(".wh..wh.plnk/d/1.2", b"second", 0o4755, 0),
+                link_to("tool", FILE, 0o4755, 0),
+            ],
+        ),
+        (
+            "written again through a link",
+            vec![
+                first(),
+                symlink("z", ".wh..wh.plnk"),
+                kept("z/1.2", b"second", 0o4755, 0),
+                link_to("tool", FILE, 0o4755, 0),
+            ],
+        ),
+        (
+            "a second file of that name before it",
+            vec![
+                kept(".wh..wh.plnk/d/1.2", b"longer than first", 0o4755, 0),
+                first(),
+                link_to("tool", FILE, 0o4755, 0),
+            ],
+        ),
+        (
+            "written again by a rooted name",
+            vec![first(), rooted, link_to("tool", FILE, 0o755, 0)],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = tar_raw(layer);
+        let err =
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("mode and owner of the AUFS file"),
+            "{case}: {err:#}"
+        );
+    }
+}
+
+// Each name that such a runtime makes is a file of its own, but here all are one file, and a link to
+// any of them sets the mode of all.
+#[test]
+fn a_hard_link_to_another_name_of_an_aufs_file_is_refused() {
+    const FILE: &str = ".wh..wh.plnk/1.2";
+    let lower = || {
+        vec![
+            kept(FILE, b"x", 0o755, 0),
+            link_to("a", FILE, 0o755, 0),
+            link_to("b", FILE, 0o755, 0),
+        ]
+    };
+    let mut through = owned("z", 0o777, 0, 0);
+    through.0.set_entry_type(tar::EntryType::Symlink);
+    through.0.set_link_name(".wh..wh.plnk").unwrap();
+    let mut one_layer = lower();
+    one_layer.push(link_to("c", "a", 0o4755, 0));
+    for (case, layers) in [
+        ("in one layer", vec![one_layer]),
+        (
+            "in a later layer",
+            vec![lower(), vec![link_to("c", "a", 0o4755, 0)]],
+        ),
+        (
+            "through a link",
+            vec![vec![
+                kept(FILE, b"x", 0o755, 0),
+                through,
+                link_to("c", "z/1.2", 0o755, 0),
+            ]],
+        ),
+        (
+            "by a rooted name",
+            vec![vec![
+                kept(FILE, b"x", 0o755, 0),
+                link_to("c", "/.wh..wh.plnk/1.2", 0o755, 0),
+            ]],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        let mut last = Ok(0);
+        for layer in layers {
+            last = apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied);
+        }
+        let err = format!("{:#}", last.unwrap_err());
+        assert!(
+            err.contains("another name of an AUFS file"),
+            "{case}: {err}"
+        );
+    }
+    // A file that replaced one of the names is not that file.
+    let report = report_of(vec![
+        lower(),
+        vec![owned("a", 0o4755, 0, 0), link_to("c", "a", 0o4755, 0)],
+    ]);
+    assert_eq!(report.stripped_setid, ["/a", "/c"]);
+}
+
+#[test]
+fn a_layer_with_honest_aufs_entries_unpacks() {
+    let empty = || {
+        vec![
+            dir(".wh..wh.aufs/"),
+            dir(".wh..wh.orph/"),
+            dir(".wh..wh.plnk/"),
+            owned("after", 0o644, 0, 0),
+        ]
+    };
+    assert_eq!(report_of(vec![empty()]).files, 1);
+    let mut linked = empty();
+    linked.push(kept(".wh..wh.plnk/1.2", b"x", 0o4755, 0));
+    linked.push(link_to("bin/a", ".wh..wh.plnk/1.2", 0o4755, 0));
+    linked.push(link_to("bin/b", ".wh..wh.plnk/1.2", 0o4755, 0));
+    // The last part of a name is that of the kept file, but neither link leads there.
+    linked.push(kept("c/1.2", b"y", 0o644, 0));
+    linked.push(link_to("c/link", "c/1.2", 0o644, 0));
+    let report = report_of(vec![linked]);
+    assert_eq!(
+        report.stripped_setid,
+        ["/.wh..wh.plnk/1.2", "/bin/a", "/bin/b"]
+    );
+    // Docker keeps no file for a rooted name, so there is none that the link differs from.
+    let rooted = raw_name(b"/.wh..wh.plnk/1.2", b"x");
+    let link = link_to("tool", ".wh..wh.plnk/1.2", 0o4755, 0);
+    assert_eq!(report_of(vec![vec![rooted, link]]).files, 2);
+}
+
+// A device or FIFO entry, with the bytes of its number fields.
+fn node(
+    name: &str,
+    kind: tar::EntryType,
+    major: [u8; 8],
+    minor: [u8; 8],
+) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, 0o666, 0, 0);
+    e.0.set_entry_type(kind);
+    let ustar = e.0.as_ustar_mut().unwrap();
+    ustar.dev_major = major;
+    ustar.dev_minor = minor;
+    e
+}
+
+const ZERO: [u8; 8] = *b"0000000\0";
+
+// TASK-863: overlay storage reads such a device as a whiteout. Go reads a blank or base-256 field
+// too, and the kernel keeps 12 bits of the major number and 20 of the minor.
+#[test]
+fn a_character_device_with_the_number_zero_refuses_the_layer() {
+    use tar::EntryType::Char;
+    for (major, minor) in [
+        (ZERO, ZERO),
+        ([0; 8], *b"       \0"),
+        (*b"\x80\0\0\0\0\0\0\0", ZERO),
+        (*b"0010000\0", ZERO),
+        (ZERO, *b"4000000\0"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), b"lower").unwrap();
+        let layer = tar_raw(vec![
+            owned("first", 0o644, 0, 0),
+            node("a", Char, major, minor),
+        ]);
+        let err =
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("refusing entry \"a\" in a layer: a character device"),
+            "{major:?} {minor:?}: {err:#}"
+        );
+        assert_eq!(std::fs::read(tmp.path().join("a")).unwrap(), b"lower");
+        assert!(!tmp.path().join("first").exists());
+    }
+}
+
+#[test]
+fn each_device_and_fifo_of_the_final_image_gets_a_warning() {
+    use tar::EntryType::{Block, Char, Fifo};
+    let null = |name| node(name, Char, *b"0000001\0", *b"0000003\0");
+    let report = report_of(vec![
+        vec![
+            null("dev/null"),
+            node("dev/console", Char, *b"0000005\0", *b"0000001\0"),
+            node("dev/sda", Block, *b"0000010\0", ZERO),
+            node("dev/zero-block", Block, ZERO, ZERO),
+            node("dev/odd", Char, *b"x\0\0\0\0\0\0\0", ZERO),
+            node("run/pipe", Fifo, ZERO, ZERO),
+            link_to("run/link", "run/pipe", 0o666, 0),
+            null("replaced"),
+            null("deleted"),
+            null("gone/null"),
+            null("cleared/null"),
+        ],
+        // The same device again is one warning, and what a later layer takes away is none.
+        vec![
+            null("dev/null"),
+            owned("replaced", 0o644, 0, 0),
+            owned(".wh.deleted", 0o644, 0, 0),
+            owned("gone", 0o644, 0, 0),
+            owned("cleared/.wh..wh..opq", 0o644, 0, 0),
+        ],
+    ]);
+    let wrote =
+        |path, what| format!("wrote an empty file at \"{path}\", which is a {what} in the image");
+    assert_eq!(
+        report.warnings,
+        [
+            wrote("/dev/console", "character device 5:1"),
+            wrote("/dev/null", "character device 1:3"),
+            wrote("/dev/odd", "character device"),
+            wrote("/dev/sda", "block device 8:0"),
+            wrote("/dev/zero-block", "block device 0:0"),
+            wrote("/run/link", "FIFO"),
+            wrote("/run/pipe", "FIFO"),
+        ]
+    );
 }
