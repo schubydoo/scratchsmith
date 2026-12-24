@@ -9,6 +9,7 @@ mod package_lookup;
 mod readable;
 mod tag;
 mod target;
+mod unfound;
 mod view;
 
 use self::add_binary::{add_binary_libs, loadable_dsts};
@@ -19,6 +20,7 @@ use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, repor
 use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
+use self::unfound::{Image, Loads};
 use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
@@ -213,6 +215,8 @@ struct StagedRootfs {
     relative_needs: Vec<(PathBuf, String)>,
     /// See `token_needs`. Every sink checks them once everything is staged.
     token_needs: Vec<TokenNeed>,
+    /// Every sink checks it once everything is staged.
+    loads: Option<Loads>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -362,8 +366,6 @@ fn build_rootfs(
         },
     )?;
     warnings.extend(warn_of_linked_name(&tree, opts, builds_image));
-    let interpreter = resolution.interpreter_path();
-    let libc = resolution.libc();
     let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
     clock.timings.stage_ms = millis(staging);
     Ok(StagedRootfs {
@@ -373,8 +375,9 @@ fn build_rootfs(
         will_not_start,
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
-        interpreter,
-        libc,
+        loads: Loads::new(&start, &added.binaries, &resolution, opts),
+        interpreter: resolution.interpreter_path(),
+        libc: resolution.libc(),
         bundled,
         added,
         clock,
@@ -510,6 +513,17 @@ fn workdir_warnings<'a>(
             display::printable(from.parent().unwrap_or(Path::new("/"))),
         ))
     })
+}
+
+fn unfound_warnings(
+    loads: Option<&Loads>,
+    dest: &Path,
+    workdir: Option<&str>,
+    opts: &PackOptions,
+) -> Vec<String> {
+    let env = &opts.image.env;
+    let image = Image { dest, workdir, env };
+    loads.map_or(Vec::new(), |loads| loads.warnings(&image))
 }
 
 // A warning when the kernel cannot open a relative PT_INTERP, which is staged under `/`.
@@ -1593,6 +1607,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         size,
         mut warnings,
         token_needs,
+        loads,
         interpreter,
         libc,
         bundled,
@@ -1614,6 +1629,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     )?;
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
+    warnings.extend(unfound_warnings(loads.as_ref(), dest, None, opts));
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -1691,6 +1707,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut will_not_start,
         relative_needs,
         token_needs,
+        loads,
         interpreter,
         libc,
         bundled,
@@ -1727,6 +1744,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
+    warnings.extend(unfound_warnings(loads.as_ref(), &dest, workdir, opts));
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.

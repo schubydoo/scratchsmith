@@ -846,14 +846,17 @@ pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Read back a new-format cache's entries. The tests compare a cache the host's `ldconfig`
-/// wrote with ours, and the fuzz target reads back what `build` wrote.
+/// Read back the entries of a cache's new format, which `ldconfig` before glibc 2.32 writes after
+/// an old one. `pack` asks it what the image's loader finds. The tests compare a cache the host's
+/// `ldconfig` wrote with ours, and the fuzz target reads back what `build` wrote.
 ///
 /// # Errors
 ///
-/// Fails if `bytes` is not a new-format cache, or if an entry or its strings run past the end.
+/// Fails if `bytes` holds no new-format cache, or if an entry or its strings run past the end.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
-    use anyhow::bail;
+    let start = bytes.windows(MAGIC.len()).position(|at| at == MAGIC);
+    // Its offsets count from its own header.
+    let bytes = &bytes[start.context("not a new-format ld.so.cache")?..];
     let u32_at = |o: usize| -> Result<u32> {
         Ok(u32::from_le_bytes(
             bytes.get(o..o + 4).context("truncated")?.try_into()?,
@@ -864,9 +867,6 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         let end = rest.iter().position(|&b| b == 0).context("unterminated")?;
         Ok(rest[..end].to_vec())
     };
-    if !bytes.starts_with(MAGIC) {
-        bail!("not a new-format ld.so.cache");
-    }
     let n = u32_at(20)? as usize;
     (0..n)
         .map(|i| {
@@ -1937,6 +1937,19 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let err = scan(tmp.path(), &[], goblin::elf::header::EM_RISCV).unwrap_err();
         assert!(err.to_string().contains("no loader cache format"), "{err}");
+    }
+
+    #[test]
+    fn parse_reads_the_new_format_after_an_old_one() {
+        let entries = [Entry {
+            soname: b"liba.so".to_vec(),
+            path: b"/opt/liba.so".to_vec(),
+            flags: FLAG_ELF_LIBC6,
+        }];
+        // `ldconfig -c compat`, the default before glibc 2.32.
+        let old = [b"ld.so-1.7.0\0\0\0\0\0", &encode(&entries).unwrap()[..]].concat();
+        assert_eq!(parse(&old).unwrap(), entries);
+        assert!(parse(b"ld.so-1.7.0").is_err());
     }
 
     #[test]
