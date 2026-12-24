@@ -136,8 +136,6 @@ crane tag "$image" "$TAG"
   remove the `make` line here.
 - By default, cosign records the signature in Sigstore's public log. See
   [Sign with your own key](#sign-with-your-own-key).
-- Do not name the key variable `COSIGN_KEY`. cosign reads that variable as its option `--key`, and the
-  signature check in `install.sh` then fails.
 - For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
   crane look for the login under that address.
 - To push with no signature, replace the last four lines with
