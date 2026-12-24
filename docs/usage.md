@@ -2184,7 +2184,8 @@ names what it refused. These can hit honest input:
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 - [rare valid content](deprecations.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
-- in rare cases, [a valid archive](deprecations.md#the-archive-that-unpack-reads).
+- in rare cases, [a valid archive](deprecations.md#the-archive-that-unpack-reads), such as one that
+  `docker save` wrote from two images for one platform.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write no such content in an image. So do not run a
 refused image until you know who built it, or that the cause of the refusal is harmless.
