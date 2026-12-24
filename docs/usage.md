@@ -1944,7 +1944,7 @@ scratchsmith --verbose pack --no-build -o rootfs ./app
 scratchsmith graph --verbose ./app
 ```
 
-`pack` and `graph` then print one line on standard error for each decision, each starting
+The command then prints one line on standard error for each decision, each starting
 `verbose: `. Each line says one of these:
 
 - the directories that an object searches
@@ -1958,6 +1958,8 @@ scratchsmith graph --verbose ./app
   it writes)
 - for `pack --push`: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded
+- for `pack --push`, `index` and `verify`: that the stored username and password are not used,
+  because the registry asks for no login
 - for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
   with another value
 
@@ -3039,11 +3041,12 @@ anonymous access and the plain HTTP rule.
 
 `--push`, `index` and `verify` use these time limits:
 
-- Connection: if a registry or token host does not accept the connection within 30 seconds, the
-  command gives up. The error names the endpoint.
+- Connection: each try to connect to a registry or token host ends after 30 seconds. With no stored
+  login, a command tries a silent registry two or three times, so it gives up after up to about
+  90 seconds. The error names the endpoint.
   [Logins and token servers](#logins-and-token-servers) says when the command goes on instead.
 - Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
-  fails.
+  fails. So does the request for an anonymous token at a token server on another host.
 - Registry reads: there is no limit. A slow upload of a large layer is not cut off. A registry
   that accepts the connection and then sends nothing keeps the command waiting.
 
@@ -3086,7 +3089,8 @@ answer decides what happens to the login, and no later one sends it to another a
 - Another challenge, such as Basic: the registry itself gets the username and password, as Basic
   auth.
 - No challenge: scratchsmith goes on without the username and password. If the command then fails
-  with a `401`, configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
+  with a `401`, configure the registry to answer `/v2/` with a `WWW-Authenticate` header. With
+  `--verbose`, a line says that the login is not used.
 
 An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.
 
@@ -3098,8 +3102,12 @@ request, even if a later one leads back to the registry. See
 
 A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
-to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with
-a username and password, it prints a warning and goes on without them.
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
+asks for a longer pause in seconds with a `Retry-After` header, that pause is as long as it asks, up to
+10 seconds. After a try that ends at a time limit, scratchsmith asks once more, and stops at the second
+such try. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
+that is not `http` or `https`. If the last try fails with a username and password, it prints a warning
+and goes on without them.
 
 Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
 token. If that fails, it prints a warning with the reason and goes on without a token. The command then

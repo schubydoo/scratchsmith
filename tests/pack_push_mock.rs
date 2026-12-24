@@ -580,6 +580,54 @@ fn a_registry_that_changes_its_challenge_never_gets_the_login_sent_to_a_realm() 
 }
 
 #[test]
+fn an_index_push_keeps_a_basic_login_when_the_challenge_changes() {
+    // TASK-843. `/v2/` asks for Basic first and for a token later. The registry serves the source
+    // only to the login, so a token that came without it does not do.
+    use wiremock::matchers::{header, method, path_regex};
+    let (rt, server) = mock_registry();
+    let bearer = format!(r#"Bearer realm="{}/token",service="s""#, server.uri());
+    let bearer = ("WWW-Authenticate", bearer.as_str());
+    let basic = ("WWW-Authenticate", BASIC);
+    mount_get(&rt, &server, "/v2/", 1, 401, Some(basic));
+    mount_get(&rt, &server, "/v2/", u64::MAX, 401, Some(bearer));
+    mount_get(&rt, &server, "/token", u64::MAX, 200, None);
+    let config = r#"{"architecture":"amd64","os":"linux"}"#;
+    let digest = format!("sha256:{}", common::sha256_hex(config.as_bytes()));
+    let manifest = format!(r#"{{"schemaVersion":2,"config":{{"digest":"{digest}"}}}}"#);
+    rt.block_on(async {
+        for (at, body) in [
+            ("^/v2/app/manifests/", &*manifest),
+            ("^/v2/app/blobs/", config),
+        ] {
+            wiremock::Mock::given(method("GET"))
+                .and(path_regex(at))
+                .and(header("Authorization", LOGIN))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+            wiremock::Mock::given(method("GET"))
+                .and(path_regex(at))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(401).insert_header(bearer.0, bearer.1),
+                )
+                .with_priority(9)
+                .mount(&server)
+                .await;
+        }
+    });
+    let target = format!("{}/app:1", server.address());
+    let source = format!("{}/app:amd64", server.address());
+    let (code, stderr, seen) = run_with_login(&rt, &server, &["index", &target, &source]);
+    assert_eq!(code, Some(0), "{stderr} {seen:?}");
+    assert!(
+        !seen
+            .iter()
+            .any(|(at, auth)| at == "/token" && auth == LOGIN),
+        "{seen:?}"
+    );
+}
+
+#[test]
 fn a_login_works_at_a_registry_that_redirects_its_challenge() {
     // TASK-808. The probe follows the redirect, so the login is used as the last answer asks.
     let Some(bin) = small_fixture() else {
@@ -937,6 +985,26 @@ fn a_realm_that_refuses_the_login_behind_a_redirect_does_not_fail_the_push() {
             !others.iter().any(|(at, _)| at == "/elsewhere"),
             "{others:?}"
         );
+    }
+}
+
+#[test]
+fn verbose_says_that_a_stored_login_is_not_used() {
+    // TASK-843. A registry that names no challenge gets no login.
+    let (rt, server) = mock_registry();
+    mount_get(&rt, &server, "/v2/", u64::MAX, 200, None);
+    let target = format!("{}/app:1", server.address());
+    let source = format!("{}/app:amd64", server.address());
+    for verbose in [true, false] {
+        let mut args = vec!["index", &target, &source];
+        args.extend(verbose.then_some("--verbose"));
+        let (_, stderr, seen) = run_with_login(&rt, &server, &args);
+        let line = format!(
+            "verbose: {} asks for no login at /v2/, so the stored login for it is not used",
+            server.address()
+        );
+        assert_eq!(stderr.lines().any(|l| l == line), verbose, "{stderr}");
+        assert!(!seen.iter().any(|(_, auth)| auth == LOGIN), "{seen:?}");
     }
 }
 

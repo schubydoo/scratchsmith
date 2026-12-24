@@ -83,7 +83,7 @@ pub fn push_to_registry(
     let by_digest = by_digest(&reference, &pushed_digest);
 
     let digest_ref = rt.block_on(async {
-        let auth = auth.await?;
+        let (auth, _) = auth.await?;
         // The pack report is the single user-facing line (like the other sinks); don't
         // print here too.
         client
@@ -380,7 +380,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
         client, rt, auth, ..
     } = open_session(reference, Access::Pull)?;
     let (raw, served) = rt.block_on(async {
-        let auth = auth.await?;
+        let (auth, _) = auth.await?;
         client
             .pull_manifest_raw(reference, &auth, CHILD_MANIFEST_TYPES)
             .await
@@ -502,13 +502,13 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         last_put,
     } = open_session(&target_ref, Access::Push)?;
     rt.block_on(async {
-        let auth = auth.await?;
+        let (auth, holds_login) = auth.await?;
         // On a registry that sends a Bearer challenge, get the pull token once. The fetches
         // below share the cache, and on a cold cache each would ask for its own token. A
-        // failure here is left to the fetches, which report it per source as before. With a Basic
-        // login held (`hold_basic`), this asks without it. A registry that still asks for Basic
-        // gives no token, so the login stays held.
-        if let Some((_, first)) = source_refs.first() {
+        // failure here is left to the fetches, which report it per source as before. Not with a
+        // Basic login held: this asks without it, so a registry that asks for Bearer by now would
+        // give an anonymous token, which takes the login's place.
+        if let Some((_, first)) = source_refs.first().filter(|_| !holds_login) {
             let _ = client.auth(first, &auth, RegistryOperation::Pull).await;
         }
         // `buffered` keeps input order, so the index and its digest do not depend on which
@@ -1011,7 +1011,14 @@ async fn login_with_password(
             late,
         } => (realm, service, late),
         Challenge::Other => return Ok(RegistryAuth::Basic(user, pass)),
-        Challenge::None => return Ok(RegistryAuth::Anonymous),
+        Challenge::None => {
+            crate::verbose::line(|| {
+                format!(
+                    "{endpoint} asks for no login at /v2/, so the stored login for it is not used"
+                )
+            });
+            return Ok(RegistryAuth::Anonymous);
+        }
         Challenge::Failed(why) => return without_login(&why),
     };
     url.query_pairs_mut()
@@ -1133,7 +1140,7 @@ enum Challenge {
 }
 
 // The waits before each probe of `/v2/`. A failed probe says nothing about the login, so a short
-// outage must not turn into a push without it.
+// outage must not turn into a push without it. An answer can ask for a longer wait.
 const PROBE_WAITS: [Duration; 4] = [
     Duration::ZERO,
     Duration::from_millis(250),
@@ -1141,15 +1148,20 @@ const PROBE_WAITS: [Duration; 4] = [
     Duration::from_secs(2),
 ];
 
+// The longest wait that a `Retry-After` header gets. The registry chooses its value.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
+
 // The auth challenge that `/v2/` answers with, its realm checked by `token_realm`. Both logins use
-// it, so both see every challenge and the same checks (TASK-468). A failed probe is repeated, and
-// each repeat gets every check. A registry that cannot be reached at the first try is an error.
+// it, so both see every challenge and the same checks (TASK-468). A failed probe is repeated if
+// that can help, and each repeat gets every check. A registry that cannot be reached at the first
+// try is an error.
 async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challenge> {
     let mut why = String::new();
     let mut answered = None;
+    let (mut asked, mut timed_out) = (Duration::ZERO, false);
     for (n, wait) in PROBE_WAITS.into_iter().enumerate() {
-        tokio::time::sleep(wait).await;
-        match probe_v2(http, endpoint).await {
+        tokio::time::sleep(wait.max(asked)).await;
+        let failed = match probe_v2(http, endpoint).await {
             Ok(Probe::Answer {
                 answer,
                 redirected,
@@ -1158,10 +1170,18 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
                 answered = Some((answer, plain_hop, redirected || n > 0));
                 break;
             }
-            Ok(Probe::Failed(e)) => why = e,
-            Err(e) if n == 0 => return Err(e),
-            Err(e) => why = format!("{e:#}"),
-        }
+            Err(failed) if n == 0 => return Err(anyhow::Error::msg(failed.why)),
+            Ok(Probe::Failed(failed)) | Err(failed) => failed,
+        };
+        why = failed.why;
+        asked = match failed.again {
+            Again::After(wait) => wait.min(RETRY_AFTER_MAX),
+            Again::Once if !timed_out => {
+                timed_out = true;
+                Duration::ZERO
+            }
+            Again::Once | Again::Never => break,
+        };
     }
     let Some((probe, plain_hop, late)) = answered else {
         return Ok(Challenge::Failed(why));
@@ -1221,8 +1241,41 @@ enum Probe {
         redirected: bool,
         plain_hop: Option<reqwest::Url>,
     },
-    // No challenge, but a 429 or 5xx, or a redirect target that gave no answer. Why, escaped.
-    Failed(String),
+    // No challenge, but a 429 or 5xx, or a redirect target that gave no answer.
+    Failed(FailedProbe),
+}
+
+struct FailedProbe {
+    // Escaped for display.
+    why: String,
+    again: Again,
+}
+
+// Whether to probe again after a failed probe.
+enum Again {
+    // Yes, after this wait or a longer one.
+    After(Duration),
+    // Only after the first such failure: it took a whole time limit, with no output.
+    Once,
+    Never,
+}
+
+// Whether a request that got no answer is worth another try. A time limit (`CONNECT_TIMEOUT` or
+// `TOKEN_READ_TIMEOUT`) can be a lost packet or a slow start. An address that reqwest cannot ask
+// and a certificate that is not trusted stay as they are. No crate here names the rustls type, so
+// the certificate is known by its text.
+fn again_after(e: &reqwest::Error) -> Again {
+    let untrusted = || {
+        std::iter::successors(std::error::Error::source(e), |e| e.source())
+            .any(|e| e.to_string().contains("invalid peer certificate"))
+    };
+    if e.is_builder() || untrusted() {
+        Again::Never
+    } else if e.is_timeout() {
+        Again::Once
+    } else {
+        Again::After(Duration::ZERO)
+    }
 }
 
 // The most redirects the `/v2/` probe follows, as many as oci-client's own probe.
@@ -1232,14 +1285,20 @@ const PROBE_REDIRECTS: usize = 10;
 // address that holds its challenge, so the redirects are followed, by hand because the token
 // client follows none. An answer that already has a challenge is the last one. So is a redirect
 // with no `Location` that parses. An error when the registry itself gives no answer.
-async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
+async fn probe_v2(
+    http: &reqwest::Client,
+    endpoint: &str,
+) -> std::result::Result<Probe, FailedProbe> {
+    let no_answer = |what: String, e: reqwest::Error| FailedProbe {
+        again: again_after(&e),
+        why: format!("{what}: {}", registry_error(e)),
+    };
     let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
     let mut answer = http
         .get(&v2)
         .send()
         .await
-        .map_err(registry_error)
-        .with_context(|| format!("probing {v2} for an auth challenge"))?;
+        .map_err(|e| no_answer(format!("probing {v2} for an auth challenge"), e))?;
     let (mut redirected, mut plain_hop) = (false, None);
     for _ in 0..PROBE_REDIRECTS {
         let headers = answer.headers();
@@ -1259,9 +1318,9 @@ async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
         let followed = match http.get(next.clone()).send().await {
             Ok(followed) => followed,
             Err(e) => {
-                return Ok(Probe::Failed(format!(
-                    "{endpoint} redirects {v2} to an address that gives no answer: {}",
-                    registry_error(e)
+                return Ok(Probe::Failed(no_answer(
+                    format!("{endpoint} redirects {v2} to an address that gives no answer"),
+                    e,
                 )));
             }
         };
@@ -1276,10 +1335,19 @@ async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
         .headers()
         .contains_key(reqwest::header::WWW_AUTHENTICATE);
     if !asks && (status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS) {
-        return Ok(Probe::Failed(format!(
-            "{} answered {status} and named no login challenge",
-            shown(answer.url().as_str())
-        )));
+        // In seconds. The other form, a date, is not read.
+        let after = answer
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+            .map_or(Duration::ZERO, Duration::from_secs);
+        return Ok(Probe::Failed(FailedProbe {
+            why: format!(
+                "{} answered {status} and named no login challenge",
+                shown(answer.url().as_str())
+            ),
+            again: Again::After(after),
+        }));
     }
     Ok(Probe::Answer {
         answer,
@@ -1724,11 +1792,12 @@ fn token_client(connect: Duration, read: Duration) -> reqwest::ClientBuilder {
 }
 
 /// What one registry command works with: the registry client, a runtime to drive it, and the
-/// auth to use, which is not asked for until `auth` is awaited inside `rt`.
+/// auth to use, which is not asked for until `auth` is awaited inside `rt`. With it comes whether
+/// `client` holds a Basic login (`hold_basic`).
 struct Session {
     client: Client,
     rt: tokio::runtime::Runtime,
-    auth: futures_util::future::LocalBoxFuture<'static, Result<RegistryAuth>>,
+    auth: futures_util::future::LocalBoxFuture<'static, Result<(RegistryAuth, bool)>>,
     last_put: LastPut,
 }
 
@@ -1779,7 +1848,8 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
                 );
             }
         }
-        Ok(hold_basic(&held, &reference, auth).await)
+        let holds_login = matches!(auth, RegistryAuth::Basic(..));
+        Ok((hold_basic(&held, &reference, auth).await, holds_login))
     });
     Ok(Session {
         client,
@@ -4262,6 +4332,103 @@ mod tests {
             let (got, seen) = auth_via_redirect(password(), 0, hop, "https://auth.example.com/");
             assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
             assert_eq!(probes(&seen), asked, "{hop}");
+        }
+    }
+
+    // TASK-843. A redirect target that no other try can reach is asked once. Each try at one that
+    // drops packets costs the whole connect limit, so that one is asked once more, not three times.
+    #[test]
+    fn a_redirect_target_that_cannot_answer_is_not_asked_four_times() {
+        let (listener, _held) = stalled_listener();
+        let stalled = format!("http://{}/", listener.local_addr().unwrap());
+        for (hop, asked) in [(stalled.as_str(), 2), ("ftp://127.0.0.1/", 1)] {
+            let (got, seen) = auth_via_redirect(password(), 0, hop, "https://auth.example.com/");
+            assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
+            assert_eq!(probes(&seen), asked, "{hop}");
+        }
+    }
+
+    // TASK-843. Not proven for the CI runner: the openssl command.
+    #[test]
+    fn a_redirect_to_a_certificate_that_is_not_trusted_is_asked_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let openssl = |args: &str| {
+            let mut command = std::process::Command::new("openssl");
+            command
+                .args(args.split(' '))
+                .current_dir(tmp.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            command
+        };
+        let made = openssl(
+            "req -x509 -newkey rsa:2048 -nodes -keyout key -out cert -days 2 -subj /CN=localhost \
+             -addext subjectAltName=IP:127.0.0.1",
+        )
+        .status();
+        crate::test_support::optional!(
+            made.ok().filter(std::process::ExitStatus::success),
+            "no openssl that makes a certificate"
+        );
+        let mut server = openssl("s_server -accept 127.0.0.1:0 -key key -cert cert -www")
+            .spawn()
+            .unwrap();
+        // It prints `ACCEPT 127.0.0.1:<port>`.
+        let said = std::io::BufReader::new(server.stdout.take().unwrap());
+        let at = std::io::BufRead::lines(said)
+            .map_while(std::result::Result::ok)
+            .find_map(|l| l.strip_prefix("ACCEPT ").map(str::to_string));
+        let got = at.as_ref().map(|at| {
+            let hop = format!("https://{at}/");
+            let (_, seen) = auth_via_redirect(password(), 0, &hop, "https://auth.example.com/");
+            let probe = block_on(async { test_token_client().get(&hop).send().await });
+            (
+                probes(&seen),
+                registry_error(probe.unwrap_err()).to_string(),
+            )
+        });
+        let _ = server.kill();
+        let _ = server.wait();
+        let (asked, why) = got.expect("openssl names its port");
+        assert!(why.contains("invalid peer certificate"), "{why}");
+        assert_eq!(asked, 1, "{why}");
+    }
+
+    // TASK-843. The registry chooses the value of `Retry-After`, so the wait has a limit.
+    #[test]
+    fn a_probe_waits_as_long_as_the_registry_asks_up_to_a_limit() {
+        for (after, least, most) in [
+            ("2", Duration::from_secs(2), Duration::from_secs(8)),
+            ("99999999", RETRY_AFTER_MAX, RETRY_AFTER_MAX * 2),
+            // Not a number of seconds: the usual wait.
+            (
+                "Fri, 31 Dec 2099 23:59:59 GMT",
+                PROBE_WAITS[1],
+                Duration::from_secs(8),
+            ),
+        ] {
+            let (got, took) = block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(path("/v2/"))
+                    .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", after))
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+                mount_v2(&server, 401, &[r#"Basic realm="x""#]).await;
+                let started = std::time::Instant::now();
+                let got = resolve_auth(
+                    password(),
+                    &server.address().to_string(),
+                    "owner/img",
+                    Access::Push,
+                    &test_token_client(),
+                )
+                .await;
+                (got, started.elapsed())
+            });
+            assert!(matches!(got, Ok(RegistryAuth::Basic(..))), "{after}");
+            assert!(took >= least && took < most, "{after}: {took:?}");
         }
     }
 
