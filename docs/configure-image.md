@@ -1,8 +1,8 @@
 # Configure the image
 
-Some sections are closed at first. Select the title of a section to open it.
-
 These sections set what the image runs, and which files it holds.
+
+Some sections are closed at first. Select the title of a section to open it.
 
 ## Image metadata and entrypoint
 
@@ -30,6 +30,15 @@ runtime that reads only the OCI image config ignores the healthcheck.
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
 `65532`, or leave `user` out. See [Deprecations](deprecations.md#user-empty-uid).
+
+`--workdir` sets the directory in which the program starts. `pack` only writes the path into the
+image. It does not make the directory, so a `--no-build` tree does not have it. If the directory is
+missing, Docker makes it when the container starts. root then owns it, so the default user cannot
+write there. If the program writes to its working directory, mount one that the user can write to:
+
+```sh
+docker run --rm --tmpfs /data:mode=1777 scratchsmith/app:packed   # empty, and gone after the run
+```
 
 Each `--env` and `--label` entry needs an `=`. An entry with no `=` is an error with exit code 2.
 To set an empty value, end the entry with `=`, as in `--label build=`. The image always sets
