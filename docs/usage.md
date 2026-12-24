@@ -459,9 +459,9 @@ the file that needs the library, with links followed, and not at the current dir
 See [Security gates in CI](check-image.md#security-gates-in-ci), which shows how to list the findings, and
 for an empty result [Hosts with no package database](check-image.md#hosts-with-no-package-database).
 
-**A script needs the exit code**
+**A script needs the exit code or the JSON report**
 
-See [Exit codes](reference.md#exit-codes).
+See [For scripts](reference.md#for-scripts) and [Exit codes](reference.md#exit-codes).
 
 ### The container does not start, or stops
 

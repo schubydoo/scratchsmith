@@ -353,20 +353,10 @@ reads holds the run until the step's timeout.
 
 </summary>
 
-A process that scratchsmith started can outlive the run and keep the stream open. Then the wait
-ends after 5 seconds with no progress, or at once when the filter can tell that it gets text from
-that process. If the process stayed silent since an earlier wait, such as the one after its hook,
-there is no second wait.
-
-If the filter then holds the start of a last line with no line break, that text is lost. When the
-wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
-and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
-the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
-the held line is.
-
-A hook's output is the exception. All of it counts as the hook's, so a lost last line there gets
-the warning in this case too. If the last line of standard output is also lost, scratchsmith prints
-only that error.
+A process that scratchsmith started can outlive the run and keep the stream open.
+[The end of the output under GitHub Actions](reference.md#the-end-of-the-output-under-github-actions) says
+how long scratchsmith then waits, when text is lost, and what the exit code is. If the process stayed
+silent since an earlier wait, such as the one after its hook, there is no second wait.
 
 </details>
 
