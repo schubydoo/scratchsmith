@@ -127,6 +127,7 @@ OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of th
 | Where `--sign` ran | `--certificate-identity` | `--certificate-oidc-issuer` |
 |---|---|---|
 | GitHub Actions (`id-token: write`) | `https://github.com/<owner>/<repo>/.github/workflows/<file>@<ref>` | `https://token.actions.githubusercontent.com` |
+| GitLab CI on gitlab.com ([`id_tokens`](ci.md#sign-the-image-on-gitlabcom) with `aud: sigstore`) | `https://gitlab.com/<group>/<project>//.gitlab-ci.yml@<ref>` | `https://gitlab.com` |
 | Your terminal, signed in with Google | your email address | `https://accounts.google.com` |
 
 For a terminal login with another provider, the identity is still your email, and the issuer is
