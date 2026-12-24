@@ -1047,7 +1047,8 @@ that only your user can open. The file at the SBOM path is written as before.
 
 A cosign that runs on the host as your user needs no change. A script in place of cosign that starts a
 container may not see that folder. Such a pack exited `0`, and now exits `1` after the push: the image
-is pushed and signed, but its SBOM is not attested. To fix it, do one of these:
+is pushed and signed, but its SBOM is not attested. The error names the folder that `$TMPDIR` stands
+for. To fix it, do one of these:
 
 - Mount `$TMPDIR` in the container of cosign, at the same path.
 - Set `TMPDIR` to an existing folder that the container sees at the same path, such as one in the

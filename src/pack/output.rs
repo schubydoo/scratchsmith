@@ -1183,7 +1183,7 @@ pub(super) fn write_within(
     match written.recv_timeout(limit) {
         Ok(written) => written.context(SbomFile(shown)),
         Err(_) => bail!(
-            "nothing read the whole SBOM from the pipe {shown} within {}",
+            "the whole SBOM could not be written to {shown} within {}",
             crate::proc::limit_text(limit)
         ),
     }
@@ -1492,7 +1492,7 @@ mod tests {
         let shown = printable(&pipe);
         assert_eq!(
             err,
-            format!("nothing read the whole SBOM from the pipe {shown} within 1 second")
+            format!("the whole SBOM could not be written to {shown} within 1 second")
         );
         let file = tmp.path().join("file");
         write_within(

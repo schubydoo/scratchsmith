@@ -515,12 +515,18 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
     let host = server.address().to_string();
     let tmp = tempfile::tempdir().unwrap();
     let sbom = tmp.path().join("sbom.json");
+    // TASK-917: a cosign in a container may not see the private SBOM, so the error says where it is.
+    let not_attested = format!(
+        "app:1 was pushed and signed, but its SBOM attestation failed. cosign reads the SBOM from \
+         a private folder in $TMPDIR ({}), so a cosign in a container must see that folder: ",
+        tmp.path().display()
+    );
     for (fails, extra, says) in [
         ("sign", &[][..], "app:1 was pushed, but it is not signed"),
         (
             "attest",
             &["--sbom", "--sbom-file", sbom.to_str().unwrap()][..],
-            "app:1 was pushed and signed, but its SBOM attestation failed",
+            &not_attested,
         ),
     ] {
         let dir = tmp.path().join(fails);
@@ -543,6 +549,7 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
             .arg(bin)
             .env("PATH", tools)
             .env("HOME", tmp.path())
+            .env("TMPDIR", tmp.path())
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
