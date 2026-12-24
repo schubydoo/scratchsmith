@@ -1913,6 +1913,95 @@ fn a_link_to_a_program_of_another_name_warns_with_the_fix_for_its_symlinks_mode(
     assert!(set.is_empty(), "{set:?}");
 }
 
+// TASK-750: `--symlinks copy-unsafe` puts the link where the entry goes, and that fails the pack. So
+// the advice leaves the entry out.
+#[test]
+fn the_fix_for_a_linked_binary_leaves_out_an_added_file_at_its_path() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    std::os::unix::fs::symlink(bin, &app).unwrap();
+    let shown = app.display();
+    let entry = || vec![scratchsmith::stager::AddFile::parse(&shown.to_string()).unwrap()];
+    let pack = |opts: &PackOptions, sink| scratchsmith::pack::pack(&app, opts, sink);
+    let rootfs = |out: &str| scratchsmith::pack::Sink::Rootfs(tmp.path().join(out));
+    let archive = || scratchsmith::pack::Sink::OciArchive(tmp.path().join("image.tar"));
+    let file = PackOptions {
+        add_files: entry(),
+        ..Default::default()
+    };
+    let binary = PackOptions {
+        add_binaries: entry(),
+        ..Default::default()
+    };
+    for (opts, flag) in [(&file, "--add-file"), (&binary, "--add-binary")] {
+        let image = format!(
+            "To run it as app, leave out the {flag} entry for that path and add `--symlinks \
+             copy-unsafe --entrypoint {shown}`."
+        );
+        let tree = format!(
+            "To run it as app, leave out the {flag} entry for that path, keep the link with \
+             `--symlinks copy-unsafe` and make {shown} the entrypoint"
+        );
+        for (sink, fix) in [(archive(), image), (rootfs(flag), tree)] {
+            let said = pack(opts, sink).unwrap().warnings;
+            assert!(said.iter().any(|w| w.contains(&fix)), "{said:?}");
+        }
+    }
+    let advised = |add_files| PackOptions {
+        add_files,
+        symlinks: scratchsmith::stager::SymlinkMode::CopyUnsafe,
+        image: ImageConfig {
+            entrypoint: vec![shown.to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let said = pack(&advised(Vec::new()), rootfs("advised")).unwrap();
+    assert!(!said.warnings.iter().any(|w| w.contains("is a link to")));
+    let err = pack(&advised(entry()), rootfs("kept")).unwrap_err();
+    assert!(
+        err.to_string().contains("is already in the image"),
+        "{err:#}"
+    );
+}
+
+// TASK-924: any file of the pack can be the target of a link, also one staged after it.
+#[test]
+fn a_kept_link_to_a_file_staged_later_gives_no_warning() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut add_files = Vec::new();
+    for (name, value) in [("a", "/opt/file"), ("b", "/opt/bin"), ("c", "/opt/gone")] {
+        let link = tmp.path().join(name);
+        std::os::unix::fs::symlink(value, &link).unwrap();
+        add_files.push(format!("{}:/etc/{name}", link.display()));
+    }
+    let file = tmp.path().join("file");
+    std::fs::write(&file, "x").unwrap();
+    add_files.push(format!("{}:/opt/file", file.display()));
+    let parse = |spec: &str| scratchsmith::stager::AddFile::parse(spec).unwrap();
+    let opts = PackOptions {
+        add_files: add_files.iter().map(|spec| parse(spec)).collect(),
+        add_binaries: vec![parse(&format!("{}:/opt/bin", bin.display()))],
+        symlinks: scratchsmith::stager::SymlinkMode::Preserve,
+        ..Default::default()
+    };
+    let sink = scratchsmith::pack::Sink::Rootfs(tmp.path().join("out"));
+    let report = scratchsmith::pack::pack(bin, &opts, sink).unwrap();
+    let said = report.warnings.into_iter();
+    let said: Vec<_> = said.filter(|w| w.contains("dangle")).collect();
+    let want =
+        "--add-file: /etc/c is a symlink to /opt/gone, which is not in the image, so it will dangle";
+    assert_eq!(said, [want]);
+}
+
 // TASK-586 (decision-104): the notice of the 3.0 default goes to standard error, once, and only
 // for a pack that 3.0 changes. The report stays JSON and the pack still succeeds.
 #[test]
