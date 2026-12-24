@@ -129,7 +129,7 @@ Write the files of the image to a directory, with no Docker daemon:
 scratchsmith pack --no-build --output ./rootfs ./app    # or -n -o ./rootfs
 ```
 
-- **A new or empty directory.** Scratchsmith does not empty the directory. A directory that holds
+- **A new or empty directory.** Give `--output` one of these. Scratchsmith does not empty the directory. A directory that holds
   anything is an error, and nothing is staged. So is a file, or a directory that scratchsmith cannot
   list.
 - **After a failed pack.** A pack that fails after it starts to stage, for example on `--deny`, leaves
@@ -247,6 +247,7 @@ The login comes from your Docker configuration. In CI, you can write `config.jso
 - With no login for the registry, `--push`, `index` and `verify` go on anonymously.
 - A Docker configuration file that cannot be read or parsed counts as no login, with no warning.
 - If a credential helper fails, the command stops and names the registry.
+- A registry on another machine needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
 Scratchsmith checks the `--push` reference before it stages anything. A malformed reference exits
 2. `index` checks its target and source references the same way.
@@ -260,8 +261,8 @@ certificate rules of `--push`, `index` and `verify`.
 
 #### A registry on your own machine
 
-A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
-other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
+A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Any other
+address needs HTTPS.
 
 Use `127.0.0.1` and not `localhost`, which can also mean `::1`. If the registry listens on IPv4
 only, another local user can answer on `[::1]` at the same port, and then gets the login stored for
