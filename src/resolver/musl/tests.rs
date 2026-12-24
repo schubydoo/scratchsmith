@@ -916,7 +916,7 @@ fn a_copy_that_does_not_load_gives_way_to_the_one_that_2_7_3_took() {
                 let infos = HashMap::from([
                     (top.clone(), bin(&program, &[], &[entry])),
                     (liba.clone(), elf(&["libb.so"], &[], &["$ORIGIN-x"], None)),
-                    (musls.clone(), elf(&[gone], &[], &[], None)),
+                    (musls.clone(), elf(&[gone, "libgone2.so"], &[], &[], None)),
                 ]);
                 let source = with_leaves(root, infos);
                 resolve_with(&top, &Sysroot::new(root), &[], &source)
@@ -943,10 +943,12 @@ fn a_copy_that_does_not_load_gives_way_to_the_one_that_2_7_3_took() {
                 "{warning}"
             );
 
+            assert_eq!(warning.contains(" (and 1 more)"), !refused, "{warning}");
+
             // 2.7.3 refused this one too.
             match walk(&["libnone.so"]) {
                 Ok(res) => {
-                    assert_eq!(res.missing, ["libnone.so", gone]);
+                    assert_eq!(res.missing, ["libnone.so", gone, "libgone2.so"]);
                     assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
                 }
                 Err(e) => assert!(refused, "{e:#}"),

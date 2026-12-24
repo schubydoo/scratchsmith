@@ -2199,7 +2199,7 @@ enum Order {
     Merged,
 }
 
-// `walked` by the loader's rules. If a library is then missing (`misses` gives the names), or a file
+// `walked` by the loader's rules. If a library is then missing (`misses` names it), or a file
 // is refused, and `old`, the rules of an earlier release, finds every library, exactly what `old`
 // found, with its warnings: a file that packed before must pack until 3.0 (COMPATIBILITY.md). `old`
 // gets the walk and why it failed. `how` ends the `--verbose` line.
@@ -2226,14 +2226,22 @@ fn or_as_before<T>(
     }
 }
 
-// Each name that a walk did not find, with what needs it.
+// The first name that a walk did not find, with what needs it, and the count of the others. `None` if
+// it found all. Not every name: a warning for each of many libraries can quote this text.
 fn misses(walk: &Resolution) -> Option<String> {
-    let edges = walk.edges.iter().filter(|e| e.to.is_none());
-    let names = edges.map(|e| {
+    if walk.missing.is_empty() {
+        return None;
+    }
+    let mut missed = walk.edges.iter().filter(|e| e.to.is_none());
+    let mut text = missed.next().map_or_else(String::new, |e| {
         let (name, from) = (escape_for_display(&e.soname), printable(&e.from));
         format!("{from} needs `{name}`, which is not found")
     });
-    (!walk.missing.is_empty()).then(|| names.collect::<Vec<_>>().join(", and "))
+    let more = missed.count();
+    if more > 0 {
+        let _ = write!(text, " (and {more} more)");
+    }
+    Some(text)
 }
 
 // Walk in the loader's order, or else in the old one (`or_as_before`), and warn for what the loader's
