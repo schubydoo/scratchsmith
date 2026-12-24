@@ -90,7 +90,7 @@ scratchsmith pack --oci-archive ./app.oci.tar ./app       # an OCI archive (skop
 scratchsmith pack --push ghcr.io/you/app:latest ./app     # straight to a registry
 ```
 
-For more recipes, including the SBOM, scan and size gates, image metadata, and signing, read [Usage](docs/usage.md). To pack in CI, read [GitHub Action](docs/github-action.md). To run `pack` inside a container, see the [`:toolbox` section of Usage](docs/usage.md#run-pack-in-a-container-the-toolbox-image).
+For more recipes, including the SBOM, scan and size gates, image metadata, and signing, read [Usage](docs/usage.md). To pack in CI, read [GitHub Action](docs/github-action.md). To run `pack` inside a container, see the [`:toolbox` section of CI and automation](docs/ci.md#run-pack-in-a-container-the-toolbox-image).
 
 ## What works today
 

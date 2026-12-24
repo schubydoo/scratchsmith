@@ -1,9 +1,16 @@
+# Security changes
+
+This page has the cases of
+[Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle), which
+gives the rule for them.
+Some sections are closed at first. Select the title of a section to open it.
+
 To find a case by its version, open the list below.
 
 <details markdown="1">
 <summary markdown="block">
 
-### The cases by version
+## The cases by version
 
 </summary>
 
@@ -156,7 +163,7 @@ release is under each of them, with the part that changed.
 
 </details>
 
-### The binary, its libraries and the NSS modules
+## The binary, its libraries and the NSS modules
 
 These cases are about the files that scratchsmith reads for a binary: the binary itself, each
 library that an ELF lists as needed (a `DT_NEEDED` entry), the loader, each file that you name with
@@ -166,7 +173,7 @@ that glibc loads by name to look up users and hosts.
 <details markdown="1">
 <summary markdown="block">
 
-#### A library or an NSS module that is not a regular file
+### A library or an NSS module that is not a regular file
 
 </summary>
 
@@ -194,7 +201,7 @@ name that.
 <details markdown="1">
 <summary markdown="block">
 
-#### A file that is not an ELF, named by the binary, a library or an NSS module
+### A file that is not an ELF, named by the binary, a library or an NSS module
 
 </summary>
 
@@ -218,7 +225,7 @@ needs none, leave the module out with `--nss`. `pack` also takes the NSS directo
 <details markdown="1">
 <summary markdown="block">
 
-#### An ELF that the loader cannot load, named by the binary, a library or an NSS module
+### An ELF that the loader cannot load, named by the binary, a library or an NSS module
 
 </summary>
 
@@ -247,7 +254,7 @@ If the binary itself also names that file, the refusal comes first.
 <details markdown="1">
 <summary markdown="block">
 
-#### An ELF whose names exceed what any loader opens
+### An ELF whose names exceed what any loader opens
 
 </summary>
 
@@ -275,7 +282,7 @@ as for a glibc binary.
 <details markdown="1" id="soname-with-a-dot-dot-part">
 <summary markdown="block">
 
-#### A library whose soname has a `..` part
+### A library whose soname has a `..` part
 
 </summary>
 
@@ -303,7 +310,7 @@ out of the image, or, if the program opens it by its path, add it and the librar
 <details markdown="1" id="library-directory-with-a-line-break">
 <summary markdown="block">
 
-#### A library directory whose name holds a line break
+### A library directory whose name holds a line break
 
 </summary>
 
@@ -326,7 +333,7 @@ disk. No option changes the limit. Pack again on a faster host, or with `TMPDIR`
 <details markdown="1">
 <summary markdown="block">
 
-#### An ELF with more than 65536 `DT_SONAME` entries to check
+### An ELF with more than 65536 `DT_SONAME` entries to check
 
 </summary>
 
@@ -346,7 +353,7 @@ one `DT_SONAME` entry, so no working library is refused.
 <details markdown="1" id="a-library-loader-or-included-file-swapped-while-pack-runs">
 <summary markdown="block">
 
-#### A binary, library, loader or included file swapped or written in place while `pack` runs
+### A binary, library, loader or included file swapped or written in place while `pack` runs
 
 </summary>
 
@@ -396,7 +403,7 @@ once the write is done. The refused copy is removed, so an `--output` tree keeps
 <details markdown="1" id="library-through-the-directory-of-a-go-build">
 <summary markdown="block">
 
-#### A library found through the temporary directory of a Go build
+### A library found through the temporary directory of a Go build
 
 </summary>
 
@@ -409,7 +416,7 @@ and on glibc the image loaded it.
 Now `pack` reads both from `/usr/local/bin`, the program's directory in the image, which is also what
 the image's loader takes for `$ORIGIN`. So `$ORIGIN/../lib` is `/usr/local/lib`. A library that is
 only in the old place is an unresolved dependency, and the pack exits `1`. A relative `--include`
-path has [a deprecation](#go-relative-include) instead.
+path has [a deprecation](deprecations.md#go-relative-include) instead.
 
 Go puts nothing but the program in that directory, so a library beside it is never part of the
 build. If you put a library in `$TMPDIR/lib` yourself, install it in a directory that the search path
@@ -420,7 +427,7 @@ names from `/usr/local/bin`, or in a default library directory such as `/usr/lib
 <details markdown="1">
 <summary markdown="block">
 
-#### A binary whose later `PT_GNU_STACK` entry makes the stack executable
+### A binary whose later `PT_GNU_STACK` entry makes the stack executable
 
 </summary>
 
@@ -439,7 +446,7 @@ depends on the old reading.
 <details markdown="1">
 <summary markdown="block">
 
-#### A binary that loads by another layout than it declares
+### A binary that loads by another layout than it declares
 
 </summary>
 
@@ -457,14 +464,14 @@ as fields of a 32-bit header. If it has debug info or symbols to remove, run `li
 
 </details>
 
-### A sysroot
+## A sysroot
 
 These cases are about the root that you name with `--sysroot`.
 
 <details markdown="1" id="sysroot-path-that-leads-out-of-the-root">
 <summary markdown="block">
 
-#### A `--sysroot` path that leads out of the root
+### A `--sysroot` path that leads out of the root
 
 </summary>
 
@@ -490,7 +497,7 @@ Now each one stays in the root, as `--include` already did:
 A root is a tree of the target system, where a link that names a host file is broken anyway. But a link
 that you made by its host path, such as `/srv/root/app -> /srv/root/bin/app`, did pack before. Make it
 relative, or name the real file. For a relative `PT_INTERP`, see
-[A relative loader path](#relative-loader-path).
+[A relative loader path](deprecations.md#relative-loader-path).
 
 A link swapped in after the walk: through 2.6.0, `pack` and `graph` found the loader and each
 library by that walk, and then the resolver opened the path through the host. A directory in the
@@ -522,7 +529,7 @@ of the target system, where such a link is broken anyway.
 <details markdown="1" id="sysroot-package-database">
 <summary markdown="block">
 
-#### A `--sysroot` package database that links out of the root or cannot be listed
+### A `--sysroot` package database that links out of the root or cannot be listed
 
 </summary>
 
@@ -545,7 +552,7 @@ readable, or pack with `--packages none`.
 
 Through 2.7.0, the tool opened the database under the root in place. So a root could make the
 host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
-pack forever. Now the tool reads [a private copy](usage.md#packages-from-the-database-of-the-root) of
+pack forever. Now the tool reads [a private copy](platforms.md#packages-from-the-database-of-the-root) of
 the files that it needs. A FIFO, a socket or a device in place of a database file that the tool
 reads is refused, also one that may be missing, such as an rpm index or dpkg's `triggers/File`. The
 exit codes are the same. Files of more than 4 GiB in all are refused too. The `info/<package>.list`
@@ -556,12 +563,12 @@ device at the name of another database format beside a real database, or at `rpm
 left out of the copy and not refused.
 
 The lookup also fails if neither `$TMPDIR` nor
-[another private place](usage.md#packages-from-the-database-of-the-root) can take the copy. Set
+[another private place](platforms.md#packages-from-the-database-of-the-root) can take the copy. Set
 `TMPDIR` to a writable directory with room for it.
 
 </details>
 
-### Other flags of `pack`
+## Other flags of `pack`
 
 These cases are about `--smoke`, about `--deny` and `--require`, about `--scan-fail-on` with `--upx` or
 with a file that grype could not unpack, copy or read, or could miss behind a kept link, about a
@@ -572,7 +579,7 @@ stream, and about the `--output` directory of `--no-build` and the files in it.
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
 
-#### A `--smoke` run whose loader refused a library version
+### A `--smoke` run whose loader refused a library version
 
 </summary>
 
@@ -593,7 +600,7 @@ the library version that the plugin needs, or pack without `--smoke`.
 <details markdown="1" id="denied-library-under-another-name">
 <summary markdown="block">
 
-#### A library on `--deny` that ships under another name
+### A library on `--deny` that ships under another name
 
 </summary>
 
@@ -603,7 +610,7 @@ library that `--add-binary` adds. So a denied library could ship, and the pack e
 binary named it by a path or by another link, or when `--add-binary` added it.
 
 Now `--deny` and `--require` match
-[every name that a library has in the image](usage.md#gate-on-libraries), `--add-binary` libraries
+[every name that a library has in the image](check-image.md#gate-on-libraries), `--add-binary` libraries
 included. A pack that ships a denied library exits `1`, and the error names the library. `--require`
 can now pass where it failed before.
 
@@ -615,7 +622,7 @@ library. If you accept the library, take its name off `--deny` or the `deny` key
 <details markdown="1" id="upx-with-scan-fail-on-on-a-go-program">
 <summary markdown="block">
 
-#### `--upx` with `--scan-fail-on` on a Go program
+### `--upx` with `--scan-fail-on` on a Go program
 
 </summary>
 
@@ -635,7 +642,7 @@ scratchsmith refuses the pair only for a Go program: every Go program carries it
 and scratchsmith tells one by its build info. Most other programs carry no such list, so their
 gate counts everything it can see, the uncompressed libraries included, and refusing the pair
 in 2.x would break gates that work. They warn, as the table in
-[Deprecated input shapes](#deprecated-input-shapes) says, and 3.0 refuses the pair. A Rust
+[Deprecated input shapes](deprecations.md#deprecated-input-shapes) says, and 3.0 refuses the pair. A Rust
 program built with `cargo auditable` does carry its crate list, and the compression may hide it
 from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a program now.
 
@@ -644,12 +651,12 @@ from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a p
 <details markdown="1" id="scan-fail-on-file-not-checked">
 <summary markdown="block">
 
-#### `--scan-fail-on` with a file that grype could not unpack or copy
+### `--scan-fail-on` with a file that grype could not unpack or copy
 
 </summary>
 
 grype leaves out an archive that it cannot unpack
-[in `$TMPDIR`](usage.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
+[in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it, in a file that the
 gate never checked. Now the pack exits `1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
@@ -662,14 +669,14 @@ more room.
 <details markdown="1" id="scan-file-without-owner-read">
 <summary markdown="block">
 
-#### `--sbom` or `--scan` with a file that its owner cannot read
+### `--sbom` or `--scan` with a file that its owner cannot read
 
 </summary>
 
 A staged file keeps the read, write and execute bits of its source, which can give the owner no read
 access, as in mode `0055`. Through 2.7.1, syft and grype left such a file out with no message, so the
 SBOM did not list it and `--scan-fail-on` passed without a check of it. Now `pack` gives the owner
-read access [while the two tools run](usage.md#files-without-owner-read-access), and then sets the
+read access [while the two tools run](check-image.md#files-without-owner-read-access), and then sets the
 mode back. The gate can then fail on a finding in such a file. The mode of the delivered file does
 not change.
 
@@ -681,7 +688,7 @@ the report has a warning. Give the owner of the source file read access, or leav
 <details markdown="1" id="scan-with-a-dot-dot-link">
 <summary markdown="block">
 
-#### `--scan-fail-on` with a kept link that has a `..` in its value
+### `--scan-fail-on` with a kept link that has a `..` in its value
 
 </summary>
 
@@ -689,7 +696,7 @@ With `--symlinks preserve`, `copy-unsafe` or `skip-unsafe`, the image can hold a
 link. If its value has a `..` part after another kept link, such as `/x/l/../dpkg`, syft and grype did
 not read it as the image does. Through 2.7.1, they could miss the files behind it, and
 `--scan-fail-on` passed without a check of them. Now both tools read
-[a second tree](usage.md#links-in-the-sbom-and-the-scan), in which each link leads where it leads in the
+[a second tree](check-image.md#links-in-the-sbom-and-the-scan), in which each link leads where it leads in the
 image. The gate can then fail on a finding in such a file.
 
 If `pack` cannot make that tree and the value of a kept link has a `..` part, a pack with
@@ -703,7 +710,7 @@ a link with no `..` in its value.
 <details markdown="1" id="scanner-configuration-in-the-working-directory">
 <summary markdown="block">
 
-#### A configuration of syft or grype in the directory where `pack` runs
+### A configuration of syft or grype in the directory where `pack` runs
 
 </summary>
 
@@ -736,7 +743,7 @@ your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can
 - Another script in place of syft or grype starts there too, so it
   [must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
 
-[The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
+[The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype) says what still
 applies.
 
 </details>
@@ -744,7 +751,7 @@ applies.
 <details markdown="1" id="link-at-the-default-sbom-path">
 <summary markdown="block">
 
-#### A link at the default SBOM path
+### A link at the default SBOM path
 
 </summary>
 
@@ -766,13 +773,13 @@ If you placed the link yourself, name it: `--sbom-file sbom.json` writes through
 <details markdown="1" id="sign-with-a-private-sbom">
 <summary markdown="block">
 
-#### `--sbom --sign` with a cosign that cannot read the private folder
+### `--sbom --sign` with a cosign that cannot read the private folder
 
 </summary>
 
 Through 2.7.2, `pack --push --sbom --sign` gave cosign the file at the SBOM path after the push, so
 whatever changed that file in the meantime also changed the signed attestation. Now cosign gets the
-SBOM that `pack` made, from a [private folder](usage.md#temporary-directories) in `$TMPDIR` (or `/tmp`)
+SBOM that `pack` made, from a [private folder](reference.md#temporary-directories) in `$TMPDIR` (or `/tmp`)
 that only your user can open. The file at the SBOM path is written as before.
 
 A cosign that runs on the host as your user needs no change. A script in place of cosign that starts a
@@ -791,7 +798,7 @@ With both, cosign must run in the container as your user or as a root that can r
 <details markdown="1">
 <summary markdown="block">
 
-#### An OCI archive with a workflow command, written to a stream in GitHub Actions
+### An OCI archive with a workflow command, written to a stream in GitHub Actions
 
 </summary>
 
@@ -825,7 +832,7 @@ the dependable choice is a file path for `--oci-archive`.
 <details markdown="1" id="output-directory-that-changes-while-pack-runs">
 <summary markdown="block">
 
-#### An `--output` directory that something else changes while `pack` runs
+### An `--output` directory that something else changes while `pack` runs
 
 </summary>
 
@@ -834,7 +841,7 @@ to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` re
 copies the finished tree into `DIR`. It exits `1` in these cases:
 
 - an entry of another user is in `DIR`, or in a directory that the pack filled there
-- another user [can change `DIR`](#output-staged-in-place), and something took a name that the pack
+- another user [can change `DIR`](deprecations.md#output-staged-in-place), and something took a name that the pack
   copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
 
 `DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
@@ -854,14 +861,14 @@ such a user gets the warning.
 The pack does not notice a change to the content of a file that it copied, or a change after it
 looked. It can also miss an entry that your own user, or one that the file system shows as you,
 replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
-was made). When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
+was made). When it [stages in `DIR` itself](deprecations.md#output-staged-in-place), it makes none of these checks.
 
 </details>
 
 <details markdown="1" id="setuid-file-in-a-no-build-rootfs">
 <summary markdown="block">
 
-#### A setuid, setgid or sticky file in a `--no-build` rootfs
+### A setuid, setgid or sticky file in a `--no-build` rootfs
 
 </summary>
 
@@ -880,7 +887,7 @@ and then its mode there, such as with `chown root:root` and `chmod u+s`.
 
 </details>
 
-### A registry login
+## A registry login
 
 These cases are about where `--push`, `index` and `verify` send a login from the Docker config. A
 realm is the token server that a registry names for logins. The last case is about what the registry
@@ -889,7 +896,7 @@ answers to a push with `--sign`.
 <details markdown="1">
 <summary markdown="block">
 
-#### An identity token sent to an `http` realm, or across a redirect
+### An identity token sent to an `http` realm, or across a redirect
 
 </summary>
 
@@ -912,7 +919,7 @@ advertise an `https` realm that answers with no redirect.
 <details markdown="1">
 <summary markdown="block">
 
-#### A registry password sent to an `http` realm, or across a redirect
+### A registry password sent to an `http` realm, or across a redirect
 
 </summary>
 
@@ -938,7 +945,7 @@ Through 2.7.0, if the first answer of the registry's `/v2/` address named no Bea
 scratchsmith passed the password to the registry client. That client asked `/v2/` again, followed
 redirects, and sent the password to the realm of a Bearer challenge there with no check. Now
 scratchsmith follows the redirects itself, without the login, and
-[asks again after a failed try](usage.md#logins-and-token-servers). If that leads to a Bearer
+[asks again after a failed try](reference.md#logins-and-token-servers). If that leads to a Bearer
 challenge, these fail the command with exit `1`:
 
 - No realm, or a realm that is not a URL.
@@ -955,7 +962,7 @@ A later change of the registry's answer sends the password to no other address.
 <details markdown="1">
 <summary markdown="block">
 
-#### A registry login challenge with a hidden or repeated realm
+### A registry login challenge with a hidden or repeated realm
 
 </summary>
 
@@ -1003,7 +1010,7 @@ If the login fails at your own registry, configure it to send one well-formed Be
 <details markdown="1" id="login-after-a-second-redirect">
 <summary markdown="block">
 
-#### A login at an address behind a second redirect
+### A login at an address behind a second redirect
 
 </summary>
 
@@ -1029,7 +1036,7 @@ configure the registry not to redirect to the other address.
 <details markdown="1" id="sign-with-another-digest-in-the-header">
 <summary markdown="block">
 
-#### `--sign` when the registry's header names another digest
+### `--sign` when the registry's header names another digest
 
 </summary>
 
@@ -1047,14 +1054,14 @@ another digest there. Correct the registry or the proxy, and push again.
 
 </details>
 
-### The checks of `verify`
+## The checks of `verify`
 
 These cases are about what `verify` accepts as a signature by the signer that you name.
 
 <details markdown="1">
 <summary markdown="block">
 
-#### An image with an attestation and no signature
+### An image with an attestation and no signature
 
 </summary>
 
@@ -1079,7 +1086,7 @@ With cosign 3.0.x to 3.1.5, `verify` can also refuse a signed image, in two rare
 <details markdown="1">
 <summary markdown="block">
 
-#### An identity pattern with an alternative that is not anchored
+### An identity pattern with an alternative that is not anchored
 
 </summary>
 
@@ -1104,7 +1111,7 @@ If you want an alternative to match further in, say so in the pattern. For examp
 
 </details>
 
-### The archive that `unpack` reads
+## The archive that `unpack` reads
 
 These cases are about the archive itself: the image that its `index.json` and `manifest.json`
 name, its JSON files, its tar headers, its first bytes, its size, and a change to it while `unpack`
@@ -1113,7 +1120,7 @@ runs.
 <details markdown="1">
 <summary markdown="block">
 
-#### An OCI archive with a PAX global header after an extension header
+### An OCI archive with a PAX global header after an extension header
 
 </summary>
 
@@ -1127,7 +1134,7 @@ writes any file.
 <details markdown="1">
 <summary markdown="block">
 
-#### An OCI archive with two `index.json` files, or a name image tools read another way
+### An OCI archive with two `index.json` files, or a name image tools read another way
 
 </summary>
 
@@ -1177,7 +1184,7 @@ buildah, podman and BuildKit, have neither. `docker save` of Docker 25, 28 and 2
 <details markdown="1">
 <summary markdown="block">
 
-#### An OCI archive whose tar headers `docker load` reads another way
+### An OCI archive whose tar headers `docker load` reads another way
 
 </summary>
 
@@ -1217,7 +1224,7 @@ that archive again without the option.
 <details markdown="1">
 <summary markdown="block">
 
-#### An archive whose first bytes are compressed data
+### An archive whose first bytes are compressed data
 
 </summary>
 
@@ -1236,7 +1243,7 @@ with `gunzip app.oci.tar.gz`.
 <details markdown="1">
 <summary markdown="block">
 
-#### An OCI archive whose `manifest.json` names another image
+### An OCI archive whose `manifest.json` names another image
 
 </summary>
 
@@ -1274,7 +1281,7 @@ still unpacks.
 <details markdown="1">
 <summary markdown="block">
 
-#### An OCI archive with two images for one platform under two names
+### An OCI archive with two images for one platform under two names
 
 </summary>
 
@@ -1292,7 +1299,7 @@ The same holds for variants and the OS. Through 2.6.0, `unpack --platform` compa
 as written, filled in only the `arm64/v8` default, and found no image with no OS. Now it exits
 `1` on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
 of them silently. Docker's reading follows the alias rules in
-[Usage](usage.md#platform-names-aliases-variants-and-the-errors).
+[Inspect and compare](inspect.md#platform-names-aliases-variants-and-the-errors).
 The rules cover the variant defaults `amd64/v1`, `arm64/v8` and `arm/v7`. They also cover
 numeric variants, variant case, `armhf` and `armel`, and no OS as `linux`. For example,
 `unpack` refuses these archives:
@@ -1314,7 +1321,7 @@ match two images. An example is an `armhf` image beside an `arm/v6` image, for
 <details markdown="1">
 <summary markdown="block">
 
-#### Image JSON with a key in another case, or a key given twice
+### Image JSON with a key in another case, or a key given twice
 
 </summary>
 
@@ -1337,7 +1344,7 @@ another case. Now it refuses that too.
 <details markdown="1">
 <summary markdown="block">
 
-#### An archive entry or a piped archive with no size limit
+### An archive entry or a piped archive with no size limit
 
 </summary>
 
@@ -1370,7 +1377,7 @@ refused a name or PAX header over 1 MiB since Go 1.19.2, so no working image nee
 <details markdown="1">
 <summary markdown="block">
 
-#### An image index, manifest or config over 4 MiB
+### An image index, manifest or config over 4 MiB
 
 </summary>
 
@@ -1391,7 +1398,7 @@ it needs thousands of images in one archive to reach the limit. Save fewer image
 <details markdown="1">
 <summary markdown="block">
 
-#### An archive file that changes while `unpack` runs
+### An archive file that changes while `unpack` runs
 
 </summary>
 
@@ -1405,7 +1412,7 @@ once, as before.
 
 </details>
 
-### The layers that `unpack` applies
+## The layers that `unpack` applies
 
 These cases are about the layers of the image: their compression, their digests in the image config,
 their tar entries, their whiteouts (entries that delete a file from the layers below), and how much
@@ -1414,7 +1421,7 @@ they hold.
 <details markdown="1">
 <summary markdown="block">
 
-#### A layer whose bytes are compressed another way than its media type says
+### A layer whose bytes are compressed another way than its media type says
 
 </summary>
 
@@ -1431,7 +1438,7 @@ working image depends on the old reading.
 <details markdown="1">
 <summary markdown="block">
 
-#### A layer that the image config does not name
+### A layer that the image config does not name
 
 </summary>
 
@@ -1472,7 +1479,7 @@ config is not valid JSON.
 <details markdown="1">
 <summary markdown="block">
 
-#### A gzip layer of more than one member
+### A gzip layer of more than one member
 
 </summary>
 
@@ -1488,7 +1495,7 @@ make `unpack` fail with exit `1`. Docker refuses those bytes too, so no working 
 <details markdown="1">
 <summary markdown="block">
 
-#### A layer with data after its end, or cut short
+### A layer with data after its end, or cut short
 
 </summary>
 
@@ -1508,7 +1515,7 @@ before it are already applied.
 <details markdown="1">
 <summary markdown="block">
 
-#### A sparse entry in a layer
+### A sparse entry in a layer
 
 </summary>
 
@@ -1526,7 +1533,7 @@ and Docker reads that. Write the tar again without `--sparse`.
 <details markdown="1">
 <summary markdown="block">
 
-#### A malformed, repeated or empty PAX record in a layer
+### A malformed, repeated or empty PAX record in a layer
 
 </summary>
 
@@ -1557,7 +1564,7 @@ tool.
 <details markdown="1">
 <summary markdown="block">
 
-#### A layer entry that a container runtime reads another way
+### A layer entry that a container runtime reads another way
 
 </summary>
 
@@ -1602,7 +1609,7 @@ PAX record, and its writer does not write one, so no working image has one.
 <details markdown="1">
 <summary markdown="block">
 
-#### A PAX global header between an extension header and its entry
+### A PAX global header between an extension header and its entry
 
 </summary>
 
@@ -1623,7 +1630,7 @@ writes one: we looked at archives from Docker, BuildKit, skopeo, Podman, GNU tar
 <details markdown="1">
 <summary markdown="block">
 
-#### A PAX global header whose name a runtime acts on
+### A PAX global header whose name a runtime acts on
 
 </summary>
 
@@ -1666,7 +1673,7 @@ that warning if the image has no `/tmp`. It is refused if a layer below has a fi
 <details markdown="1">
 <summary markdown="block">
 
-#### A hard link that differs from its AUFS file
+### A hard link that differs from its AUFS file
 
 </summary>
 
@@ -1687,7 +1694,7 @@ already applied when `unpack` exits.
 <details markdown="1">
 <summary markdown="block">
 
-#### A character device with the number 0:0
+### A character device with the number 0:0
 
 </summary>
 
@@ -1702,7 +1709,7 @@ deleted file. In a layer, write a `.wh.<name>` marker in its place.
 <details markdown="1">
 <summary markdown="block">
 
-#### A whiteout that climbs above the image root
+### A whiteout that climbs above the image root
 
 </summary>
 
@@ -1722,7 +1729,7 @@ working image has one.
 <details markdown="1">
 <summary markdown="block">
 
-#### A whiteout or entry that runtimes place differently
+### A whiteout or entry that runtimes place differently
 
 </summary>
 
@@ -1766,7 +1773,7 @@ it.
 <details markdown="1" id="an-image-whose-layers-decompress-past-16-gib-in-all">
 <summary markdown="block">
 
-#### An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers
+### An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers
 
 </summary>
 
@@ -1789,7 +1796,7 @@ Overlay mounts stop near 500 layers, so no runtime runs such an image.
 <details markdown="1">
 <summary markdown="block">
 
-#### An image that makes more files, or longer paths, than any image holds
+### An image that makes more files, or longer paths, than any image holds
 
 </summary>
 
@@ -1828,12 +1835,12 @@ not count device, FIFO and AUFS file paths.
 
 </details>
 
-### A scratchsmith release
+## A scratchsmith release
 
 <details markdown="1" id="checksums-signed-from-another-branch">
 <summary markdown="block">
 
-#### A `checksums.txt` signed from another branch than `main`
+### A `checksums.txt` signed from another branch than `main`
 
 </summary>
 

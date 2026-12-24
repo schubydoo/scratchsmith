@@ -1,8 +1,10 @@
-## Configure the image
+# Configure the image
+
+Some sections are closed at first. Select the title of a section to open it.
 
 These sections set what the image runs, and which files it holds.
 
-### Image metadata and entrypoint
+## Image metadata and entrypoint
 
 Set what the image runs: entrypoint, arguments, environment, working directory, and user:
 
@@ -37,7 +39,7 @@ replaces it.
 <details markdown="1">
 <summary markdown="block">
 
-#### The warning for a binary path that is a link to another name
+### The warning for a binary path that is a link to another name
 
 </summary>
 
@@ -74,7 +76,7 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 </details>
 
-### Add CA certificates or the time zone
+## Add CA certificates or the time zone
 
 `--ca-certs` and `--tz` each add a fixed file. `--ca-certs` reads the host's
 `/etc/ssl/certs/ca-certificates.crt`. If the host has no file there, it reads the paths of the RHEL
@@ -100,7 +102,7 @@ an option of its own, such as `--x509cafile` of `gnutls-cli`.
 pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
 host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
 
-### Add a writable /tmp
+## Add a writable /tmp
 
 A scratch image has no `/tmp`, and many programs exit at startup without one. `--tmp` adds an
 empty `/tmp`, mode `1777` and owned by uid 0, the same as on a Linux host. If a library staged
@@ -121,15 +123,15 @@ pack. A `--no-build` rootfs has the same mode, owned by the user who ran the pac
 written to `/tmp` live in the container's writable layer, so mount a `--tmpfs` instead when
 the container runs with `--read-only`.
 
-### Add an init
+## Add an init
 
 `--init` copies tini to `/tini` in the image and sets the ENTRYPOINT to `/tini -- <entrypoint>`,
 so tini runs as pid 1. It takes the first static tini it finds, and looks for `tini-static`
 first. A dynamic `tini` packs with a warning. If the image does not also hold its loader and
 libraries, that tini does not start. With `--sysroot`, tini comes from the root, as
-[Pack against a sysroot](#pack-against-a-sysroot) explains.
+[Pack against a sysroot](platforms.md#pack-against-a-sysroot) explains.
 
-### Add a host file
+## Add a host file
 
 A scratch image starts empty. A program that reads a configuration file, a template, or a data
 file at runtime needs that file copied in. For the CA bundle or the time zone, use `--ca-certs` or
@@ -154,7 +156,7 @@ mode `0644`. The mode is `0755` for an executable source. The layer writer canon
 that the layer stays reproducible. A source at mode `0600` is therefore world-readable inside
 the image. Do not add a secret this way. Only a `--no-build --output` rootfs keeps the source's
 read, write and execute bits. It
-[never keeps a setuid, setgid or sticky bit](#file-modes-in-a-staged-tree-and-in-the-image-layer).
+[never keeps a setuid, setgid or sticky bit](inspect.md#file-modes-in-a-staged-tree-and-in-the-image-layer).
 
 With the default `--symlinks copy-all`, the flag takes regular files only. If the source is
 missing or is a directory, the pack fails and names the path. One `DST` given in two entries is
@@ -167,7 +169,7 @@ symlink. A preserved link is staged as a link, so a link to a directory no longe
 `skip-unsafe` an entry the pack cannot honor stages nothing and warns.
 [Keep a symlink as a symlink](#keep-a-symlink-as-a-symlink) has the detail.
 
-### Add a program with its libraries
+## Add a program with its libraries
 
 `--add-file` copies a file as it is. An ELF program added that way arrives without the shared
 libraries it needs, so it fails in the image with `error while loading shared libraries`.
@@ -210,7 +212,7 @@ libraries belong at paths without the prefix.
 <details markdown="1">
 <summary markdown="block">
 
-#### An added shared library: its libc, its libraries and the smoke run
+### An added shared library: its libc, its libraries and the smoke run
 
 </summary>
 
@@ -229,7 +231,7 @@ it. To check the library, run the image on a path that loads it.
 
 </details>
 
-### Add a library loaded with dlopen
+## Add a library loaded with dlopen
 
 A program can open a library at run time with `dlopen`, for example a plugin. scratchsmith sees
 that the binary references `dlopen`, but not which library it opens. So `pack` still succeeds, and
@@ -287,7 +289,7 @@ Scratchsmith refuses, such as a text file, the warning names that file. The imag
 hold another copy of a library than the loader's search leads to, and the warning does not always say
 so.
 
-### Keep a symlink as a symlink
+## Keep a symlink as a symlink
 
 Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
 not the link. That loses the path itself. If you pack `/usr/bin/python3`, which is a link to
@@ -318,7 +320,7 @@ the order you list them, so list the target of a link before the link. If the ta
 `copy-unsafe` and `skip-unsafe` treat it as outside the image. `preserve` keeps the link, which then
 works, but the pack still warns that it will dangle.
 
-### Stage a locale
+## Stage a locale
 
 A scratch image carries no locale data, so a glibc program runs in the C locale and `setlocale`
 fails for any other. `--locale` stages one compiled locale at `/usr/lib/locale/<name>`. With no
@@ -330,7 +332,7 @@ scratchsmith pack --locale en_US.UTF-8 --env LANG=en_US.UTF-8 ./app
 
 Name the locale the way glibc names it, such as `en_US.UTF-8` or `de_DE.UTF-8@euro`.
 Scratchsmith takes the data from a matching directory under `/usr/lib/locale` on the host (or
-first under the root, with [`--sysroot`](#pack-against-a-sysroot)). If there is no such
+first under the root, with [`--sysroot`](platforms.md#pack-against-a-sysroot)). If there is no such
 directory, it compiles the locale with `localedef`, which reads the glibc locale sources at
 `/usr/share/i18n`. If neither source is available, the pack fails and names what is missing.
 
@@ -349,7 +351,7 @@ list. Locale data counts toward `--max-size`. musl does not read these locales, 
 Give a locale name, not a path. These names exit `2` before any build or hook runs: an empty
 name, a name that holds `/`, the names `.` and `..`, and a name given more than once.
 
-### Trim the NSS modules
+## Trim the NSS modules
 
 glibc loads name-service (NSS) modules at runtime to resolve names: hostnames to IP addresses,
 and user or group IDs to names. Scratchsmith stages a default set (local files plus DNS). If your
@@ -368,16 +370,16 @@ certificates, which you add separately with `--ca-certs`. `--nss none` also skip
 `/etc/nsswitch.conf`, and `--nss files` writes one that lists local files alone. A mode without
 `files` also drops `/etc/passwd` and `/etc/group`. Because glibc reads them through the `files`
 module, user and group lookups do not work there. musl has no NSS, so `--nss` is refused for a
-musl binary (see [Pack a musl binary](#pack-a-musl-binary)).
+musl binary (see [Pack a musl binary](platforms.md#pack-a-musl-binary)).
 
 The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A
 module that is missing there is a warning. A module that is there must be a shared object of
 libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
 link to a host file that is not a library, refuses the pack with exit `1`. To pack anyway, leave
 that module out with `--nss`. For the reason, see
-[Refused without a deprecation cycle](deprecations.md#the-binary-its-libraries-and-the-nss-modules).
+[Refused without a deprecation cycle](security-changes.md#the-binary-its-libraries-and-the-nss-modules).
 
-### Compress with UPX
+## Compress with UPX
 
 Every pack with `--upx` adds a warning to the report. It says that UPX can break a program that
 loads a library by path with `dlopen`, or a program that changes its own code. If `--smoke` is
@@ -404,7 +406,7 @@ Deprecated: `--upx` with `--sbom` or `--scan`, for every program, and `--upx` wi
   hide what it was built from.
 - Write the SBOM and scan from a pack without `--upx`.
 
-### Limit the size of the image
+## Limit the size of the image
 
 If the packed image exceeds the `--max-size` limit, the pack fails:
 

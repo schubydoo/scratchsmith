@@ -100,9 +100,17 @@ nav:
   - Home: index.md
   - Installation: installation.md
   - Usage: usage.md
+  - Configure the image: configure-image.md
+  - Check the image: check-image.md
+  - Go and GitHub sources: pack-go.md
+  - Platforms: platforms.md
+  - Inspect and compare: inspect.md
+  - CI and automation: ci.md
   - GitHub Action: github-action.md
   - Configuration: configuration.md
+  - Reference: reference.md
   - Deprecations: deprecations.md
+  - Security changes: security-changes.md
   - Verifying releases: verifying.md
   - Comparison & limitations: comparison.md
   - Architecture: architecture.md

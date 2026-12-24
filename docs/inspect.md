@@ -1,6 +1,8 @@
-## Inspect and compare
+# Inspect and compare
 
-### Inspect the dependency graph
+Some sections are closed at first. Select the title of a section to open it.
+
+## Inspect the dependency graph
 
 To see the libraries `pack` resolves for the binary, without building an image, run `graph`:
 
@@ -25,7 +27,7 @@ under its payload sizes (`size.entries` in `--format json`).
 <details markdown="1">
 <summary markdown="block">
 
-#### The `graph` JSON report
+### The `graph` JSON report
 
 </summary>
 
@@ -39,7 +41,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -54,7 +56,7 @@ Each node has these fields:
 
 <a id="see-each-decision-with-verbose"></a>
 
-### See each decision with the verbose flag
+## See each decision with the verbose flag
 
 To see why a library was picked, or where a file was staged, add `--verbose`. It works before
 or after the subcommand:
@@ -87,7 +89,7 @@ Standard output and every other line stay as they are without the flag, so `--fo
 prints only JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change
 in any release.
 
-### Diff two builds
+## Diff two builds
 
 To catch image drift, stage two builds and compare their rootfs directories:
 
@@ -152,7 +154,7 @@ escaped too.
 <details markdown="1">
 <summary markdown="block">
 
-#### The `diff` JSON report
+### The `diff` JSON report
 
 </summary>
 
@@ -171,7 +173,7 @@ escaped too.
 <details markdown="1">
 <summary markdown="block">
 
-#### File modes in a staged tree and in the image layer
+### File modes in a staged tree and in the image layer
 
 </summary>
 
@@ -189,7 +191,7 @@ setuid and setgid bits.
 
 </details>
 
-### Unpack an image
+## Unpack an image
 
 To audit an image you did not build, extract its OCI archive to a directory:
 
@@ -229,7 +231,7 @@ pick the one that the archive holds.
 <details markdown="1">
 <summary markdown="block">
 
-#### Platform names: aliases, variants and the errors
+### Platform names: aliases, variants and the errors
 
 </summary>
 
@@ -279,9 +281,9 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
-[a PAX global header](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
+[a PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
 container runtimes make a directory that the unpacked tree lacks, and about
-[an image config that names no layers](deprecations.md#a-layer-that-the-image-config-does-not-name), as
+[an image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
 that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
@@ -289,11 +291,11 @@ lists malformed and ambiguous content that `unpack` refuses. Each of these refus
 names what it refused. These can hit honest input:
 
 - an archive that somebody compressed. Decompress it first.
-- [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
+- [a header that `git archive` or GNU tar writes](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on),
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
-- [rare valid content](deprecations.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
-- in rare cases, [a valid archive](deprecations.md#the-archive-that-unpack-reads), such as one that
+- [rare valid content](security-changes.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
+- in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
 Apart from that archive, Docker, BuildKit, skopeo and `pack --oci-archive` write no such content. So do
@@ -314,7 +316,7 @@ crafted image. An honest image with a layer over 2 GiB, or over 16 GiB in all, c
 <details markdown="1">
 <summary markdown="block">
 
-#### What `unpack` refuses in a layer or an archive
+### What `unpack` refuses in a layer or an archive
 
 </summary>
 
@@ -339,9 +341,9 @@ It also refuses an entry that a container runtime reads another way:
 - in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way
 - in a layer, a PAX global header that is malformed, is over 1 MiB, or has
-  [a name that a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on)
+  [a name that a runtime acts on](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on)
 - in a layer,
-  [a hard link that differs from its AUFS file](deprecations.md#a-hard-link-that-differs-from-its-aufs-file)
+  [a hard link that differs from its AUFS file](security-changes.md#a-hard-link-that-differs-from-its-aufs-file)
   (found only as `unpack` writes the layer)
 
 It refuses these whiteouts:
@@ -386,7 +388,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 <details markdown="1">
 <summary markdown="block">
 
-#### The limits of `unpack`
+### The limits of `unpack`
 
 </summary>
 
@@ -424,12 +426,12 @@ can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
 bits and owners. To pack against the root of a distro image, see
-[A root from a distro image](#a-root-from-a-distro-image).
+[A root from a distro image](platforms.md#a-root-from-a-distro-image).
 
 <details markdown="1">
 <summary markdown="block">
 
-#### The `unpack` JSON report
+### The `unpack` JSON report
 
 </summary>
 
@@ -449,7 +451,7 @@ bits and owners. To pack against the root of a distro image, see
 <details markdown="1">
 <summary markdown="block">
 
-#### Temporary files and the disk space that `unpack` needs
+### Temporary files and the disk space that `unpack` needs
 
 </summary>
 
@@ -483,7 +485,7 @@ new directory such as `out`.
 <details markdown="1">
 <summary markdown="block">
 
-#### An archive that also holds a `manifest.json` for `docker load`
+### An archive that also holds a `manifest.json` for `docker load`
 
 </summary>
 
@@ -516,7 +518,7 @@ To check what you run, unpack and load an archive that holds one image.
 <details markdown="1">
 <summary markdown="block">
 
-#### How `unpack` applies the layers, and the links that it refuses
+### How `unpack` applies the layers, and the links that it refuses
 
 </summary>
 

@@ -1,6 +1,8 @@
 <a id="supply-chain-output-smoke-run-and-size-gates"></a>
 
-## Check the image: SBOM, scan, smoke run and gates
+# Check the image: SBOM, scan, smoke run and gates
+
+Some sections are closed at first. Select the title of a section to open it.
 
 These recipes write an SBOM, strip and smoke-run the image, and fail the build on a vulnerability
 or on the size:
@@ -15,26 +17,26 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
 link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
 
-For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
+For the SBOM and the scan, a link that [`--symlinks` keeps](configure-image.md#keep-a-symlink-as-a-symlink) is read as
 the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
 report has a warning, or a pack with `--scan-fail-on` can fail. See
 [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 Other sections hold the related rules:
 
-- [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
+- [Sign the pushed image](usage.md#sign-the-pushed-image) shows how to sign the image and attach the SBOM
   as a signed attestation.
-- [The tools that scratchsmith runs](#the-tools-that-scratchsmith-runs) has the time limits of
+- [The tools that scratchsmith runs](reference.md#the-tools-that-scratchsmith-runs) has the time limits of
   syft, grype, cosign and `ldconfig`, what a signal does to a running tool, and how an error quotes their
   messages.
-- [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
+- [How scratchsmith escapes a path in its messages](reference.md#how-scratchsmith-escapes-a-path-in-its-messages)
   has the escapes in errors and warnings.
-- [Push to a registry](#push-to-a-registry) and [Registry connections](#registry-connections) have
+- [Push to a registry](usage.md#push-to-a-registry) and [Registry connections](reference.md#registry-connections) have
   the login rules of `--push`, `index` and `verify`.
-- [The `pack` JSON report](#the-pack-json-report) lists the fields of the report, such as `sbom`,
+- [The `pack` JSON report](reference.md#the-pack-json-report) lists the fields of the report, such as `sbom`,
   `scan`, `smoke_ok` and `size`.
 
-### Scan for vulnerabilities
+## Scan for vulnerabilities
 
 `--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
@@ -46,7 +48,7 @@ mostly in code the program never links, and grype warns that it may report false
 give: `negligible`, `low`, `medium`, `high` or `critical`. `negligible` blocks every finding, also
 one that grype cannot rank. The other levels ignore a finding that grype cannot rank.
 
-#### Files that syft and grype copy to `$TMPDIR`
+### Files that syft and grype copy to `$TMPDIR`
 
 syft and grype unpack archives, such as a jar, in `$TMPDIR`. They also copy some other files of the
 image there, such as the package database of an RPM system. They leave out a file that does not fit,
@@ -73,13 +75,13 @@ The pack cannot see a loss in these cases:
   does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
   standard error, before the scan, tells you.
 
-#### Files without owner read access
+### Files without owner read access
 
 A staged file keeps the read, write and execute bits of its source. If they give the owner no read
 access, as in mode `0055`, syft and grype would leave the file out. So `pack` gives the owner that
 access while the two tools run, and then sets the mode back. A pack changes the mode in the
 `--output` directory only if it
-[stages in that directory itself](#stage-a-rootfs-directory-and-build-no-image). If such a pack is
+[stages in that directory itself](usage.md#stage-a-rootfs-directory-and-build-no-image). If such a pack is
 killed while a tool runs, the file keeps the added read access.
 
 If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
@@ -89,12 +91,12 @@ counts the others.
 An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.
 
-#### Links in the SBOM and the scan
+### Links in the SBOM and the scan
 
 If `--symlinks` keeps an `--add-file` link, syft and grype read a second tree of the staged files. Its
 files are hard links, or copies where a hard link is not possible, such as on another file system, and
 each of its links leads where the image's own link leads. The delivered image and `--output` tree do
-not hold it. [Temporary directories](#temporary-directories) says where it is.
+not hold it. [Temporary directories](reference.md#temporary-directories) says where it is.
 
 If no place can hold each file and link, because a path is too long or there is no room for a copy, the
 tools read the staged files as they are. The report then warns that the SBOM and the scan can list
@@ -108,7 +110,7 @@ exit code 1, and without that gate the warning says it. Give the file or link th
 shorter path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs,
 or use a link with no `..` in its value.
 
-#### The configuration of syft and grype
+### The configuration of syft and grype
 
 syft and grype start in the directory where you run `pack`, but they do not read a `.grype.yaml`, a
 `.syft/config.yaml` or a similar file there. If that directory has an entry whose name starts with
@@ -156,7 +158,7 @@ When the tools start in the directory where you run `pack`, a shim of a version 
 program that the files of the project choose, as for any command there. For a project that you do not
 trust, put the real programs first in `PATH`.
 
-### Name the packages behind the bundled files
+## Name the packages behind the bundled files
 
 Scratchsmith copies libraries from the build host into the image. The image has no package
 database, so an SBOM of it names almost none of those libraries, and a vulnerability scan cannot
@@ -198,7 +200,7 @@ before. The scan did not see them.
 <details markdown="1" id="the-report">
 <summary markdown="block">
 
-#### The `packages` list in the JSON report
+### The `packages` list in the JSON report
 
 </summary>
 
@@ -255,12 +257,12 @@ The `packages` field is always in the JSON report. Its value tells you what scra
 <details markdown="1" id="the-sbom-and-the-image">
 <summary markdown="block">
 
-#### The package records for the SBOM and the image
+### The package records for the SBOM and the image
 
 </summary>
 
 For the `sbom` and `image` outputs, scratchsmith writes records that scanners already read, and
-copies the host's `/etc/os-release` (the root's with [`--sysroot`](#pack-against-a-sysroot)). Syft,
+copies the host's `/etc/os-release` (the root's with [`--sysroot`](platforms.md#pack-against-a-sysroot)). Syft,
 grype and other scanners read both. The scanner needs `os-release` to know the distribution.
 Without it, a scanner cannot match a package to an advisory.
 
@@ -290,7 +292,7 @@ The records depend on the package manager of the build host, or of the root with
 <details markdown="1">
 <summary markdown="block">
 
-#### When the package records cannot be written
+### When the package records cannot be written
 
 </summary>
 
@@ -327,12 +329,12 @@ The records depend on the package manager of the build host, or of the root with
 <details markdown="1">
 <summary markdown="block">
 
-#### Hosts with no package database
+### Hosts with no package database
 
 </summary>
 
 `--packages` works on a host with a dpkg or an rpm database. With
-[`--sysroot`](#pack-against-a-sysroot), it reads the database under the root instead. What
+[`--sysroot`](platforms.md#pack-against-a-sysroot), it reads the database under the root instead. What
 happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
@@ -360,7 +362,7 @@ the `rpm` row starts with `warn` and names the outputs that fail.
 
 </details>
 
-### Smoke-run the image
+## Smoke-run the image
 
 `--smoke` runs the image once, as built: the entrypoint with the default `--cmd` arguments, and
 no input on standard input. So choose `--cmd` defaults that are safe to run once at pack time.
@@ -391,14 +393,14 @@ If the run prints no such message, these runs pass:
   the container started. A warning on standard error quotes its messages.
 
 Scratchsmith removes the container after the run, also when the run fails or when
-[a signal ends scratchsmith](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
+[a signal ends scratchsmith](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
 remove it can take 30 seconds, or 10 seconds after a signal. If the removal fails, a warning on
 standard error gives the command to run. After a signal, there is no such warning.
 
 `--smoke` needs the default load sink. With `--no-build`, `--oci-archive` or `--push` (or a
 `push` key in the configuration file), it is a usage error, exit code 2. An image for
 another architecture runs under an emulator, as
-[Pack for another architecture](#pack-for-another-architecture) explains.
+[Pack for another architecture](platforms.md#pack-for-another-architecture) explains.
 
 Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
 
@@ -409,7 +411,7 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
   name with a `$` token. The program started, but that object will not.
 
-### Check the hardening of a binary
+## Check the hardening of a binary
 
 `lint` reports the ELF hardening of a binary. With `--fail-on`, it is a gate for CI:
 
@@ -437,7 +439,7 @@ flag. The report prints in full before a failing gate exits `1`. The six gates a
 reads `false`.
 
 `lint` refuses a binary that a kernel can load by [another layout than the binary
-declares](deprecations.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
+declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
 report and exits `1`.
 
 The report also carries `libc` (`"glibc"`, `"musl"`, or null for a binary with no loader) and
@@ -447,7 +449,7 @@ symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on n
 be checked there, so it fails every musl binary: `lint` warns on standard error that the gate
 cannot be checked, prints the report and exits `1`. The other gates work for musl as for glibc.
 
-### Gate on libraries
+## Gate on libraries
 
 To enforce a library policy in CI, fail the pack on a forbidden library or a missing required
 one:

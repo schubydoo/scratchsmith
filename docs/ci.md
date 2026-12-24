@@ -1,6 +1,8 @@
-## Automate the pack
+# Automate the pack
 
-### Pack again on every change
+Some sections are closed at first. Select the title of a section to open it.
+
+## Pack again on every change
 
 While you develop the program that you pack, `--watch` packs it again after each build. It
 packs one time, and then packs again each time the binary changes:
@@ -48,7 +50,7 @@ and it drops the reports after the first failed write.
 `--watch` is a command-line flag only. It has no key in the configuration file and no input on
 the GitHub Action.
 
-### Run your own steps before and after a pack
+## Run your own steps before and after a pack
 
 The `[hooks]` table of the [configuration file](configuration.md#hooks) runs your own
 commands around `pack`: `pre-pack` before it, such as a build, and `post-pack` after it, such
@@ -101,7 +103,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past its
   limit is killed with every process in its process group. A process that left the group, as with
   `setsid`, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on
-  [any running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
+  [any running tool](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 - **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.
   After a failed `post-pack` hook the image is already delivered (or, with `--no-build`,
@@ -114,7 +116,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   code `2` when `[hooks]` lists a command to run, until you pass `--no-hooks` or set
   `enabled = false`.
 
-### In CI
+## In CI
 
 To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
 see [GitHub Action](github-action.md).
@@ -151,7 +153,7 @@ File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_E
 `$GITHUB_STEP_SUMMARY`.
 
 A failed write to standard output fails the step, as [When output cannot be
-written](#when-output-cannot-be-written) explains. With `| head` or `| grep -q`, the step fails only
+written](reference.md#when-output-cannot-be-written) explains. With `| head` or `| grep -q`, the step fails only
 where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and no
 `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
 `pipefail`.
@@ -168,7 +170,7 @@ reads holds the run until the step's timeout.
 <details markdown="1">
 <summary markdown="block">
 
-#### The wait at the end of a run, and a lost last line
+### The wait at the end of a run, and a lost last line
 
 </summary>
 
@@ -192,7 +194,7 @@ only that error.
 <details markdown="1">
 <summary markdown="block">
 
-#### An archive on a stream in GitHub Actions
+### An archive on a stream in GitHub Actions
 
 </summary>
 
@@ -242,7 +244,7 @@ file path for `--oci-archive`.
 
 </details>
 
-### Run `pack` in a container: the `:toolbox` image
+## Run `pack` in a container: the `:toolbox` image
 
 The `FROM scratch` release image carries the binary and nothing else: no shell, no tools, and no
 certificate store. It runs every subcommand that needs no external tool. That is `lint`,
@@ -258,7 +260,7 @@ container engine for the default sink and strip, syft or grype for the options t
 <details markdown="1">
 <summary markdown="block">
 
-#### Registry certificates in the `FROM scratch` release image
+### Registry certificates in the `FROM scratch` release image
 
 </summary>
 
@@ -303,7 +305,7 @@ Inside the container, `pack` reads the program's loader and libraries from the t
 from your host. So these examples work as written for a static program, or for one whose
 libraries the toolbox also has. A dynamic program built on your host usually needs libraries that
 the toolbox lacks, and the pack fails with `unresolved dependencies`. Mount the host's root
-read-only and pack against it with [`--sysroot`](#pack-against-a-sysroot):
+read-only and pack against it with [`--sysroot`](platforms.md#pack-against-a-sysroot):
 
 ```sh
 docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:toolbox \

@@ -1,4 +1,10 @@
-### Fetch and pack a Go module
+# Go modules and GitHub release files
+
+This page shows how `pack` gets a program from its source: a Go module or a file of a GitHub
+release.
+Some sections are closed at first. Select the title of a section to open it.
+
+## Fetch and pack a Go module
 
 `pack go` builds a Go program from its module with your Go toolchain, then packs it like any
 other binary. Name the package to build and an exact version:
@@ -57,7 +63,7 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   `<name>` is the name `go install` gives it (the last path element, or the one before a
   major-version suffix such as `/v2`). `--entrypoint` still overrides the entrypoint. The
   default image name is `scratchsmith/<name>:packed`, with `<name>` lowercased as in
-  [Quick start](#quick-start).
+  [Quick start](usage.md#quick-start).
 - **What the image and report record.** The image gets the labels
   `org.opencontainers.image.source=https://<module>` (without a major-version suffix such as
   `/v2`, so every major version points at the same path) and
@@ -67,7 +73,7 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
   `source` object, and `timings.fetch_ms` counts the build.
 - **Not with `--watch`.** A program from a source has no file to watch, so `--watch`
   with `pack go` or `[fetch]` exits `2`.
-- **Not with hooks yet.** A [hook](#run-your-own-steps-before-and-after-a-pack) could change
+- **Not with hooks yet.** A [hook](ci.md#run-your-own-steps-before-and-after-a-pack) could change
   the program after its source was checked, so a `[hooks]` table that lists a command exits
   `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
 
@@ -79,7 +85,7 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
 <details markdown="1">
 <summary markdown="block">
 
-#### How `pack go` builds: environment, time limit and signals
+### How `pack go` builds: environment, time limit and signals
 
 </summary>
 
@@ -109,13 +115,13 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
   process group, and the pack exits `1`. With `--cgo-confine`, the download before the build has
   its own 30 minutes.
 - **If scratchsmith ends early.** A signal to scratchsmith acts on the build as on
-  [any running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). The temporary
+  [any running tool](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). The temporary
   directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an
   end, during the build or the pack after it.
 
 </details>
 
-#### Build with cgo
+### Build with cgo
 
 A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
 the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
@@ -227,7 +233,7 @@ through Go's own resolver.
 - **Only for a Go source.** `--cgo` or `--cgo-confine` with a path to a file or with `pack github`
   exits `2`, since there is nothing to build.
 
-### Fetch and pack a GitHub release file
+## Fetch and pack a GitHub release file
 
 `pack github` downloads one file of a GitHub release, by its exact tag, and packs it:
 

@@ -142,7 +142,7 @@ scratchsmith warns, and 3.0 fails the pack.
   `$ORIGIN`
 
 If that file is the program that the smoke run starts, or a library that it loads at the start, the
-pack [already fails](#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
+pack [already fails](security-changes.md#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
 Otherwise, a smoke run that passes only warns until 3.0. That can be an `--add-binary` file, an
 `--include` library, or the binary itself when `--entrypoint` starts another program.
 
@@ -160,7 +160,7 @@ program, and they may not find what it was built from inside it: a Go program's 
 the crate list that `cargo auditable` writes into a Rust program. The SBOM can then leave those
 out, and the scan never counts their vulnerabilities. For a Go program the gate pair is already
 refused (see
-[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)), except for a
+[`--upx` with `--scan-fail-on` on a Go program](security-changes.md#upx-with-scan-fail-on-on-a-go-program)), except for a
 `fail-on-severity` in the grype file of a project, which only warns until 3.0. For a
 Rust program built with `cargo auditable`, the gate still runs until 3.0, and it may miss crates.
 Drop `--upx` for such a program now.
@@ -176,7 +176,7 @@ Drop `--upx` for such a program now.
 
 In 3.0, the default entrypoint for a link that `pack` warns about becomes the path you name, and the
 image keeps that path as a link to the binary. Any other link keeps the real path.
-[Usage](usage.md#image-metadata-and-entrypoint) explains the problem and has the rules of the
+[Configure the image](configure-image.md#image-metadata-and-entrypoint) explains the problem and has the rules of the
 warning.
 
 - To keep the 2.x result in 3.0, set the real path: `--entrypoint /bin/busybox`.
@@ -194,7 +194,7 @@ Either one stops the warning.
 </summary>
 
 In GitHub Actions, scratchsmith checks an archive that it writes to `/dev/stdout` or `/dev/stderr`
-(see [An archive on a stream in GitHub Actions](usage.md#an-archive-on-a-stream-in-github-actions)).
+(see [An archive on a stream in GitHub Actions](ci.md#an-archive-on-a-stream-in-github-actions)).
 After `3>&1`, `/dev/fd/3` leads to the same stream but skips that check. If the stream is the
 runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
 the pack writes the archive as before, and then prints the warning on standard error. After `3>&2`,
@@ -211,7 +211,7 @@ that is the same stream, so it holds the archive and then the warning.
 
 When `pack --no-build` cannot use a [private folder](usage.md#stage-a-rootfs-directory-and-build-no-image),
 such as when a tool cannot work on the tree there, it stages in the output directory. Then another
-user can [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the
+user can [change the tree during the pack](security-changes.md#output-directory-that-changes-while-pack-runs), if the
 directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
 link on the way to it.
 
@@ -261,7 +261,7 @@ With the command in the table, the file lands at `/srv/root/etc/app.conf` in the
 program looks for it.
 
 One kind of program needs the path with the prefix, for
-[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). A library that a program loads from such a
+[its `$ORIGIN`](configure-image.md#add-a-program-with-its-libraries). A library that a program loads from such a
 path needs it too. If `pack` sees such a need, the warning says to set the `DST` to that path. Any
 other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
 
@@ -294,20 +294,23 @@ Some changes close a security hole, so they do not wait for a major version. The
 in COMPATIBILITY.md lets a minor or patch release refuse input that is the attack itself, that
 scratchsmith cannot tell from the attack, or that goes past a limit that stops the attack. It also lets
 one fail a gate that would pass what it did not check, stop using a file that the user did not name, or
-make a result safe that is itself the hazard. Each case below says what the old versions did, and what
+make a result safe that is itself the hazard. Each case says what the old versions did, and what
 scratchsmith does now. If a refusal can also hit rare valid input, the case names that input, and a way
 around the refusal if there is one. The cases are in eight groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
-| [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, the names that `--deny` and `--require` match, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--sign` with a cosign that cannot read the private folder, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
-| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password, a redirect to another address, and with `--sign`, a registry that reports another digest than the one pushed |
-| [The checks of `verify`](#the-checks-of-verify) | `verify` | An image with an attestation and no signature, an identity pattern with an alternative that is not anchored |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
-| [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
-| [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
+| [The binary, its libraries and the NSS modules](security-changes.md#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
+| [A sysroot](security-changes.md#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
+| [Other flags of `pack`](security-changes.md#other-flags-of-pack) | `pack` | `--smoke`, the names that `--deny` and `--require` match, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--sign` with a cosign that cannot read the private folder, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [A registry login](security-changes.md#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password, a redirect to another address, and with `--sign`, a registry that reports another digest than the one pushed |
+| [The checks of `verify`](security-changes.md#the-checks-of-verify) | `verify` | An image with an attestation and no signature, an identity pattern with an alternative that is not anchored |
+| [The archive that `unpack` reads](security-changes.md#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
+| [The layers that `unpack` applies](security-changes.md#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
+| [A scratchsmith release](security-changes.md#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
+
+The cases are on the page [Security changes](security-changes.md), which also lists them
+[by version](security-changes.md#the-cases-by-version). [Moved cases](#moved-cases) has one line for each case.
 
 ## Removed in 2.0.0
 
@@ -419,3 +422,80 @@ $ cc -Wl,-rpath,/opt/app/lib/riscv64 -o myapp main.c
 ```
 
 </details>
+
+## Moved cases
+
+This list has one line for each group and each case of
+[Refused without a deprecation cycle](#refused-without-a-deprecation-cycle).
+
+<div class="moved" markdown="1">
+
+- <a id="the-cases-by-version"></a>[The cases by version](security-changes.md#the-cases-by-version)
+- <a id="the-binary-its-libraries-and-the-nss-modules"></a>[The binary, its libraries and the NSS modules](security-changes.md#the-binary-its-libraries-and-the-nss-modules)
+    - <a id="a-library-or-an-nss-module-that-is-not-a-regular-file"></a>[A library or an NSS module that is not a regular file](security-changes.md#a-library-or-an-nss-module-that-is-not-a-regular-file)
+    - <a id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module"></a>[A file that is not an ELF, named by the binary, a library or an NSS module](security-changes.md#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module)
+    - <a id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module"></a>[An ELF that the loader cannot load, named by the binary, a library or an NSS module](security-changes.md#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module)
+    - <a id="an-elf-whose-names-exceed-what-any-loader-opens"></a>[An ELF whose names exceed what any loader opens](security-changes.md#an-elf-whose-names-exceed-what-any-loader-opens)
+    - <a id="soname-with-a-dot-dot-part"></a><a id="a-library-whose-soname-has-a--part"></a><a id="a-library-whose-soname-has-a-part"></a>[A library whose soname has a `..` part](security-changes.md#soname-with-a-dot-dot-part)
+    - <a id="library-directory-with-a-line-break"></a><a id="a-library-directory-whose-name-holds-a-line-break"></a>[A library directory whose name holds a line break](security-changes.md#library-directory-with-a-line-break)
+    - <a id="an-elf-with-more-than-65536-dt_soname-entries-to-check"></a>[An ELF with more than 65536 `DT_SONAME` entries to check](security-changes.md#an-elf-with-more-than-65536-dt_soname-entries-to-check)
+    - <a id="a-library-loader-or-included-file-swapped-while-pack-runs"></a><a id="a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs"></a>[A binary, library, loader or included file swapped or written in place while `pack` runs](security-changes.md#a-library-loader-or-included-file-swapped-while-pack-runs)
+    - <a id="library-through-the-directory-of-a-go-build"></a><a id="a-library-found-through-the-temporary-directory-of-a-go-build"></a>[A library found through the temporary directory of a Go build](security-changes.md#library-through-the-directory-of-a-go-build)
+    - <a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a>[A binary whose later `PT_GNU_STACK` entry makes the stack executable](security-changes.md#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable)
+    - <a id="a-binary-that-loads-by-another-layout-than-it-declares"></a>[A binary that loads by another layout than it declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares)
+- <a id="a-sysroot"></a>[A sysroot](security-changes.md#a-sysroot)
+    - <a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a>[A `--sysroot` path that leads out of the root](security-changes.md#sysroot-path-that-leads-out-of-the-root)
+    - <a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a>[A `--sysroot` package database that links out of the root or cannot be listed](security-changes.md#sysroot-package-database)
+- <a id="other-flags-of-pack"></a>[Other flags of `pack`](security-changes.md#other-flags-of-pack)
+    - <a id="smoke-run-whose-loader-refused-a-library-version"></a><a id="a---smoke-run-whose-loader-refused-a-library-version"></a><a id="a-smoke-run-whose-loader-refused-a-library-version"></a>[A `--smoke` run whose loader refused a library version](security-changes.md#smoke-run-whose-loader-refused-a-library-version)
+    - <a id="denied-library-under-another-name"></a><a id="a-library-on---deny-that-ships-under-another-name"></a><a id="a-library-on-deny-that-ships-under-another-name"></a>[A library on `--deny` that ships under another name](security-changes.md#denied-library-under-another-name)
+    - <a id="upx-with-scan-fail-on-on-a-go-program"></a><a id="--upx-with---scan-fail-on-on-a-go-program"></a><a id="-upx-with-scan-fail-on-on-a-go-program"></a>[`--upx` with `--scan-fail-on` on a Go program](security-changes.md#upx-with-scan-fail-on-on-a-go-program)
+    - <a id="scan-fail-on-file-not-checked"></a><a id="--scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a id="-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a>[`--scan-fail-on` with a file that grype could not unpack or copy](security-changes.md#scan-fail-on-file-not-checked)
+    - <a id="scan-file-without-owner-read"></a><a id="--sbom-or---scan-with-a-file-that-its-owner-cannot-read"></a><a id="-sbom-or-scan-with-a-file-that-its-owner-cannot-read"></a>[`--sbom` or `--scan` with a file that its owner cannot read](security-changes.md#scan-file-without-owner-read)
+    - <a id="scan-with-a-dot-dot-link"></a><a id="--scan-fail-on-with-a-kept-link-that-has-a--in-its-value"></a><a id="-scan-fail-on-with-a-kept-link-that-has-a-in-its-value"></a>[`--scan-fail-on` with a kept link that has a `..` in its value](security-changes.md#scan-with-a-dot-dot-link)
+    - <a id="scanner-configuration-in-the-working-directory"></a><a id="a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs"></a>[A configuration of syft or grype in the directory where `pack` runs](security-changes.md#scanner-configuration-in-the-working-directory)
+    - <a id="link-at-the-default-sbom-path"></a><a id="a-link-at-the-default-sbom-path"></a>[A link at the default SBOM path](security-changes.md#link-at-the-default-sbom-path)
+    - <a id="sign-with-a-private-sbom"></a><a id="--sbom---sign-with-a-cosign-that-cannot-read-the-private-folder"></a><a id="-sbom-sign-with-a-cosign-that-cannot-read-the-private-folder"></a>[`--sbom --sign` with a cosign that cannot read the private folder](security-changes.md#sign-with-a-private-sbom)
+    - <a id="an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions"></a>[An OCI archive with a workflow command, written to a stream in GitHub Actions](security-changes.md#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions)
+    - <a id="output-directory-that-changes-while-pack-runs"></a><a id="an---output-directory-that-something-else-changes-while-pack-runs"></a><a id="an-output-directory-that-something-else-changes-while-pack-runs"></a>[An `--output` directory that something else changes while `pack` runs](security-changes.md#output-directory-that-changes-while-pack-runs)
+    - <a id="setuid-file-in-a-no-build-rootfs"></a><a id="a-setuid-setgid-or-sticky-file-in-a---no-build-rootfs"></a><a id="a-setuid-setgid-or-sticky-file-in-a-no-build-rootfs"></a>[A setuid, setgid or sticky file in a `--no-build` rootfs](security-changes.md#setuid-file-in-a-no-build-rootfs)
+- <a id="a-registry-login"></a>[A registry login](security-changes.md#a-registry-login)
+    - <a id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect"></a>[An identity token sent to an `http` realm, or across a redirect](security-changes.md#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
+    - <a id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect"></a>[A registry password sent to an `http` realm, or across a redirect](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect)
+    - <a id="a-registry-login-challenge-with-a-hidden-or-repeated-realm"></a>[A registry login challenge with a hidden or repeated realm](security-changes.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm)
+    - <a id="login-after-a-second-redirect"></a><a id="a-login-at-an-address-behind-a-second-redirect"></a>[A login at an address behind a second redirect](security-changes.md#login-after-a-second-redirect)
+    - <a id="sign-with-another-digest-in-the-header"></a><a id="--sign-when-the-registrys-header-names-another-digest"></a><a id="-sign-when-the-registrys-header-names-another-digest"></a>[`--sign` when the registry's header names another digest](security-changes.md#sign-with-another-digest-in-the-header)
+- <a id="the-checks-of-verify"></a>[The checks of `verify`](security-changes.md#the-checks-of-verify)
+    - <a id="an-image-with-an-attestation-and-no-signature"></a>[An image with an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature)
+    - <a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a>[An identity pattern with an alternative that is not anchored](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- <a id="the-archive-that-unpack-reads"></a>[The archive that `unpack` reads](security-changes.md#the-archive-that-unpack-reads)
+    - <a id="an-oci-archive-with-a-pax-global-header-after-an-extension-header"></a>[An OCI archive with a PAX global header after an extension header](security-changes.md#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
+    - <a id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way"></a>[An OCI archive with two `index.json` files, or a name image tools read another way](security-changes.md#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way)
+    - <a id="an-oci-archive-whose-tar-headers-docker-load-reads-another-way"></a>[An OCI archive whose tar headers `docker load` reads another way](security-changes.md#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
+    - <a id="an-archive-whose-first-bytes-are-compressed-data"></a>[An archive whose first bytes are compressed data](security-changes.md#an-archive-whose-first-bytes-are-compressed-data)
+    - <a id="an-oci-archive-whose-manifestjson-names-another-image"></a>[An OCI archive whose `manifest.json` names another image](security-changes.md#an-oci-archive-whose-manifestjson-names-another-image)
+    - <a id="an-oci-archive-with-two-images-for-one-platform-under-two-names"></a>[An OCI archive with two images for one platform under two names](security-changes.md#an-oci-archive-with-two-images-for-one-platform-under-two-names)
+    - <a id="image-json-with-a-key-in-another-case-or-a-key-given-twice"></a>[Image JSON with a key in another case, or a key given twice](security-changes.md#image-json-with-a-key-in-another-case-or-a-key-given-twice)
+    - <a id="an-archive-entry-or-a-piped-archive-with-no-size-limit"></a>[An archive entry or a piped archive with no size limit](security-changes.md#an-archive-entry-or-a-piped-archive-with-no-size-limit)
+    - <a id="an-image-index-manifest-or-config-over-4-mib"></a>[An image index, manifest or config over 4 MiB](security-changes.md#an-image-index-manifest-or-config-over-4-mib)
+    - <a id="an-archive-file-that-changes-while-unpack-runs"></a>[An archive file that changes while `unpack` runs](security-changes.md#an-archive-file-that-changes-while-unpack-runs)
+- <a id="the-layers-that-unpack-applies"></a>[The layers that `unpack` applies](security-changes.md#the-layers-that-unpack-applies)
+    - <a id="a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says"></a>[A layer whose bytes are compressed another way than its media type says](security-changes.md#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says)
+    - <a id="a-layer-that-the-image-config-does-not-name"></a>[A layer that the image config does not name](security-changes.md#a-layer-that-the-image-config-does-not-name)
+    - <a id="a-gzip-layer-of-more-than-one-member"></a>[A gzip layer of more than one member](security-changes.md#a-gzip-layer-of-more-than-one-member)
+    - <a id="a-layer-with-data-after-its-end-or-cut-short"></a>[A layer with data after its end, or cut short](security-changes.md#a-layer-with-data-after-its-end-or-cut-short)
+    - <a id="a-sparse-entry-in-a-layer"></a>[A sparse entry in a layer](security-changes.md#a-sparse-entry-in-a-layer)
+    - <a id="a-malformed-repeated-or-empty-pax-record-in-a-layer"></a>[A malformed, repeated or empty PAX record in a layer](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer)
+    - <a id="a-layer-entry-that-a-container-runtime-reads-another-way"></a>[A layer entry that a container runtime reads another way](security-changes.md#a-layer-entry-that-a-container-runtime-reads-another-way)
+    - <a id="a-pax-global-header-between-an-extension-header-and-its-entry"></a>[A PAX global header between an extension header and its entry](security-changes.md#a-pax-global-header-between-an-extension-header-and-its-entry)
+    - <a id="a-pax-global-header-whose-name-a-runtime-acts-on"></a>[A PAX global header whose name a runtime acts on](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on)
+    - <a id="a-hard-link-that-differs-from-its-aufs-file"></a>[A hard link that differs from its AUFS file](security-changes.md#a-hard-link-that-differs-from-its-aufs-file)
+    - <a id="a-character-device-with-the-number-00"></a>[A character device with the number 0:0](security-changes.md#a-character-device-with-the-number-00)
+    - <a id="a-whiteout-that-climbs-above-the-image-root"></a>[A whiteout that climbs above the image root](security-changes.md#a-whiteout-that-climbs-above-the-image-root)
+    - <a id="a-whiteout-or-entry-that-runtimes-place-differently"></a>[A whiteout or entry that runtimes place differently](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
+    - <a id="an-image-whose-layers-decompress-past-16-gib-in-all"></a><a id="an-image-whose-layers-decompress-past-16-gib-in-all-or-a-manifest-of-more-than-500-layers"></a>[An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all)
+    - <a id="an-image-that-makes-more-files-or-longer-paths-than-any-image-holds"></a>[An image that makes more files, or longer paths, than any image holds](security-changes.md#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds)
+- <a id="a-scratchsmith-release"></a>[A scratchsmith release](security-changes.md#a-scratchsmith-release)
+    - <a id="checksums-signed-from-another-branch"></a><a id="a-checksumstxt-signed-from-another-branch-than-main"></a>[A `checksums.txt` signed from another branch than `main`](security-changes.md#checksums-signed-from-another-branch)
+
+</div>

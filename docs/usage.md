@@ -4,21 +4,21 @@ This page shows how to use the `scratchsmith` command line. To install it, see
 [Installation](installation.md). [Configuration](configuration.md) lists the keys of
 `scratchsmith.toml`, and [GitHub Action](github-action.md) shows the composite action.
 
-The page has these parts:
+This page has the first two parts and Troubleshooting. Each other part has a page of its own:
 
 - [Quick start](#quick-start): pack a binary, run the image, and find the section for a task.
 - [Choose where the image goes](#choose-where-the-image-goes): a container engine, a rootfs
   directory, an OCI archive or a registry, and the signature of a pushed image.
-- [Configure the image](#configure-the-image): what the image runs, and the files that you add
+- [Configure the image](configure-image.md): what the image runs, and the files that you add
   to it.
-- [Check the image](#check-the-image-sbom-scan-smoke-run-and-gates): the SBOM, the vulnerability
+- [Check the image](check-image.md): the SBOM, the vulnerability
   scan, the smoke run and the gates.
-- [Other programs and platforms](#other-programs-and-platforms): a musl binary, a Go module, a
+- [Other programs and platforms](platforms.md): a musl binary, a [Go module](pack-go.md), a
   sysroot, another architecture and a multi-arch image.
-- [Inspect and compare](#inspect-and-compare): `graph`, `--verbose`, `diff` and `unpack`.
-- [Automate the pack](#automate-the-pack): `--watch`, hooks, CI and the `:toolbox` image.
+- [Inspect and compare](inspect.md): `graph`, `--verbose`, `diff` and `unpack`.
+- [Automate the pack](ci.md): `--watch`, hooks, CI and the `:toolbox` image.
 - [Troubleshooting](#troubleshooting): a pack or a container that fails.
-- [Reference](#reference): the `pack` JSON report, the exit codes, the messages, the time limits and the
+- [Reference](reference.md): the `pack` JSON report, the exit codes, the messages, the time limits and the
   registry rules.
 
 Some sections are closed at first. Select the title of a section to open it.
@@ -65,17 +65,17 @@ The table shows where to read for a task:
 | Load the image with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
 | Write a rootfs directory or an OCI archive, with no Docker daemon (`--no-build`, `--oci-archive`) | [Stage a rootfs directory and build no image](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
 | Push to a registry and sign the image (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
-| Set the entrypoint, the arguments, the environment or the user | [Image metadata and entrypoint](#image-metadata-and-entrypoint) |
-| Add CA certificates, a `/tmp`, a file or a program | [Configure the image](#configure-the-image) |
-| Write an SBOM, scan for vulnerabilities, or fail the build on a gate | [Check the image](#check-the-image-sbom-scan-smoke-run-and-gates) |
-| Check at pack time that the image starts (`--smoke`) | [Smoke-run the image](#smoke-run-the-image) |
-| Pack an arm64 binary on an amd64 host, or the other way round | [Pack for another architecture](#pack-for-another-architecture) |
-| Publish the images of two architectures under one tag | [Multi-arch images](#multi-arch-images) |
-| Build a Go program from its module and pack it | [Fetch and pack a Go module](#fetch-and-pack-a-go-module) |
-| Pack a program from a GitHub release | [Fetch and pack a GitHub release file](#fetch-and-pack-a-github-release-file) |
-| Extract an image that you did not build | [Unpack an image](#unpack-an-image) |
-| Move the temporary files of a pack to another file system (`$TMPDIR`) | [Temporary directories](#temporary-directories) |
-| Pack in GitHub Actions or inside a container | [In CI](#in-ci), [Run `pack` in a container](#run-pack-in-a-container-the-toolbox-image) |
+| Set the entrypoint, the arguments, the environment or the user | [Image metadata and entrypoint](configure-image.md#image-metadata-and-entrypoint) |
+| Add CA certificates, a `/tmp`, a file or a program | [Configure the image](configure-image.md) |
+| Write an SBOM, scan for vulnerabilities, or fail the build on a gate | [Check the image](check-image.md) |
+| Check at pack time that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
+| Pack an arm64 binary on an amd64 host, or the other way round | [Pack for another architecture](platforms.md#pack-for-another-architecture) |
+| Publish the images of two architectures under one tag | [Multi-arch images](platforms.md#multi-arch-images) |
+| Build a Go program from its module and pack it | [Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module) |
+| Pack a program from a GitHub release | [Fetch and pack a GitHub release file](pack-go.md#fetch-and-pack-a-github-release-file) |
+| Extract an image that you did not build | [Unpack an image](inspect.md#unpack-an-image) |
+| Move the temporary files of a pack to another file system (`$TMPDIR`) | [Temporary directories](reference.md#temporary-directories) |
+| Pack in GitHub Actions or inside a container | [In CI](ci.md#in-ci), [Run `pack` in a container](ci.md#run-pack-in-a-container-the-toolbox-image) |
 
 ## Choose where the image goes
 
@@ -137,13 +137,13 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
+Scratchsmith stages in a [private folder](reference.md#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set `TMPDIR` to one of them, or the pack runs twice. Name such a folder by its path,
-not by `$PWD`: they [can start in another directory](#the-configuration-of-syft-and-grype).
+not by `$PWD`: they [can start in another directory](check-image.md#the-configuration-of-syft-and-grype).
 
 If something else changes the output directory while the pack runs, the pack
-[can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
+[can fail](security-changes.md#output-directory-that-changes-while-pack-runs), so use a directory that
 only you can write to.
 
 The pack warns and stages in the output directory itself in these cases:
@@ -161,7 +161,7 @@ It also does so if there is too little room for:
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
 - four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
-  `--packages image`. syft and grype [copy files there](#files-that-syft-and-grype-copy-to-tmpdir),
+  `--packages image`. syft and grype [copy files there](check-image.md#files-that-syft-and-grype-copy-to-tmpdir),
   and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
@@ -170,7 +170,7 @@ So this is [deprecated](deprecations.md#output-staged-in-place) when another use
 output directory.
 
 A second run does not build or download the program of `pack go` or `pack github` again. That
-program has no such fallback. Without a writable `$TMPDIR` that [has room for it](#temporary-directories),
+program has no such fallback. Without a writable `$TMPDIR` that [has room for it](reference.md#temporary-directories),
 the pack exits `1`.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
@@ -256,7 +256,7 @@ In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-arch
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
 push target, and the pack exits `2`.
 
-[Registry connections](#registry-connections) has the time limits, the token rules and the
+[Registry connections](reference.md#registry-connections) has the time limits, the token rules and the
 certificate rules of `--push`, `index` and `verify`.
 
 <details markdown="1">
@@ -295,14 +295,14 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 - If signing fails after the push, the error says that the image was pushed but is not signed.
 - cosign attests a private copy of the SBOM that `pack` made, so a later change to the file at the
   SBOM path does not change the attestation. The copy is in a
-  [private folder](#temporary-directories) in `$TMPDIR`, which cosign must be able to read.
+  [private folder](reference.md#temporary-directories) in `$TMPDIR`, which cosign must be able to read.
 
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
-as [Multi-arch images](#multi-arch-images) explains.
+as [Multi-arch images](platforms.md#multi-arch-images) explains.
 
 cosign signs and attests with your terminal's standard input, and scratchsmith shows its messages on
 standard error as they come, each line behind `|`, with [its
-escapes](#how-an-error-quotes-the-messages-of-a-tool). Outside CI, keyless signing prints a login
+escapes](reference.md#how-an-error-quotes-the-messages-of-a-tool). Outside CI, keyless signing prints a login
 URL there and can ask for a code, and you answer it as you would when you run cosign yourself.
 cosign's standard output stays captured, so `--format json` stays parseable. A failed cosign run is
 reported with its exit status, and its own messages are above.
@@ -332,7 +332,7 @@ the image later, for example after a review, with `crane tag` or `oras tag`.
 ``version `GLIBCXX_3.4.32' not found``.** The binary was built against a newer library than
 the one in the image. The pack report warned about it and named the version. Pack on a host
 whose library is as new as the one the binary was built against, or against a root that has such a
-library, with [`--sysroot`](#pack-against-a-sysroot). See [Quick start](#quick-start).
+library, with [`--sysroot`](platforms.md#pack-against-a-sysroot). See [Quick start](#quick-start).
 
 **The pack fails with `error: cannot pack: unresolved dependencies:`.** scratchsmith did not find a
 library that the binary needs. `graph` prints the whole tree and marks each such library
@@ -340,8 +340,8 @@ library that the binary needs. `graph` prints the whole tree and marks each such
 `(missing)`, run `graph` on each `--add-binary` file too, with the same `--sysroot` but no
 `--include`. For a musl shared library, use the names in the pack's error instead, because `graph`
 reads that file by glibc's rules. With `--verbose`, `graph` also names the directories that each
-object searches. See [Inspect the dependency graph](#inspect-the-dependency-graph) and
-[See each decision with the verbose flag](#see-each-decision-with-the-verbose-flag).
+object searches. See [Inspect the dependency graph](inspect.md#inspect-the-dependency-graph) and
+[See each decision with the verbose flag](inspect.md#see-each-decision-with-the-verbose-flag).
 
 ```sh
 scratchsmith graph --verbose ./app
@@ -361,14 +361,103 @@ included, the error gives the path as that root sees it, and names the root.
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
 directory, set the `--workdir` that the warning names. If it warned that a file will not start, do
 what that warning says. Otherwise, the program probably opens that library with `dlopen`. See
-[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+[Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
 **You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
 and the pack fails if the binary cannot start. See
-[which results fail it](#smoke-run-the-image).
+[which results fail it](check-image.md#smoke-run-the-image).
 
 ```sh
 scratchsmith pack --smoke ./app
 ```
 
-**A script needs the exit code.** See [Exit codes](#exit-codes).
+**A script needs the exit code.** See [Exit codes](reference.md#exit-codes).
+
+## Moved sections
+
+These sections were on this page before.
+
+<div class="moved" markdown="1">
+
+- <a id="an-archive-on-a-stream-in-github-actions"></a>[An archive on a stream in GitHub Actions](ci.md#an-archive-on-a-stream-in-github-actions)
+- <a id="configure-the-image"></a>[Configure the image](configure-image.md)
+- <a id="image-metadata-and-entrypoint"></a>[Image metadata and entrypoint](configure-image.md#image-metadata-and-entrypoint)
+- <a id="the-warning-for-a-binary-path-that-is-a-link-to-another-name"></a>[The warning for a binary path that is a link to another name](configure-image.md#the-warning-for-a-binary-path-that-is-a-link-to-another-name)
+- <a id="add-ca-certificates-or-the-time-zone"></a>[Add CA certificates or the time zone](configure-image.md#add-ca-certificates-or-the-time-zone)
+- <a id="add-a-writable-tmp"></a>[Add a writable /tmp](configure-image.md#add-a-writable-tmp)
+- <a id="add-an-init"></a>[Add an init](configure-image.md#add-an-init)
+- <a id="add-a-host-file"></a>[Add a host file](configure-image.md#add-a-host-file)
+- <a id="add-a-program-with-its-libraries"></a>[Add a program with its libraries](configure-image.md#add-a-program-with-its-libraries)
+- <a id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run"></a>[An added shared library: its libc, its libraries and the smoke run](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run)
+- <a id="add-a-library-loaded-with-dlopen"></a>[Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen)
+- <a id="library-only-an-include-finds"></a>[A library that only an `--include` file finds](configure-image.md#library-only-an-include-finds)
+- <a id="keep-a-symlink-as-a-symlink"></a>[Keep a symlink as a symlink](configure-image.md#keep-a-symlink-as-a-symlink)
+- <a id="stage-a-locale"></a>[Stage a locale](configure-image.md#stage-a-locale)
+- <a id="trim-the-nss-modules"></a>[Trim the NSS modules](configure-image.md#trim-the-nss-modules)
+- <a id="supply-chain-output-smoke-run-and-size-gates"></a><a id="check-the-image-sbom-scan-smoke-run-and-gates"></a>[Check the image: SBOM, scan, smoke run and gates](check-image.md)
+- <a id="scan-for-vulnerabilities"></a>[Scan for vulnerabilities](check-image.md#scan-for-vulnerabilities)
+- <a id="files-that-syft-and-grype-copy-to-tmpdir"></a>[Files that syft and grype copy to `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir)
+- <a id="files-without-owner-read-access"></a>[Files without owner read access](check-image.md#files-without-owner-read-access)
+- <a id="links-in-the-sbom-and-the-scan"></a>[Links in the SBOM and the scan](check-image.md#links-in-the-sbom-and-the-scan)
+- <a id="the-configuration-of-syft-and-grype"></a>[The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype)
+- <a id="compress-with-upx"></a>[Compress with UPX](configure-image.md#compress-with-upx)
+- <a id="name-the-packages-behind-the-bundled-files"></a>[Name the packages behind the bundled files](check-image.md#name-the-packages-behind-the-bundled-files)
+- <a id="the-report"></a><a id="the-packages-list-in-the-json-report"></a>[The `packages` list in the JSON report](check-image.md#the-report)
+- <a id="the-sbom-and-the-image"></a><a id="the-package-records-for-the-sbom-and-the-image"></a>[The package records for the SBOM and the image](check-image.md#the-sbom-and-the-image)
+- <a id="when-the-package-records-cannot-be-written"></a>[When the package records cannot be written](check-image.md#when-the-package-records-cannot-be-written)
+- <a id="hosts-with-no-package-database"></a>[Hosts with no package database](check-image.md#hosts-with-no-package-database)
+- <a id="smoke-run-the-image"></a>[Smoke-run the image](check-image.md#smoke-run-the-image)
+- <a id="check-the-hardening-of-a-binary"></a>[Check the hardening of a binary](check-image.md#check-the-hardening-of-a-binary)
+- <a id="gate-on-libraries"></a>[Gate on libraries](check-image.md#gate-on-libraries)
+- <a id="limit-the-size-of-the-image"></a>[Limit the size of the image](configure-image.md#limit-the-size-of-the-image)
+- <a id="other-programs-and-platforms"></a>[Other programs and platforms](platforms.md)
+- <a id="pack-a-musl-binary"></a>[Pack a musl binary](platforms.md#pack-a-musl-binary)
+- <a id="fetch-and-pack-a-go-module"></a>[Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module)
+- <a id="how-pack-go-builds-environment-time-limit-and-signals"></a>[How `pack go` builds: environment, time limit and signals](pack-go.md#how-pack-go-builds-environment-time-limit-and-signals)
+- <a id="build-with-cgo"></a>[Build with cgo](pack-go.md#build-with-cgo)
+- <a id="fetch-and-pack-a-github-release-file"></a>[Fetch and pack a GitHub release file](pack-go.md#fetch-and-pack-a-github-release-file)
+- <a id="pack-against-a-sysroot"></a>[Pack against a sysroot](platforms.md#pack-against-a-sysroot)
+- <a id="how-scratchsmith-reads-paths-under-the-root"></a>[How scratchsmith reads paths under the root](platforms.md#how-scratchsmith-reads-paths-under-the-root)
+- <a id="packages-from-the-database-of-the-root"></a>[Packages from the database of the root](platforms.md#packages-from-the-database-of-the-root)
+- <a id="a-root-from-a-distro-image"></a>[A root from a distro image](platforms.md#a-root-from-a-distro-image)
+- <a id="pack-for-another-architecture"></a>[Pack for another architecture](platforms.md#pack-for-another-architecture)
+- <a id="multi-arch-images"></a>[Multi-arch images](platforms.md#multi-arch-images)
+- <a id="check-the-child-images-before-you-sign-the-index"></a>[Check the child images before you sign the index](platforms.md#check-the-child-images-before-you-sign-the-index)
+- <a id="the-index-json-report"></a>[The `index` JSON report](platforms.md#the-index-json-report)
+- <a id="inspect-and-compare"></a>[Inspect and compare](inspect.md)
+- <a id="inspect-the-dependency-graph"></a>[Inspect the dependency graph](inspect.md#inspect-the-dependency-graph)
+- <a id="the-graph-json-report"></a>[The `graph` JSON report](inspect.md#the-graph-json-report)
+- <a id="see-each-decision-with-verbose"></a><a id="see-each-decision-with-the-verbose-flag"></a>[See each decision with the verbose flag](inspect.md#see-each-decision-with-verbose)
+- <a id="diff-two-builds"></a>[Diff two builds](inspect.md#diff-two-builds)
+- <a id="the-diff-json-report"></a>[The `diff` JSON report](inspect.md#the-diff-json-report)
+- <a id="file-modes-in-a-staged-tree-and-in-the-image-layer"></a>[File modes in a staged tree and in the image layer](inspect.md#file-modes-in-a-staged-tree-and-in-the-image-layer)
+- <a id="unpack-an-image"></a>[Unpack an image](inspect.md#unpack-an-image)
+- <a id="platform-names-aliases-variants-and-the-errors"></a>[Platform names: aliases, variants and the errors](inspect.md#platform-names-aliases-variants-and-the-errors)
+- <a id="what-unpack-refuses-in-a-layer-or-an-archive"></a>[What `unpack` refuses in a layer or an archive](inspect.md#what-unpack-refuses-in-a-layer-or-an-archive)
+- <a id="the-limits-of-unpack"></a>[The limits of `unpack`](inspect.md#the-limits-of-unpack)
+- <a id="the-unpack-json-report"></a>[The `unpack` JSON report](inspect.md#the-unpack-json-report)
+- <a id="temporary-files-and-the-disk-space-that-unpack-needs"></a>[Temporary files and the disk space that `unpack` needs](inspect.md#temporary-files-and-the-disk-space-that-unpack-needs)
+- <a id="an-archive-that-also-holds-a-manifestjson-for-docker-load"></a>[An archive that also holds a `manifest.json` for `docker load`](inspect.md#an-archive-that-also-holds-a-manifestjson-for-docker-load)
+- <a id="how-unpack-applies-the-layers-and-the-links-that-it-refuses"></a>[How `unpack` applies the layers, and the links that it refuses](inspect.md#how-unpack-applies-the-layers-and-the-links-that-it-refuses)
+- <a id="automate-the-pack"></a>[Automate the pack](ci.md)
+- <a id="pack-again-on-every-change"></a>[Pack again on every change](ci.md#pack-again-on-every-change)
+- <a id="run-your-own-steps-before-and-after-a-pack"></a>[Run your own steps before and after a pack](ci.md#run-your-own-steps-before-and-after-a-pack)
+- <a id="in-ci"></a>[In CI](ci.md#in-ci)
+- <a id="the-wait-at-the-end-of-a-run-and-a-lost-last-line"></a>[The wait at the end of a run, and a lost last line](ci.md#the-wait-at-the-end-of-a-run-and-a-lost-last-line)
+- <a id="run-pack-in-a-container-the-toolbox-image"></a>[Run `pack` in a container: the `:toolbox` image](ci.md#run-pack-in-a-container-the-toolbox-image)
+- <a id="registry-certificates-in-the-from-scratch-release-image"></a>[Registry certificates in the `FROM scratch` release image](ci.md#registry-certificates-in-the-from-scratch-release-image)
+- <a id="reference"></a>[Reference](reference.md)
+- <a id="the-pack-json-report"></a>[The `pack` JSON report](reference.md#the-pack-json-report)
+- <a id="the-timings-object-the-time-of-each-phase"></a>[The `timings` object: the time of each phase](reference.md#the-timings-object-the-time-of-each-phase)
+- <a id="exit-codes"></a>[Exit codes](reference.md#exit-codes)
+- <a id="when-output-cannot-be-written"></a>[When output cannot be written](reference.md#when-output-cannot-be-written)
+- <a id="how-scratchsmith-escapes-a-path-in-its-messages"></a>[How scratchsmith escapes a path in its messages](reference.md#how-scratchsmith-escapes-a-path-in-its-messages)
+- <a id="the-escapes-and-the-exceptions"></a>[The escapes and the exceptions](reference.md#the-escapes-and-the-exceptions)
+- <a id="the-tools-that-scratchsmith-runs"></a>[The tools that scratchsmith runs](reference.md#the-tools-that-scratchsmith-runs)
+- <a id="how-scratchsmith-passes-a-signal-on-to-a-running-tool"></a>[How scratchsmith passes a signal on to a running tool](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
+- <a id="how-an-error-quotes-the-messages-of-a-tool"></a>[How an error quotes the messages of a tool](reference.md#how-an-error-quotes-the-messages-of-a-tool)
+- <a id="registry-connections"></a>[Registry connections](reference.md#registry-connections)
+- <a id="logins-and-token-servers"></a>[Logins and token servers](reference.md#logins-and-token-servers)
+- <a id="temporary-directories"></a>[Temporary directories](reference.md#temporary-directories)
+
+</div>

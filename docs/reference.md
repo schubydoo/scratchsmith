@@ -1,6 +1,8 @@
-## Reference
+# Reference
 
-### The `pack` JSON report
+Some sections are closed at first. Select the title of a section to open it.
+
+## The `pack` JSON report
 
 This section lists the fields of the report that `pack --format json` prints.
 
@@ -15,7 +17,7 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 
 `libc` names the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader.
 `sysroot` names the directory the libraries were read under, which is `/` unless
-[`--sysroot`](#pack-against-a-sysroot) is set.
+[`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
 
 The other fields of the pack report:
 
@@ -40,7 +42,7 @@ The other fields of the pack report:
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
-- `packages`: see [The `packages` list in the JSON report](#the-packages-list-in-the-json-report).
+- `packages`: see [The `packages` list in the JSON report](check-image.md#the-packages-list-in-the-json-report).
 - `source`: with `pack go`, `pack github` or `[fetch]`, where the program came from, otherwise
   null. Its fields are `ecosystem` (`go` or `github`), `spec` (the source as given), `name` (the
   module or repository), `version`, `asset` and `asset_member` (for `github`), `digest` (the
@@ -55,7 +57,7 @@ of a build trace.
 <details markdown="1">
 <summary markdown="block">
 
-#### The `timings` object: the time of each phase
+### The `timings` object: the time of each phase
 
 </summary>
 
@@ -95,7 +97,7 @@ timings.
 
 </details>
 
-### Exit codes
+## Exit codes
 
 `0` is success, `2` is a usage error (scratchsmith refused the command line, or a value that it
 could parse in `scratchsmith.toml`), and `1` is any other failure.
@@ -107,13 +109,13 @@ output.
 [How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
 covers the end by a signal.
 
-### When output cannot be written
+## When output cannot be written
 
 If a command cannot write its output to standard output, scratchsmith prints `error: writing stdout
 failed:` with the reason on standard error and exits 1. A full disk is one cause. A standard output
 that is open only for reading, as with `1< file`, is another. The line and the exit code come at the
 end of the command, so a `--push` still completes. `pack --watch` goes on instead (see [Pack again on
-every change](#pack-again-on-every-change)).
+every change](ci.md#pack-again-on-every-change)).
 
 A write to a closed pipe fails too. When `head` (or `grep -q`) exits before scratchsmith ends its
 output, scratchsmith exits 1. When the pipe takes the whole output before `head` exits, no write
@@ -127,7 +129,7 @@ A usage error still exits 2. clap's own `--help`, `--version` and parse-error te
 code. A message that scratchsmith cannot write to standard error is lost, and the exit code does not
 change.
 
-### How scratchsmith escapes a path in its messages
+## How scratchsmith escapes a path in its messages
 
 scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
 path you typed, such as an `--output` directory, an `--oci-archive` file, a config file, a binary
@@ -140,7 +142,7 @@ that still holds a character that breaks or reorders a line.
 <details markdown="1">
 <summary markdown="block">
 
-#### The escapes and the exceptions
+### The escapes and the exceptions
 
 </summary>
 
@@ -167,7 +169,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 
 </details>
 
-### The tools that scratchsmith runs
+## The tools that scratchsmith runs
 
 syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
 10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
@@ -178,7 +180,7 @@ tool's process group.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
-can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
+can make one. It [reads that log](check-image.md#files-that-syft-and-grype-copy-to-tmpdir).
 
 If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
 of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
@@ -190,7 +192,7 @@ names and that configuration, which can include a secret, such as a database URL
 <details markdown="1">
 <summary markdown="block">
 
-#### How scratchsmith passes a signal on to a running tool
+### How scratchsmith passes a signal on to a running tool
 
 </summary>
 
@@ -242,7 +244,7 @@ does nothing there.
 <details markdown="1">
 <summary markdown="block">
 
-#### How an error quotes the messages of a tool
+### How an error quotes the messages of a tool
 
 </summary>
 
@@ -284,9 +286,9 @@ fails with only a warning puts the tool's lines on one line, separated by ` | `.
 
 </details>
 
-### Registry connections
+## Registry connections
 
-[Push to a registry](#push-to-a-registry) has the login from the Docker configuration, the
+[Push to a registry](usage.md#push-to-a-registry) has the login from the Docker configuration, the
 anonymous access and the plain HTTP rule.
 
 `--push`, `index` and `verify` use these time limits:
@@ -305,13 +307,13 @@ If the host has no CA certificate store that works, such as a minimal container,
 `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
 warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
 same rules. The
-[`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) sets `SSL_CERT_FILE` to its own
+[`:toolbox` image](ci.md#run-pack-in-a-container-the-toolbox-image) sets `SSL_CERT_FILE` to its own
 certificates, so scratchsmith does not use the built-in ones there.
 
 <details markdown="1">
 <summary markdown="block">
 
-#### Logins and token servers
+### Logins and token servers
 
 </summary>
 
@@ -328,7 +330,7 @@ local test registry at `127.0.0.1`.
 scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
 does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
 repeated realm, the two can find different realms, or only one of them finds a realm. See
-[Deprecations](deprecations.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
+[Security changes](security-changes.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
 
 Before scratchsmith uses a stored login, it asks the registry's `/v2/` address for the challenge,
 without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
@@ -357,7 +359,7 @@ anonymous token.
 A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
 redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
 and port of the registry. The first redirect to another address drops it for the rest of that
-request. See [Deprecations](deprecations.md#login-after-a-second-redirect).
+request. See [Security changes](security-changes.md#login-after-a-second-redirect).
 
 Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
 token. If that fails, it prints a warning with the reason and goes on without a token. The command then
@@ -381,7 +383,7 @@ fails.
 
 </details>
 
-### Temporary directories
+## Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
@@ -389,13 +391,13 @@ directory and it can), the SBOM that `--sign` attests, the rpm database for `--p
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack
-[stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). If `$TMPDIR`
+[stages it in the output directory](usage.md#stage-a-rootfs-directory-and-build-no-image). If `$TMPDIR`
 cannot take the copy of the package database, that copy goes to
-[another place](#packages-from-the-database-of-the-root). The program of
+[another place](platforms.md#packages-from-the-database-of-the-root). The program of
 `pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
 there, or the pack exits `1`.
 
-With a kept link, [the tree that syft and grype read](#links-in-the-sbom-and-the-scan) is a `.tmp*`
+With a kept link, [the tree that syft and grype read](check-image.md#links-in-the-sbom-and-the-scan) is a `.tmp*`
 directory in the private folder of the stage. If the pack stages in the output directory itself, it is
 `DIR/.tmp*`, or in `/var/tmp` or `/tmp` if other users can write to `DIR`. If a place cannot hold each
 file and link, `pack` tries the next one. For a private stage, the next places are `$TMPDIR`, `/var/tmp`
@@ -412,5 +414,5 @@ that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file
 default `sbom.json`. Remove the output directory before you pack again. The directory of the program
 is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. The copy of a package
 database is `scratchsmith-db-*`, and it can also be in
-[one of the other places](#packages-from-the-database-of-the-root). You can remove that copy and the
+[one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
 directories under `$TMPDIR` too.

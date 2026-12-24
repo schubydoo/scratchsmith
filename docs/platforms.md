@@ -1,6 +1,8 @@
-## Other programs and platforms
+# Other programs and platforms
 
-### Pack a musl binary
+Some sections are closed at first. Select the title of a section to open it.
+
+## Pack a musl binary
 
 A dynamic musl program, such as one built on Alpine or with `musl-gcc`, packs the same way as a
 glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`) and
@@ -29,12 +31,12 @@ What changes for a musl binary:
   library's own.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
-  [links the first to it](#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
+  [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
   The report says null there, as on any host with no dpkg or rpm database.
 
-### Pack against a sysroot
+## Pack against a sysroot
 
 By default the libraries, the loader and the NSS modules come from the host's `/`. With
 `--sysroot DIR`, or the `sysroot` key, they come from under `DIR` instead, for example a glibc
@@ -72,7 +74,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 <details markdown="1">
 <summary markdown="block">
 
-#### How scratchsmith reads paths under the root
+### How scratchsmith reads paths under the root
 
 </summary>
 
@@ -118,7 +120,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 <details markdown="1">
 <summary markdown="block">
 
-#### Packages from the database of the root
+### Packages from the database of the root
 
 </summary>
 
@@ -136,7 +138,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
   of the last three names. `/dev/shm`, and on many systems `/tmp`, keep the copy in memory. If no
   place works, the lookup fails. The directory is removed after the lookup, but
-  [can stay behind](#temporary-directories) if a signal ends scratchsmith.
+  [can stay behind](reference.md#temporary-directories) if a signal ends scratchsmith.
 - Scratchsmith refuses some databases, and the error names the file or directory. An explicit
   `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and names no
   packages. Fix what the error names, or pack with `--packages none`. It refuses:
@@ -153,16 +155,16 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       not refused.
     - files to copy of more than 4 GiB in all
 - A damaged rpm database, or one in a format that this host's `rpm` does not know, is treated as
-  [on a host](#hosts-with-no-package-database).
+  [on a host](check-image.md#hosts-with-no-package-database).
 
 </details>
 
-#### A root from a distro image
+### A root from a distro image
 
 A distro's container image makes a good root: you can pin it by digest, and it holds the
 distro's loader, libraries, NSS modules and package database. Copy one architecture of it
 to an OCI archive with [skopeo](https://github.com/containers/skopeo), extract it with
-[`unpack`](#unpack-an-image), and pack against the result:
+[`unpack`](inspect.md#unpack-an-image), and pack against the result:
 
 ```sh
 skopeo --override-arch arm64 copy \
@@ -183,7 +185,7 @@ scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
 - **Packages.** The image's dpkg or rpm database comes with it, so `--packages` reads it as
   [Packages from the database of the root](#packages-from-the-database-of-the-root) says.
 
-### Pack for another architecture
+## Pack for another architecture
 
 Scratchsmith resolves against the host's libraries, so without `--sysroot` it packs a dynamic
 binary for the architecture it runs on. With [`--sysroot`](#pack-against-a-sysroot), a
@@ -223,7 +225,7 @@ A static x86_64 or aarch64 binary takes its own architecture (`amd64` or `arm64`
 To make a root of another architecture from a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
 
-### Multi-arch images
+## Multi-arch images
 
 To publish a multi-arch image, run `pack --push` for each architecture, on one runner or a CI
 matrix. Then combine the per-arch images into one multi-arch OCI image index with `index`. That is
@@ -272,7 +274,7 @@ A tag source with `--sign` still works, and prints one warning line to standard 
 tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
 [Deprecations](deprecations.md#index-sign-tag-source)).
 
-#### Check the child images before you sign the index
+### Check the child images before you sign the index
 
 `index --sign` does not check that anyone signed the images it lists. To check that first, push each
 one with `pack --push --sign`, and run this script with the digests from their `signed` fields. Give
@@ -309,7 +311,7 @@ that you release from, such as `@refs/heads/main$`.
 <details markdown="1">
 <summary markdown="block">
 
-#### The `index` JSON report
+### The `index` JSON report
 
 </summary>
 
