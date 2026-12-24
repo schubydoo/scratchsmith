@@ -33,7 +33,7 @@ The tools differ mainly in **what you feed them**.
 | | Input | No Dockerfile | Prebuilt **dynamic** programs | SBOM and hardening check | Builds without a daemon |
 |---|---|---|---|---|---|
 | **Scratchsmith** | a compiled Linux program, a published Go package at an exact version (`pack go`), or a GitHub release file (`pack github`) | ✅ | ✅ glibc, and musl on x86_64. Finds the libraries for you | ✅ SBOM (via syft) and an ELF hardening lint | ✅ with `--push`, `--oci-archive` or `--no-build`. The default loads into a container engine |
-| Static binary + `FROM scratch` | source that you can link statically | ❌ a short one | ❌ must be static | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
+| Static binary + `FROM scratch` | source that you can link statically | ❌ needs a short one | ❌ must be static | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
 | Docker multi-stage build | a Dockerfile and source | ❌ | ✅ you find and copy the libraries | SBOM with `docker buildx build --sbom=true`, no lint | ❌ `docker build` needs a daemon or BuildKit |
 | [Distroless](https://github.com/GoogleContainerTools/distroless) base image | a Dockerfile and your program | ❌ | ✅ glibc is in the `base` image. You add the libraries that it lacks | as for a multi-stage build | ❌ `docker build` needs a daemon or BuildKit |
 | [apko](https://github.com/chainguard-dev/apko) | apk packages | ✅ | ❌ needs an apk package | SBOM, no lint | ✅ |

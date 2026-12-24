@@ -35,9 +35,8 @@ cargo run -- doctor   # shows which external tools you have
 ```
 
 Docker, `musl-gcc`, `strip`, `upx`, `cosign`, `syft` and the other tools are optional on your
-machine. CI has most of them, and there a missing one fails the test. A few, such as `tini`, `grype`
-and `skopeo`, stay optional in CI too. If the variable `CI` is set on your machine, a missing tool
-fails the test there too. See [Tests in CI](#tests-in-ci).
+machine. If the variable `CI` is set there, a missing tool can fail its test. See
+[Tests in CI](#tests-in-ci).
 
 ### Where the code is
 
@@ -218,15 +217,16 @@ A change that breaks one of these is wrong, even with every test green:
 
    Some changes need one more step. See [Extra steps for some changes](#extra-steps-for-some-changes).
 3. **Add a changeset** for any user-facing change (see [Changesets](#changesets-release-notes)).
-4. **Open the PR** and fill in the template.
+4. **Open the PR** and fill in the template. Give it a title in the form of Conventional Commits, such as
+   `fix: name the missing file`, because CI checks it. See [Conventional PR titles](#conventional-pr-titles).
 
 ### Extra steps for some changes
 
 | You change | Do this in the same PR | What fails without it |
 |---|---|---|
 | A long flag, a `scratchsmith.toml` key, or an action input or output | Document it: a flag in `README.md` or on a page in `docs/`, a key in `docs/configuration.md`, an action input or output in `docs/github-action.md`. | `tests/docs_coverage.rs` |
-| The CLI surface | After a review of the change, run `BLESS=1 cargo test --test cli_surface --test usage_spec`. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
-| A `--format json` report or `scratchsmith.toml` | After a review of the change, run `BLESS=1 cargo test --lib schema_golden`. It writes the JSON Schemas, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). | the schema golden tests |
+| The CLI surface | Check that you meant the change. Then run `BLESS=1 cargo test --test cli_surface --test usage_spec`, which writes the golden files again. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
+| A `--format json` report or `scratchsmith.toml` | Check that you meant the change. Then run `BLESS=1 cargo test --lib schema_golden`, which writes the JSON Schemas again, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). | the schema golden tests |
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
 | A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |
 | A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |
@@ -247,9 +247,67 @@ Two scripts only print, for you to judge:
 fuzz targets, so clippy fails on a new hit. Fix the hit if you can. If the code is better as it is,
 put `#[allow(clippy::<lint>)]` on that one item, with the reason in a comment beside or above it.
 
+## Conventional PR titles
+
+The repo **squash-merges**, so the PR **title** becomes the commit subject. It must
+follow [Conventional Commits][cc], and CI enforces that. Allowed types: `feat`, `fix`,
+`perf`, `security`, `revert`, `docs`, `chore`, `ci`, `build`, `test`, `refactor`,
+`style`. Example: `feat: add --sbom-format spdx-json`.
+
+[cc]: https://www.conventionalcommits.org
+
+## Changesets (release notes)
+
+Releases are **changesets-only**, driven by [knope][knope]: every user-facing change
+ships a `.changeset/*.md` fragment, and those fragments (not commit messages) drive both
+the version bump and `CHANGELOG.md`.
+
+Write the file by hand. Give it any name that ends in `.md`, except `README.md`:
+
+```markdown
+---
+default: patch
+---
+
+#### `pack` names the missing file in its error
+
+Before, the error named only the directory.
+```
+
+`default` is `patch`, `minor`, `major`, `perf`, `security` or `deprecated`. The heading is a one-line
+summary. If you have knope, `knope document-change` makes the file for you.
+
+A `major` fragment bumps the major version, so read [COMPATIBILITY.md](COMPATIBILITY.md) before you
+write one. A deprecation ships two fragments: one `minor` for the warning that it adds, and one
+`deprecated` for the notice.
+
+Internal-only PRs (CI, refactor, tests, docs with no behavior change) need no fragment.
+A docs-only PR needs none even when users read those docs (`README.md`, `docs/`). Such a PR gets the
+**`no-changelog`** label instead. It needs triage rights, so a maintainer adds it for you. Never
+hand-edit `CHANGELOG.md`. It is generated.
+
+If the changeset is missing, a bot comments on the PR but does not block it. Add one anyway, because the
+changesets decide the next version and the text of `CHANGELOG.md`. A malformed changeset fails the `lint` job.
+A merged changeset ships when the next `chore: prepare release …` PR is merged.
+
+[knope]: https://knope.tech
+
+## Review
+
+Every PR that is ready for review runs CI (a draft runs only the checks listed under
+[Draft PRs](#draft-prs)). To request a second-opinion pass, comment `@claude review`
+(maintainer-only). Merge does **not** require an approving review
+(`required_approving_review_count: 0`, because this is a solo project). Merge **does**
+require all review threads resolved and the required checks green. Be kind, and see the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## CI and the contract
+
+You need this part only if a check fails in CI, or if you change the contract or a workflow.
+
 ### What CI adds
 
-CI runs all the checks of step 2, and also these:
+CI runs all the checks of step 2 in [Making a change](#making-a-change), and also these:
 
 - an MSRV build, coverage (**≥ 90%** of lines) and `cargo audit`
 - the build of the static musl binary
@@ -390,62 +448,6 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   rights set a label, so the check cannot prove who set it. A PR can also change the check itself, so review a change of that
   job by hand. The check does not see the special cases of the exit codes in `docs/reference.md`, which
   are part of the contract too, so review an edit there with the same care.
-
-## Conventional PR titles
-
-The repo **squash-merges**, so the PR **title** becomes the commit subject. It must
-follow [Conventional Commits][cc], and CI enforces that. Allowed types: `feat`, `fix`,
-`perf`, `security`, `revert`, `docs`, `chore`, `ci`, `build`, `test`, `refactor`,
-`style`. Example: `feat: add --sbom-format spdx-json`.
-
-[cc]: https://www.conventionalcommits.org
-
-## Changesets (release notes)
-
-Releases are **changesets-only**, driven by [knope][knope]: every user-facing change
-ships a `.changeset/*.md` fragment, and those fragments (not commit messages) drive both
-the version bump and `CHANGELOG.md`.
-
-Write the file by hand. Give it any name that ends in `.md`, except `README.md`:
-
-```markdown
----
-default: patch
----
-
-#### `pack` names the missing file in its error
-
-Before, the error named only the directory.
-```
-
-`default` is `patch`, `minor`, `major`, `perf`, `security` or `deprecated`. The heading is a one-line
-summary. If you have knope, `knope document-change` makes the file for you.
-
-A `major` fragment bumps the major version, so read [COMPATIBILITY.md](COMPATIBILITY.md) before you
-write one. A deprecation ships two fragments: one `minor` for the warning that it adds, and one
-`deprecated` for the notice.
-
-Internal-only PRs (CI, refactor, tests, docs with no behavior change) need no fragment.
-A docs-only PR needs none even when users read those docs (`README.md`, `docs/`). Such a PR gets the
-**`no-changelog`** label instead. It needs triage rights, so a maintainer adds it for you. Never
-hand-edit `CHANGELOG.md`. It is generated.
-
-> Releases are **live** (the `KNOPE_ENABLED` flow is on). The `chore: prepare release …` PR
-> picks up a merged fragment, and that fragment ships once the PR merges. The check for a
-> missing fragment is **advisory**: a non-blocking sticky-comment nudge. Add a fragment anyway,
-> because fragments are the source of truth for the version bump and `CHANGELOG.md`. A malformed
-> fragment fails the `lint` job.
-
-[knope]: https://knope.tech
-
-## Review
-
-Every PR that is ready for review runs CI (a draft runs only the checks listed under
-[Draft PRs](#draft-prs)). To request a second-opinion pass, comment `@claude review`
-(maintainer-only). Merge does **not** require an approving review
-(`required_approving_review_count: 0`, because this is a solo project). Merge **does**
-require all review threads resolved and the required checks green. Be kind, and see the
-[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

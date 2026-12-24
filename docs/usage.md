@@ -377,7 +377,8 @@ If you did not build the program:
   `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a glibc program, `/usr/local/lib` does not count.
   For a musl program, the defaults are `/lib`, `/usr/local/lib` and `/usr/lib`.
 - **The program has its own library directory, and a start script sets `LD_LIBRARY_PATH`.** Write that
-  directory into a copy of the program with `patchelf`. For the directory `lib` beside a glibc program:
+  directory into a copy of the program with `patchelf`, a separate tool. Install it first, for example with
+  `apt-get install patchelf`. For the directory `lib` beside a glibc program:
 
     ```sh
     cp app app-packed
@@ -444,15 +445,29 @@ the file that needs the library, with links followed, and not at the current dir
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read counts as no login, with no warning.
-4. Test the stored login: run `docker login <host>` again, with the same `DOCKER_CONFIG` as the pack. If the
-   login is good, Docker prints `Login Succeeded` and asks for nothing. If it asks for a user or a
-   password, or in a CI job prints `cannot perform an interactive login from a non-TTY device`, there is no
-   login for that host, or the registry refused it. A good login does not prove that you may push. For that,
-   see step 2.
-5. For your own registry, run the push with `--verbose`. If a line says `asks for no login at /v2/, so the
-   stored login for it is not used`, configure the registry to answer `/v2/` with a `WWW-Authenticate`
-   header. For other causes, see [Logins and token servers](reference.md#logins-and-token-servers).
-   Without that line, `--verbose` does not say whether `pack` found your login.
+4. In a job with no Docker, list the hosts in the login file. This needs `jq`. The GitLab example does not
+   install it, so add it to the `apt-get install` line there:
+
+    ```sh
+    jq '{auths: (.auths // {} | keys), credsStore, credHelpers}' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+    ```
+
+    If the job wrote the login into this file, as in the examples for
+    [GitLab and Jenkins](ci.md#other-ci-systems-gitlab-ci-jenkins), the host of your reference must be in
+    `auths`, with its port if it has one. For Docker Hub, the entry is `https://index.docker.io/v1/`. If
+    `credsStore` or `credHelpers` is not null, the login can be in that helper and need not be in `auths`.
+
+5. If you have Docker, test the stored login. Run `docker login <host>` again, with the same `DOCKER_CONFIG` as
+   the pack:
+    - It prints `Login Succeeded` and asks for nothing: the login is good. That does not prove that you may
+      push. For that, see step 2.
+    - It asks for a user or a password, or prints `cannot perform an interactive login from a non-TTY device`:
+      there is no login for that host, or the registry refused it.
+6. For your own registry, run the push with `--verbose`. Look for a line that says `asks for no login at /v2/,
+   so the stored login for it is not used`:
+    - The line is there: configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
+    - The line is not there: `--verbose` does not say whether `pack` found your login. For other causes, see
+      [Logins and token servers](reference.md#logins-and-token-servers).
 
 **The scan fails, or finds nothing**
 
@@ -504,8 +519,11 @@ Read the warnings of the pack:
 
 **`Name or service not known`, or `Temporary failure in name resolution`**
 
-- Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
-  `--nss files,dns`. If the program looks up users or groups, keep `files`.
+The image may have no module for DNS, or the container cannot reach a DNS server.
+
+- Check `--nss`, and the key `nss` in `scratchsmith.toml`. They choose the
+  [modules for name lookups](configure-image.md#trim-the-nss-modules). `--nss files` leaves DNS out. Remove it,
+  or write `--nss files,dns`. If the program looks up users or groups, keep `files`.
 - If you did not set `--nss`, check the host name, and the network and the DNS server of the container. To
   test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
   `--network` and `--dns` options.
@@ -523,8 +541,9 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-A plugin, a configuration file or a data file is probably missing. For a glibc program, the loader can show
-which library it looks for in the image:
+A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file, as
+below. If it names no file and the program uses glibc, the loader can show which library it looks for in the
+image:
 
 ```sh
 docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
@@ -532,10 +551,11 @@ docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
 
 Look for the last `find library=` before the error. If no `calling init:` line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as `undefined symbol`.
-A library that the program opens by a path has no `find library=` line. musl has no `LD_DEBUG`.
+musl has no `LD_DEBUG`.
 
-To see all files that the program opens on the host, see
-[Find what the program opens](configure-image.md#find-what-the-program-opens). Add a library with
+A library that the program opens by a path has no `find library=` line. To find that one, or another file, list
+what the program opens on the host, as in
+[Find what the program opens](configure-image.md#find-what-the-program-opens). Then add what the image lacks. Add a library with
 [`--include`](configure-image.md#add-a-library-loaded-with-dlopen), and any other file with
 [`--add-file`](configure-image.md#add-a-host-file). If the program needs a `/tmp`, add
 [`--tmp`](configure-image.md#add-a-writable-tmp).

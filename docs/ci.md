@@ -15,7 +15,8 @@ Scratchsmith is one program, so it can run in a CI job on Linux (amd64 or arm64)
 same in each system:
 
 1. Pack in the image that built the program, because scratchsmith copies the libraries from there.
-2. Install a fixed version of scratchsmith.
+2. Install a fixed version of scratchsmith. The
+   [releases page](https://github.com/schubydoo/scratchsmith/releases) lists the tags.
 3. Write the registry login to a Docker configuration file.
 4. Run `pack --push`. It needs no Docker daemon.
 
@@ -30,7 +31,7 @@ pack:
   rules:
     - if: $CI_COMMIT_TAG
   variables:
-    SCRATCHSMITH_VERSION: v<ver>              # a release tag, such as v2.2.0
+    SCRATCHSMITH_VERSION: v<ver>              # the newest tag on the releases page
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make
@@ -100,7 +101,7 @@ identity token that many systems do not give to a job:
 set -eu
 set +x    # Jenkins prints each command, and some of them hold the login
 # Set these in the job:
-#   SCRATCHSMITH_VERSION=v<ver>           a release tag, such as v2.2.0
+#   SCRATCHSMITH_VERSION=v<ver>           the newest tag on the releases page
 #   REGISTRY=registry.example.com
 #   IMAGE=registry.example.com/you/app    with no tag
 #   TAG=v1.0.0
@@ -126,7 +127,10 @@ cosign sign --yes --key "$SIGNING_KEY" "$image"
 crane tag "$image" "$TAG"
 ```
 
-- Besides the tools of the GitLab job, the job needs `jq`, `cosign` and `crane`.
+- Besides the tools of the GitLab job, the job needs `jq`, `cosign` and `crane`. In `debian:trixie`, install the
+  first two with `apt-get install -y jq cosign`. `crane` adds the tag in the registry. Debian has no package
+  for the program, so take it from the
+  [releases of go-containerregistry](https://github.com/google/go-containerregistry/releases).
 - In Jenkins, `withCredentials` gives the job the user, the password and the key file. Your build then also
   sees them. If it runs code that you do not trust, build in an earlier step, outside `withCredentials`, and
   remove the `make` line here.
@@ -135,7 +139,7 @@ crane tag "$image" "$TAG"
 - Do not name the key variable `COSIGN_KEY`. cosign reads that variable as its option `--key`, and the
   signature check in `install.sh` then fails.
 - For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
-  crane look for the login under that key.
+  crane look for the login under that address.
 - To push with no signature, replace the last four lines with
   `scratchsmith pack --push "$IMAGE:$TAG" ./app`.
 
@@ -294,6 +298,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
 - With the text report, the `packages` field of that file is `null`, unless `--packages` or the
   `packages` key names `report`. The text report leaves `report` out unless you name it.
+- A later minor release can add a variable. Its name starts with `SCRATCHSMITH_`.
 
 ## In CI
 
