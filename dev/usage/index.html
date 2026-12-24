@@ -4038,6 +4038,9 @@ flag. The report prints in full before a failing gate exits <code>1</code>. The 
 </table>
 <p><code>canary</code> and <code>fortify</code> mean the binary imports the guard or a <code>*_chk</code> wrapper, so a static binary
 reads <code>false</code>.</p>
+<p><code>lint</code> refuses a binary that a kernel can load by <a href="../deprecations/#a-binary-that-loads-by-another-layout-than-it-declares">another layout than the binary
+declares</a>: it prints no
+report and exits <code>1</code>.</p>
 <p>The report also carries <code>libc</code> (<code>"glibc"</code>, <code>"musl"</code>, or null for a binary with no loader) and
 <code>fortify_detectable</code>. musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol,
 so for a musl binary the text report shows <code>Fortify: unknown (musl's fortify-headers leave no
