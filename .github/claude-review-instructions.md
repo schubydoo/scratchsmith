@@ -41,7 +41,7 @@ if tests pass — flag it Important:
    [security exception](../COMPATIBILITY.md#the-security-exception). When a change makes a run fail,
    refuses input, stops using a file or makes a result safe, read the full rule there, and check the
    changeset and the entry that it asks for. For the security exception, that entry is one line under
-   "Moved cases" in `docs/deprecations.md` and the full case in `docs/security-changes.md`.
+   "All cases" in `docs/deprecations.md` and the full case in `docs/security-changes.md`.
    If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Flag
    an edit that changes what a rule allows as Important, because it needs the maintainer's approval.
    A History entry, or the rule line that a fix adds, is no such edit.

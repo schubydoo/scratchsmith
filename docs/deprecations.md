@@ -310,7 +310,7 @@ around the refusal if there is one. The cases are in eight groups, by what the c
 | [A scratchsmith release](security-changes.md#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
 The cases are on the page [Security changes](security-changes.md), which also lists them
-[by version](security-changes.md#the-cases-by-version). [Moved cases](#moved-cases) has one line for each case.
+[by version](security-changes.md#the-cases-by-version). [All cases](#all-cases) has one line for each case.
 
 ## Removed in 2.0.0
 
@@ -423,7 +423,7 @@ $ cc -Wl,-rpath,/opt/app/lib/riscv64 -o myapp main.c
 
 </details>
 
-## Moved cases
+## All cases
 
 This list has one line for each group and each case of
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle).

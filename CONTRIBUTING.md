@@ -147,7 +147,7 @@ A change that breaks one of these is wrong, even with every test green:
   exceptions need no deprecation cycle in a minor or patch: the
   [security exception](COMPATIBILITY.md#the-security-exception) and the
   [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The entry in Deprecations
-  that the security exception asks for has two parts: one line under "Moved cases" in
+  that the security exception asks for has two parts: one line under "All cases" in
   `docs/deprecations.md`, and the full case in `docs/security-changes.md`.
 
 ## Making a change
