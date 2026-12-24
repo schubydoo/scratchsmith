@@ -67,7 +67,7 @@ runs:
         cache-image: false
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       env:
-        # buildx also checks that BuildKit's own release workflow signed this digest for this tag.
+        # buildx also checks that Docker's builder workflow signed this image for moby/buildkit at this tag.
         BUILDX_DEFAULT_POLICY: "1"
       with:
         # renovate: datasource=docker depName=moby/buildkit
