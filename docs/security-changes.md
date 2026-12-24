@@ -453,17 +453,11 @@ depends on the old reading.
 
 </summary>
 
-A `PT_GNU_RELRO` entry names a range of data that the loader makes read-only once it has relocated it.
-The loaders of glibc and musl use only the last such entry, and round both ends of its range down to a
-page. If no page is left, they protect nothing. Through 2.7.3, `lint` reported RELRO for any such entry,
-so a binary with an empty one passed `--fail-on no-relro` and could pass `--fail-on partial-relro`.
-
-Now `lint` reads the entry as the loaders do. Such a binary has `RELRO: none` (`"none"` in
-`--format json`) and fails both gates with exit `1`. Linkers write one entry, and its range reaches the
-end of a page, so no working gate depends on the old reading.
-
-`lint` counts pages of 4 KiB. A kernel with larger pages, as some arm64 hosts have, can protect less than
-the report says. In a static musl program nothing reads the entry, but `lint` still reports it.
+The loaders of glibc and musl make the range of the last `PT_GNU_RELRO` entry read-only, with both ends
+rounded down to a page. If no page is left, they protect nothing. Through 2.7.3, `lint` counted any
+entry, so such a binary passed `--fail-on no-relro` and could pass `--fail-on partial-relro`. Now `lint`
+reports `RELRO: none` for it, and both gates exit `1`. Linkers write one entry, which leaves at least one
+page of 4 KiB, so no working gate depends on the old reading.
 
 </details>
 

@@ -608,14 +608,18 @@ The report prints in full before a failing gate exits `1`. The six gates are:
 | Gate | Fails when |
 |---|---|
 | `no-pie` | the binary is not PIE |
-| `no-relro` | it has no RELRO, or [the loader protects no page for it](security-changes.md#a-binary-whose-relro-entry-protects-no-page) |
+| `no-relro` | it has no RELRO entry, or one that [protects no page](security-changes.md#a-binary-whose-relro-entry-protects-no-page) |
 | `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
 | `no-nx` | it has no `PT_GNU_STACK` entry, or any of them marks the stack executable, even one before a clean last entry |
 | `no-canary` | it names no stack-protector guard |
 | `no-fortify` | it names no `*_chk` function |
 
-`lint` reads `canary` and `fortify` only from the names in the dynamic symbol table. A function of the
-program's own whose name ends in `_chk` counts too, and a static binary reads `false`.
+`lint` reads `canary` and `fortify` only from the names in the dynamic symbol table. Any name there that
+ends in `_chk` counts, and a static binary reads `false`.
+
+`lint` judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
+RELRO for a static musl program, where nothing applies it. It only reads the file, so it does not prove
+how a file that was made to deceive it runs.
 
 `lint` refuses a binary that a kernel can load by [another layout than the binary
 declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no

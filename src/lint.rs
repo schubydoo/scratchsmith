@@ -1,7 +1,6 @@
 //! ELF hardening checks (PIE/RELRO/NX/canary/fortify) read from goblin.
 //!
-//! Each property is derived from the exact ELF structure that encodes it, so the
-//! report matches what checksec-style tools show.
+//! Each property is derived from the exact ELF structure that encodes it.
 
 use anyhow::{bail, Context, Result};
 use goblin::elf::{dynamic, header, program_header, Elf};
