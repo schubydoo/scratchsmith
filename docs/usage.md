@@ -1959,9 +1959,10 @@ such a bit where you deploy the tree, set its owner and its mode there.
 
 The image layer rewrites the modes, to `0755` for a directory and `0755` or `0644` for a file by its
 exec bit. So two staged trees from builders with different umasks, or with a binary at `0775` on one
-and `0755` on the other, differ in mode although their images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` in the layer.
-Stage both builds on one builder, or compare the modes that ship: `unpack` both images and diff
-those trees, which carry the layer's modes without the setuid and setgid bits.
+and `0755` on the other, differ in mode although their images are the same. A sticky directory such
+as the `--tmp` `/tmp` keeps `1777` in the layer. Stage both builds on one builder, or compare the
+modes that ship: `unpack` both images and diff those trees, which carry the layer's modes without the
+setuid and setgid bits.
 
 </details>
 

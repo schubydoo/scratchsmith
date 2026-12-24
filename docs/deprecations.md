@@ -16,7 +16,7 @@ This page has four lists, one for each kind of change:
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
-  patch release refuses under the security exception. When a command fails, or gives another
+  patch release refuses, or makes safe, under the security exception. When a command fails, or gives another
   result, after an upgrade to a minor or patch release, look here first. Such a release can also
   turn a wrong exit `0` into exit `1`. The exit code history in
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
@@ -290,8 +290,8 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 Some input was the attack itself, and in two cases a gate passed what it never checked. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with no
+deprecation cycle. Each case below says what the old versions did, and what scratchsmith does now. The cases are in
 seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
@@ -939,9 +939,10 @@ to every file that `pack` copies: the program, the loader, the libraries, and th
 as `--add-file`. A failed pack that leaves a partial tree clears the bits too. The mode of the `--tmp`
 directory is still `1777`.
 
-An image never had these bits, because the image layer sets its own modes, so no image changes. If a
-program in a deployed tree needs a setuid or setgid bit, set its owner and then its mode there, such
-as with `chown root:root` and `chmod u+s`.
+An image never had these bits, because the image layer sets its own modes, so no image changes. A
+pack run as root loses the bit too, and `diff` shows another mode for such a file between a tree kept
+from 2.7.1 and a new one. If a program in a deployed tree needs a setuid or setgid bit, set its owner
+and then its mode there, such as with `chown root:root` and `chmod u+s`.
 
 </details>
 

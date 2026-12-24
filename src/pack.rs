@@ -1473,7 +1473,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
             common.clock.timings.stage_ms += millis(copying);
         }
         let piped = output.write_pending();
-        Ok(common.and_then(|common| filled.and(piped).map(|()| common)))
+        let common = common.and_then(|common| filled.and(piped).map(|()| common));
+        Ok(name_cleared(common, &dest))
     });
     let mut common = match staged {
         Ok(common) => common?,
@@ -1496,7 +1497,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
                 warned,
                 within: Some(&output),
             };
-            let mut common = stage_rootfs(binary, goes, out_dir, &opts)?;
+            let staged = stage_rootfs(binary, goes, out_dir, &opts);
+            let mut common = name_cleared(staged, out_dir)?;
             common.clock.timings.stage_ms += lost;
             common
         }
@@ -1506,25 +1508,22 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     Ok((Delivered::Rootfs { staged_dir }, common))
 }
 
-// Only this sink names the cleared bits: an image layer sets its own modes.
-fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
-    let mut staged = stage_tree(binary, goes, dest, opts);
+// Name the files staged in `dest` whose bits were cleared: in the report, or on standard error for a
+// failed pack, whose partial tree stays. Not for an image, whose layer sets its own modes. A stage
+// that is given up for one in the output directory does not come here, so the second names them.
+fn name_cleared(mut packed: Result<Common>, dest: &Path) -> Result<Common> {
     let cleared = stager::take_cleared(dest);
-    match &mut staged {
-        Ok(common) => common.warnings.extend(cleared),
-        // The pack stages again in the output directory, and that run names them.
-        Err(e) if matches!(goes, Goes::To(_)) && output::helps_in_place(e) => {}
-        // The partial tree stays, and there is no report.
-        Err(_) => {
-            for warning in cleared {
-                crate::stderr::line(format_args!("warning: {warning}"));
-            }
+    if let Ok(common) = &mut packed {
+        common.warnings.extend(cleared);
+    } else {
+        for warning in cleared {
+            crate::stderr::line(format_args!("warning: {warning}"));
         }
     }
-    staged
+    packed
 }
 
-fn stage_tree(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
+fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,

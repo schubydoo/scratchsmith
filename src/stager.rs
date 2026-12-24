@@ -1837,6 +1837,7 @@ fn check_staged_nss(
 fn refuse_staged_copy(staged: &Path, refusal: anyhow::Error) -> Result<()> {
     std::fs::remove_file(staged)
         .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
+    note_cleared(staged, 0);
     Err(refusal)
 }
 
@@ -2406,6 +2407,8 @@ fn persist_sibling(
     fill(&mut tmp)?;
     tmp.persist(target)
         .with_context(|| format!("replacing {}", printable(target)))?;
+    // What was at the name is gone. A copy records its own source after this.
+    note_cleared(target, 0);
     Ok(())
 }
 
@@ -2440,6 +2443,7 @@ fn link_to_loader(dest: &Path, image_path: &Path, loader: &Path) -> Result<()> {
     let link = under(dest, &at);
     if link.symlink_metadata().is_ok_and(|md| !md.is_dir()) {
         std::fs::remove_file(&link).with_context(|| format!("replacing {}", printable(&link)))?;
+        note_cleared(&link, 0);
     }
     let value = relative_link_value(&dir, loader);
     std::os::unix::fs::symlink(&value, &link)
@@ -2538,9 +2542,11 @@ fn staged_mode(source: u32) -> std::fs::Permissions {
 // Each staged file whose source had a setuid, setgid or sticky bit, by its host path, with the
 // source's mode. Kept per thread, not returned by each copy, so that a pack that fails half-way
 // can still name the files it left. By path, so a file staged twice is named once.
+// Every copy must run on the thread that calls `take_cleared`.
 std::thread_local!(static CLEARED: std::cell::RefCell<std::collections::BTreeMap<PathBuf, u32>> =
     const { std::cell::RefCell::new(std::collections::BTreeMap::new()) });
 
+// `source` is the mode of the file copied to `staged`, or 0 when that copy is gone.
 fn note_cleared(staged: &Path, source: u32) {
     let mode = source & 0o7777;
     CLEARED.with_borrow_mut(|cleared| {

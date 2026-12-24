@@ -1031,8 +1031,8 @@ fn unwritable(access: rustix::io::Result<()>) -> rustix::io::Result<()> {
     })
 }
 
-// Open the staged file `name` for the copy. A staged file keeps the mode of its source, and that can
-// give the owner no read, as in 0044. The tree is ours, so the file gets it for the open.
+// Open the staged file `name` for the copy. A staged file keeps the rwx bits of its source, and they
+// can give the owner no read, as in 0044. The tree is ours, so the file gets it for the open.
 fn open_staged(dir: &OwnedFd, name: &CStr, mode: Mode) -> rustix::io::Result<OwnedFd> {
     let open = || {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -1654,6 +1654,65 @@ mod tests {
                 result.unwrap();
             }
         }
+    }
+
+    // A pack that fails after the stage has no report, and one that stages again names each file only
+    // for the tree that stays.
+    #[test]
+    fn a_cleared_bit_is_named_once_after_a_failed_fill_or_a_second_stage() {
+        const CHILD: &str = "SCRATCHSMITH_TEST_CLEARED_BITS";
+        // The second time is `fill`, after the copy in the stage.
+        fn replace_late(at: &Path) {
+            if at == Path::new("usr") {
+                let base = BASE.with(|base| base.borrow().clone());
+                if base.join("seen").exists() {
+                    std::fs::rename(base.join("out/etc"), base.join("old")).unwrap();
+                }
+                std::fs::write(base.join("seen"), "").unwrap();
+            }
+        }
+        fn plant(_: &Path) {
+            let base = BASE.with(|base| base.borrow().clone());
+            let _ = symlink(base.join("victim"), base.join("out/etc"));
+        }
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let named = |said: &str, name: &str| {
+            let of =
+                |line: &&str| line.contains("cleared the setuid bit of") && line.contains(name);
+            said.lines().filter(of).count()
+        };
+        if std::env::var_os(CHILD).is_some() {
+            let setup = |name: &str, mode| {
+                let (tmp, out, _) = base();
+                std::fs::set_permissions(tmp.path(), PermissionsExt::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&out, PermissionsExt::from_mode(mode)).unwrap();
+                let program = tmp.path().join(name);
+                std::fs::copy(id, &program).unwrap();
+                std::fs::set_permissions(&program, PermissionsExt::from_mode(0o4755)).unwrap();
+                (tmp, out, program)
+            };
+            let (_tmp, out, program) = setup("late-fill", 0o777);
+            BEFORE_ENTRY.with(|hook| hook.set(Some(replace_late)));
+            let result = pack_into(&program, &out);
+            BEFORE_ENTRY.with(|hook| hook.set(None));
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("something else changed"), "{err}");
+
+            let (_tmp, out, program) = setup("second-stage", 0o755);
+            AFTER_READ.with(|hook| hook.set(Some(plant)));
+            let result = pack_into(&program, &out);
+            AFTER_READ.with(|hook| hook.set(None));
+            let warnings = result.unwrap().warnings.join("\n");
+            assert_eq!(named(&warnings, "second-stage"), 1, "{warnings}");
+            return;
+        }
+        let test = "pack::output::tests::a_cleared_bit_is_named_once_after_a_failed_fill_or_a_second_stage";
+        let child = crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+        let said = String::from_utf8(child.stderr).unwrap();
+        assert!(said.contains("the pack stages it in"), "{said}");
+        assert_eq!(named(&said, "late-fill"), 1, "{said}");
+        // The report has it.
+        assert_eq!(named(&said, "second-stage"), 0, "{said}");
     }
 
     // Another user replaces a directory that the copy made, before its files are there.
