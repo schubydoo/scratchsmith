@@ -1142,6 +1142,36 @@ fn graph_prints_a_dependency_tree() {
     assert!(stdout.contains("interpreter:"), "loader missing: {stdout}");
 }
 
+// The writer opens a named FIFO once, so a second read of it would wait forever.
+#[test]
+fn graph_reads_an_included_fifo_once() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to inspect");
+        return;
+    };
+    let lib = std::fs::read(env!("CARGO_BIN_EXE_scratchsmith")).unwrap();
+    let damaged = lib[..100].to_vec();
+    for (bytes, code, shown) in [(lib, 0, "libc.so"), (damaged, 1, "cannot be parsed")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("plugin");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let args = ["graph", "--include", fifo.to_str().unwrap(), bin];
+        let mut graph = Command::new("timeout");
+        graph.args(["60", env!("CARGO_BIN_EXE_scratchsmith")]);
+        let writer = fifo.clone();
+        std::thread::spawn(move || std::fs::write(writer, bytes));
+        let out = graph.args(args).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        assert!(text.contains(shown), "{text}");
+    }
+}
+
 #[test]
 fn graph_json_is_valid_and_lists_nodes() {
     let Some(bin) = small_fixture() else {

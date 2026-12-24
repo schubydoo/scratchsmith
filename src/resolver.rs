@@ -2005,10 +2005,10 @@ fn walk_start(
 }
 
 // Each file a walk reads, by real path, so the arch check, the walk and pack share one read
-// (TASK-455). It holds what was read and kept, never the bytes. A failed read is not kept, so
-// it fails again where the walk reads the file. The walk releases the read of a copy of another
-// arch it skipped for another copy, of a glibc-hwcaps copy that is not the picked file, and of a
-// whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
+// (TASK-455). It holds what was read and kept, never the bytes. A failed read of a regular file is
+// not kept, so it fails again where the walk reads the file. The walk releases the read of a copy
+// of another arch it skipped for another copy, of a glibc-hwcaps copy that is not the picked file,
+// and of a whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
 // file the walk did not take, such as the libc.so.6 read for `$LIB` when no object loads it,
 // closes when the walk ends.
 struct OnceSource<'a> {
@@ -2019,6 +2019,9 @@ struct OnceSource<'a> {
     // a path twice (the loader, then a DT_NEEDED name of it), and the resolution keeps the
     // first pin, so each read is kept until `keep_objects` picks the one whose pin it holds.
     kept: std::cell::RefCell<HashMap<PathBuf, Vec<std::rc::Rc<ObjectRead>>>>,
+    // Each FIFO or device whose read failed. The walk in the other order must not read it again:
+    // that read gets only the rest of the stream, or waits for a writer that is gone.
+    spent: std::cell::RefCell<HashSet<PathBuf>>,
 }
 
 impl<'a> OnceSource<'a> {
@@ -2027,6 +2030,7 @@ impl<'a> OnceSource<'a> {
             inner,
             reads: std::cell::RefCell::default(),
             kept: std::cell::RefCell::default(),
+            spent: std::cell::RefCell::default(),
         }
     }
 
@@ -2077,9 +2081,17 @@ impl<'a> OnceSource<'a> {
         if let Some((_, read)) = hit.filter(answers) {
             return Ok(read);
         }
+        if self.spent.borrow().contains(&key) {
+            bail!("the read of {} failed before", printable(&key));
+        }
         // The open takes the walked path, so the entry is of the file its key names: a link
         // flipped after the walk cannot file another file's bytes under this key.
-        let read = std::rc::Rc::new(self.inner.read_object_in(root, &key, regular_only)?);
+        let read = self.inner.read_object_in(root, &key, regular_only);
+        // A regular-only read takes nothing out of a FIFO.
+        if read.is_err() && !regular_only && !std::fs::metadata(&key).is_ok_and(|m| m.is_file()) {
+            self.spent.borrow_mut().insert(key.clone());
+        }
+        let read = std::rc::Rc::new(read?);
         let entry = (regular_only, read.clone());
         self.reads.borrow_mut().insert(key, entry);
         Ok(read)
