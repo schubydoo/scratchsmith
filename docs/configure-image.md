@@ -87,11 +87,42 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 ## Add CA certificates or the time zone
 
-`--ca-certs` and `--tz` each add a fixed file. `--ca-certs` reads the host's
-`/etc/ssl/certs/ca-certificates.crt`. If the host has no file there, it reads the paths of the RHEL
-family, `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/certs/ca-bundle.crt`, and last
-openSUSE's `/etc/ssl/ca-bundle.pem`. In the image, the bundle is always at the Debian path. These
-paths link to it, whatever the host is, because the TLS clients of other distributions look there:
+Does your program use HTTPS or other TLS connections? Add `--ca-certs`. Most programs check a server
+against the CA certificates of the system, and a scratch image has none. Without them, the connection
+fails with an error like `certificate signed by unknown authority`.
+
+Does your program show local time? Add `--tz`. It adds the time zone of the host.
+
+```sh
+scratchsmith pack --ca-certs ./app
+scratchsmith pack --ca-certs --tz ./app
+```
+
+The CA bundle is at `/etc/ssl/certs/ca-certificates.crt` in the image, and links lead to it from the
+paths where the TLS clients of other distributions look. An OpenSSL program that looks at yet another
+path needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+
+If the host has no CA bundle or no time zone file, the pack fails with exit `1`. With `--sysroot`,
+each flag looks in the root first. To add any other host file, use `--add-file`, as
+[Add a host file](#add-a-host-file) shows.
+
+<details markdown="1">
+<summary markdown="block">
+
+### Where the CA bundle and the time zone come from, and the links in the image
+
+</summary>
+
+`--tz` reads the host's `/etc/localtime`.
+
+`--ca-certs` takes the first of these files that the host has:
+
+1. `/etc/ssl/certs/ca-certificates.crt`
+2. `/etc/pki/tls/certs/ca-bundle.crt` (the RHEL family)
+3. `/etc/ssl/certs/ca-bundle.crt` (the RHEL family)
+4. `/etc/ssl/ca-bundle.pem` (openSUSE)
+
+In the image, the bundle is always at the first path. These paths link to it, whatever the host is:
 
 - `/etc/ssl/cert.pem` (Alpine)
 - `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/pki/tls/cert.pem` and
@@ -102,14 +133,11 @@ If `--add-file` or `--add-binary` put something at such a path, or a file above 
 makes no link there and warns. The other links still lead to the `--ca-certs` bundle, not to a
 bundle of your own.
 
-An OpenSSL program that looks at yet another path needs
-`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`. A program that takes its certificates from
-p11-kit, as Fedora's GnuTLS does, reads neither the links nor that variable. Give it the bundle with
-an option of its own, such as `--x509cafile` of `gnutls-cli`.
+A program that takes its certificates from p11-kit, as Fedora's GnuTLS does, reads neither the links
+nor `SSL_CERT_FILE`. Give it the bundle with an option of its own, such as `--x509cafile` of
+`gnutls-cli`.
 
-`--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
-pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
-host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
+</details>
 
 ## Add a writable /tmp
 
@@ -362,10 +390,10 @@ name, a name that holds `/`, the names `.` and `..`, and a name given more than 
 
 ## Trim the NSS modules
 
-glibc loads name-service (NSS) modules at runtime to resolve names: hostnames to IP addresses,
-and user or group IDs to names. Scratchsmith stages a default set (local files plus DNS). If your
-program does fewer lookups, drop the modules it does not need with `--nss`. Fewer modules mean a
-smaller image and less code that can carry a CVE.
+A glibc program looks up host names, users and groups through name-service (NSS) modules, which glibc
+loads while the program runs. By default, the image gets the modules for local files and for DNS. If
+your program needs fewer lookups, `--nss` leaves modules out. The image is then a little smaller and
+holds less code that can carry a CVE.
 
 ```sh
 scratchsmith pack ./app                 # default: local files + DNS
@@ -373,13 +401,26 @@ scratchsmith pack --nss files ./app     # local-file lookups only, no DNS
 scratchsmith pack --nss none ./app      # no NSS modules, for a program that resolves no names
 ```
 
-`dns` covers hostname resolution only, not the network itself. A program that connects to a raw IP
-address needs no NSS module. A program that reaches a host by name over TLS also needs CA
-certificates, which you add separately with `--ca-certs`. `--nss none` also skips the generated
-`/etc/nsswitch.conf`, and `--nss files` writes one that lists local files alone. A mode without
-`files` also drops `/etc/passwd` and `/etc/group`. Because glibc reads them through the `files`
-module, user and group lookups do not work there. musl has no NSS, so `--nss` is refused for a
-musl binary (see [Pack a musl binary](platforms.md#pack-a-musl-binary)).
+The table shows which lookups work in the image:
+
+| `--nss` | Host names from DNS | Host names from `/etc/hosts` | Users and groups |
+|---|---|---|---|
+| `files,dns` (the default) | yes | yes | yes |
+| `files` | no | yes | yes |
+| `dns` | yes | no | no |
+| `none` | depends on glibc | depends on glibc | no |
+
+- **`none`.** The image then has no `/etc/nsswitch.conf`, and glibc uses its own default. In our tests,
+  host names did not resolve with glibc 2.17, 2.27 and 2.31, and they did with 2.34, 2.41 and 2.43. So
+  use `none` only for a program that looks up no names, and do not use it to turn DNS off.
+- **Users and groups.** `dns` and `none` also leave out `/etc/passwd` and `/etc/group`, because glibc
+  reads them through the `files` module.
+- **Go programs.** Go's own resolver reads `/etc/nsswitch.conf` too, so `--nss files` also turns DNS off
+  for a Go program, also for a static one.
+- **What DNS does not cover.** A program that connects to an IP address needs no NSS module. A program
+  that reaches a host over TLS also needs [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
+- **musl.** musl has no NSS, so `--nss` exits `2` for a musl binary (see
+  [Pack a musl binary](platforms.md#pack-a-musl-binary)).
 
 The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A
 module that is missing there is a warning. A module that is there must be a shared object of
