@@ -415,8 +415,6 @@ fn fetch_from(
             )
         })
         .and_then(|digest| digest);
-    // It joins its name-lookup threads, which read the environment (see `registry_clients`).
-    drop(runtime);
     if downloaded.is_err() {
         // A failed run has no report to carry them, and a token kept back can be the reason.
         for warning in &warnings {

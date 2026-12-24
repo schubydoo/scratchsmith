@@ -664,7 +664,6 @@ fn start_filter(
         ..Progress::default()
     });
     let shown = Arc::clone(&progress);
-    // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
         pump(reader, to, n, failed.as_deref(), &shown);
         let _ = tx.send(());

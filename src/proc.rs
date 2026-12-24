@@ -117,7 +117,6 @@ impl Relay {
         rustix::io::ioctl_fionbio(&reader, true)?;
         let state = Arc::new(RelayState::default());
         let shared = Arc::clone(&state);
-        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         let copier = std::thread::Builder::new()
             .name("relay".into())
             .spawn(move || {
@@ -406,7 +405,6 @@ fn install_handler() {
         // `Signals` is made on its own thread: dropped, it would leave its signals caught by no
         // one, so a failed spawn has to leave nothing registered and the default actions in place.
         let (ready, installed) = std::sync::mpsc::channel();
-        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         let spawned = std::thread::Builder::new()
             .name("signals".into())
             .spawn(move || match signal_hook::iterator::Signals::new(caught) {
@@ -472,8 +470,7 @@ fn at_signal() -> MutexGuard<'static, Vec<Vec<String>>> {
 pub(crate) struct AtSignal(Vec<String>);
 
 impl AtSignal {
-    /// `command` is the program and its arguments. The signal thread starts it, and that reads
-    /// `PATH`, so never hold one while `registry::registry_clients` can run.
+    /// `command` is the program and its arguments. The signal thread starts it.
     pub(crate) fn new(command: Vec<String>) -> Self {
         at_signal().push(command.clone());
         Self(command)

@@ -341,8 +341,10 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 
 - Before anything is pushed, `--sign` checks that cosign runs.
 - If the registry reports no digest, scratchsmith still signs the digest it sent.
-- If the registry reports a different digest, `--sign` refuses to sign. Without `--sign`, a
+- If the registry reports a different `sha256:` digest, in the `Location` or the
+  `Docker-Content-Digest` header of its answer, `--sign` refuses to sign. Without `--sign`, a
   different digest does not fail the push. The report gets a warning that names both digests.
+- A digest of another algorithm there, such as a `sha512:` one, counts as not reported.
 - If signing fails after the push, the error says that the image was pushed but is not signed.
 - cosign attests a private copy of the SBOM that `pack` made, so a later change to the file at the
   SBOM path does not change the attestation. The copy is in a
@@ -1882,7 +1884,7 @@ that you release from, such as `@refs/heads/main$`.
 - `signed`: the by-digest reference that `--sign` signed, or `null` without `--sign`.
 - `warnings`: a list of warnings about the push, such as a registry that answered with another
   digest. It is empty when there are none. With `--sign`, a digest mismatch fails the command
-  instead, so `warnings` stays empty. The tag-source deprecation goes to standard error, not
+  instead. The tag-source deprecation goes to standard error, not
   into `warnings`.
 
 </details>
@@ -2659,9 +2661,6 @@ The compiled-in certificates are as new as the scratchsmith release that carries
 certificate store on the host gets updates from the operating system. The compiled-in set
 changes only with a newer scratchsmith release.
 
-Scratchsmith reads the compiled-in certificates through `/proc`. A container runtime mounts
-`/proc` by default. Without it, the command fails and says so.
-
 If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, scratchsmith never uses the compiled-in
 certificates. If the path that you set gives no certificates, the command fails and names the
 variable.
@@ -3115,6 +3114,16 @@ A try fails on a 429 or 5xx answer with no challenge, on a redirect to an addres
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with
 a username and password, it prints a warning and goes on without them.
+
+A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
+redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
+and port of the registry. The first redirect to another address drops it for the rest of that
+request. See [Deprecations](deprecations.md#login-after-a-second-redirect).
+
+Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
+token. If that fails, it prints a warning with the reason and goes on without a token. The command then
+fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+there is no such warning: a token that the server refuses fails the command.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then

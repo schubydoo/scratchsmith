@@ -303,7 +303,7 @@ around the refusal if there is one. The cases are in eight groups, by what the c
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, the names that `--deny` and `--require` match, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--sign` with a cosign that cannot read the private folder, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
-| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
+| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password, a redirect to another address, and with `--sign`, a registry that reports another digest than the one pushed |
 | [The checks of `verify`](#the-checks-of-verify) | `verify` | An image with an attestation and no signature, an identity pattern with an alternative that is not anchored |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -460,6 +460,8 @@ release is under each of them, with the part that changed.
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
 - Through 2.7.2:
     - [`--sbom --sign` with a cosign that cannot read the private folder](#sign-with-a-private-sbom)
+    - [A login at an address behind a second redirect](#login-after-a-second-redirect)
+    - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
 
@@ -1192,7 +1194,8 @@ and then its mode there, such as with `chown root:root` and `chmod u+s`.
 ### A registry login
 
 These cases are about where `--push`, `index` and `verify` send a login from the Docker config. A
-realm is the token server that a registry names for logins.
+realm is the token server that a registry names for logins. The last case is about what the registry
+answers to a push with `--sign`.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1305,6 +1308,53 @@ is well-formed, the new realm read fails the login only if such a client finds n
 that fails the realm check or is not a URL. 2.6.2 leaked nothing, because it checked the realm it used.
 If the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
 `realm`.
+
+</details>
+
+<details markdown="1" id="login-after-a-second-redirect">
+<summary markdown="block">
+
+#### A login at an address behind a second redirect
+
+</summary>
+
+A registry can redirect a request of `--push`, `index` or `verify` to another address, such as a blob
+store. Through 2.7.2, the login (the Basic login, or the token that scratchsmith got for a login) did
+not go along with that redirect. But if that address redirected the request once more to itself, the
+second request there had the login.
+
+Now the first redirect to another scheme, host or port drops the login for the rest of that request,
+and no later redirect brings it back, also not one that leads back to the registry. Redirects that
+stay at the scheme, host and port of the registry keep it, and signed addresses of a blob store need
+no login, so hosted registries work as before.
+
+Two rare setups worked only with the old behavior. In the first, a registry name redirects to the real
+registry at another address, which redirects once more, for example to add a `/`, and then asks for the
+same login. In the second, the other address leads back to the registry, and the registry redirects once
+more. The command now fails there with exit `1` and a `401` or `403`. For the first, name the real
+registry in the image reference, and store the login for it with `docker login`. For the second,
+configure the registry not to redirect to the other address.
+
+</details>
+
+<details markdown="1" id="sign-with-another-digest-in-the-header">
+<summary markdown="block">
+
+#### `--sign` when the registry's header names another digest
+
+</summary>
+
+A registry can name the digest of a pushed manifest in two headers of its answer: `Location` and
+`Docker-Content-Digest`. `pack --push --sign` and `index --sign` refuse to sign if the registry names
+another digest than the manifest that scratchsmith sent. Through 2.7.2, they read only the `Location`.
+If just the `Docker-Content-Digest` header named another `sha256:` digest, they signed the digest that
+scratchsmith sent and exited `0`.
+
+Now they check that header too, and exit `1`. The image or index is pushed by then, but not signed. The
+error names both digests. Without `--sign`, the push still exits `0`, with a warning that names both.
+
+Only a broken or hostile registry, or a proxy before it that changes the manifest or the header, sends
+another digest there. Correct the registry or the proxy, and push again.
 
 </details>
 

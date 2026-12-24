@@ -10,7 +10,7 @@ use http_auth::parser::ChallengeParser;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::registry::{bearer_in, extract_challenge_param};
 
-// oci-client 0.18's `BearerChallenge::try_from(&HeaderValue)`: the first challenge that parses as
+// oci-client 0.20.0's `BearerChallenge::try_from(&HeaderValue)`: the first challenge that parses as
 // Bearer with a realm, and its realm and service, each from the last such key. A parse error ends
 // the walk.
 fn oci_client_challenge(line: &str) -> Option<(String, Option<String>)> {
