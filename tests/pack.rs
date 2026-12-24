@@ -2434,7 +2434,7 @@ fn index_signs_by_digest_and_reports_it(port: u16, target: &str, child: &str) {
         String::from_utf8_lossy(&signed.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&signed.stdout).unwrap();
-    // docs/reference.md lists these fields, so pin the set against this real push.
+    // docs/platforms.md lists these fields, so pin the set against this real push.
     let keys = |v: &serde_json::Value| {
         let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
         k.sort();

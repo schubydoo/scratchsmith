@@ -4,8 +4,8 @@
 The file, and an ``#anchor`` in a Markdown file, must exist, for relative links and for addresses
 of GitHub's ``main`` and of the docs site under ``latest`` or ``dev``. A relative link in ``docs/``
 needs an anchor that GitHub and the site both make. A heading must not end in ``{ #id }``, which
-GitHub shows as text. It skips code and HTML comments, and fetches nothing. In CHANGELOG.md, it
-checks only the addresses of the docs site, also those with no version.
+GitHub shows as text. It skips code and HTML comments, and fetches nothing. Of the links in
+CHANGELOG.md, it checks only the addresses of the docs site, also those with no version.
 Each anchor in ``docs_anchors.txt`` must stay on its page, because old links lead to it.
 Exit codes: ``0`` no fault; ``1`` a fault, and each one is printed.
 """
