@@ -1958,7 +1958,7 @@ fn sign_pushed(
         let sbom = output::private_sbom(rootfs);
         supplychain::cosign_attest(&digest_ref, &sbom, req.format.cosign_predicate_type())
             .with_context(|| {
-                let temp = display::printable(&std::env::temp_dir());
+                let temp = output::shown_temp_dir();
                 format!(
                     "{reference} was pushed and signed, but its SBOM attestation failed. cosign \
                      reads the SBOM from a private folder in $TMPDIR ({temp}), so a cosign in a \

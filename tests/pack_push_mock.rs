@@ -1158,13 +1158,18 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
          a private folder in $TMPDIR ({}), so a cosign in a container must see that folder: ",
         tmp.path().display()
     );
-    for (fails, extra, says) in [
-        ("sign", &[][..], "app:1 was pushed, but it is not signed"),
+    let with_sbom = &["--sbom", "--sbom-file", sbom.to_str().unwrap()][..];
+    let private = tmp.path().to_str().unwrap();
+    for (fails, extra, says, env_dir) in [
         (
-            "attest",
-            &["--sbom", "--sbom-file", sbom.to_str().unwrap()][..],
-            &not_attested,
+            "sign",
+            &[][..],
+            "app:1 was pushed, but it is not signed",
+            private,
         ),
+        ("attest", with_sbom, &not_attested, private),
+        // An empty `$TMPDIR` is the current directory, and the error names that.
+        ("attest", with_sbom, &not_attested, ""),
     ] {
         let dir = tmp.path().join(fails);
         let tools = fake_tools(
@@ -1184,9 +1189,10 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
             .arg("--sign")
             .args(extra)
             .arg(bin)
+            .current_dir(tmp.path())
             .env("PATH", tools)
             .env("HOME", tmp.path())
-            .env("TMPDIR", tmp.path())
+            .env("TMPDIR", env_dir)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
