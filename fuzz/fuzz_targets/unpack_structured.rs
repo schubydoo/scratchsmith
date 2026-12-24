@@ -19,8 +19,8 @@
 //! must have been given no sparse or `..` entry, no bytes after a layer's end, no wrong diff ID and
 //! no second `index.json`. A pick with a platform must apply the one image that matches it, and
 //! fail when none or several do. When that one is the first image, any error passes, and after a
-//! success only the number of files is compared. Some inputs go through a pipe, so `read_archive` also takes its pipe
-//! path: the blob spool, and a layer read back from it.
+//! success only the number of files is compared. Some inputs go through a pipe, so `read_archive`
+//! also takes its pipe path: the blob spool, and a layer read back from it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;

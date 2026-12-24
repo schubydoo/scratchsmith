@@ -147,8 +147,9 @@ fn run_within(
 }
 
 // The diff IDs in the config of the image that `manifest` describes, one for each of its `layers`:
-// the digest of each layer once decompressed. Docker takes a layer that it already stores under a
-// diff ID and then does not read the archive's, so `StoredLayers::apply` compares the two (TASK-861).
+// the digest of each layer once decompressed. Docker takes a layer that it already stores with that
+// diff ID on the same lower layers, and then does not read the archive's. So `StoredLayers::apply`
+// compares the two (TASK-861).
 fn diff_ids(blobs: &Blobs, manifest: &serde_json::Value, layers: usize) -> Result<Vec<String>> {
     let config = strip_sha256(
         manifest["config"]["digest"]
@@ -159,6 +160,10 @@ fn diff_ids(blobs: &Blobs, manifest: &serde_json::Value, layers: usize) -> Resul
         checked_json(&blob(blobs, config)?, Doc::Config).context("parsing image config")?;
     // Docker leaves the key out for an image with no layers, and Go can write null.
     let ids = match &config["rootfs"]["diff_ids"] {
+        serde_json::Value::Null if layers > 0 => bail!(
+            "the image config has no rootfs.diff_ids, which names the layers of a container image; \
+             refusing. An OCI artifact that is not an image cannot be unpacked"
+        ),
         serde_json::Value::Null => Vec::new(),
         ids => ids
             .as_array()
@@ -190,9 +195,9 @@ struct StoredLayers<'a> {
 
 impl StoredLayers<'_> {
     // Read the layer that `descriptor` names and apply it to `dest`, if it is the layer that the
-    // image config names as `diff_id`. A layer copied to a spool file
-    // of its own is checked against its digest again. A piped archive's uncompressed layer is not:
-    // `read_archive` checked it as it spooled it. Returns how many entries it extracted.
+    // image config names as `diff_id`. A layer copied to a spool file of its own is checked against
+    // its digest again. A piped archive's uncompressed layer is not: `read_archive` checked it as it
+    // spooled it. Returns how many entries it extracted.
     fn apply(
         &mut self,
         descriptor: &serde_json::Value,

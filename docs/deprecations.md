@@ -1359,8 +1359,8 @@ working image depends on the old reading.
 
 An image config lists the diff ID of each layer in `rootfs.diff_ids`. That is the digest of the layer
 once decompressed. Docker does not read a layer from the archive when it already stores one with that
-diff ID. Through 2.7.1, `unpack` did not read this list, so it could show another layer than the one
-that Docker runs.
+diff ID on the same lower layers. Through 2.7.1, `unpack` did not read this list, so it could show
+another layer than the one that Docker runs.
 
 Now `unpack` compares each layer with the list, and exits `1` for these:
 

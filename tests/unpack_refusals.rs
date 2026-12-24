@@ -489,7 +489,8 @@ fn an_archive_whose_first_bytes_are_compressed_data_is_refused() {
     }
 }
 
-// TASK-861: Docker takes a layer that it already stores by its diff ID, not the archive's.
+// TASK-861: Docker takes a layer that it already stores by its diff ID on the same lower layers, not
+// the archive's.
 #[test]
 fn a_layer_that_the_image_config_does_not_name_is_refused() {
     let (a, b) = (tar_of(&[file("a", "a")]), tar_of(&[file("b", "b")]));
@@ -498,6 +499,7 @@ fn a_layer_that_the_image_config_does_not_name_is_refused() {
     let upper = id_a.to_uppercase().replace("SHA256", "sha256");
     let rootfs = |ids: Value| json!({ "rootfs": { "type": "layers", "diff_ids": ids } });
     let count = "Each layer needs one";
+    let absent = "has no rootfs.diff_ids";
     let list = "is not a list of strings";
     // The config, the refusal, and whether `unpack` applied the first layer before it.
     let cases = [
@@ -534,14 +536,14 @@ fn a_layer_that_the_image_config_does_not_name_is_refused() {
             false,
         ),
         ("empty", rootfs(json!([])), Some(count), false),
-        ("null", rootfs(Value::Null), Some(count), false),
+        ("null", rootfs(Value::Null), Some(absent), false),
         (
             "no diff_ids",
             json!({ "rootfs": { "type": "layers" } }),
-            Some(count),
+            Some(absent),
             false,
         ),
-        ("no rootfs", json!({}), Some(count), false),
+        ("no rootfs", json!({}), Some(absent), false),
         ("not a list", rootfs(json!(id_a)), Some(list), false),
         ("not strings", rootfs(json!([id_a, 1])), Some(list), false),
         (
@@ -577,6 +579,35 @@ fn a_layer_that_the_image_config_does_not_name_is_refused() {
                 assert_eq!(dest.join("a").exists(), *first, "{case}");
                 assert_eq!(dest.join("b").exists(), want.is_none(), "{case}");
             }
+        }
+    }
+}
+
+// TASK-861: without `--platform` too, an image needs a config, and the archive must hold it.
+#[test]
+fn an_image_without_its_config_is_refused() {
+    let mut unnamed = Image::amd64("who");
+    let mut manifest: Value = serde_json::from_slice(&unnamed.manifest).unwrap();
+    manifest.as_object_mut().unwrap().remove("config");
+    unnamed.manifest = serde_json::to_vec(&manifest).unwrap();
+    let unnamed_archive = layout(&index_of(&[&unnamed]), None, &[&unnamed]);
+
+    let absent = Image::amd64("who");
+    let config = blob_path(&absent.config);
+    let mut absent_archive = layout(&index_of(&[&absent]), None, &[&absent]);
+    absent_archive.retain(|(name, ..)| *name != config.as_bytes());
+
+    let missing = format!("missing blob sha256:\"{}\"", sha256_hex(&absent.config));
+    for (archive, want) in [
+        (unnamed_archive, "image manifest has no config descriptor"),
+        (absent_archive, missing.as_str()),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let out = unpack(&archive, source, &dest, &[]);
+            assert_refused(&out, &[want], &format!("{want} ({source:?})"));
+            assert!(!dest.exists(), "{want} ({source:?})");
         }
     }
 }
