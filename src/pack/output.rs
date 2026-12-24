@@ -19,7 +19,9 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -559,7 +561,7 @@ impl<'a> Output<'a> {
         // What a pipe gets cannot be changed after it.
         let private = image_path.is_some() || meta.is_some_and(|m| !m.is_file());
         let file = if private || req.default_path {
-            rootfs.with_file_name("sbom.json")
+            private_sbom(rootfs)
         } else {
             req.path.clone()
         };
@@ -656,11 +658,42 @@ pub(super) fn default_sbom(
             PathBuf::from(format!("/proc/{}/fd/{fd}", std::process::id()))
         }
     } else {
-        rootfs.with_file_name("sbom.json")
+        private_sbom(rootfs)
     };
     let loss = view::generate_sbom(rootfs, view, req.format, &file, source)?;
     let sbom = std::fs::read(&file).with_context(writing)?;
     write_default(&req.path, sbom)?;
+    Ok(loss)
+}
+
+/// Where syft writes the SBOM of the private stage at `rootfs`: beside it, so it goes with the stage.
+pub(super) fn private_sbom(rootfs: &Path) -> PathBuf {
+    rootfs.with_file_name("sbom.json")
+}
+
+/// Write the SBOM of `rootfs`, read from `view` if there is one, to `private_sbom`, for cosign, and
+/// from there to the path that the user named, as syft would. Returns what `generate_sbom` does.
+pub(super) fn signed_sbom(
+    rootfs: &Path,
+    view: Option<&View>,
+    req: &SbomRequest,
+    source: Option<(&str, Option<&str>)>,
+) -> Result<Option<supplychain::Loss>> {
+    let file = private_sbom(rootfs);
+    let loss = view::generate_sbom(rootfs, view, req.format, &file, source)?;
+    let path = view::at_home(&req.path);
+    let writing = || SbomFile(printable(&path));
+    let sbom = std::fs::read(&file).with_context(writing)?;
+    // scratchsmith captures this stream of syft, so nobody reads the SBOM there.
+    if std::fs::metadata(&path).is_ok_and(|meta| is_own_stream(&meta)) {
+        return Ok(loss);
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(folder(&path))
+        .with_context(writing)?;
+    write_within(path, sbom, true, SBOM_LIMIT)?;
     Ok(loss)
 }
 
@@ -1133,8 +1166,8 @@ pub(super) fn open_dir(
 // How long a pipe can take the SBOM, as long as syft may run.
 pub(super) const SBOM_LIMIT: Duration = Duration::from_mins(15);
 
-// Write the SBOM `text` to the pipe `path`. One that does not fit in the pipe waits for a reader, so
-// a thread does it, which ends with the process.
+// Write the SBOM `text` to `path`, which can be a pipe. One that does not fit in the pipe waits for a
+// reader, so a thread does it, which ends with the process.
 pub(super) fn write_within(
     path: PathBuf,
     text: Vec<u8>,
@@ -1150,7 +1183,7 @@ pub(super) fn write_within(
     match written.recv_timeout(limit) {
         Ok(written) => written.context(SbomFile(shown)),
         Err(_) => bail!(
-            "nothing read the whole SBOM from the pipe {shown} within {}",
+            "the whole SBOM could not be written to {shown} within {}",
             crate::proc::limit_text(limit)
         ),
     }
@@ -1459,7 +1492,7 @@ mod tests {
         let shown = printable(&pipe);
         assert_eq!(
             err,
-            format!("nothing read the whole SBOM from the pipe {shown} within 1 second")
+            format!("the whole SBOM could not be written to {shown} within 1 second")
         );
         let file = tmp.path().join("file");
         write_within(
