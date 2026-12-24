@@ -1,0 +1,472 @@
+<a id="supply-chain-output-smoke-run-and-size-gates"></a>
+
+## Check the image: SBOM, scan, smoke run and gates
+
+These recipes write an SBOM, strip and smoke-run the image, and fail the build on a vulnerability
+or on the size:
+
+```sh
+scratchsmith pack --sbom --strip --smoke ./app        # SBOM + stripped + auto smoke-run
+scratchsmith pack --sbom --sbom-format spdx-json --sbom-file bom.spdx.json ./app   # SPDX SBOM, custom path
+scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail the build on a high+ CVE
+scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
+```
+
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
+link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
+
+For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
+the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
+report has a warning, or a pack with `--scan-fail-on` can fail. See
+[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
+
+Other sections hold the related rules:
+
+- [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
+  as a signed attestation.
+- [The tools that scratchsmith runs](#the-tools-that-scratchsmith-runs) has the time limits of
+  syft, grype, cosign and `ldconfig`, what a signal does to a running tool, and how an error quotes their
+  messages.
+- [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
+  has the escapes in errors and warnings.
+- [Push to a registry](#push-to-a-registry) and [Registry connections](#registry-connections) have
+  the login rules of `--push`, `index` and `verify`.
+- [The `pack` JSON report](#the-pack-json-report) lists the fields of the report, such as `sbom`,
+  `scan`, `smoke_ok` and `size`.
+
+### Scan for vulnerabilities
+
+`--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
+each Go program links, and it drops a Go vulnerability whose affected functions are not in the
+program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
+file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
+mostly in code the program never links, and grype warns that it may report false positives.
+
+`--scan-fail-on` turns the scan on, and fails the pack on a finding at or above the severity you
+give: `negligible`, `low`, `medium`, `high` or `critical`. `negligible` blocks every finding, also
+one that grype cannot rank. The other levels ignore a finding that grype cannot rank.
+
+#### Files that syft and grype copy to `$TMPDIR`
+
+syft and grype unpack archives, such as a jar, in `$TMPDIR`. They also copy some other files of the
+image there, such as the package database of an RPM system. They leave out a file that does not fit,
+and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
+tree and 16 MiB.
+
+It also looks in their log for a file that they could not unpack or copy there, because of the room
+or for another reason, such as a missing or read-only `$TMPDIR`. If grype left out a file, a pack
+with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
+For syft it is always a warning, because only grype decides the gate.
+
+grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
+database it has, which can be older. The report then has a warning, and the gate does not fail for
+that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
+so does the pack.
+
+The report also has a warning if syft or grype could not write another temporary file, such as a Go
+module that syft downloads for its license.
+
+The pack cannot see a loss in these cases:
+
+- Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
+- syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
+  does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
+  standard error, before the scan, tells you.
+
+#### Files without owner read access
+
+A staged file keeps the read, write and execute bits of its source. If they give the owner no read
+access, as in mode `0055`, syft and grype would leave the file out. So `pack` gives the owner that
+access while the two tools run, and then sets the mode back. A pack changes the mode in the
+`--output` directory only if it
+[stages in that directory itself](#stage-a-rootfs-directory-and-build-no-image). If such a pack is
+killed while a tool runs, the file keeps the added read access.
+
+If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
+fails with exit code 1. Without that gate, the report has a warning that names the first such file and
+counts the others.
+
+An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
+such a file when it builds the layer, so give the owner of the source file read access.
+
+#### Links in the SBOM and the scan
+
+If `--symlinks` keeps an `--add-file` link, syft and grype read a second tree of the staged files. Its
+files are hard links, or copies where a hard link is not possible, such as on another file system, and
+each of its links leads where the image's own link leads. The delivered image and `--output` tree do
+not hold it. [Temporary directories](#temporary-directories) says where it is.
+
+If no place can hold each file and link, because a path is too long or there is no room for a copy, the
+tools read the staged files as they are. The report then warns that the SBOM and the scan can list
+files that the image does not hold. It names the first file or link that did not fit, or the directory
+that `pack` could not use, if there is one. A pack with `--scan-fail-on` goes on too, and its gate can
+count findings of the host.
+
+If the value of a kept link has a `..` part, the tools can also miss files of the image, such as one
+behind `/x/l/../dpkg` where `/x/l` is another kept link. So a pack with `--scan-fail-on` then fails with
+exit code 1, and without that gate the warning says it. Give the file or link that did not fit a
+shorter path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs,
+or use a link with no `..` in its value.
+
+#### The configuration of syft and grype
+
+syft and grype start in the directory where you run `pack`, but they do not read a `.grype.yaml`, a
+`.syft/config.yaml` or a similar file there. If that directory has an entry whose name starts with
+`.syft` or `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it, they
+start in a private folder in `$TMPDIR` (or in `/`, if there can be none). That includes your home
+directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
+`.syft/config.yaml` does not.
+A warning names a file that is left out. To use it, for a project that you trust, set the variable of
+the tool:
+
+```sh
+GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
+```
+
+The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`, and it starts in the directory
+where you run `pack`. So a relative path inside such a file starts there, in the project, also when you
+set the variable for every project. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`,
+and the ones in an XDG configuration directory.
+
+One value of a grype file that is left out still counts. `pack` applies its `fail-on-severity` as if
+you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
+it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
+`fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
+It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
+file of the image that grype could not read, or could miss
+[behind a kept link](#links-in-the-sbom-and-the-scan). A limit from `GRYPE_FAIL_ON_SEVERITY`, from a file
+named in `GRYPE_CONFIG` or from your own `~/.grype.yaml` is a gate of grype itself, so for such a file the pack only warns. Pass
+`--scan-fail-on` to fail on it too.
+
+A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
+tools start in the private folder, some other things change:
+
+- A shim of a version manager, such as mise or asdf, does not find the `.tool-versions` or similar file
+  of your project, and the pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real
+  programs first in `PATH`.
+- A relative path inside a configuration file that you did not name, such as `log.file` in
+  `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
+  `1`. Write an absolute path there, or name the file in the variable.
+- If the path of the directory where you run `pack` has a `:`, a relative entry in `PATH`, `GOPATH` or
+  `SSL_CERT_DIR` does not work. If it has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`.
+- If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run
+  `pack`.
+
+When the tools start in the directory where you run `pack`, a shim of a version manager starts the
+program that the files of the project choose, as for any command there. For a project that you do not
+trust, put the real programs first in `PATH`.
+
+### Name the packages behind the bundled files
+
+Scratchsmith copies libraries from the build host into the image. The image has no package
+database, so an SBOM of it names almost none of those libraries, and a vulnerability scan cannot
+see them. The host knows which package owns each of those paths. `--packages` records that.
+
+`--packages` takes a comma-separated list of the places the data goes:
+
+| Value | Where the data goes |
+|---|---|
+| `report` | A `packages` list in the `--format json` report |
+| `sbom` | The SBOM (`--sbom`) names the packages, and the scan (`--scan`) sees them |
+| `image` | The package records stay in the image, for any scanner that reads the image |
+| `none` | Nowhere. Scratchsmith looks nothing up. `none` must be the only value |
+
+The default is `report,sbom`. The default changes no image. Before 2.0 the default was
+`report`. To keep that result, set `--packages report`.
+
+`sbom` needs a reader. If neither `--sbom` nor `--scan` is on, nothing reads the records.
+Scratchsmith then turns that output off and skips its lookup. If you set `sbom` yourself, the
+pack prints a warning. The default `sbom` goes quietly. The pack does not fail.
+
+The text report does not show the list. So a pack with the text report, and with no `--packages`
+value and no `packages` key, drops the `report` output. It then runs the lookup only for `--sbom`
+or `--scan`. To fill the list with the text report, name the outputs on the command line or in
+the configuration file.
+
+```sh
+scratchsmith pack --format json ./app | jq .packages       # default: the report
+scratchsmith pack --sbom --scan ./app                      # default: the SBOM and scan see them
+scratchsmith pack --packages report,sbom,image --push ghcr.io/you/app:1.0 ./app
+scratchsmith pack --packages none ./app                    # look nothing up
+```
+
+The `sbom` output can make a scan gate fail. With `sbom`, the scan sees packages such as glibc
+and openssl that it did not see before. A pipeline that runs `--scan --scan-fail-on high` can
+pass with `--packages report` and fail with the default. The vulnerabilities were in the image
+before. The scan did not see them.
+
+<details markdown="1" id="the-report">
+<summary markdown="block">
+
+#### The `packages` list in the JSON report
+
+</summary>
+
+Each entry names one package and the files in the image that it owns:
+
+```json
+{
+  "name": "libc6",
+  "version": "2.41-12+deb13u4",
+  "arch": "amd64",
+  "source": "glibc",
+  "type": "deb",
+  "files": [
+    "/lib64/ld-linux-x86-64.so.2",
+    "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "/usr/lib/x86_64-linux-gnu/libc.so.6"
+  ]
+}
+```
+
+- `source` is the source package, which is the name that security advisories use. (It is not
+  the report's top-level `source`.)
+- `type` is `deb` on a dpkg host and `rpm` on an rpm host.
+- On an rpm host, `version` is the version and the release with a hyphen between them, such as
+  `2.34-83.el9.7`. If the package has an epoch, the epoch and a colon come first.
+- `files` are paths in the image. The loader is listed at two paths in this example. The
+  interpreter path holds the one copy, and the other path is a relative symlink to it.
+- The lookup covers the binary, the libraries that it needs, the loader, and the NSS modules.
+  It also covers the files from `--tz`, `--init`, `--add-file` and `--add-binary`.
+- If `--symlinks` staged an `--add-file` entry as a link, that entry is not in the list. A link
+  carries none of the package's content.
+- The `--ca-certs` bundle is a special case. A Debian host generates that file, so no package
+  owns its path there. Scratchsmith names the `ca-certificates` package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  With `--sysroot`, only a bundle read from the root gets this entry.
+- A locale from `--locale` is not in the list.
+- A file that no package owns, such as a binary that you built, is not in the list.
+- On a dpkg host, a file whose host path contains `*`, `?`, `[` or `\` is not in the list.
+  `dpkg-query` reads those characters as a pattern, so scratchsmith does not ask about that
+  path, and it prints a warning that names the file.
+- Scratchsmith asks which package owns the path. It does not compare the file's contents with
+  the package's. If a file on the host was replaced by hand, the report still names the package.
+
+The `packages` field is always in the JSON report. Its value tells you what scratchsmith knows:
+
+| Value | Meaning |
+|---|---|
+| A list with entries | The host named these owners |
+| An empty list | The host was asked, and no package owns a bundled file |
+| `null` | Not reported: the `report` output is off, the host has no dpkg or rpm database, or the lookup failed |
+
+</details>
+
+<details markdown="1" id="the-sbom-and-the-image">
+<summary markdown="block">
+
+#### The package records for the SBOM and the image
+
+</summary>
+
+For the `sbom` and `image` outputs, scratchsmith writes records that scanners already read, and
+copies the host's `/etc/os-release` (the root's with [`--sysroot`](#pack-against-a-sysroot)). Syft,
+grype and other scanners read both. The scanner needs `os-release` to know the distribution.
+Without it, a scanner cannot match a package to an advisory.
+
+The records depend on the package manager of the build host, or of the root with `--sysroot`:
+
+| Host | Records |
+|---|---|
+| dpkg (Debian, Ubuntu and their relatives) | One text file for each package, under `/var/lib/dpkg/status.d/` |
+| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the host's database path |
+
+- With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
+  image does not contain them.
+- With `image`, they stay, and they count toward `--max-size`. Your image then has an
+  `/etc/os-release` that names the build host's distribution. If you add your own
+  `/etc/os-release` with `--add-file`, scratchsmith keeps yours. An SBOM of that image names
+  the packages too, because the records are in the tree that syft reads.
+- On an rpm host, the database is about half a megabyte for a small program. The dpkg records
+  are a few kilobytes.
+- On an rpm host that keeps its database in the Berkeley DB format, an image with the records
+  is not reproducible. Rocky Linux 8 and the rest of the RHEL 8 family are such hosts. rpm
+  writes different bytes each time it builds that database, so two packs of the same program
+  give two digests. The pack prints a warning. The `report` and `sbom` outputs are not
+  affected.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### When the package records cannot be written
+
+</summary>
+
+- The records need an rpm that has `rpmdb --exportdb`. rpm 4.11, on CentOS 7 and Amazon
+  Linux 2, does not have it. On those hosts `report` works and the `image` output fails. If
+  `--sbom` or `--scan` is on, a `sbom` that you set fails too. The default `sbom` turns off
+  quietly there. The report still names the packages, and the SBOM and the scan see none.
+- If `rpmdb --exportdb` ends its output but has not exited 5 seconds later, scratchsmith stops
+  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
+  default `sbom` turns off with a warning (see below).
+- If `rpmdb --exportdb` exits but a process that it started keeps its output or its messages
+  open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
+  with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
+  more for each pipe it holds. If it still holds the output, the records fail as above.
+- Only when `rpmdb` prints no header, prints rpm 4.11's line
+  `rpmdb: --exportdb: unknown option` and exits with code 1, the default `sbom` turns off
+  quietly. If the records fail for any other reason, the default `sbom` turns off with a
+  warning that names the cause. On an rpm host, such reasons include the stop after 5 seconds, an
+  output still held after the kill, a failed `rpmdb`, or a header list that scratchsmith cannot
+  parse. On a dpkg host, a failed `dpkg-query -s` is such a reason. The SBOM then has no package
+  records, and the scan does not see the packages. The pack does not fail.
+- Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
+  Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
+  records. So a record that the database cannot give does not empty the list of the report.
+- If the pack stages a file, a link or a directory at a path that a record needs, scratchsmith
+  keeps it and does not replace or remove it. It can be a file that you add with `--add-file`.
+  When the host keeps the program or a library at that path, it can be that file too. A
+  `sbom` or `image` that you set then fails the pack, and the error says which output to
+  remove. The default `sbom` leaves the records out and prints a warning, and the pack goes
+  on. The SBOM and the scan then see no package records.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Hosts with no package database
+
+</summary>
+
+`--packages` works on a host with a dpkg or an rpm database. With
+[`--sysroot`](#pack-against-a-sysroot), it reads the database under the root instead. What
+happens without one depends on what you asked for:
+
+| You set | Result on a host with neither database |
+|---|---|
+| Nothing (the default) | `packages` is `null`, and the SBOM and the scan see no packages. No warning |
+| `--packages report` | `packages` is `null`, with a warning |
+| `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
+| `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
+| `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
+
+An rpm database can be damaged, or in a format that this host's `rpm` does not know:
+
+- If `rpm` finds the package that provides `rpm` but can name no package, the pack warns, also for an
+  explicit `sbom` or `image`, and goes on with what `rpm` answers for each file.
+- Otherwise, if `rpm` ends with an error and names no package, or makes a new database beside the old
+  one because it does not know the format, the lookup fails. The default and `report` then warn, and
+  an explicit `sbom` or `image` fails as above.
+- `rpm` reads some damaged databases as empty, with no error. An empty database counts as none.
+
+If scratchsmith needs the records for one of those outputs and cannot write them, the pack
+also fails.
+
+`scratchsmith doctor` tells you before you pack. On an rpm host that cannot write the records,
+the `rpm` row starts with `warn` and names the outputs that fail.
+
+</details>
+
+### Smoke-run the image
+
+`--smoke` runs the image once, as built: the entrypoint with the default `--cmd` arguments, and
+no input on standard input. So choose `--cmd` defaults that are safe to run once at pack time.
+
+These results fail the pack, because the binary did not start:
+
+- a library or the loader is missing
+- the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
+  A `weak version` in that message does not stop the program, so it does not count. But if the run
+  prints about 64 KiB or more on standard error, scratchsmith keeps only the end of it and cannot
+  rule out a refusal. Then a `weak version` in the kept part fails the pack too.
+- for musl, a symbol that no loaded library defines
+- the runtime did not exec the entrypoint
+- with `--runtime nerdctl`, the run exits with code 1, and nerdctl's messages show that the
+  container never started
+- the run exits with code 126 or 127, which shells use for a command that did not run
+
+Scratchsmith reads a loader failure from standard error, at any exit code. So a program that starts
+fails the pack too if it prints a message such as `cannot open shared object file` there, for
+example about an optional plugin that the image lacks.
+
+If the run prints no such message, these runs pass:
+
+- an app that starts and exits with an error code other than 126 or 127
+- a binary still running after 15 seconds, which counts as started. The engine then kills it with
+  SIGKILL, so it cannot clean up.
+- with `--runtime nerdctl`, a run that exits with code 1, when nerdctl gives no clear answer whether
+  the container started. A warning on standard error quotes its messages.
+
+Scratchsmith removes the container after the run, also when the run fails or when
+[a signal ends scratchsmith](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
+remove it can take 30 seconds, or 10 seconds after a signal. If the removal fails, a warning on
+standard error gives the command to run. After a signal, there is no such warning.
+
+`--smoke` needs the default load sink. With `--no-build`, `--oci-archive` or `--push` (or a
+`push` key in the configuration file), it is a usage error, exit code 2. An image for
+another architecture runs under an emulator, as
+[Pack for another architecture](#pack-for-another-architecture) explains.
+
+Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
+
+- The run exits with code 125, and the engine does not say that the container started. docker and
+  podman use that code for most failures of their own. The warning quotes the engine's messages. A
+  program that starts and exits 125 itself passes with no warning.
+- The pack already warned that the binary, an `--add-binary` file or a staged library will not
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a `$` token. The program started, but that object will not.
+
+### Check the hardening of a binary
+
+`lint` reports the ELF hardening of a binary. With `--fail-on`, it is a gate for CI:
+
+```sh
+scratchsmith lint --fail-on no-pie --fail-on no-relro ./app   # hardening gate for CI
+scratchsmith lint --format json --fail-on no-fortify ./app     # the same report as JSON
+```
+
+`lint --format json` prints one object: `binary` (the path as given), `hardening` (`pie`, `nx`,
+`canary` and `fortify` as booleans, `relro` as `"full"`, `"partial"` or `"none"`), `fail_on`
+(the gates asked for) and `violations` (the gates this binary fails). Gates use the `--fail-on`
+spelling, each listed once in the order given, so a CI script can feed a violation back to the
+flag. The report prints in full before a failing gate exits `1`. The six gates are:
+
+| Gate | Fails when |
+|---|---|
+| `no-pie` | the binary is not PIE |
+| `no-relro` | it has no RELRO |
+| `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
+| `no-nx` | it has no `PT_GNU_STACK` entry, or any of them marks the stack executable, even one before a clean last entry |
+| `no-canary` | it imports no stack-protector guard |
+| `no-fortify` | it imports no `*_chk` wrapper |
+
+`canary` and `fortify` mean the binary imports the guard or a `*_chk` wrapper, so a static binary
+reads `false`.
+
+`lint` refuses a binary that a kernel can load by [another layout than the binary
+declares](deprecations.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
+report and exits `1`.
+
+The report also carries `libc` (`"glibc"`, `"musl"`, or null for a binary with no loader) and
+`fortify_detectable`. musl's `fortify-headers` check in inline code and leave no `*_chk` symbol,
+so for a musl binary the text report shows `Fortify: unknown (musl's fortify-headers leave no
+symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
+be checked there, so it fails every musl binary: `lint` warns on standard error that the gate
+cannot be checked, prints the report and exits `1`. The other gates work for musl as for glibc.
+
+### Gate on libraries
+
+To enforce a library policy in CI, fail the pack on a forbidden library or a missing required
+one:
+
+```sh
+scratchsmith pack --deny libssl.so.3 ./app        # fail if OpenSSL is staged
+scratchsmith pack --require libseccomp.so.2 ./app  # fail if seccomp is missing
+```
+
+Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
+shared libraries added with `--add-binary` are all in scope. A library matches by every name it
+has in the image:
+
+- each soname it was asked for
+- the last part of a soname that is a path
+- the soname that the library records for itself (`DT_SONAME`)
+- its file name
+
+So a binary that names `libssl.so.3` by a path or by another link is still caught by
+`--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The NSS modules and the
+libraries of an `--add-binary` program are not in `graph`, so read those from the pack report. The
+same keys work in `scratchsmith.toml` as `deny` and `require`.

@@ -1,0 +1,415 @@
+## Configure the image
+
+These sections set what the image runs, and which files it holds.
+
+### Image metadata and entrypoint
+
+Set what the image runs: entrypoint, arguments, environment, working directory, and user:
+
+```sh
+scratchsmith pack /opt/app/bin/app \
+  --cmd serve --env LANG=C.UTF-8 --workdir /data --user 65532:65532 \
+  --label role=api --healthcheck /opt/app/bin/app --healthcheck --health
+```
+
+The packed binary keeps its host path in the image (its real path, after symlinks), and that path
+is the default entrypoint. A program from `pack go` or `pack github` sits at `/usr/local/bin/<name>`
+instead. So an `--entrypoint` or `--healthcheck` that runs the binary must name its path in the
+image. Scratchsmith does not check either one.
+
+`--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
+command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command
+`["/opt/app/bin/app", "--health"]`, not two healthchecks. It is the same as
+`healthcheck = ["/opt/app/bin/app", "--health"]` in the [configuration file](configuration.md).
+The interval, the timeout and the retries are Docker's defaults, and you cannot change them. A
+runtime that reads only the OCI image config ignores the healthcheck.
+
+`--user` warns when the image runs as root: `root`, uid `0` in any spelling such as `00`, or an
+empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
+refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
+`65532`, or leave `user` out. See [Deprecations](deprecations.md#user-empty-uid).
+
+Each `--env` and `--label` entry needs an `=`. An entry with no `=` is an error with exit code 2.
+To set an empty value, end the entry with `=`, as in `--label build=`. The image always sets
+`PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. An `--env` entry for `PATH`
+replaces it.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The warning for a binary path that is a link to another name
+
+</summary>
+
+Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils. On
+Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that runs
+`/bin/busybox` and prints its help. The path you name can be a link to a file of another name. Then,
+with no `--entrypoint`, `pack` warns and names the fix. In 3.0, the default entrypoint for such a
+link becomes the path you name. See [Deprecations](deprecations.md#linked-name-entrypoint).
+
+These rules apply to the paths in the warning:
+
+- A path with a space, a `+` or `...` gets single quotes in the fix.
+- A path with any character outside ASCII letters, digits, space and `/ . _ + -` gets the fix in
+  words and no command, because a pasted command could run part of the name.
+- The warning's prose shows every path escaped, with U+FFFD in place of the bytes that are not
+  UTF-8 and `\u{60}` in place of a backtick.
+- A path that is not UTF-8 cannot be an entrypoint, so the warning says to give the link a UTF-8
+  path first.
+
+A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning. Nor
+does a link to the same name in another directory.
+
+With the default `--symlinks copy-all`, the fix is
+`--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
+program by that name. The warning also comes for a link to a program that ignores its name, such as
+`/bin/sh` to `dash`. To keep the real path and stop the warning, set `--entrypoint` to it.
+
+With `--no-build`, no image is built and `--entrypoint` sets nothing, so the warning names the
+entrypoint for the image you build from the tree. `--entrypoint` only stops the warning there.
+
+`--cmd` does not stop the warning. busybox, toybox and the uutils coreutils take the program name as
+the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one binary does not, and
+`pack` cannot tell which program it packed.
+
+</details>
+
+### Add CA certificates or the time zone
+
+`--ca-certs` and `--tz` each add a fixed file. `--ca-certs` reads the host's
+`/etc/ssl/certs/ca-certificates.crt`. If the host has no file there, it reads the paths of the RHEL
+family, `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/certs/ca-bundle.crt`, and last
+openSUSE's `/etc/ssl/ca-bundle.pem`. In the image, the bundle is always at the Debian path. These
+paths link to it, whatever the host is, because the TLS clients of other distributions look there:
+
+- `/etc/ssl/cert.pem` (Alpine)
+- `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/pki/tls/cert.pem` and
+  `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` (the RHEL family)
+- `/etc/ssl/ca-bundle.pem` and `/var/lib/ca-certificates/ca-bundle.pem` (openSUSE)
+
+If `--add-file` or `--add-binary` put something at such a path, or a file above it, `pack` keeps it,
+makes no link there and warns. The other links still lead to the `--ca-certs` bundle, not to a
+bundle of your own.
+
+An OpenSSL program that looks at yet another path needs
+`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`. A program that takes its certificates from
+p11-kit, as Fedora's GnuTLS does, reads neither the links nor that variable. Give it the bundle with
+an option of its own, such as `--x509cafile` of `gnutls-cli`.
+
+`--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
+pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
+host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
+
+### Add a writable /tmp
+
+A scratch image has no `/tmp`, and many programs exit at startup without one. `--tmp` adds an
+empty `/tmp`, mode `1777` and owned by uid 0, the same as on a Linux host. If a library staged
+from an RPATH (a search path that a binary records for its libraries) under `/tmp` already made
+it, `/tmp` keeps that library and only its mode is set. The image's non-root user can then write
+there with no `--tmpfs` at run time.
+
+```sh
+scratchsmith pack --tmp ./app
+```
+
+An existing `/tmp` directory stays, and gets mode `1777`. If an earlier staging step left a file
+or a link at `/tmp`, `--tmp` fails the pack. `--add-file` with an image path of `/tmp` fails too,
+because `--tmp` already made that directory.
+
+The layer stays reproducible: the directory gets the same mode, owner and mtime on every
+pack. A `--no-build` rootfs has the same mode, owned by the user who ran the pack. Files
+written to `/tmp` live in the container's writable layer, so mount a `--tmpfs` instead when
+the container runs with `--read-only`.
+
+### Add an init
+
+`--init` copies tini to `/tini` in the image and sets the ENTRYPOINT to `/tini -- <entrypoint>`,
+so tini runs as pid 1. It takes the first static tini it finds, and looks for `tini-static`
+first. A dynamic `tini` packs with a warning. If the image does not also hold its loader and
+libraries, that tini does not start. With `--sysroot`, tini comes from the root, as
+[Pack against a sysroot](#pack-against-a-sysroot) explains.
+
+### Add a host file
+
+A scratch image starts empty. A program that reads a configuration file, a template, or a data
+file at runtime needs that file copied in. For the CA bundle or the time zone, use `--ca-certs` or
+`--tz` instead (see [Add CA certificates or the time zone](#add-ca-certificates-or-the-time-zone)).
+
+```sh
+scratchsmith pack --add-file ./app.conf:/etc/app/app.conf ./app   # copy to a chosen path
+scratchsmith pack --add-file /etc/motd ./app                      # keep the host path
+```
+
+Write each entry as `SRC:DST`, where `SRC` is the host file and `DST` is the absolute path
+inside the image. Scratchsmith creates the parent directories of `DST`. A bare `SRC` is its own
+destination, so it must be an absolute path. The flag repeats, and the `add-file` key in
+`scratchsmith.toml` takes the same list.
+
+Scratchsmith splits `SRC:DST` at the last colon. So a source path can hold a colon, but the image
+path cannot. The image path must be absolute and must not contain `..`. A bad entry exits 2.
+`--add-binary` follows the same rules.
+
+An added file does not keep its host permission bits. In an image it lands owned by uid 0, with
+mode `0644`. The mode is `0755` for an executable source. The layer writer canonicalizes modes so
+that the layer stays reproducible. A source at mode `0600` is therefore world-readable inside
+the image. Do not add a secret this way. Only a `--no-build --output` rootfs keeps the source's
+read, write and execute bits. It
+[never keeps a setuid, setgid or sticky bit](#file-modes-in-a-staged-tree-and-in-the-image-layer).
+
+With the default `--symlinks copy-all`, the flag takes regular files only. If the source is
+missing or is a directory, the pack fails and names the path. One `DST` given in two entries is
+a usage error with exit code 2, so a second entry cannot quietly replace the first. If `DST` is
+already in the image for another reason, the pack fails as well. A file you asked for is never
+skipped without a word. The added files count toward `--max-size`.
+
+Another `--symlinks` mode changes two of those rules, and only for a source that is itself a
+symlink. A preserved link is staged as a link, so a link to a directory no longer fails. Under
+`skip-unsafe` an entry the pack cannot honor stages nothing and warns.
+[Keep a symlink as a symlink](#keep-a-symlink-as-a-symlink) has the detail.
+
+### Add a program with its libraries
+
+`--add-file` copies a file as it is. An ELF program added that way arrives without the shared
+libraries it needs, so it fails in the image with `error while loading shared libraries`.
+`--add-binary` takes the same `SRC[:DST]` form and also resolves the program's libraries, by the
+rules of its own loader (glibc's or musl's).
+
+```sh
+scratchsmith pack --add-binary /usr/bin/bash:/bin/bash ./app
+```
+
+A library that the packed binary needs too is staged once. The image's `ld.so.cache` (or, for
+musl, its search path file and links), `--deny` and `--require`, `--strip`, the SBOM and
+`--packages` all cover the added libraries. The added program itself is copied like an
+`--add-file` entry, so the same destination rules apply to it. It is always copied as a file,
+whatever `--symlinks` says, so a symlinked `SRC` brings its target's content.
+
+One image has one loader. The pack fails when the added file:
+
+- is an ELF built for another architecture than the packed binary
+- names another program interpreter than the packed binary
+- is a program that uses the other libc
+- is a shared library that loads the other libc
+- is not an ELF. Add such a file with `--add-file`.
+
+A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
+
+`$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
+host, and the loader reads it from the file's directory in the image. So the pack fails when a
+program or library that uses `$ORIGIN` is given a `DST` in another directory, and the message names
+the `DST` that it accepts. Under `--sysroot DIR`, that is the file's place without the `DIR` prefix,
+as in `--add-binary DIR/opt/tool:/opt/tool`. It is the path with the prefix if the image can load a
+library only from there, which can happen with an entry such as `/x/$ORIGIN/lib`. It is also that
+path if a needed name with `$ORIGIN` does not start with `$ORIGIN/` or has another token.
+
+This check accepts the path with the prefix for every such file, and a bare `SRC` gives that path
+[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start,
+often with no warning that says so, or its pack can fail with `unresolved dependencies`, because its
+libraries belong at paths without the prefix.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An added shared library: its libc, its libraries and the smoke run
+
+</summary>
+
+An added shared library names no loader, so it follows the packed binary's libc. In a musl image,
+musl finds the libraries of an added library as it does when the packed program `dlopen`s it, in
+this order:
+
+- a name the program already loaded, with no search
+- the library's own search path
+- the program's search path
+- musl's system path
+
+`--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
+that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
+it. To check the library, run the image on a path that loads it.
+
+</details>
+
+### Add a library loaded with dlopen
+
+A program can open a library at run time with `dlopen`, for example a plugin. scratchsmith sees
+that the binary references `dlopen`, but not which library it opens. So `pack` still succeeds, and
+its report warns:
+
+```text
+warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
+```
+
+Only the packed binary is checked, not a library or an `--add-binary` program. If the image lacks
+the library that a program opens, the program fails at that point. glibc's error is like
+`libplugin.so.1: cannot open shared object file`, and musl's is like
+`Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
+with `graph` first, then pack:
+
+```sh
+scratchsmith graph --include libplugin.so.1 ./app
+scratchsmith pack --include libplugin.so.1 ./app
+```
+
+`--include` takes a soname or a path, and repeats:
+
+- A value with no `/` is a soname, the name that a library records for itself. It is found by the
+  binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
+  `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
+- A relative path is read from the directory of the binary's real file, not from the current
+  directory. For `pack github`, it is read from `/usr/local/bin`. For `pack go`, it is read from the
+  temporary directory of the build, which is [deprecated](deprecations.md#go-relative-include), so
+  write an absolute path there. The image has the library at the same path. So a program that opens it
+  by a relative path also needs `--workdir` set to that directory. For a glibc program, a path can
+  also start with `$ORIGIN/`, which here always names the directory of the binary (`/usr/local/bin`
+  for `pack go` and `pack github`). Put it in single quotes in a shell.
+- The libraries that the added library needs are staged too.
+- A musl program finds a library added by path only if it opens it by that path, or if the
+  directory is on its search path.
+- The warning stays after you add the library, because scratchsmith cannot tell whether the list
+  is complete.
+- In `scratchsmith.toml`, the key is `include`.
+
+<a id="library-only-an-include-finds"></a>
+
+A program loads all that it needs before it opens an `--include` library, so the loader does not
+search the `RPATH` of that library for the program. If `pack` finds a library only there, it still
+stages it, and `pack` and `graph` warn. If the program needs the library at its start, and nothing
+else, such as `LD_LIBRARY_PATH`, supplies it:
+
+- On musl, the program exits `127` at its start.
+- On glibc, the loader can find the copy through the image's `/etc/ld.so.cache`, so the program can
+  start in the image and still fail on the host. If `ldconfig` does not cache the library under the
+  needed name, such as `x.so`, the program exits `127` in the image too.
+
+If only another `--include` library needs it, and neither that cache nor anything else supplies it, the
+program must first open one that finds it. In either case, if the loader first finds a file that
+Scratchsmith refuses, such as a text file, the warning names that file. The image can also
+hold another copy of a library than the loader's search leads to, and the warning does not always say
+so.
+
+### Keep a symlink as a symlink
+
+Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
+not the link. That loses the path itself. If you pack `/usr/bin/python3`, which is a link to
+`python3.13`, the image holds the real file and nothing at `/usr/bin/python3`. A container
+that runs the name rather than the target then fails to start. `--symlinks` chooses what
+happens instead.
+
+```sh
+scratchsmith pack --symlinks preserve /usr/bin/python3
+```
+
+| Mode | What a named symlink becomes |
+|---|---|
+| `copy-all` | The target's content. An `--add-file` source gets it at the named path. The packed binary gets it at its real path, with nothing at the named path. This is the default, and the only behavior before 1.4.0. |
+| `preserve` | A link. A target outside the image makes it dangle, and the pack warns. |
+| `copy-unsafe` | A link for a target inside the image. The target's content for a target outside it. |
+| `skip-unsafe` | A link for a target inside the image. Nothing at all for a target outside it, and the pack warns. |
+
+The mode covers the packed binary's own path and each `--add-file` source. Resolved libraries
+are not in scope, because the loader decides those and the stager already recreates the
+soname links it needs. A soname is the name that a library records for itself, and the loader
+looks for a library by that name.
+
+Preserving a link never pulls its target into the image. You add the target yourself, with
+`--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
+file is always staged, so a preserved link to it always resolves. Added files are staged in
+the order you list them, so list the target of a link before the link. If the target comes later,
+`copy-unsafe` and `skip-unsafe` treat it as outside the image. `preserve` keeps the link, which then
+works, but the pack still warns that it will dangle.
+
+### Stage a locale
+
+A scratch image carries no locale data, so a glibc program runs in the C locale and `setlocale`
+fails for any other. `--locale` stages one compiled locale at `/usr/lib/locale/<name>`. With no
+`LOCPATH` set, glibc reads exactly that path.
+
+```sh
+scratchsmith pack --locale en_US.UTF-8 --env LANG=en_US.UTF-8 ./app
+```
+
+Name the locale the way glibc names it, such as `en_US.UTF-8` or `de_DE.UTF-8@euro`.
+Scratchsmith takes the data from a matching directory under `/usr/lib/locale` on the host (or
+first under the root, with [`--sysroot`](#pack-against-a-sysroot)). If there is no such
+directory, it compiles the locale with `localedef`, which reads the glibc locale sources at
+`/usr/share/i18n`. If neither source is available, the pack fails and names what is missing.
+
+The host `locale-archive` file is never copied. One archive holds every locale the host has.
+That is hundreds of megabytes on a full distribution, far more than one program needs. A single
+locale costs about 3 MB, and most of that is the collation table `LC_COLLATE`.
+
+Staging the data does not select it. Set `LANG`, `LC_ALL`, or a per-category entry such as
+`LC_TIME` with `--env`, because the environment is what glibc reads at startup. If you stage a
+locale and set none of them, the pack warns and the program runs in the C locale. If a selector
+names a locale the pack did not stage, the pack warns as well. glibc falls back to the C locale
+for that category. The flag repeats, and the `locale` key in `scratchsmith.toml` takes the same
+list. Locale data counts toward `--max-size`. musl does not read these locales, so `--locale` exits
+`2` for a musl binary.
+
+Give a locale name, not a path. These names exit `2` before any build or hook runs: an empty
+name, a name that holds `/`, the names `.` and `..`, and a name given more than once.
+
+### Trim the NSS modules
+
+glibc loads name-service (NSS) modules at runtime to resolve names: hostnames to IP addresses,
+and user or group IDs to names. Scratchsmith stages a default set (local files plus DNS). If your
+program does fewer lookups, drop the modules it does not need with `--nss`. Fewer modules mean a
+smaller image and less code that can carry a CVE.
+
+```sh
+scratchsmith pack ./app                 # default: local files + DNS
+scratchsmith pack --nss files ./app     # local-file lookups only, no DNS
+scratchsmith pack --nss none ./app      # no NSS modules, for a program that resolves no names
+```
+
+`dns` covers hostname resolution only, not the network itself. A program that connects to a raw IP
+address needs no NSS module. A program that reaches a host by name over TLS also needs CA
+certificates, which you add separately with `--ca-certs`. `--nss none` also skips the generated
+`/etc/nsswitch.conf`, and `--nss files` writes one that lists local files alone. A mode without
+`files` also drops `/etc/passwd` and `/etc/group`. Because glibc reads them through the `files`
+module, user and group lookups do not work there. musl has no NSS, so `--nss` is refused for a
+musl binary (see [Pack a musl binary](#pack-a-musl-binary)).
+
+The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A
+module that is missing there is a warning. A module that is there must be a shared object of
+libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
+link to a host file that is not a library, refuses the pack with exit `1`. To pack anyway, leave
+that module out with `--nss`. For the reason, see
+[Refused without a deprecation cycle](deprecations.md#the-binary-its-libraries-and-the-nss-modules).
+
+### Compress with UPX
+
+Every pack with `--upx` adds a warning to the report. It says that UPX can break a program that
+loads a library by path with `dlopen`, or a program that changes its own code. If `--smoke` is
+off, the warning also tells you to check the packed image with `--smoke`.
+
+Some flags do not go with `--upx`.
+
+Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`. A `fail-on-severity` in the grype file
+of a project does not count here: with `--upx --scan`, it still gates what grype finds, with the warning
+below.
+
+- UPX compresses the program, and syft and grype cannot read the Go modules inside it. So the gate
+  can pass vulnerabilities that it never counted.
+- scratchsmith tells a Go program by the build info that Go writes into it. `strip` keeps that
+  build info, and `pack go` always builds one.
+- The pack refuses a binary that you give by path when it reads the binary. That is after any
+  `pre-pack` hook. It refuses a program from `pack github` after the download.
+
+Deprecated: `--upx` with `--sbom` or `--scan`, for every program, and `--upx` with
+`--scan-fail-on` for a program that is not Go.
+
+- It prints a warning on standard error, and 3.0 refuses it.
+- The libraries stay uncompressed, so a gate still counts them. But the compressed program can
+  hide what it was built from.
+- Write the SBOM and scan from a pack without `--upx`.
+
+### Limit the size of the image
+
+If the packed image exceeds the `--max-size` limit, the pack fails:
+
+- The limit counts every file in the image, before the layer is compressed: the program, its
+  libraries, the NSS modules, the files that other flags add, and the `--packages image` records.
+- Write it as `12MB`, `512KiB` or a bare byte count. K, M and G are ×1000, and Ki, Mi and Gi are
+  ×1024. A decimal part, such as `1.5MB`, and the unit `B` work too. The unit ignores case.
+- A bad size or an unknown unit exits `2`.

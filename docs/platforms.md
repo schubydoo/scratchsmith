@@ -1,0 +1,328 @@
+## Other programs and platforms
+
+### Pack a musl binary
+
+A dynamic musl program, such as one built on Alpine or with `musl-gcc`, packs the same way as a
+glibc one. Scratchsmith sees musl in the binary's loader (`/lib/ld-musl-x86_64.so.1`) and
+resolves the libraries by musl's rules, which
+[Architecture](architecture.md#the-musl-backend) lists. Only x86_64 is supported for now.
+
+```sh
+scratchsmith pack ./app                      # on Alpine, or with musl's libraries in the host root
+scratchsmith pack --format json ./app | jq -e '.libc == "musl"'
+```
+
+What changes for a musl binary:
+
+- **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
+  `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path
+  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets a
+  path file that lists the directory: `/etc/ld-musl-x86_64.path`, or
+  `<prefix>/etc/ld-musl-x86_64.path` for a loader in `<prefix>/lib`.
+- **No NSS.** musl reads `/etc/passwd` and `/etc/group` itself, so the image always gets the
+  minimal pair and no NSS module. `--nss`, or an `nss` key in `scratchsmith.toml`, exits `2`.
+- **No glibc locales.** musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
+  `--locale`, or a `locale` key, exits `2`.
+- **One libc per image.** An `--add-binary` program or library of the other libc fails the pack.
+- **Added libraries follow musl's rules.** An `--add-binary` shared library resolves as the
+  packed program sees it when it `dlopen`s the library, with the program's search path after the
+  library's own.
+- **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
+  `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
+  [links the first to it](#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
+  no `--cacert` flag.
+- **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
+  The report says null there, as on any host with no dpkg or rpm database.
+
+### Pack against a sysroot
+
+By default the libraries, the loader and the NSS modules come from the host's `/`. With
+`--sysroot DIR`, or the `sysroot` key, they come from under `DIR` instead, for example a glibc
+root you keep pinned for your builds. If `DIR` is not a directory, the command exits `2`.
+
+```sh
+scratchsmith pack --sysroot /srv/glibc-2.39 ./app
+scratchsmith graph --sysroot /srv/glibc-2.39 ./app
+```
+
+- **Paths.** A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
+  `DIR` that way. A file read under `DIR` sits in the image at its path without the prefix.
+  An `--add-file` or `--add-binary` path under `DIR` is different. With no `DST`, it keeps its full
+  host path until 3.0, and `pack` [warns](deprecations.md#sysroot-source-no-dst). So name its place
+  in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
+  [How scratchsmith reads paths under the root](#how-scratchsmith-reads-paths-under-the-root) has
+  the rule for each kind of path.
+- **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
+  `sysroot` field names the root (`/` without the flag), so a reader can map a path.
+- **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
+  there names the distribution.
+  [Packages from the database of the root](#packages-from-the-database-of-the-root) has the rules.
+- **Extras.** With any `--sysroot`, `--ca-certs`, `--tz`, `--locale` and `--init` take their files
+  from the root first. If the root lacks one, the host's file is staged with a warning. The host's
+  `localedef` can also build a locale that both lack. For another architecture, `--init` needs the
+  root's tini, as
+  [Pack for another architecture](#pack-for-another-architecture) says.
+- **Another architecture.** [Pack for another architecture](#pack-for-another-architecture) shows
+  how to pack an x86_64 or aarch64 binary on a host of the other one.
+- **Not yet covered.** With `pack` and a root other than `/`, a musl binary exits `2`, and so does
+  a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
+  `graph` reads them, except a musl binary that is not x86_64 or whose loader is not
+  `ld-musl-x86_64.so.1`. `graph` refuses that one with exit `1`.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### How scratchsmith reads paths under the root
+
+</summary>
+
+- Search paths, `RPATH`, `RUNPATH` and the loader's `PT_INTERP` (the loader path that the ELF
+  names) are read under `DIR`. So is every link value, so an absolute link inside `DIR` stays
+  inside it. These reads of files under `DIR` walk their links the same way:
+    - the resolver's read of the loader and of each library
+    - the stager's copies, NSS modules, locale files and `--add-file` sources
+    - the value of an `--add-file` link that `--symlinks` keeps
+    - the os-release that `--packages` copies
+    - the copy of the package database that `dpkg-query` and `rpm` read
+
+    So a link swapped into `DIR` during the pack does not lead those reads out of it.
+
+- An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
+  a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
+  as a file in `DIR/usr/local/bin`. For a file under `DIR`, `$ORIGIN`
+  is that directory as a chroot of `DIR` names it. So for a glibc program, a file at the top of
+  `DIR` reads `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a musl program at the
+  top of `DIR`, or a library there that is needed as `/liba.so`, `$ORIGIN` is empty. So `$ORIGIN-x`
+  is a relative path, and `graph` does not search `DIR/-x`. For a bare `$ORIGIN` there, `graph`
+  still searches `DIR`, which the loader does not. An entry such as `/x/$ORIGIN/lib` is read the
+  same way first, and then with the `DIR` prefix. The loader does not do that second read.
+- A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
+  it as an unresolved dependency.
+- An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
+  prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
+  relative one is read from the directory of the binary's real file, which can be outside
+  `DIR`. For `pack github`, that is `DIR/usr/local/bin`. For `pack go`, it is the temporary directory
+  of the build [until 3.0](deprecations.md#go-relative-include).
+- The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
+  prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
+  paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
+  `DIR`, and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
+  link, `pack` or `graph` fails with exit `1`.
+- Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
+  directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
+  hints and warnings about such copies follow links the same way. So a link under `DIR` that
+  leads out of it names and reads no host file.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Packages from the database of the root
+
+</summary>
+
+- The database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
+  message names the one to install.
+- A root with no database names no packages. An explicit `report` warns, and an explicit
+  `sbom` or `image` fails the pack.
+- The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
+  to a private directory in `$TMPDIR`, and the tool reads that copy. So nothing in `DIR` can make
+  the tool write a file outside the copy, and the lookup does not change `DIR`. Other files in the
+  database directory, such as a `DB_CONFIG` file of Berkeley DB, have no effect. A link that leads
+  nowhere is left out.
+- If `$TMPDIR` is not usable or has too little room for the copy, scratchsmith makes the private
+  directory in the first of these that works: the `--no-build` output directory, `/var/tmp`, `/tmp`
+  and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
+  of the last three names. `/dev/shm`, and on many systems `/tmp`, keep the copy in memory. If no
+  place works, the lookup fails. The directory is removed after the lookup, but
+  [can stay behind](#temporary-directories) if a signal ends scratchsmith.
+- Scratchsmith refuses some databases, and the error names the file or directory. An explicit
+  `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and names no
+  packages. Fix what the error names, or pack with `--packages none`. It refuses:
+    - a link in the database that leads out of `DIR`, or an absolute one, if its target exists in
+      `DIR` or on this host. Replace it with the file that it names in `DIR`. A relative link that
+      stays in `DIR` is fine.
+    - a database directory that scratchsmith cannot list, or a directory one level down in it,
+      because it cannot check the links there
+    - a FIFO, a socket or a device in place of a database file that the tool reads, also one that
+      may be missing, such as an rpm index or dpkg's `triggers/File`. The `info/<package>.list` file
+      of a dpkg package is refused only when `dpkg-query` fails on it. In each other refused case,
+      the tool does not run on the database. A FIFO, a socket or a device at the name of another
+      database format beside a real database, or at `rpmdb.sqlite-wal`, is left out of the copy and
+      not refused.
+    - files to copy of more than 4 GiB in all
+- A damaged rpm database, or one in a format that this host's `rpm` does not know, is treated as
+  [on a host](#hosts-with-no-package-database).
+
+</details>
+
+#### A root from a distro image
+
+A distro's container image makes a good root: you can pin it by digest, and it holds the
+distro's loader, libraries, NSS modules and package database. Copy one architecture of it
+to an OCI archive with [skopeo](https://github.com/containers/skopeo), extract it with
+[`unpack`](#unpack-an-image), and pack against the result:
+
+```sh
+skopeo --override-arch arm64 copy \
+  docker://docker.io/library/debian@sha256:<digest> oci-archive:debian-arm64.oci.tar
+scratchsmith unpack debian-arm64.oci.tar ./debian-arm64
+scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
+```
+
+- **The digest.** `skopeo inspect --format '{{.Digest}}' docker://docker.io/library/debian:bookworm`
+  prints the digest of the image's index, which lists every architecture. With
+  `--override-arch`, `skopeo copy` picks one image from that index, so the archive holds a
+  single image and `unpack` needs no flag. Leave out `--override-arch` for the host's own
+  architecture.
+- **Every architecture in one archive.** `skopeo copy --multi-arch all` copies the whole
+  index. Then name the image to extract with `unpack --platform linux/arm64`.
+- **The root's own programs.** A program inside the root packs at its path in the root, such
+  as `scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id`.
+- **Packages.** The image's dpkg or rpm database comes with it, so `--packages` reads it as
+  [Packages from the database of the root](#packages-from-the-database-of-the-root) says.
+
+### Pack for another architecture
+
+Scratchsmith resolves against the host's libraries, so without `--sysroot` it packs a dynamic
+binary for the architecture it runs on. With [`--sysroot`](#pack-against-a-sysroot), a
+dynamic x86_64 or aarch64 glibc binary packs on a host of the other one, from a root of the binary's
+own architecture. A musl binary cannot be packed this way: `pack` exits `2`.
+
+On Debian or Ubuntu, the `gcc-aarch64-linux-gnu` package installs an arm64 root at
+`/usr/aarch64-linux-gnu`, which is enough for a program built with that compiler:
+
+```sh
+aarch64-linux-gnu-gcc -o app app.c
+scratchsmith pack --sysroot /usr/aarch64-linux-gnu --oci-archive app-arm64.tar ./app
+```
+
+Scratchsmith writes the loader cache itself, in the target's format, since the host's `ldconfig`
+cannot read the target's libraries. The other steps that run a program take it from the root or
+name what to install:
+
+- `--strip` runs `<triplet>-strip`, such as `aarch64-linux-gnu-strip`, then `llvm-strip`,
+  and exits `2` when neither is installed.
+- `--init` takes `tini` from the root, and exits `2` when the root has none.
+- `--ca-certs`, `--tz` and `--locale` take their files from the root too. When the root
+  lacks one, the host's is staged with a warning. A locale the root lacks comes from this
+  host, as its compiled copy or built by its `localedef`, and may not match the root's libc.
+- `--smoke` runs the image with `--platform linux/<arch>`, so the runtime needs a static
+  qemu-user emulator registered for that architecture with binfmt_misc, such as the
+  `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
+  sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
+  `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
+  with exit code `1` and names the platform.
+
+A static x86_64 or aarch64 binary takes its own architecture (`amd64` or `arm64`) on any host. To
+`--strip` a static binary of the other architecture, install `aarch64-linux-gnu-strip` or
+`x86_64-linux-gnu-strip`, or `llvm-strip`. Without one, the pack fails with exit `1`, or with exit
+`2` if you also pass a `--sysroot` other than `/`.
+
+To make a root of another architecture from a distro image, see
+[A root from a distro image](#a-root-from-a-distro-image).
+
+### Multi-arch images
+
+To publish a multi-arch image, run `pack --push` for each architecture, on one runner or a CI
+matrix. Then combine the per-arch images into one multi-arch OCI image index with `index`. That is
+the daemonless equivalent of `docker manifest create`, with no Docker or buildx:
+
+```sh
+# on the amd64 runner
+scratchsmith pack --push ghcr.io/you/app:1.0-amd64 ./app
+# on the arm64 runner
+scratchsmith pack --push ghcr.io/you/app:1.0-arm64 ./app
+
+# then, once both are pushed, assemble the index that consumers pull by one tag
+scratchsmith index ghcr.io/you/app:1.0 \
+  ghcr.io/you/app:1.0-amd64 \
+  ghcr.io/you/app:1.0-arm64
+```
+
+With an arm64 root, `--sysroot` packs a dynamic arm64 glibc binary on an amd64 host, and the other
+way round, so one runner can pack both halves of an index. See
+[Pack for another architecture](#pack-for-another-architecture).
+
+Each source's platform is read from its own image configuration. Nothing is rebuilt, and no
+cross-arch resolution happens. The sources must already be pushed, and must live in the
+target's repository. An index references its children by digest within one repository, so
+this is typically the same repo with a different tag, as above. Add `--sign` to cosign-sign the
+index.
+
+If a source is in another registry or repository than the target, `index` exits `2` before it
+pushes anything. If a source is itself a multi-arch index, `index` exits `1`. If two sources have
+the same platform (os, architecture and variant), `index` exits `1` too.
+
+With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
+source. A tag can move, so for a tag that is the image the tag names at that moment. Someone
+with push access can swap in another image, and the signature then vouches for it. `pack --push`
+reports the digest it pushed in `--format json` only with one of two flags. With `--sign`, the
+`signed` field holds it. With `--push-untagged`, the `pushed` field holds it. A plain
+`pack --push` reports only the tag.
+
+```sh
+scratchsmith index --sign ghcr.io/you/app:1.0 \
+  ghcr.io/you/app@sha256:<amd64 digest> \
+  ghcr.io/you/app@sha256:<arm64 digest>
+```
+
+A tag source with `--sign` still works, and prints one warning line to standard error for each
+tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
+[Deprecations](deprecations.md#index-sign-tag-source)).
+
+#### Check the child images before you sign the index
+
+`index --sign` does not check that anyone signed the images it lists. To check that first, push each
+one with `pack --push --sign`, and run this script with the digests from their `signed` fields. Give
+`verify` the identity and issuer of the signer you expect (see
+[Verifying](verifying.md#verifying-an-image-you-signed-with-pack)):
+
+```sh
+set -- \
+  'ghcr.io/you/app@sha256:<amd64 digest>' \
+  'ghcr.io/you/app@sha256:<arm64 digest>'
+
+for child in "$@"; do
+  case "$child" in
+    *@sha256:*) ;;
+    *) echo "not a digest: $child" >&2; exit 1 ;;
+  esac
+  scratchsmith verify "$child" \
+    --certificate-identity-regexp '^https://github\.com/you/app/\.github/workflows/release\.yml@' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com || exit 1
+done
+
+scratchsmith index --sign ghcr.io/you/app:1.0 "$@"
+```
+
+If one child is a tag, has no signature or has another signer, the script exits `1` and pushes no
+index. Keep the `|| exit 1`: without it, a shell that does not run with `set -e` goes on and signs.
+Do not use tags here, because a tag can move between the check and the signing.
+
+A pass proves that the expected identity signed each digest at some time. It does not prove which
+build was signed: an older image from the same workflow passes too, and so does one from another
+branch. So take the digests from the `pack` runs of this release, and end the pattern with the ref
+that you release from, such as `@refs/heads/main$`.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The `index` JSON report
+
+</summary>
+
+`index --format json` prints one object with four fields:
+
+- `pushed`: the target reference, as you gave it.
+- `manifests`: one entry per source, in the order you gave them. Each entry has `source` (the
+  reference as you gave it), `platform` (such as `linux/amd64`, read from the source's image
+  configuration) and `digest` (the child manifest's `sha256:` digest).
+- `signed`: the by-digest reference that `--sign` signed, or `null` without `--sign`.
+- `warnings`: a list of warnings about the push, such as a registry that answered with another
+  digest. It is empty when there are none. With `--sign`, a digest mismatch fails the command
+  instead. The tag-source deprecation goes to standard error, not
+  into `warnings`.
+
+</details>

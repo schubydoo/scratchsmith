@@ -1,0 +1,416 @@
+## Reference
+
+### The `pack` JSON report
+
+This section lists the fields of the report that `pack --format json` prints.
+
+The report names the loader the image carries, because the binary's `PT_INTERP` (the ELF entry
+that names its loader) chooses that path and not scratchsmith. `--format json` carries it as
+`interpreter`, so a job can assert it without unpacking the image. An ELF that carries no
+`PT_INTERP` reports null, which is the case for a static binary.
+
+```sh
+scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-x86-64.so.2"'
+```
+
+`libc` names the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader.
+`sysroot` names the directory the libraries were read under, which is `/` unless
+[`--sysroot`](#pack-against-a-sysroot) is set.
+
+The other fields of the pack report:
+
+- `tag`, `archive`, `pushed`, `staged_dir`: where the image went. The one for the sink you used
+  is set and the others are null: the loaded image tag, the `--oci-archive` path, the `--push`
+  reference, or the `--no-build` directory.
+- `entrypoint`: the packed binary's real path in the image, after symlinks
+  (`/usr/local/bin/<name>` for a program from a source). It does not change with `--entrypoint` or
+  `--init`.
+- `size`: `entries` (each with `path`, `before` and `after` in bytes), `total_before`,
+  `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
+  the loader, the libraries and the NSS modules. An `--add-binary` program's libraries are
+  included, and the added program itself is not.
+- `warnings`: a list of warning lines, empty when there are none. Paths in them are escaped, as
+  [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
+  says, so a file or link name with a newline or a terminal control character cannot forge a line
+  or change the terminal. Some warnings go only to standard error,
+  such as those of a `--smoke` run, those about the `--output` directory, the one about too little
+  room for syft and grype, and some deprecations.
+- `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
+- `sbom`: the SBOM path with `--sbom`, otherwise null.
+- `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
+  `unknown` and `total`. Otherwise null.
+- `signed`: the by-digest reference that `--sign` signed, otherwise null.
+- `packages`: see [The `packages` list in the JSON report](#the-packages-list-in-the-json-report).
+- `source`: with `pack go`, `pack github` or `[fetch]`, where the program came from, otherwise
+  null. Its fields are `ecosystem` (`go` or `github`), `spec` (the source as given), `name` (the
+  module or repository), `version`, `asset` and `asset_member` (for `github`), `digest` (the
+  module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
+  Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
+  `["go-sumdb"]` when the Go checksum database checked the module you named, else empty).
+
+`--format json` also carries `timings`: the time that each phase of the pack took, in
+milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
+of a build trace.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The `timings` object: the time of each phase
+
+</summary>
+
+```sh
+scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
+```
+
+```json
+{
+  "fetch_ms": null,
+  "resolve_ms": 19,
+  "stage_ms": 9,
+  "sbom_ms": 1569,
+  "scan_ms": null,
+  "deliver_ms": 734,
+  "smoke_ms": null,
+  "sign_ms": null,
+  "total_ms": 2332
+}
+```
+
+| Field | Phase |
+|---|---|
+| `fetch_ms` | Build or download the program (`pack go`, `pack github` or `[fetch]`) |
+| `resolve_ms` | Read the binary and resolve its libraries |
+| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into `--output` |
+| `sbom_ms` | Generate the SBOM (`--sbom`) |
+| `scan_ms` | Scan for vulnerabilities (`--scan`) |
+| `deliver_ms` | Build the image and load it, write the archive, or push it |
+| `smoke_ms` | Smoke-run the image (`--smoke`) |
+| `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
+| `total_ms` | The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted |
+
+A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
+is built. The phases add up to a little less than `total_ms`. The text report does not show the
+timings.
+
+</details>
+
+### Exit codes
+
+`0` is success, `2` is a usage error (scratchsmith refused the command line, or a value that it
+could parse in `scratchsmith.toml`), and `1` is any other failure.
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
+full rule and its exceptions.
+
+[When output cannot be written](#when-output-cannot-be-written) covers a failed write of the
+output.
+[How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
+covers the end by a signal.
+
+### When output cannot be written
+
+If a command cannot write its output to standard output, scratchsmith prints `error: writing stdout
+failed:` with the reason on standard error and exits 1. A full disk is one cause. A standard output
+that is open only for reading, as with `1< file`, is another. The line and the exit code come at the
+end of the command, so a `--push` still completes. `pack --watch` goes on instead (see [Pack again on
+every change](#pack-again-on-every-change)).
+
+A write to a closed pipe fails too. When `head` (or `grep -q`) exits before scratchsmith ends its
+output, scratchsmith exits 1. When the pipe takes the whole output before `head` exits, no write
+fails, so scratchsmith exits 0. With standard output closed (`>&-`), scratchsmith drops the output
+and exits 0.
+
+An archive on standard output (`pack --oci-archive /dev/stdout`) is different. A failed write of the
+archive fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason.
+
+A usage error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its own exit
+code. A message that scratchsmith cannot write to standard error is lost, and the exit code does not
+change.
+
+### How scratchsmith escapes a path in its messages
+
+scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
+path you typed, such as an `--output` directory, an `--oci-archive` file, a config file, a binary
+that is not there, or the archive and directory of `unpack`.
+
+The `warnings` list in `--format json` holds the same escaped text, so a script that matches a
+path in a warning must match the escaped form. The text report also escapes any whole warning line
+that still holds a character that breaks or reorders a line.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The escapes and the exceptions
+
+</summary>
+
+The escapes are:
+
+- a newline shows as `\n`
+- a tab shows as `\t`
+- an escape character shows as `\u{1b}`
+- a quote, apostrophe or backslash shows as `\"`, `\'` or `\\`, also in an honest name such as
+  `/opt/John's app`
+- bytes that are not UTF-8 show as `�`
+- a carriage return shows as `\r`
+- any other control character, or an invisible format character such as a bidi mark, shows as
+  `\u{…}`, for example `\u{202e}`
+
+Some errors end with `at path` and a path in double quotes, often of a temporary file. There, an
+apostrophe shows as it is, and a byte that is not UTF-8 shows as `\xFF`, for example.
+
+The text reports, such as those of `pack`, `index`, `unpack` and `verify`, escape a path, a
+reference, an identity or an issuer only when it holds a character that breaks or reorders a line.
+So do most errors about a value that you typed, that the config file holds or that Go reported. An
+error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
+the file itself, such as one that cannot be read, escapes its path as in the list above.
+
+</details>
+
+### The tools that scratchsmith runs
+
+syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
+10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
+error that names the tool and the limit. For syft, grype, ldconfig and the cosign checks of
+`verify` (`cosign verify` and `cosign verify-attestation`), the stop also ends every process in the
+tool's process group.
+`cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
+grype's limit leaves room for its first run, which downloads its vulnerability database.
+
+syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
+can make one. It [reads that log](#files-that-syft-and-grype-copy-to-tmpdir).
+
+If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
+of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
+an entry holds file names, not the configuration.
+
+A log file that you set in the configuration of syft or grype gets the whole log. It holds file
+names and that configuration, which can include a secret, such as a database URL with a password.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### How scratchsmith passes a signal on to a running tool
+
+</summary>
+
+If scratchsmith ends early, the running tool ends too. syft, grype, ldconfig, the cosign checks of
+`verify`, `rpmdb --exportdb` (for the rpm package records), the `go install` of `pack go` and each
+hook run in a process group of their own. So a terminal's Ctrl-C does not reach them directly.
+scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
+dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
+process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
+SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.
+
+`cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C
+or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
+or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
+that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the
+2 seconds.
+
+The container engine's command of a `--smoke` run shares the process group too, and gets the same
+signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
+it with `rm -f` before it ends.
+
+Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
+`cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
+Ctrl-Z from the engine. A tool in a process group of its own runs on. But a tool whose output
+scratchsmith reads, such as grype, waits once it has printed a lot. Every time limit goes on in the
+pause, and a tool that still runs past its limit is stopped as soon as you resume scratchsmith.
+
+A signal that scratchsmith starts with as ignored, as a background job of a shell does with
+SIGINT, stays ignored.
+
+Cancelling a GitHub Actions run stops the step's shell, not scratchsmith. scratchsmith and the tool
+go on until they finish, unless the runner's end-of-job cleanup stops them first.
+
+If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
+that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb`, by
+design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
+write to the closed pipe, or runs on until it finishes. The kernel does not kill the engine's
+command of a `--smoke` run, and nothing removes the container. Its name starts with
+`scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
+`docker rm -f` with that name removes it.
+
+scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without
+`--init`. There the kernel does not let it end by its own signal. Once a tool or hook has started,
+it exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM. Ctrl-Z
+does nothing there.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### How an error quotes the messages of a tool
+
+</summary>
+
+These tools quote their messages in the error when they fail:
+
+- syft, grype, `cosign version`, `cosign verify` and `cosign verify-attestation`
+- `strip`, `upx`, `ldconfig` and `localedef`
+- `dpkg-query`, `rpm` and `rpmdb`
+- the engine's `load`
+- `go env` and `go version -m` for `pack go`, and `go install -n`, the download before a build with
+  `--cgo-confine`
+
+A failed `--smoke` run quotes the container's messages the same way. The quote follows these
+rules:
+
+- It holds the last 20 lines of the messages. For syft and grype, these are the
+  [warnings, errors and a crash](#the-tools-that-scratchsmith-runs).
+- For syft, grype, `ldconfig`, `cosign version`, `cosign verify`, `cosign verify-attestation` or
+  `go install -n` stopped at its time limit, it holds the last 10 lines.
+- One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
+- Each line is cut at 512 bytes.
+- A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
+  or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's own.
+
+`cosign sign` and `cosign attest` are the exception, because keyless signing shows a login link and
+can ask for a code. scratchsmith shows their messages as they come, also a prompt without a line
+end, and their error says that their messages are above. Every line goes behind `|`, and none is left
+out. So text that a registry gave cosign cannot pass for a line of scratchsmith's own either:
+
+- A character that breaks or reorders a line, such as an escape character or a carriage return, is
+  escaped, but not a tab. Bytes that are not UTF-8 show as `�`.
+- A line of more than about 21 KiB goes on in a new line behind `|`.
+- In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.
+
+For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
+more lines than it quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in
+`…(+N bytes)`, and a tool that printed nothing shows `(no messages)`. A `--packages` lookup that
+fails with only a warning puts the tool's lines on one line, separated by ` | `.
+
+</details>
+
+### Registry connections
+
+[Push to a registry](#push-to-a-registry) has the login from the Docker configuration, the
+anonymous access and the plain HTTP rule.
+
+`--push`, `index` and `verify` use these time limits:
+
+- Connection: each try to connect to a registry or token host ends after 30 seconds. With no stored
+  login, a command tries a silent registry up to three times, so it gives up after up to about
+  90 seconds. The error names the endpoint.
+  [Logins and token servers](#logins-and-token-servers) says when the command goes on instead.
+- Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
+  fails. So does the request for an anonymous token at a token server on another host.
+- Registry reads: there is no limit. A slow upload of a large layer is not cut off. A registry
+  that accepts the connection and then sends nothing keeps the command waiting. The one exception is
+  the first request with a stored login: after 60 seconds without an answer, the command fails.
+
+If the host has no CA certificate store that works, such as a minimal container, `--push`,
+`index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
+warning when they do. To use your own certificates, set `SSL_CERT_FILE`. `pack github` follows the
+same rules. The
+[`:toolbox` image](#run-pack-in-a-container-the-toolbox-image) sets `SSL_CERT_FILE` to its own
+certificates, so scratchsmith does not use the built-in ones there.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Logins and token servers
+
+</summary>
+
+A realm is the token server that a registry names for logins. A login stored as an identity
+token (`identitytoken` in the Docker config) is exchanged for an access token at that realm. So
+is a username and password, at a registry that asks for a token, as Docker Hub and GHCR do.
+
+scratchsmith sends either one only to an `https` realm, or to a loopback `http` realm for a local
+registry. A loopback address, such as `localhost`, points back to your own host. scratchsmith
+follows no redirect from the realm. The error names the realm that the registry sent. If it is
+your own registry, configure its token service to advertise an `https` realm. You can also run a
+local test registry at `127.0.0.1`.
+
+scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
+does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
+repeated realm, the two can find different realms, or only one of them finds a realm. See
+[Deprecations](deprecations.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
+
+Before scratchsmith uses a stored login, it asks the registry's `/v2/` address for the challenge,
+without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
+answer decides what happens to the login, and no later one sends it to another address:
+
+- A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
+  through an `http` address, other than a loopback one for a local registry, the command fails with
+  exit code 1. Make the registry, or the proxy before it, redirect to `https`.
+- Another challenge, such as Basic: the registry itself gets the username and password, as Basic
+  auth.
+- No challenge: scratchsmith goes on without the username and password. If the command then fails
+  with a `401`, configure the registry to answer `/v2/` with a `WWW-Authenticate` header. With
+  `--verbose`, a line says that the login is not used.
+
+An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.
+
+A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
+answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
+asks for a longer pause in seconds with a `Retry-After` header, that pause is as long as it asks, up to
+10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
+that is not `http` or `https`. If the last try fails with a username and password, it prints a warning
+and goes on without them. Except at Docker Hub, it then asks `/v2/` once more, to see where to get an
+anonymous token.
+
+A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
+redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
+and port of the registry. The first redirect to another address drops it for the rest of that
+request. See [Deprecations](deprecations.md#login-after-a-second-redirect).
+
+Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
+token. If that fails, it prints a warning with the reason and goes on without a token. The command then
+fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+there is no such warning: a token that the server refuses fails the command.
+
+If the token exchange fails, the command fails with exit code 1. The exception is a username and
+password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
+it prints a warning and goes on without them, unless the realm answered with a redirect.
+
+A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
+error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
+way.
+
+These errors and warnings show a URL without its query, its fragment and its user info. The query of
+a signed storage address is a short-lived credential. This covers scratchsmith's own messages. A
+message of cosign that scratchsmith passes on keeps its URLs as cosign wrote them.
+
+scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
+fails.
+
+</details>
+
+### Temporary directories
+
+`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
+rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
+directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
+database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
+`pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
+umask. If there is no room for the rootfs, a `--no-build` pack
+[stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). If `$TMPDIR`
+cannot take the copy of the package database, that copy goes to
+[another place](#packages-from-the-database-of-the-root). The program of
+`pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
+there, or the pack exits `1`.
+
+With a kept link, [the tree that syft and grype read](#links-in-the-sbom-and-the-scan) is a `.tmp*`
+directory in the private folder of the stage. If the pack stages in the output directory itself, it is
+`DIR/.tmp*`, or in `/var/tmp` or `/tmp` if other users can write to `DIR`. If a place cannot hold each
+file and link, `pack` tries the next one. For a private stage, the next places are `$TMPDIR`, `/var/tmp`
+and `/tmp`. For a stage in `DIR`, they are `/var/tmp` and `/tmp`. The tree is gone when the two tools
+end, but it can stay behind if a signal ends scratchsmith while one of them runs, or if `pack` cannot
+remove it, which is a warning. You can remove it.
+
+`pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
+so both must fit at once.
+That file has no name, so it is gone when scratchsmith ends, however it ends.
+
+If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
+that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
+default `sbom.json`. Remove the output directory before you pack again. The directory of the program
+is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. The copy of a package
+database is `scratchsmith-db-*`, and it can also be in
+[one of the other places](#packages-from-the-database-of-the-root). You can remove that copy and the
+directories under `$TMPDIR` too.

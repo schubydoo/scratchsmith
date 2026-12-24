@@ -1,0 +1,554 @@
+## Inspect and compare
+
+### Inspect the dependency graph
+
+To see the libraries `pack` resolves for the binary, without building an image, run `graph`:
+
+```sh
+scratchsmith graph ./app                            # ASCII tree of the resolved deps
+scratchsmith graph --format json ./app              # machine-readable adjacency list
+scratchsmith graph --include libplugin.so.1 ./app   # add a dlopen'd library, like pack
+```
+
+The tree's first line is `binary: `, the binary's file name and, in parentheses, its real path, for
+example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
+repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
+does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
+tree. If the binary has a loader (`PT_INTERP`) and `graph` finds it, a line after the tree names it.
+Any `warning:` lines come last.
+
+`graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
+(`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
+program and its libraries, which `pack` also stages. The pack report lists the NSS modules
+under its payload sizes (`size.entries` in `--format json`).
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The `graph` JSON report
+
+</summary>
+
+`graph --format json` prints one object with these fields:
+
+| Field | Meaning |
+|---|---|
+| `root` | The binary's real path |
+| `interpreter` | The loader. Null if the binary has none, or if it did not resolve |
+| `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null |
+| `sysroot` | The `--sysroot` directory, or `/` |
+| `nodes` | The nodes of the graph, with the fields below |
+| `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+
+Each node has these fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | Its real path |
+| `name` | The soname the loader searched for, the loader's own file name for its node, or the binary's file name |
+| `needs` | The ids of the nodes it needs |
+| `missing` | Its own sonames that did not resolve |
+
+</details>
+
+<a id="see-each-decision-with-verbose"></a>
+
+### See each decision with the verbose flag
+
+To see why a library was picked, or where a file was staged, add `--verbose`. It works before
+or after the subcommand:
+
+```sh
+scratchsmith --verbose pack --no-build -o rootfs ./app
+scratchsmith graph --verbose ./app
+```
+
+The command then prints one line on standard error for each decision, each starting
+`verbose: `. Each line says one of these:
+
+- the directories that an object searches
+- the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
+  it is not found, or already loaded
+- that a library is missing, or a file is refused, in the order of the loader, so that a second walk
+  takes the `--include` libraries together with the program
+- for `pack`: the binary, interpreter, libraries and name-service files it stages
+- for `pack`: each link it makes
+- for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file
+  it writes)
+- for `pack --push`: whether the registry has each blob, or why the check failed, and so
+  whether it is uploaded
+- for `pack --push`, `index` and `verify`: that the stored username and password are not used,
+  because the registry asks for no login
+- for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
+  with another value
+
+Standard output and every other line stay as they are without the flag, so `--format json` still
+prints only JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change
+in any release.
+
+### Diff two builds
+
+To catch image drift, stage two builds and compare their rootfs directories:
+
+```sh
+scratchsmith pack --no-build --output old ./app-v1
+scratchsmith pack --no-build --output new ./app-v2
+scratchsmith diff old new              # files added, removed, changed, mode changes, size delta
+scratchsmith diff --exit-code old new  # exit non-zero on any difference (a CI gate)
+```
+
+`diff` marks an added file with `+`, a removed file with `-`, and a changed file with `~`.
+It also compares permission bits: a regular file or directory in both trees whose mode differs
+prints as `~ path (mode 0755 -> 0644)`, so a lost exec bit or a world-writable directory fails
+`--exit-code`. A symlink has no mode of its own, so only its target is compared. An empty
+directory in only one tree prints as `+ path/ (empty directory)` or `- path/ (empty directory)`.
+A directory that holds anything shows through the files in it. `diff` then prints the total
+size delta.
+
+Stage both builds on one builder. Two builders with different umasks give trees that differ in mode
+although their images are the same, as
+[File modes in a staged tree and in the image layer](#file-modes-in-a-staged-tree-and-in-the-image-layer)
+explains.
+
+Both arguments must be directories. A file argument, such as an OCI archive, is read as an
+empty tree and prints a deprecation warning. 3.0 refuses it. To compare two archives, `unpack`
+each one first.
+
+An unpacked tree has no setuid or setgid bits, because `unpack` clears them, and its files belong
+to the user who ran `unpack`. So `diff` on two unpacked trees shows neither a file that became setuid
+nor a setuid file that got another owner. Compare the `privileged_paths` lists of the two unpacks for
+that:
+
+```sh
+scratchsmith unpack --format json old.tar old > old.json
+scratchsmith unpack --format json new.tar new > new.json
+diff <(jq -nac 'input.privileged_paths[]' old.json || echo 'no list in old.json') \
+  <(jq -nac 'input.privileged_paths[]' new.json || echo 'no list in new.json')
+```
+
+The system's `diff` exits `1` when a line differs, and also when a report is empty or has no such
+list, as one from before 2.7. Here `ping` became setuid, `wall` went from setgid to setuid,
+and `tool` was setuid already but now belongs to root:
+
+```text
+0a1
+> {"path":"/usr/bin/ping","mode":"4755","uid":0,"gid":0}
+2,3c3,4
+< {"path":"/usr/bin/tool","mode":"4755","uid":1000,"gid":1000}
+< {"path":"/usr/bin/wall","mode":"2755","uid":0,"gid":5}
+---
+> {"path":"/usr/bin/tool","mode":"4755","uid":0,"gid":0}
+> {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
+```
+
+This does not compare file capabilities, which can also give a program root's rights. `unpack` does
+not report them.
+
+A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
+its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
+escaped too.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The `diff` JSON report
+
+</summary>
+
+`--format json` emits the same data for a machine:
+
+| Field | Meaning |
+|---|---|
+| `added`, `removed` | The added and the removed files, each with `path` and `size` |
+| `changed` | A list of the changed paths |
+| `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
+| `dirs_added`, `dirs_removed` | The empty directories |
+| `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### File modes in a staged tree and in the image layer
+
+</summary>
+
+In a staged rootfs, a directory gets its mode from the umask, and a file keeps the read, write and
+execute bits of its source. The staged file belongs to the user who packs, so `pack` clears a
+setuid, setgid or sticky bit that the source has, and warns once for each such file. If a file needs
+such a bit where you deploy the tree, set its owner and its mode there.
+
+The image layer rewrites the modes, to `0755` for a directory and `0755` or `0644` for a file by its
+exec bit. So two staged trees from builders with different umasks, or with a binary at `0775` on one
+and `0755` on the other, differ in mode although their images are the same. A sticky directory such
+as the `--tmp` `/tmp` keeps `1777` in the layer. Stage both builds on one builder, or compare the
+modes that ship: `unpack` both images and diff those trees, which carry the layer's modes without the
+setuid and setgid bits.
+
+</details>
+
+### Unpack an image
+
+To audit an image you did not build, extract its OCI archive to a directory:
+
+```sh
+scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
+```
+
+`unpack` reads an OCI-layout archive of a container image. That is what `pack --oci-archive` writes,
+a skopeo/buildah export, or a `docker save` archive from Docker 25 or later. `unpack` applies each
+layer in order. A whiteout is a layer entry that deletes a file from a lower layer, and `unpack`
+honors it.
+
+`unpack` reads layers that are gzip-compressed or not compressed. A layer of another type, such
+as zstd, stops the unpack with exit code `1`, and the message names the media type. The archive
+itself must not be compressed, so decompress an `app.oci.tar.gz` first.
+
+`unpack` creates the target directory if it does not exist. It does not empty the directory, and
+it does not check that the directory is empty. Files already there stay and mix with the files of
+the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or empty directory.
+
+When the index of the archive lists more than one manifest, `unpack` applies only the first. It
+prints a warning on standard error that names its digest, and its platform when the index gives
+one. When that first entry is itself an image index, `unpack` exits `1` and points to
+`--platform`. To unpack one image of a multi-arch archive, name its platform:
+
+```sh
+scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
+```
+
+With Docker's containerd image store, a `docker save` archive of a multi-arch image needs
+`--platform`. Its index lists every platform of the image, but the archive holds only the images
+that were on the host. `unpack` skips a missing image if its index entry names another platform. If
+the entry matches the platform that you ask for, or names no platform, `unpack` exits `1`. A
+`--platform` with no variant can match several variants, so give the variant, such as `linux/arm/v7`, to
+pick the one that the archive holds.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Platform names: aliases, variants and the errors
+
+</summary>
+
+`--platform` takes `os/arch` or `os/arch/variant`. It reads each image's platform from the
+index (as `pack --oci-archive` writes). When the index gives none (as archives from scratchsmith
+2.3.0 and earlier do), it reads the platform from the image's config. It also looks one level into
+a nested image index (as skopeo writes). A `--platform` without a variant matches every variant.
+The exceptions are `linux/armhf` and `linux/armel`, which match only `arm/v7` and `arm/v6`.
+
+`--platform` reads arch, variant and OS aliases as Docker does, in the flag and in the archive.
+The flag takes lower case. In the archive, the case of the OS, arch and variant does not matter.
+These names are the same:
+
+- `x86_64`, `x86-64` and `amd64`
+- `aarch64` and `arm64`
+- `i386` and `386`, and `i386` keeps no variant, in the flag or the image
+- `armhf` and `arm/v7`, whatever variant the flag or the image gives
+- `armel` and `arm/v6`, whatever variant the flag or the image gives
+- `arm/5` and `arm/v5`, and the same for `6`, `7` and `8`
+- `arm64/8`, `arm64/v8.0` and `arm64/v8`
+- `arm64/9`, `arm64/9.0`, `arm64/v9.0` and `arm64/v9`
+- `macos` and `darwin`
+
+Other variants match only as written, in any case. So `amd64/2` and `amd64/v2` differ.
+An image in the archive with no variant has its arch's default: `amd64/v1`, `arm64/v8` and
+`arm/v7`. An image with an empty or missing OS reads as `linux`. The flag refuses an empty
+part.
+
+So two images that differ only by an alias both match, and `unpack` refuses the archive. When no
+image matches, `unpack` exits `1` and names the platforms the archive holds. When more than one
+image matches, `unpack` exits `1` too. Beside a name that Docker reads another way, the error
+shows that reading, such as `"linux/armhf/v6" (read as "linux/arm/v7")`. It shows the flag's
+reading the same way, such as `linux/armhf/v6 (read as "linux/arm/v7")`. When the flag names a
+variant, an image's default variant counts as a reading, such as
+`"linux/arm" (read as "linux/arm/v7")`. When more than one image matches and their variants differ,
+the error also names how Docker reads each one, such as `"linux/arm/v7", "linux/arm/v6"`.
+
+</details>
+
+`unpack` clears the setuid and setgid bits on every file and directory it writes. An untrusted
+image cannot then plant a setuid program owned by the user who unpacks it. `unpack` prints one
+warning line on standard error for each file or directory in the final image that had one of those
+bits, with the mode and the owner that the image gives it. The `privileged_paths` field of
+`--format json` lists the same ones. A hard link entry sets the mode and owner of the file it
+shares with its target, as Docker does. So a setuid link to a plain file is listed under both
+names, and a plain link to a setuid file makes the file plain, so neither name is listed.
+
+`unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
+error for each one in the final image, with its path and type. It also warns about
+[a PAX global header](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
+container runtimes make a directory that the unpacked tree lacks, and about
+[an image config that names no layers](deprecations.md#a-layer-that-the-image-config-does-not-name), as
+that of an OCI artifact such as a Helm chart.
+
+[What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
+lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
+names what it refused. These can hit honest input:
+
+- an archive that somebody compressed. Decompress it first.
+- [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
+  the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
+  `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
+- [rare valid content](deprecations.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
+- in rare cases, [a valid archive](deprecations.md#the-archive-that-unpack-reads), such as one that
+  `docker save` wrote from two images for one platform.
+
+Apart from that archive, Docker, BuildKit, skopeo and `pack --oci-archive` write no such content. So do
+not run a refused image until you know who built it, or that the cause of the refusal is harmless.
+
+`unpack` also refuses these, with exit `1`:
+
+- an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
+  (see [How `unpack` applies the layers, and the links that it refuses](#how-unpack-applies-the-layers-and-the-links-that-it-refuses))
+- an archive whose `manifest.json` names another image than its `index.json`, or whose `index.json`
+  gives one name to two images
+  (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
+
+`unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
+also exits `1`, and its error names the limit. The limits are a hard ceiling, not a sign of a
+crafted image. An honest image with a layer over 2 GiB, or over 16 GiB in all, cannot be unpacked.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### What `unpack` refuses in a layer or an archive
+
+</summary>
+
+`unpack` refuses a layer that holds any of these, and exits `1` before that layer writes or
+deletes any file:
+
+- data that is cut short
+- data after its end
+- a sparse entry
+- an entry with a `..` part
+- a hard link above the image root
+- a malformed PAX record
+
+It also refuses an entry that a container runtime reads another way:
+
+- a header that is neither ustar nor GNU
+- a directory, link, device or FIFO entry with a size
+- a file entry whose name ends in `/`
+- a repeated or empty PAX `path`, `linkpath` or `size`
+- a PAX `size` that is not a number or differs from the header's
+- an empty GNU long name or link
+- in a layer, a name with a zero byte, or a link whose target has one
+- a name prefix or mode that Go reads another way
+- in a layer, a PAX global header that is malformed, is over 1 MiB, or has
+  [a name that a runtime acts on](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on)
+- in a layer,
+  [a hard link that differs from its AUFS file](deprecations.md#a-hard-link-that-differs-from-its-aufs-file)
+  (found only as `unpack` writes the layer)
+
+It refuses these whiteouts:
+
+- an opaque whiteout at the image root
+- a whiteout and an entry for the same path or beneath it
+- a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
+  directory at that path
+- a character device with the number 0:0, which the overlay storage of Docker reads as a whiteout
+
+It refuses these too:
+
+- a layer whose first bytes are a compression format that its media type does not name, because
+  runtimes decompress by those bytes
+- an image whose config names other layers in `rootfs.diff_ids`, by their digests once decompressed,
+  than the manifest lists, because Docker can take a layer that it already stores by that digest, on
+  the same lower layers
+- an image whose manifest names no config, or whose config the archive lacks
+- a config that starts with `{` but is not valid JSON, or whose `diff_ids` is there, not `null`, and not a list of
+  strings
+- image JSON that gives a key that `unpack` reads in another case, or any key twice, because
+  Go-based tools match keys in any case
+
+`unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
+tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
+
+- first bytes that are gzip, zstd, bzip2 or xz data, because `docker load` decompresses such an archive
+- a second `manifest.json`
+- a name that climbs above the root of the archive
+- a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
+- an entry beneath a name that an earlier entry stores as a link, because `docker load` with the
+  classic image store follows the link
+- anything but a plain directory at `blobs/` or `blobs/sha256/`
+- a PAX header, other than a global one, that `docker load` cannot split into records
+- an entry whose data ends at another place to `docker load` than to `unpack`
+- a `manifest.json` that names a path that is not one of the blobs of the archive
+- a `repositories` file without a `manifest.json`, because `docker load` of Docker 28 and older, with
+  the classic image store, then ignores `index.json`
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The limits of `unpack`
+
+</summary>
+
+| Limit | Value |
+|---|---|
+| One layer, once decompressed | 2 GiB |
+| All layers together, once decompressed | 16 GiB |
+| Layers that one manifest lists | 500 |
+| Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
+| The path of one entry or PAX global header, before or after its symlinks resolve | 64 KiB |
+| The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
+| Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
+| The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
+| The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
+| A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
+| Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
+| One archive entry | 2 GiB plus 2 MiB (2050 MiB) |
+| `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |
+
+A layer that the manifest lists twice counts twice. Each listing counts at least the stored size
+of the layer. So a gzip layer that inflates to less still counts what `unpack` reads.
+
+</details>
+
+`unpack` writes each entry relative to the directory that holds it, so an entry deeper than
+the host's path limit (4096 bytes) unpacks. It reaches that directory through `/proc`, which a
+container runtime mounts by default. Without `/proc`, `unpack` fails and names the entry.
+
+`unpack` applies the mode of each directory after the last layer, so a directory without owner
+write permission, such as `/root` in a Fedora image, unpacks for a user who is not root. Until
+then such a directory stays open to its owner, so a failed unpack leaves a tree that its owner
+can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+w` before
+`rm -rf`.
+
+Combine `unpack` with `diff` to compare two images: unpack both, then run
+`scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
+bits and owners. To pack against the root of a distro image, see
+[A root from a distro image](#a-root-from-a-distro-image).
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The `unpack` JSON report
+
+</summary>
+
+`--format json` prints these fields:
+
+| Field | Meaning |
+|---|---|
+| `source` | The archive |
+| `dir` | Where it was extracted |
+| `layers` | How many layers were applied |
+| `files` | How many files and symlinks were written |
+| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
+| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### Temporary files and the disk space that `unpack` needs
+
+</summary>
+
+`unpack` does not hold the archive in memory. It reads the blobs of an archive file where they are.
+When it uses a blob of an archive file, it checks the blob's digest again, and refuses a blob that
+changed or was cut short after the first check.
+
+`unpack` copies the layer that it applies, decompressed if it is gzip, to a temporary file with no
+name, on the file system of the target, and deletes that file before the next layer. An archive
+from a pipe cannot be read twice, so `unpack` also keeps its blobs in a temporary file there, and
+reads an uncompressed layer from that file without a second copy.
+
+`unpack` does not use `$TMPDIR` for these files. When the target exists and its parent directory is
+on the same file system, `unpack` tries that parent directory first. It finds that parent after it
+follows symlinks. If it cannot make a file there, it uses the target directory. When the target
+does not exist yet, the files are in its nearest existing parent.
+
+The file system of the target needs room for the image and for its largest layer, decompressed. For
+an archive from a pipe, it also needs room for the archive. When `unpack` ends, also on an error,
+the files are gone. If `unpack` cannot make a file in the last directory that it tries, it stops
+with a "making a spool file" error.
+
+Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
+a hidden file, such as `.nfs0000000000014a4b00000005`, until `unpack` is done with it. When the
+files are in the target directory, that name is in the extracted tree while `unpack` runs. To keep
+it out, unpack into a directory whose parent you can write to on the same file system, or into a
+new directory such as `out`.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An archive that also holds a `manifest.json` for `docker load`
+
+</summary>
+
+`unpack` applies one image of `index.json`. `docker load` loads every image that it finds. With the
+classic image store, it reads `manifest.json`. With the containerd image store, it reads `index.json`
+when the archive has an `oci-layout` file that gives a version, and `manifest.json` otherwise.
+
+`unpack` refuses the archive in these cases:
+
+- `manifest.json` names an image that `index.json` does not name.
+- `manifest.json` names a second image for the same platform as the applied image.
+- `index.json` gives one name to two images, of which `docker load` keeps only the last one.
+
+For the second case, `unpack` reads the platform from the config of each image, as Docker does. For
+the applied image, the platform in `index.json` counts too. `x86_64` is `amd64`. An amd64 host runs a
+386 image, and an arm64 host runs an arm one, so each of these pairs counts as one platform.
+
+`docker load` can still load another image than the one that you unpacked:
+
+- An image for another platform in `manifest.json`, as `docker save` of a multi-platform image writes.
+  `unpack` warns with its config digest, also with `--platform`. `docker run` does not refuse such an image.
+  It prints a warning only when the image does not match the platform of the host.
+- Another image of `index.json`, under its own name or none, or for another platform. `unpack` warns
+  when `index.json` lists more than one entry, but not with `--platform`.
+
+To check what you run, unpack and load an archive that holds one image.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### How `unpack` applies the layers, and the links that it refuses
+
+</summary>
+
+When a later layer holds an entry for a path that exists, `unpack` replaces that path, as a
+container runtime does. A directory over a directory keeps its contents. A symlink that a layer
+makes resolves against the target directory as the image's `/` for the later entries of that
+layer. So a file that the same layer puts under its `var/run -> /run` lands in `run/`.
+
+`unpack` refuses an entry or hard link that leaves the target, and exits `1`. It also refuses a
+layer whose entry or whiteout lies beneath a symlink from a lower layer, because runtimes place it
+differently. An overlay runtime stacks each layer as its own directory, so it makes a directory
+over the link. Other runtimes follow the link. For example:
+
+1. Layer 1 has `var/run -> /run`.
+2. Layer 2 writes `var/run/x`, so `unpack` refuses layer 2.
+
+These cases are fine or need care:
+
+- An entry is fine there when the same layer replaces that path itself earlier in the tar, such
+  as a directory over the link.
+- A directory over a lower directory, such as `var/` above `var/run`, merges with it and
+  replaces nothing.
+- A symlink that the same layer adds is followed only while it leads through no symlink from a
+  lower layer. If the layer's own link leads through a symlink from a lower layer, `unpack`
+  refuses an entry written through it. The same rule covers a hard link to the link of a lower
+  layer. `unpack` finds this case only as it writes the layer. So the whiteouts and earlier
+  entries of the layer are already applied when it exits `1`.
+
+`unpack` reads every gzip member of a layer, as Docker does. A PAX global header describes
+no file, so `unpack` skips each one that it does not refuse. It finds a name in use through a link of
+the same layer only as it writes the layer. It also refuses a PAX global header between an extension
+header and the entry that it describes, because some tar readers apply the extension header to that
+entry and Docker drops it.
+
+</details>
