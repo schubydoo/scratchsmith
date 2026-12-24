@@ -407,7 +407,8 @@ jobs:
           #!/bin/sh
           [ "$1 $2" = "verify-blob checksums.txt" ] || exit 1
           # cosign takes options from these, so no other one may reach the check.
-          ! env | grep -E '^(COSIGN|SIGSTORE)_' | grep -qv '^COSIGN_TRUSTED_ROOT=' || exit 1
+          ! env | grep -E '^(COSIGN|SIGSTORE)_' \
+            | grep -qvE '^COSIGN_(TRUSTED_ROOT=|NEW_BUNDLE_FORMAT=true$)' || exit 1
           shift 2
           while [ "$#" -gt 0 ]; do
             case "$1" in
