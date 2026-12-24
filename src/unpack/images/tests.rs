@@ -631,9 +631,14 @@ fn docker_save_on(
     let index = serde_json::to_vec(&serde_json::json!({
         "manifests": indexed
             .iter()
-            .map(|(i, platform)| {
+            .enumerate()
+            .map(|(n, (i, platform))| {
                 let mut descriptor = serde_json::json!({
                     "digest": digest_of(&i.manifest),
+                    "annotations": {
+                        "io.containerd.image.name": format!("docker.io/library/app:{n}"),
+                        "org.opencontainers.image.ref.name": n.to_string(),
+                    },
                 });
                 if let Some((os, arch)) = platform.and_then(|p| p.split_once('/')) {
                     descriptor["platform"] =
@@ -668,7 +673,7 @@ fn docker_save_on(
 // the platforms one host runs, as `platforms.Only` matches them.
 #[test]
 fn config_platforms_compare_as_docker_normalizes_them() {
-    let p = |os: &str, arch: &str| ConfigPlatform {
+    let p = |os: &str, arch: &str| HostPlatform {
         os: os.to_owned(),
         architecture: arch.to_owned(),
     };
@@ -724,8 +729,19 @@ fn a_manifest_json_that_names_the_same_image_unpacks() {
         &[],
     );
     let out = tmp.path().join("out");
-    run(&archive, &out).unwrap();
+    let report = run(&archive, &out).unwrap();
     assert_eq!(std::fs::read(out.join("who")).unwrap(), b"shown");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+// The warning for a manifest.json that names `others`, `place` the applied image.
+fn other_image_warning(place: &str, others: &[&TestImage]) -> String {
+    let digests: Vec<_> = others.iter().map(|i| digest_of(&i.config)).collect();
+    format!(
+        "docker load can load another image than the one unpack applied: {place} it, \
+         manifest.json names config {}, for another platform",
+        digests.join(", ")
+    )
 }
 
 // manifest.json loads an image the index does not list.
@@ -777,6 +793,158 @@ fn a_manifest_json_that_names_the_second_image_of_a_platform_refuses_the_archive
     assert_two_images_for_one_host(&[(&shown, None), (&hidden, None)], &hidden, None);
 }
 
+// TASK-864: the index labels the applied image amd64 and its config names another platform or none,
+// so an amd64 image in manifest.json would run on the user's host with no word from Docker.
+#[test]
+fn an_applied_image_whose_config_names_another_platform_does_not_hide_the_loaded_one() {
+    let loaded = test_image("amd64", "loaded");
+    let amd64: Platform = "linux/amd64".parse().unwrap();
+    for config in [
+        serde_json::json!({ "os": "linux", "architecture": "arm64" }),
+        serde_json::json!({ "os": "windows", "architecture": "amd64" }),
+        serde_json::json!({}),
+    ] {
+        let shown = test_image_with(&config, "shown");
+        let indexed = [
+            (&shown, Some("linux/amd64")),
+            (&loaded, Some("linux/s390x")),
+        ];
+        for platform in [None, Some(&amd64)] {
+            assert_two_images_for_one_host(&indexed, &loaded, platform);
+        }
+    }
+}
+
+// The same image alone: `docker save` writes such an archive, and there is no other image to load.
+#[test]
+fn an_image_whose_config_names_another_platform_unpacks_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("arm64", "shown");
+    let archive = docker_save_on(
+        tmp.path(),
+        &[(&shown, Some("linux/amd64"))],
+        &serde_json::json!([loads(&shown)]),
+        &[],
+    );
+    let amd64: Platform = "linux/amd64".parse().unwrap();
+    for (out, platform) in [("plain", None), ("picked", Some(&amd64))] {
+        let out = tmp.path().join(out);
+        let report = run_for(&archive, &out, platform).unwrap();
+        assert_eq!(std::fs::read(out.join("who")).unwrap(), b"shown");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+}
+
+// TASK-864: `docker save` of a two-platform image. manifest.json names only the image for its host,
+// so the other one unpacks with a warning.
+#[test]
+fn a_two_platform_docker_save_archive_unpacks_for_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (amd64, arm64) = (test_image("amd64", "amd64"), test_image("arm64", "arm64"));
+    let on = |arch: &str| serde_json::json!({ "os": "linux", "architecture": arch });
+    let entries = [
+        listed(&digest_of(&amd64.manifest), &on("amd64")),
+        listed(&digest_of(&arm64.manifest), &on("arm64")),
+    ];
+    // The first one held is the one that manifest.json names.
+    let archive = partial_save(tmp.path(), &entries, &[&amd64, &arm64]);
+    for (arch, warnings) in [
+        ("amd64", vec![]),
+        ("arm64", vec![other_image_warning("in place of", &[&amd64])]),
+    ] {
+        let out = tmp.path().join(arch);
+        let platform = format!("linux/{arch}").parse().unwrap();
+        let report = run_for(&archive, &out, Some(&platform)).unwrap();
+        assert_eq!(std::fs::read(out.join("who")).unwrap(), arch.as_bytes());
+        assert_eq!(report.warnings, warnings, "{arch}");
+    }
+}
+
+// TASK-864: `docker load` with the containerd image store keeps one image for a name.
+#[test]
+fn one_name_for_two_images_in_the_index_refuses_the_archive() {
+    const FULL: &str = "io.containerd.image.name";
+    const TAG: &str = "org.opencontainers.image.ref.name";
+    let tmp = tempfile::tempdir().unwrap();
+    let (one, two) = (test_image("amd64", "one"), test_image("amd64", "two"));
+    let amd64: Platform = "linux/amd64".parse().unwrap();
+    let archive = |images: [&TestImage; 2], key: &str, names: [serde_json::Value; 2]| {
+        let mut entries = vec![];
+        for ((image, name), arch) in images.iter().zip(names).zip(["amd64", "s390x"]) {
+            let mut entry = listed(
+                &digest_of(&image.manifest),
+                &serde_json::json!({ "os": "linux", "architecture": arch }),
+            );
+            entry[key] = name;
+            entries.push(entry);
+        }
+        let blobs = [&one, &two].map(|i| [&i.manifest[..], &i.config, &i.layer]);
+        oci_archive(
+            tmp.path(),
+            &serde_json::json!({ "manifests": entries }),
+            &blobs.concat(),
+        )
+    };
+    let app = || serde_json::json!({ FULL: "docker.io/library/app:1", TAG: "1" });
+    let refused = "index.json gives the name";
+    for (what, images, key, names, says) in [
+        (
+            "one name",
+            [&one, &two],
+            "annotations",
+            [app(), app()],
+            Some(refused),
+        ),
+        (
+            "one name, from the second annotation",
+            [&one, &two],
+            "annotations",
+            [
+                serde_json::json!({ TAG: "1" }),
+                serde_json::json!({ FULL: "", TAG: "1" }),
+            ],
+            Some(refused),
+        ),
+        (
+            "a key that Go reads as `annotations`",
+            [&one, &two],
+            "Annotations",
+            [app(), app()],
+            Some("is read as `annotations`"),
+        ),
+        (
+            "one tag of two names",
+            [&one, &two],
+            "annotations",
+            [
+                app(),
+                serde_json::json!({ FULL: "docker.io/library/other:1", TAG: "1" }),
+            ],
+            None,
+        ),
+        (
+            "one image twice",
+            [&one, &one],
+            "annotations",
+            [app(), app()],
+            None,
+        ),
+    ] {
+        let archive = archive(images, key, names);
+        for platform in [None, Some(&amd64)] {
+            let out = tempfile::tempdir_in(tmp.path()).unwrap();
+            let result = run_for(&archive, out.path(), platform);
+            match says {
+                Some(says) => {
+                    let err = format!("{:#}", result.unwrap_err());
+                    assert!(err.contains(says), "{what}: {err}");
+                }
+                None => assert!(result.is_ok(), "{what}: {result:?}"),
+            }
+        }
+    }
+}
+
 // A multi-platform archive whose manifest.json lists one platform still unpacks another.
 #[test]
 fn a_manifest_json_for_one_platform_leaves_another_to_unpack() {
@@ -791,8 +959,12 @@ fn a_manifest_json_for_one_platform_leaves_another_to_unpack() {
     );
     let arm64: Platform = "linux/arm64".parse().unwrap();
     let out = tmp.path().join("out");
-    run_for(&archive, &out, Some(&arm64)).unwrap();
+    let report = run_for(&archive, &out, Some(&arm64)).unwrap();
     assert_eq!(std::fs::read(out.join("who")).unwrap(), b"arm");
+    assert_eq!(
+        report.warnings,
+        [other_image_warning("in place of", &[&shown])]
+    );
 }
 
 // TASK-685: manifest.json may name an image that index.json lists only through a nested index.
@@ -814,8 +986,13 @@ fn a_manifest_json_that_names_an_image_of_a_nested_index_unpacks() {
         &[&arm],
     );
     let out = tmp.path().join("out");
-    run(&archive, &out).unwrap();
+    let report = run(&archive, &out).unwrap();
     assert_eq!(std::fs::read(out.join("who")).unwrap(), b"shown");
+    // After the one for an index of several manifests.
+    assert_eq!(
+        report.warnings[1..],
+        [other_image_warning("in place of", &[&arm])]
+    );
 }
 
 // The platform is the one docker load reads, from the config: an index descriptor that
@@ -1355,6 +1532,11 @@ fn a_config_that_many_manifest_json_items_name_is_read_once() {
     let loaded = serde_json::json!(loaded);
     let archive = docker_save(tmp.path(), &[&shown, &other], &loaded, &[]);
     let before = CONFIG_READS.get();
-    run(&archive, &tmp.path().join("out")).unwrap();
+    let report = run(&archive, &tmp.path().join("out")).unwrap();
     assert_eq!(CONFIG_READS.get() - before, 2);
+    // Named once, however many items name it.
+    assert_eq!(
+        report.warnings[1..],
+        [other_image_warning("beside", &[&other])]
+    );
 }
