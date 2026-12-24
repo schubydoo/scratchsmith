@@ -2,7 +2,7 @@
 
 Scratchsmith keeps its contract in
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
-Only a major version can change it, except for the security refusals that
+Only a major version can change it, except for the security exceptions that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
 a wrong exit `0` that COMPATIBILITY.md's
 [rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
@@ -16,8 +16,8 @@ This page has four lists, one for each kind of change:
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
-  patch release refuses under the security exception. When a command fails, or gives another
-  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  patch release refuses, or makes safe, under the security exception. When a command fails, or
+  gives another result, after an upgrade to a minor or patch release, look here first. Such a release can also
   turn a wrong exit `0` into exit `1`. The exit code history in
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
@@ -288,20 +288,22 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and in two cases a gate passed what it never checked. The
+Some input was the attack itself, in two cases a gate passed what it never checked, and in one
+case the result itself was the hazard. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
+no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
+now. The cases are in
 seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
-| [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
+| [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
 To find a case by its version, open the list below.
@@ -427,6 +429,14 @@ release is under each of them, with the part that changed.
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
 - Through 2.7.1:
+    - [A setuid, setgid or sticky file in a `--no-build` rootfs](#setuid-file-in-a-no-build-rootfs)
+    - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image):
+      an applied image whose config names another platform than `index.json` does, and one name for
+      two images in `index.json`
+    - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice):
+      the `annotations` key
+    - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
+    - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
     - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
     - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
     - [A character device with the number 0:0](#a-character-device-with-the-number-00)
@@ -789,7 +799,7 @@ The lookup also fails if neither `$TMPDIR` nor
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
 could not unpack or copy, about `--oci-archive` to a stream, and about the `--output` directory of
-`--no-build`.
+`--no-build` and the files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -926,6 +936,28 @@ was made). When it [stages in `DIR` itself](#output-staged-in-place), it makes n
 
 </details>
 
+<details markdown="1" id="setuid-file-in-a-no-build-rootfs">
+<summary markdown="block">
+
+#### A setuid, setgid or sticky file in a `--no-build` rootfs
+
+</summary>
+
+Through 2.7.1, `pack --no-build --output DIR` gave each staged file the full mode of its source. A
+setuid program then became a setuid program that belongs to the user who packs, whoever owned the
+source. Now the staged file gets only the read, write and execute bits. The pack prints a warning for
+each file whose setuid, setgid or sticky bit it cleared, and the exit code is the same. This applies
+to every file that `pack` copies: the program, the loader, the libraries, and the files of flags such
+as `--add-file`. A failed pack that leaves a partial tree clears the bits too. The mode of the `--tmp`
+directory is still `1777`.
+
+An image never had these bits, because the image layer sets its own modes, so no image changes. A
+pack run as root loses the bit too, and `diff` shows another mode for such a file between a tree kept
+from 2.7.1 and a new one. If a program in a deployed tree needs a setuid or setgid bit, set its owner
+and then its mode there, such as with `chown root:root` and `chmod u+s`.
+
+</details>
+
 ### A registry login
 
 These cases are about where `--push`, `index` and `verify` send a login from the Docker config. A
@@ -1049,7 +1081,8 @@ nothing, because it checked the realm it used.
 ### The archive that `unpack` reads
 
 These cases are about the archive itself: the image that its `index.json` and `manifest.json`
-name, its JSON files, its tar headers, its size, and a change to it while `unpack` runs.
+name, its JSON files, its tar headers, its first bytes, its size, and a change to it while `unpack`
+runs.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1156,11 +1189,30 @@ reading.
 <details markdown="1">
 <summary markdown="block">
 
+#### An archive whose first bytes are compressed data
+
+</summary>
+
+`docker load` decompresses an archive whose first bytes are gzip, zstd, bzip2 or xz data. Through
+2.7.1, `unpack` read every archive as a plain tar. So a tar that starts with such bytes could show
+`unpack` one image and `docker load` another.
+
+Now `unpack` refuses an archive that starts with those bytes, from a file or a pipe, and exits `1`
+before it writes any file. The first bytes of a plain archive are the name of its first entry, and
+no image tool that we know of writes a name like that, so no working image depends on the old
+reading. `unpack` never read a compressed archive, and still does not. Decompress it first, such as
+with `gunzip app.oci.tar.gz`.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
 #### An OCI archive whose `manifest.json` names another image
 
 </summary>
 
-`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` reads it
+`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` can read it
 in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an archive whose
 `manifest.json` named another image showed `unpack` one image and loaded another.
 
@@ -1170,12 +1222,23 @@ Now `unpack` refuses an archive whose `manifest.json` lists any of these, and ex
 - a second image for the same platform as the applied image
 - a path that is not one of the archive's blobs
 
-The platform comes from each image's config, which `docker load` reads, not from a label in
-`index.json`. Its names are read as Docker reads them, so `x86_64` is `amd64`. A host runs every
-variant of its arch up to its own, 386 images on amd64 and arm images on arm64, so those count as
-one platform. A multi-platform archive whose `manifest.json` lists only some of its images still
-unpacks. `docker save` writes both files from one image list, so `unpack` accepts the
-`manifest.json` of an archive that `docker save` wrote from one image.
+The platform comes from each image's config, which `docker load` reads. For the applied image, the
+platform in `index.json` counts too since 2.7.2. The names are read as Docker reads them, so
+`x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386 images on amd64 and
+arm images on arm64, so those count as one platform. A multi-platform archive whose
+`manifest.json` lists only some of its images still unpacks. `docker save` writes both files from
+one image list, so `unpack` accepts the `manifest.json` of an archive that `docker save` wrote from
+one image.
+
+Through 2.7.1, the config of the applied image could name another platform than `index.json`, or none,
+and `manifest.json` a second image for the platform in `index.json`. `docker load` loaded that one.
+Now `unpack` refuses that too. Without such a second image, the applied image still unpacks.
+
+Through 2.7.1, `index.json` could also give one name to two images. `docker load` with the containerd
+image store keeps only the last one. Now `unpack` refuses that too. The name is the
+`io.containerd.image.name` annotation, or else `org.opencontainers.image.ref.name`. The writers that
+we checked (`docker save` of Docker 29, BuildKit, skopeo and buildah) give each name to one image only.
+One image listed twice under a name still unpacks.
 
 </details>
 
@@ -1234,6 +1297,9 @@ Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, i
 `manifest.json` item that gives a key it reads in another case, or any key twice. Other objects,
 such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
 case, so no working image depends on the old reading.
+
+Through 2.7.1, `unpack` did not read the `annotations` key of a descriptor, so it accepted that key in
+another case. Now it refuses that too.
 
 </details>
 
@@ -1310,8 +1376,9 @@ once, as before.
 
 ### The layers that `unpack` applies
 
-These cases are about the layers of the image: their compression, their tar entries, their
-whiteouts (entries that delete a file from the layers below), and how much they hold.
+These cases are about the layers of the image: their compression, their digests in the image config,
+their tar entries, their whiteouts (entries that delete a file from the layers below), and how much
+they hold.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1327,6 +1394,35 @@ gzip, zstd, bzip2 or xz data showed `unpack` one tree and a runtime another.
 Now `unpack` refuses, and exits `1`, a layer whose first bytes are a compression format that its
 media type does not name. Docker would also misread a tar that starts with those bytes, so no
 working image depends on the old reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### A layer that the image config does not name
+
+</summary>
+
+An image config lists the diff ID of each layer in `rootfs.diff_ids`. That is the digest of the layer
+once decompressed. Docker does not read a layer from the archive when it already stores one with that
+diff ID on the same lower layers. Through 2.7.1, `unpack` did not read this list, so it could show
+another layer than the one that Docker runs.
+
+Now `unpack` compares each layer with the list, and exits `1` for these:
+
+- a layer whose diff ID differs from the one in the list. `unpack` refuses it before it applies any
+  of it, and the layers before it are already applied
+- a list that is missing or has another length than the list of layers in the manifest. An image with
+  no layers needs no list
+- a manifest that names no config, or a config that is not in the archive
+- `rootfs` or `diff_ids` in another case, or given twice
+
+`unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
+JSON keys apply to it without `--platform` too. On a host that does not store the layer,
+`docker load` already fails when a diff ID is wrong, so no working image depends on the old reading.
+Image tools write the list from the layers themselves. An OCI artifact that is not a container image,
+such as a Helm chart, has no such list, so `unpack` refuses it too.
 
 </details>
 

@@ -15,16 +15,21 @@ pub(super) enum Doc {
 }
 
 // The keys `unpack` reads at the top of an index or image manifest, in each descriptor, in a
-// descriptor's platform, at the top of an image config, and in a manifest.json item.
+// descriptor's platform, at the top of an image config, in the config's `rootfs`, and in a
+// manifest.json item.
 const MANIFEST_KEYS: &[&str] = &["mediaType", "manifests", "layers", "config"];
-const DESCRIPTOR_KEYS: &[&str] = &["mediaType", "digest", "platform"];
+const DESCRIPTOR_KEYS: &[&str] = &["mediaType", "digest", "platform", "annotations"];
 const PLATFORM_KEYS: &[&str] = &["os", "architecture", "variant"];
+const CONFIG_KEYS: &[&str] = &["os", "architecture", "variant", "rootfs"];
+const ROOTFS_KEYS: &[&str] = &["diff_ids"];
 const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
 
 // Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
 // a key it reads in another case. Go's encoding/json, which Docker, containerd and skopeo use,
 // matches a field name in any case, so `{"layers":[a],"Layers":[b]}` names layer b to them and
-// layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys.
+// layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys. So may
+// `annotations`, which it does read: Go puts them in a map, which matches case exactly and keeps the
+// last of a repeated key, as serde_json does.
 pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> {
     let raw: RawJson = serde_json::from_slice(bytes)?;
     let descriptors = |obj: &[(String, RawJson)]| -> Result<()> {
@@ -52,7 +57,14 @@ pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> 
             keys_read_one_way(top, MANIFEST_KEYS)?;
             descriptors(top)?;
         }
-        (Doc::Config, RawJson::Object(top)) => keys_read_one_way(top, PLATFORM_KEYS)?,
+        (Doc::Config, RawJson::Object(top)) => {
+            keys_read_one_way(top, CONFIG_KEYS)?;
+            for (key, rootfs) in top {
+                if let ("rootfs", RawJson::Object(rootfs)) = (key.as_str(), rootfs) {
+                    keys_read_one_way(rootfs, ROOTFS_KEYS)?;
+                }
+            }
+        }
         (Doc::DockerManifest, RawJson::Array(items)) => {
             for item in items {
                 if let RawJson::Object(item) = item {

@@ -519,8 +519,9 @@ path cannot. The image path must be absolute and must not contain `..`. A bad en
 An added file does not keep its host permission bits. In an image it lands owned by uid 0, with
 mode `0644`. The mode is `0755` for an executable source. The layer writer canonicalizes modes so
 that the layer stays reproducible. A source at mode `0600` is therefore world-readable inside
-the image. Do not add a secret this way. Only a `--no-build --output` rootfs keeps the source
-bits.
+the image. Do not add a secret this way. Only a `--no-build --output` rootfs keeps the source's
+read, write and execute bits. It
+[never keeps a setuid, setgid or sticky bit](#file-modes-in-a-staged-tree-and-in-the-image-layer).
 
 With the default `--symlinks copy-all`, the flag takes regular files only. If the source is
 missing or is a directory, the pack fails and names the path. One `DST` given in two entries is
@@ -1951,13 +1952,17 @@ escaped too.
 
 </summary>
 
-A staged rootfs keeps the modes from the host: a directory gets its mode from the umask, and a
-file keeps the mode of its source. The image layer rewrites them, to `0755` for a directory and
-`0755` or `0644` for a file by its exec bit. So two staged trees from builders with different
-umasks, or with a binary at `0775` on one and `0755` on the other, differ in mode although their
-images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` in the layer.
-Stage both builds on one builder, or compare the modes that ship: `unpack` both images and diff
-those trees, which carry the layer's modes without the setuid and setgid bits.
+In a staged rootfs, a directory gets its mode from the umask, and a file keeps the read, write and
+execute bits of its source. The staged file belongs to the user who packs, so `pack` clears a
+setuid, setgid or sticky bit that the source has, and warns once for each such file. If a file needs
+such a bit where you deploy the tree, set its owner and its mode there.
+
+The image layer rewrites the modes, to `0755` for a directory and `0755` or `0644` for a file by its
+exec bit. So two staged trees from builders with different umasks, or with a binary at `0775` on one
+and `0755` on the other, differ in mode although their images are the same. A sticky directory such
+as the `--tmp` `/tmp` keeps `1777` in the layer. Stage both builds on one builder, or compare the
+modes that ship: `unpack` both images and diff those trees, which carry the layer's modes without the
+setuid and setgid bits.
 
 </details>
 
@@ -1969,12 +1974,14 @@ To audit an image you did not build, extract its OCI archive to a directory:
 scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
 ```
 
-`unpack` reads an OCI-layout archive. That is what `pack --oci-archive` writes, a skopeo/buildah
-export, or a `docker save` archive from Docker 25 or later. `unpack` applies each layer in order.
-A whiteout is a layer entry that deletes a file from a lower layer, and `unpack` honors it.
+`unpack` reads an OCI-layout archive of a container image. That is what `pack --oci-archive` writes,
+a skopeo/buildah export, or a `docker save` archive from Docker 25 or later. `unpack` applies each
+layer in order. A whiteout is a layer entry that deletes a file from a lower layer, and `unpack`
+honors it.
 
 `unpack` reads layers that are gzip-compressed or not compressed. A layer of another type, such
-as zstd, stops the unpack with exit code `1`, and the message names the media type.
+as zstd, stops the unpack with exit code `1`, and the message names the media type. The archive
+itself must not be compressed, so decompress an `app.oci.tar.gz` first.
 
 `unpack` creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
@@ -2052,17 +2059,23 @@ error for each one in the final image, with its path and type.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. Docker, BuildKit, skopeo and `pack --oci-archive` write none of them, so treat
-a refused image as crafted and do not run it until you know who built it. If a tool you trust wrote
-it, report the error as a scratchsmith bug. One known exception is
-[a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
-`--pax-option`.
+names what it refused. Three of them can hit honest input:
+
+- an archive that somebody compressed. Decompress it first.
+- an OCI artifact that is not a container image, such as a Helm chart. `unpack` cannot read it.
+- [a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
+  `--pax-option`.
+
+Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
+other refused image as crafted, and do not run it until you know who built it. If a tool you trust
+wrote it, report the error as a scratchsmith bug.
 
 `unpack` also refuses these, with exit `1`:
 
 - an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
   (see [How `unpack` applies the layers, and the links that it refuses](#how-unpack-applies-the-layers-and-the-links-that-it-refuses))
-- an archive whose `manifest.json` names another image than its `index.json`
+- an archive whose `manifest.json` names another image than its `index.json`, or whose `index.json`
+  gives one name to two images
   (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
@@ -2114,12 +2127,16 @@ It refuses these too:
 
 - a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes
+- an image whose config does not name each layer by its digest once decompressed, in order, in
+  `rootfs.diff_ids`, because Docker can take a layer that it already stores by that digest, on the same
+  lower layers
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
 `unpack` gives each archive entry the name that `docker load` reads, and cleans it as an extracting
 tool does, so `/index.json` counts as a second `index.json`. It also refuses these in the archive:
 
+- first bytes that are gzip, zstd, bzip2 or xz data, because `docker load` decompresses such an archive
 - a second `manifest.json`
 - a name that climbs above the root of the archive
 - a link, directory or sparse entry at `index.json`, `manifest.json` or the name of a blob
@@ -2238,16 +2255,29 @@ new directory such as `out`.
 
 </summary>
 
-The archive can also hold the `manifest.json` that `docker load` reads. `unpack` refuses the
-archive when `docker load` can load a different image than the one `unpack` applies. That
-happens in two cases:
+`unpack` applies one image of `index.json`. `docker load` loads every image that it finds. With the
+classic image store, it reads `manifest.json`. With the containerd image store, it reads `index.json`
+when the archive has an `oci-layout` file that gives a version, and `manifest.json` otherwise.
+
+`unpack` refuses the archive in these cases:
 
 - `manifest.json` names an image that `index.json` does not name.
 - `manifest.json` names a second image for the same platform as the applied image.
+- `index.json` gives one name to two images, of which `docker load` keeps only the last one.
 
-For this check, `unpack` reads the platform from the config of each image, as Docker does.
-`x86_64` is `amd64`. An amd64 host runs a 386 image, and an arm64 host runs an arm one, so
-each of these pairs counts as one platform.
+For the second case, `unpack` reads the platform from the config of each image, as Docker does. For
+the applied image, the platform in `index.json` counts too. `x86_64` is `amd64`. An amd64 host runs a
+386 image, and an arm64 host runs an arm one, so each of these pairs counts as one platform.
+
+`docker load` can still load another image than the one that you unpacked:
+
+- An image for another platform in `manifest.json`, as `docker save` of a multi-platform image writes.
+  `unpack` warns with its config digest, also with `--platform`. `docker run` does not refuse such an image.
+  It prints a warning only when the image does not match the platform of the host.
+- Another image of `index.json`, under its own name or none, or for another platform. `unpack` warns
+  when `index.json` lists more than one entry, but not with `--platform`.
+
+To check what you run, unpack and load an archive that holds one image.
 
 </details>
 

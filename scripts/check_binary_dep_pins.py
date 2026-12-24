@@ -4,7 +4,7 @@
 ``.github/workflows/security.yml`` pins arbitre by ``ARBITRE_VERSION`` and by the
 sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch). The
 ``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way,
-and its ``usage diff`` job pins usage.
+and its ``usage diff`` job pins usage. ``.github/actions/install-knope/action.yml`` pins knope.
 Renovate bumps the version through the ``# renovate:`` annotation, but it cannot rewrite the sha256:
 the ``github-releases`` datasource exposes the git-tag commit, not the asset's file hash.
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
@@ -46,9 +46,9 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class WorkflowPin:
-    """One ``*_VERSION`` + ``*_SHA256`` release-asset pin in a workflow file."""
+    """One ``*_VERSION`` + ``*_SHA256`` release-asset pin in a workflow or composite action."""
 
-    path: str  # workflow file, relative to the repo root
+    path: str  # workflow or action file, relative to the repo root
     owner: str
     repo: str
     version_re: re.Pattern[str]  # one group: the pinned version
@@ -107,6 +107,16 @@ PINS: tuple[WorkflowPin, ...] = (
         sha_re=re.compile(r'USAGE_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
         tag=lambda v: f"v{v}",
         asset=lambda v: "usage-x86_64-unknown-linux-musl.tar.gz",
+    ),
+    # The release tool, which runs with the release App token. Its tags are "knope/v" + version.
+    WorkflowPin(
+        path=".github/actions/install-knope/action.yml",
+        owner="knope-dev",
+        repo="knope",
+        version_re=re.compile(r'KNOPE_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'KNOPE_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
+        tag=lambda v: f"knope/v{v}",
+        asset=lambda v: "knope-x86_64-unknown-linux-musl.tgz",
     ),
 )
 
@@ -203,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"FAIL {where}: sha256 mismatch\n"
                 f"       pinned:    {current}\n"
-                f"       published: {detail}   <- end the *_SHA256 line in this workflow with this"
+                f"       published: {detail}   <- end the *_SHA256 line in this file with this"
             )
             failures += 1
 
