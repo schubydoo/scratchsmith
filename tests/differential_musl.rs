@@ -12,6 +12,7 @@
 //! - a name that matches an object already loaded needs no search;
 //! - a libc alias (`libpthread.so.0`, `libm.so`, ...) is the loader itself, found with no search;
 //! - a library reached through a directory link, or a file link into another directory;
+//! - `$ORIGIN` is the text of the path that musl opened, so an entry `lib/` changes `$ORIGIN-x`;
 //! - a library the program dlopen's, added with `--add-binary`, which searches its own path,
 //!   then the program's, and answers to whatever the program already loaded (TASK-278).
 //!
@@ -19,7 +20,8 @@
 //! touch, so the layouts never rely on it. For every case:
 //!
 //! - `pack` exits 0 or 1, and `graph` agrees with it on success;
-//! - `pack` succeeds exactly when the host's musl loader runs the program;
+//! - `pack` succeeds exactly when the host's musl loader runs the program, unless it warns that musl
+//!   does not search the directory of a library;
 //! - when it does, `graph` resolves exactly the files that `ld-musl --list` maps;
 //! - the packed rootfs runs the program with exit 0 (in a chroot inside an unprivileged user
 //!   namespace, so neither Docker nor root is needed).
@@ -80,11 +82,16 @@ const DIRS: &[&str] = &[
     "x:y",
     "deps/a",
     "opt/lib64",
+    "lib-x",
+    "lib/-x",
     "real",
     "shadow",
 ];
 const SHADOW: &str = "shadow";
 const LIB_DIRS: &[&str] = &["lib", "lib/sub", "x:y", "deps/a", "opt/lib64"];
+// `$ORIGIN-x` for a library that musl opened as `lib/NAME`, and as `lib//NAME`.
+const GLUED: &[&str] = &["lib-x", "lib/-x"];
+const UNSEARCHED: &str = "musl's loader does not search that directory for it";
 const DIR_LINK: &str = "ln";
 const DIR_LINK_TARGET: &str = "lib/sub";
 
@@ -183,13 +190,21 @@ struct Layout {
 }
 
 // A search-path entry from `from` to `to`, both relative to `root`. `lib/sub` is sometimes
-// named through the directory link.
+// named through the directory link, and `lib` with a last `/`.
 fn entry(rng: &mut Rng, root: &Path, from: &str, to: &str) -> String {
     let to = if to == DIR_LINK_TARGET && rng.chance(40) {
         DIR_LINK
     } else {
         to
     };
+    let to = if to == "lib" && rng.chance(40) {
+        "lib/"
+    } else {
+        to
+    };
+    if from == "lib" && GLUED.contains(&to) {
+        return "$ORIGIN-x".to_string();
+    }
     if rng.chance(25) {
         return root.join(to).display().to_string();
     }
@@ -206,6 +221,12 @@ fn entry(rng: &mut Rng, root: &Path, from: &str, to: &str) -> String {
     }
 }
 
+// The directory of a library whose needer is a library in `parent`.
+fn lib_dir(rng: &mut Rng, parent: Option<&str>) -> &'static str {
+    let glued = parent == Some("lib") && rng.chance(60);
+    rng.pick(if glued { GLUED } else { LIB_DIRS })
+}
+
 fn generate(rng: &mut Rng, root: &Path) -> Layout {
     let count = 1 + rng.below(3);
     let names = [
@@ -215,23 +236,24 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
         Name::LinkChain,
         Name::LinkElsewhere,
     ];
-    let mut libs = Vec::new();
+    let mut libs: Vec<Lib> = Vec::new();
     for index in 0..count {
         let soname = match rng.below(10) {
             0..=4 => Soname::Match,
             5 | 6 => Soname::Absent,
             _ => Soname::Differs,
         };
+        let parent = if index == 0 || rng.chance(40) {
+            None
+        } else {
+            Some(rng.below(index))
+        };
         libs.push(Lib {
             index,
             name: rng.pick(&names),
             soname,
-            dir: rng.pick(LIB_DIRS),
-            parent: if index == 0 || rng.chance(40) {
-                None
-            } else {
-                Some(rng.below(index))
-            },
+            dir: lib_dir(rng, parent.map(|p| libs[p].dir)),
+            parent,
             also: None,
         });
     }
@@ -610,6 +632,15 @@ fn check(seed: u64) -> Result<bool, String> {
         && (layout.plugin.is_none() || pack.status.success())
     {
         return Err(report("graph and pack disagree", &pack));
+    }
+    if pack.status.success() && String::from_utf8_lossy(&pack.stderr).contains(UNSEARCHED) {
+        if host.status.success() {
+            return Err(report(
+                "pack warns about a directory, but musl runs it",
+                &pack,
+            ));
+        }
+        return Ok(true);
     }
     match (host.status.success(), pack.status.success()) {
         (true, false) => return Err(report("musl runs it but pack refuses", &pack)),

@@ -1768,8 +1768,13 @@ fn the_confinement_needs_cgo_from_either_place() {
             1,
             "go not found",
         ),
-        ("cgo-confine", &["--config", config_arg], 2, "cgo is off"),
-        ("", &go, 2, "cgo is off"),
+        (
+            "cgo-confine",
+            &["--config", config_arg],
+            2,
+            "is not confined",
+        ),
+        ("", &go, 2, "is not confined"),
         // The key is there, and the source drops it with the whole table.
         (
             "cgo",

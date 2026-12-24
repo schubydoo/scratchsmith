@@ -725,6 +725,95 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
     }
 }
 
+// TASK-851. musl's origin is the text before the last `/` of the path it opened, so a last `/` or
+// `/.` of a search entry stays in it. Measured with musl 1.2.5, as is each case of the next test.
+#[test]
+fn the_origin_keeps_the_text_of_the_opened_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, liba) = (setup(root), root.join("d/liba.so"));
+    let top = root.join("libt.so");
+    for file in [&liba, &top] {
+        touch(file);
+    }
+    touch(&root.join("etc/ld-musl-x86_64.path"));
+    std::fs::write(root.join("etc/ld-musl-x86_64.path"), "/lib:/d/").unwrap();
+    for dir in ["d/-x", "d/.-x", "d-x", ".-x", "-x"] {
+        touch(&root.join(dir).join("libb.so"));
+    }
+    for (name, entry, dir) in [
+        ("liba.so", "/d/", "d/-x"),
+        ("liba.so", "/d/.", "d/.-x"),
+        ("liba.so", "/d", "d-x"),
+        // The system path names `/d/`.
+        ("liba.so", "/none", "d/-x"),
+        ("/d//liba.so", "/none", "d/-x"),
+        ("/./libt.so", "/none", ".-x"),
+        ("//libt.so", "/none", "-x"),
+    ] {
+        let needs_b = || elf(&["libb.so"], &[], &["$ORIGIN-x"], None);
+        let infos = HashMap::from([
+            (exe.clone(), bin(&[name], &[], &[entry])),
+            (liba.clone(), needs_b()),
+            (top.clone(), needs_b()),
+        ]);
+        let res = resolve(&exe, root, infos);
+        let want = root.join(dir).join("libb.so");
+        assert_eq!(path_of(&res, "libb.so"), want, "{name} {entry}");
+        assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
+    }
+}
+
+// TASK-851. A directory that only releases to 2.7.3 read comes after each one that musl searches, the
+// system dirs included, and a library found only there gets a warning.
+#[test]
+fn a_directory_that_musl_does_not_search_comes_last_and_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    setup(root);
+    let top = root.join("exe");
+    let (beside, system) = (root.join("liba.so"), root.join("usr/lib/liba.so"));
+    touch(&top);
+    touch(&beside);
+    let found = || {
+        let infos = HashMap::from([(top.clone(), bin(&["liba.so"], &[], &["$ORIGIN"]))]);
+        let res = resolve(&top, root, infos);
+        assert!(res.missing.is_empty(), "{:?}", res.missing);
+        (path_of(&res, "liba.so"), res.arch_warnings)
+    };
+    let (path, warnings) = found();
+    assert_eq!(path, beside);
+    let said = format!(
+        "{} needs `liba.so`, found at {}. musl's loader does not search that directory",
+        top.display(),
+        beside.display()
+    );
+    assert!(
+        warnings.len() == 1 && warnings[0].starts_with(&said),
+        "{warnings:?}"
+    );
+
+    touch(&system);
+    assert_eq!(found(), (system, Vec::new()));
+}
+
+// TASK-851. The same on the host, where the program sits at the top of `/`.
+#[test]
+fn a_program_at_the_top_of_the_host_has_an_empty_origin() {
+    let dirs = |raw: &str| {
+        let host = Path::new("/");
+        let origin = start_origin(host, Path::new("/exe"));
+        let info = bin(&[], &[], &[raw]);
+        let dirs = musl_object_dirs(&info, Path::new("/exe"), host, &origin, host, &mut vec![]);
+        (dirs.read, dirs.kept)
+    };
+    let paths = |all: &[&str]| -> Vec<PathBuf> { all.iter().map(PathBuf::from).collect() };
+    assert_eq!(dirs("$ORIGIN"), (vec![], paths(&["/"])));
+    assert_eq!(dirs("$ORIGIN-x"), (vec![], paths(&["/-x"])));
+    assert_eq!(dirs("/x$ORIGIN-y"), (paths(&["/x-y"]), paths(&["/x/-y"])));
+    assert_eq!(dirs("$ORIGIN/l"), (paths(&["/l"]), vec![]));
+}
+
 // musl expands in one pass, so a `$ORIGIN` in the origin directory itself stays as is.
 #[test]
 fn origin_expands_in_one_pass() {
@@ -734,13 +823,14 @@ fn origin_expands_in_one_pass() {
         &obj,
         Path::new("/srv/$ORIGIN/exe"),
         Path::new("/srv/$ORIGIN"),
-        false,
+        Path::new("/srv/$ORIGIN"),
         Path::new("/"),
         &mut notes,
     );
     assert!(notes.is_empty(), "{notes:?}");
+    assert!(dirs.kept.is_empty(), "{:?}", dirs.kept);
     assert_eq!(
-        dirs,
+        dirs.read,
         [
             PathBuf::from("/srv/$ORIGIN/a"),
             PathBuf::from("/srv/$ORIGINx"),
