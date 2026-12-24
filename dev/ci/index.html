@@ -1421,8 +1421,6 @@ identity token that many systems do not give to a job:</p>
   remove the <code>make</code> line here.</li>
 <li>By default, cosign records the signature in Sigstore's public log. See
   <a href="#sign-with-your-own-key">Sign with your own key</a>.</li>
-<li>Do not name the key variable <code>COSIGN_KEY</code>. cosign reads that variable as its option <code>--key</code>, and the
-  signature check in <code>install.sh</code> then fails.</li>
 <li>For Docker Hub, set <code>REGISTRY=https://index.docker.io/v1/</code> and <code>IMAGE=docker.io/you/app</code>. cosign and
   crane look for the login under that address.</li>
 <li>To push with no signature, replace the last four lines with
