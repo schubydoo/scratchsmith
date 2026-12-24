@@ -148,7 +148,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: schubydoo/scratchsmith@v<ver>   # a tag from the releases page, such as v2.2.0
+      - uses: schubydoo/scratchsmith@v<ver>   # the newest tag on the releases page
         id: pack
         with:
           binary: ./dist/app
