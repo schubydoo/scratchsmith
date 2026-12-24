@@ -123,27 +123,38 @@ sudo nerdctl --namespace test images
 
 ### Stage a rootfs directory and build no image
 
-Inspect the rootfs without building an image (no Docker daemon needed):
+Write the files of the image to a directory, with no Docker daemon:
 
 ```sh
 scratchsmith pack --no-build --output ./rootfs ./app    # or -n -o ./rootfs
 ```
 
-Give `--output` a new directory or an empty one. Scratchsmith does not empty the directory, so
-a directory that holds anything is an error, and nothing is staged. A file is an error
-too. A directory that scratchsmith cannot list is an error, because it cannot prove the directory
-is empty. Remove the old directory first, or choose another. A pack that fails after it starts
-to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
-staged. Remove the directory before you run the pack again.
+- **A new or empty directory.** Scratchsmith does not empty the directory. A directory that holds
+  anything is an error, and nothing is staged. So is a file, or a directory that scratchsmith cannot
+  list.
+- **After a failed pack.** A pack that fails after it starts to stage, for example on `--deny`, leaves
+  the partial tree in the directory, so you can see what it staged. Remove the directory before you
+  run the pack again.
+- **A directory that only you can write to.** If something else changes the output directory while
+  the pack runs, the pack
+  [can fail](security-changes.md#output-directory-that-changes-while-pack-runs). In some cases the pack
+  works in the output directory itself, and then it does not look for such changes. That is
+  [deprecated](deprecations.md#output-staged-in-place) when another user can change the directory.
+
+To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
+loader can miss a library found through `$ORIGIN`.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### The private folder, and when the pack stages in the output directory itself
+
+</summary>
 
 Scratchsmith stages in a [private folder](reference.md#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set `TMPDIR` to one of them, or the pack runs twice. Name such a folder by its path,
 not by `$PWD`: they [can start in another directory](check-image.md#the-configuration-of-syft-and-grype).
-
-If something else changes the output directory while the pack runs, the pack
-[can fail](security-changes.md#output-directory-that-changes-while-pack-runs), so use a directory that
-only you can write to.
 
 The pack warns and stages in the output directory itself in these cases:
 
@@ -164,16 +175,11 @@ It also does so if there is too little room for:
   and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
-When the pack stages in the output directory itself, it does not look for changes by something else.
-So this is [deprecated](deprecations.md#output-staged-in-place) when another user can change the
-output directory.
-
 A second run does not build or download the program of `pack go` or `pack github` again. That
 program has no such fallback. Without a writable `$TMPDIR` that [has room for it](reference.md#temporary-directories),
 the pack exits `1`.
 
-To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
-loader can miss a library found through `$ORIGIN`.
+</details>
 
 ### Write an OCI archive
 
