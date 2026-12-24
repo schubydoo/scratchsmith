@@ -60,7 +60,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.0"
 clap_complete = "4.6.9"
-oci-client = "0.18.0"
+oci-client = "0.19.0"
 # The canonical-JSON formatter oci-client serializes manifests with, so `--sign` can hash the
 # exact bytes it PUTs. Already in the build through oci-client: no new crate is compiled.
 olpc-cjson = "0.1"
