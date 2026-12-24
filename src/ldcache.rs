@@ -9,8 +9,9 @@ use crate::display::printable;
 use crate::resolver::{canonical_in, is_dso};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
-use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};
+use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
+use goblin::elf::Elf;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
@@ -61,30 +62,30 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
     encode(&scan(root, conf_dirs, machine)?)
 }
 
-/// Make the soname links that `ldconfig -r root` would make for the same directories, each in the
+/// Make the soname links that `ldconfig -r root` would make on a `machine` host, each in the
 /// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X`
-/// and makes no link. A name too long for a file gets no link, as with `ldconfig`. Returns a
-/// warning when it makes none at all, on a host of another architecture than the supported two.
+/// and makes no link. A name too long for a file gets no link, as with `ldconfig`.
+///
+/// Two kinds of listed directory get links here and none from `ldconfig`: a subdirectory of
+/// `glibc-hwcaps` listed after the directory that holds it (glibc 2.33 or later), and one whose
+/// name `ldconfig` does not read whole, such as one with a `#`.
 ///
 /// # Errors
 ///
 /// Fails if a link cannot be made for another reason, or a wrong one not removed.
-pub(crate) fn link_sonames(
-    root: &Path,
-    conf_dirs: &[PathBuf],
-    machine: u16,
-) -> Result<Option<String>> {
-    if target(machine).is_none() {
-        return Ok(Some(
-            "the pack makes no soname links on a host that is not x86_64 or aarch64, so the loader \
-             may not find a library whose file name is not its soname"
-                .into(),
-        ));
-    }
+pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<()> {
+    // The links are for this host's ldconfig, so an unlisted machine has the host's `char`.
+    let (triplet, signed) = target(machine).map_or(
+        (None, std::ffi::c_char::MIN != 0),
+        |(_, triplet, signed)| (Some(triplet), signed),
+    );
     scan_with(
         root,
         conf_dirs,
-        machine,
+        triplet,
+        signed,
+        // x86's ldconfig takes the three x86 ABIs. The others do not check the machine.
+        |elf| machine != EM_X86_64 || matches!(elf.header.e_machine, EM_X86_64 | EM_386),
         |root, dir, name, soname| match link_soname(root, dir, name, soname) {
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
@@ -95,43 +96,61 @@ pub(crate) fn link_sonames(
             made => made,
         },
     )
-    .map(|_| None)
+    .map(drop)
 }
 
 /// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
 /// replaces a wrong one.
 pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<Entry>> {
-    scan_with(root, conf_dirs, machine, link_soname)
-}
-
-// `link` makes the link of a soname, from the root, the directory, the library's name and the
-// soname.
-fn scan_with(
-    root: &Path,
-    conf_dirs: &[PathBuf],
-    machine: u16,
-    link: impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
-) -> Result<Vec<Entry>> {
     let (flags, triplet, signed) = target(machine).with_context(|| {
         format!(
             "no loader cache format for {}",
             goblin::elf::header::machine_to_str(machine)
         )
     })?;
-    // ldconfig's built-in directories, after the configured ones (Debian's multiarch order,
-    // which matches the loader's own search on these targets).
-    let system: Vec<PathBuf> = [
-        format!("/lib/{triplet}"),
-        format!("/usr/lib/{triplet}"),
-        "/lib".into(),
-        "/usr/lib".into(),
-    ]
+    let mut entries: Vec<Entry> = scan_with(
+        root,
+        conf_dirs,
+        Some(triplet),
+        signed,
+        |elf| elf.is_64 && elf.header.e_machine == machine,
+        link_soname,
+    )?
     .into_iter()
-    .map(PathBuf::from)
+    .map(|(soname, path)| Entry {
+        soname,
+        path,
+        flags,
+    })
     .collect();
+    // `compare` in cache.c: descending by soname. All entries share one flags value and no
+    // hwcaps, and the sort is stable, as ldconfig's insertion is.
+    entries.sort_by(|a, b| libcmp(&b.soname, &a.soname, signed));
+    Ok(entries)
+}
+
+// The soname and image path of each library found, in the order of the directories. `wanted` picks
+// the libraries. `link` makes the link of a soname, from the root, the directory, the library's name
+// and the soname.
+fn scan_with(
+    root: &Path,
+    conf_dirs: &[PathBuf],
+    triplet: Option<&str>,
+    signed: bool,
+    wanted: impl Fn(&Elf) -> bool,
+    link: impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    // ldconfig's built-in directories, after the configured ones (Debian's multiarch order,
+    // which matches the loader's own search on the supported targets).
+    let system: Vec<PathBuf> = triplet
+        .into_iter()
+        .flat_map(|t| [format!("/lib/{t}"), format!("/usr/lib/{t}")])
+        .chain(["/lib".into(), "/usr/lib".into()])
+        .map(PathBuf::from)
+        .collect();
 
     let mut seen = HashSet::new();
-    let mut entries = Vec::new();
+    let mut found = Vec::new();
     for dir in conf_dirs.iter().chain(&system) {
         // ldconfig drops trailing slashes and keeps the path as written in the entry.
         let shown = dir.as_os_str().as_bytes();
@@ -151,21 +170,14 @@ fn scan_with(
         if !seen.insert((meta.dev(), meta.ino())) {
             continue;
         }
-        for soname in search_dir(root, &host, machine, signed, &link)? {
+        for soname in search_dir(root, &host, signed, &wanted, &link)? {
             let mut path = shown.to_vec();
             path.push(b'/');
             path.extend_from_slice(&soname);
-            entries.push(Entry {
-                soname,
-                path,
-                flags,
-            });
+            found.push((soname, path));
         }
     }
-    // `compare` in cache.c: descending by soname. All entries share one flags value and no
-    // hwcaps, and the sort is stable, as ldconfig's insertion is.
-    entries.sort_by(|a, b| libcmp(&b.soname, &a.soname, signed));
-    Ok(entries)
+    Ok(found)
 }
 
 struct Dlib {
@@ -178,8 +190,8 @@ struct Dlib {
 fn search_dir(
     root: &Path,
     dir: &Path,
-    machine: u16,
     signed: bool,
+    wanted: &impl Fn(&Elf) -> bool,
     link: &impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
 ) -> Result<Vec<Vec<u8>>> {
     let Ok(listing) = std::fs::read_dir(dir) else {
@@ -215,7 +227,7 @@ fn search_dir(
         }
         let Some(mut soname) = std::fs::read(&real)
             .ok()
-            .and_then(|b| dso_soname(&b, machine, n))
+            .and_then(|b| dso_soname(&b, wanted, n))
         else {
             continue;
         };
@@ -718,11 +730,11 @@ fn soname_starts<B: SonameBytes + ?Sized>(
     ControlFlow::Continue(())
 }
 
-// `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
-// table. Its soname, or `file_name` when it has none; `None` when ldconfig would skip the file.
-fn dso_soname(bytes: &[u8], machine: u16, file_name: &[u8]) -> Option<Vec<u8>> {
-    let elf = goblin::elf::Elf::parse(bytes).ok()?;
-    if !elf.is_64 || elf.header.e_machine != machine || elf.header.e_type != ET_DYN {
+// `process_elf_file`: a shared object that `wanted` takes, with a dynamic string table. Its
+// soname, or `file_name` when it has none; `None` when ldconfig would skip the file.
+fn dso_soname(bytes: &[u8], wanted: &impl Fn(&Elf) -> bool, file_name: &[u8]) -> Option<Vec<u8>> {
+    let elf = Elf::parse(bytes).ok()?;
+    if elf.header.e_type != ET_DYN || !wanted(&elf) {
         return None;
     }
     if elf.dynamic.as_ref()?.info.strtab == 0 {
@@ -885,6 +897,39 @@ pub(crate) mod tests {
         }
         // DT_SONAME at string offset 1
         dso_bytes(machine, soname.map(|_| (14, 1)), strtab)
+    }
+
+    // `tiny_dso` as a 32-bit object.
+    fn tiny_dso32(machine: u16, soname: &str) -> Vec<u8> {
+        let strings = 52 + 2 * 32 + 4 * 8;
+        let table = u32::try_from(soname.len()).unwrap() + 2;
+        let total = strings + table;
+        let mut b = b"\x7fELF\x01\x01\x01".to_vec();
+        b.resize(16, 0);
+        for half in [ET_DYN, machine] {
+            b.extend(half.to_le_bytes());
+        }
+        // e_version, e_entry, e_phoff, e_shoff, e_flags
+        for word in [1u32, 0, 52, 0, 0] {
+            b.extend(word.to_le_bytes());
+        }
+        for half in [52u16, 32, 2, 40, 0, 0] {
+            b.extend(half.to_le_bytes());
+        }
+        for word in [
+            [PT_LOAD, 0, 0, 0, total, total, 5, 0x1000],
+            [PT_DYNAMIC, 116, 116, 116, 32, 32, 6, 4],
+            // DT_STRTAB, DT_STRSZ, DT_SONAME, DT_NULL
+            [5, strings, 10, table, 14, 1, 0, 0],
+        ]
+        .concat()
+        {
+            b.extend(word.to_le_bytes());
+        }
+        b.push(0);
+        b.extend(soname.as_bytes());
+        b.push(0);
+        b
     }
 
     fn put(root: &Path, image: &str, bytes: &[u8]) {
@@ -1083,6 +1128,17 @@ pub(crate) mod tests {
             put(root, "/opt/app/lib/libchain.so.1.2.3", &dso);
             link(root, "/opt/app/lib/libchain.so.1.2", "libchain.so.1.2.3");
             link(root, "/opt/app/lib/libchain.so.1", "libchain.so.1.2");
+            // ldconfig takes a library of each x86 ABI, by its version, and no other machine's.
+            for (name, dso) in [
+                ("libsmall.so.1.0", tiny_dso32(EM_386, "libsmall.so.1")),
+                ("libx32.so.1.0", tiny_dso32(EM_X86_64, "libx32.so.1")),
+                ("libboth.so.1.0", tiny_dso(EM_X86_64, Some("libboth.so.1"))),
+                ("libboth.so.1.1", tiny_dso32(EM_386, "libboth.so.1")),
+                ("libmix.so.1.0", tiny_dso(EM_X86_64, Some("libmix.so.1"))),
+                ("libmix.so.1.1", tiny_dso(EM_AARCH64, Some("libmix.so.1"))),
+            ] {
+                put(root, &format!("/opt/app/lib/{name}"), &dso);
+            }
             // Too long for a file name: no link, and no error.
             let long = format!("lib{}.so.1", "x".repeat(300));
             put(
@@ -1095,6 +1151,8 @@ pub(crate) mod tests {
         let before = links(ours.path());
         link_sonames(ours.path(), &conf(), EM_X86_64).unwrap();
         assert_ne!(links(ours.path()), before);
+        let small = ours.path().join("opt/app/lib/libsmall.so.1");
+        assert_eq!(fs::read_link(small).unwrap(), Path::new("libsmall.so.1.0"));
         for (root, flags) in [(theirs.path(), &[][..]), (ours.path(), &["-X"][..])] {
             let out = std::process::Command::new(ldconfig)
                 .arg("-r")
@@ -1109,13 +1167,24 @@ pub(crate) mod tests {
         assert_eq!(shown(&cache(ours.path())), shown(&cache(theirs.path())));
     }
 
+    // The links need no cache format, so any other host gets them too, in the listed directories
+    // and the system ones. ldconfig checks the machine only on x86.
     #[test]
-    fn link_sonames_warns_on_a_host_that_it_does_not_know() {
-        let tmp = tempfile::tempdir().unwrap();
-        let unknown = goblin::elf::header::EM_NONE;
-        let warning = link_sonames(tmp.path(), &conf(), unknown).unwrap();
-        assert!(warning.unwrap().contains("no soname links"));
-        assert_eq!(link_sonames(tmp.path(), &conf(), EM_X86_64).unwrap(), None);
+    fn link_sonames_links_on_a_host_without_a_cache_format() {
+        for machine in [goblin::elf::header::EM_NONE, EM_AARCH64] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let riscv = tiny_dso(goblin::elf::header::EM_RISCV, Some("liba.so.1"));
+            let arm = tiny_dso32(goblin::elf::header::EM_ARM, "liba.so.1");
+            put(root, "/opt/app/lib/liba.so.1.0", &riscv);
+            put(root, "/lib/liba.so.1.0", &riscv);
+            put(root, "/usr/lib/liba.so.1.0", &arm);
+            put(root, "/srv/liba.so.1.0", &riscv);
+            link_sonames(root, &conf(), machine).unwrap();
+            let made: Vec<_> = links(root).into_iter().map(|(at, _)| at).collect();
+            let want = ["lib", "opt/app/lib", "usr/lib"].map(|d| Path::new(d).join("liba.so.1"));
+            assert_eq!(made, want, "{machine}");
+        }
     }
 
     #[test]

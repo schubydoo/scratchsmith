@@ -213,7 +213,10 @@ only. With no such `libc.so.6`, the old value is the only one.
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
   an `--add-binary` library that brings libraries of its own.
 - **Soname links.** For a glibc image, Scratchsmith makes a link named for each library's soname
-  next to the library, as `ldconfig` would. The host's `ldconfig` runs with `-X`, so it makes no link.
+  next to the library. For a binary of the host's architecture, the host's `ldconfig` runs with `-X`,
+  so it makes no link itself. The links are those that it would make, with two more kinds: in a
+  subdirectory of `glibc-hwcaps` that holds a staged library, and in a directory whose name
+  `ldconfig` cuts short, such as at a `#`.
 - **Soname check.** Before `ldconfig` runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
   [a `..` part](deprecations.md#soname-with-a-dot-dot-part), or that has
