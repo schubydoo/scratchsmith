@@ -1519,13 +1519,15 @@ Now `unpack` compares each layer with the list, and exits `1` for these:
 `unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
 JSON keys apply to it without `--platform` too. If the list is wrong, or the config is missing or is not
 valid JSON, Docker cannot run the image on a host that does not store the layer. So no image that runs
-there depends on the old reading. Docker does run an image with a key in another case or given twice,
-but image tools write each key once, in its spec case.
+there depends on the old reading in these cases. Docker does run an image with a key in another case or
+given twice, or with a larger config. But image tools write each key once, in its spec case, and such a
+config is far below 4 MiB.
 
 If the list is missing or empty and the image has layers, `unpack` still exits `0`, with a warning. An
 OCI artifact that is not a container image, such as a Helm chart, has a config without the list. Docker
-does not run such an image, and podman runs the layers of the archive. `unpack` gives the same warning
-for a config that does not start with `{`, such as plain text.
+runs no image without the list. podman refuses an artifact such as a Helm chart, and runs an image
+without the list with the layers of the archive. `unpack` gives the same warning for a config whose
+first character is not `{`, such as plain text.
 
 It still exits `1`, as before, if it cannot read the platform from such a config when it needs it. That
 is with `--platform` when the index gives no platform. Beside a `manifest.json`, it exits `1` if the
