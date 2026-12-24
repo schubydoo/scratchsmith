@@ -4308,6 +4308,23 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     );
 }
 
+// Flags for a link that `--symlinks` keeps, so syft and grype read the view. Its files are in `base`.
+fn kept_link(base: &std::path::Path) -> Vec<String> {
+    std::fs::write(base.join("plain"), "x").unwrap();
+    std::os::unix::fs::symlink("/etc/plain", base.join("link")).unwrap();
+    let mut flags = vec!["--symlinks=preserve".to_string()];
+    for name in ["plain", "link"] {
+        flags.push(format!("--add-file={}/{name}:/etc/{name}", base.display()));
+    }
+    flags
+}
+
+// For a stand-in tool. The path of the tree must be absolute, and a kept link has this value only in
+// the view.
+const IN_VIEW: &str = r#"case "$1" in dir:/*) ;; *) echo "relative: $1" >&2; exit 9;; esac
+[ ! -L "${1#dir:}/etc/link" ] || [ "$(readlink "${1#dir:}/etc/link")" = plain ] ||
+    { echo "no view: $1" >&2; exit 9; }"#;
+
 // TASK-858: a project can hold a link named `sbom.json`. The user did not name that path, so the SBOM
 // takes the place of the link. Any other entry gets the SBOM in place. A path that the user names is
 // followed.
@@ -4320,16 +4337,22 @@ fn the_default_sbom_replaces_only_a_link_and_a_named_one_follows_it() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    let tools = fake_tools(base, &[("syft", FAKE_SYFT)]);
-    for (sink, deliver, tmpdir) in [
+    let tools = fake_tools(base, &[("syft", &format!("{IN_VIEW}\n{FAKE_SYFT}"))]);
+    let kept = kept_link(base);
+    let sinks = [
         ("rootfs", &["-n", "-o", "out"][..], "."),
         ("archive", &["--oci-archive", "out.tar"], "."),
         ("in-place", &["-n", "-o", "out"], "missing"),
         // The default path is in the output directory then.
         ("inside", &["-n", "-o", "."], ".."),
-    ] {
+    ];
+    let views = [("", &[][..]), ("view-", &kept)];
+    for ((sink, deliver, tmpdir), (view, links)) in sinks
+        .iter()
+        .flat_map(|sink| views.map(|view| (*sink, view)))
+    {
         for kind in ["live", "dangling", "file", "hard", "pipe"] {
-            let dir = base.join(format!("{sink}-{kind}"));
+            let dir = base.join(format!("{view}{sink}-{kind}"));
             let mut kinds = vec![("default", &[][..], false)];
             if ["live", "dangling", "pipe"].contains(&kind) {
                 kinds.push(("named", &["--sbom-file", "sbom.json"], true));
@@ -4339,7 +4362,7 @@ fn the_default_sbom_replaces_only_a_link_and_a_named_one_follows_it() {
                 kinds.truncate(1);
             }
             for (case, flags, follows) in kinds {
-                let case = format!("{sink}, {kind}, {case}");
+                let case = format!("{view}{sink}, {kind}, {case}");
                 let work = dir.join(if follows { "named" } else { "default" });
                 std::fs::create_dir_all(&work).unwrap();
                 // In place, syft writes beside the SBOM only where no other user can rename.
@@ -4376,6 +4399,7 @@ fn the_default_sbom_replaces_only_a_link_and_a_named_one_follows_it() {
                     .args([env!("CARGO_BIN_EXE_scratchsmith"), "pack", "--sbom"])
                     .args(["--packages", "none"])
                     .args(deliver)
+                    .args(links)
                     .args(flags)
                     .arg(bin)
                     .current_dir(&work)
@@ -4436,13 +4460,14 @@ fn the_default_sbom_goes_into_a_mount_in_a_read_only_directory() {
     // Not below `/tmp`, which the script covers.
     let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let base = tmp.path();
-    let tools = fake_tools(base, &[("syft", FAKE_SYFT)]);
+    let tools = fake_tools(base, &[("syft", &format!("{IN_VIEW}\n{FAKE_SYFT}"))]);
+    let kept = kept_link(base);
     for dir in ["work", "linked", "t"] {
         std::fs::create_dir(base.join(dir)).unwrap();
     }
     std::os::unix::fs::symlink("../real", base.join("linked/sbom.json")).unwrap();
     std::fs::write(base.join("work/sbom.json"), "").unwrap();
-    let mounted = |script: &str, args: [&str; 2]| {
+    let mounted = |script: &str, args: [&str; 2], links: &[String]| {
         let mounts =
             "for d in /tmp /var/tmp /dev/shm; do mount -t tmpfs -o ro tmpfs $d || exit 9; done
 for d in work linked; do mount --bind $d $d && mount -o remount,bind,ro $d || exit 9; done
@@ -4453,28 +4478,37 @@ cd work && ! touch new 2> /dev/null || exit 9";
             .args(["-rm", "sh", "-c", &format!("{mounts}\n{script}")])
             .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
             .args(args)
+            .args(links)
             .current_dir(base)
             .env("PATH", &tools)
             .output()
     };
-    if !mounted("true", ["", ""]).is_ok_and(|out| out.status.success()) {
+    if !mounted("true", ["", ""], &[]).is_ok_and(|out| out.status.success()) {
         skip_required("no unprivileged user namespace for `unshare -rm mount`");
         return;
     }
-    let pack = r#"TMPDIR=$3 exec "$0" pack --sbom --packages none $2 "$1""#;
+    let pack = r#"bin=$1 to=$2 TMPDIR=$3; export TMPDIR; shift 3
+exec "$0" pack --sbom --packages none $to "$@" "$bin""#;
     for args in [
         ["-n -o ../rootfs", "../t"],
         ["-n -o ../in-place", "missing"],
         ["--oci-archive ../a.tar", "../t"],
     ] {
-        let out = mounted(pack, args).unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
-        let sbom = std::fs::read_to_string(base.join("real")).unwrap();
-        assert_eq!(sbom, "{}\n", "{args:?}: {said}");
+        for links in [&[][..], &kept] {
+            // In the namespace, `/` is of an unknown user, so no view goes into the output directory.
+            if args[1] == "missing" && !links.is_empty() {
+                continue;
+            }
+            let _ = std::fs::remove_dir_all(base.join("rootfs"));
+            let out = mounted(pack, args, links).unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{args:?} {links:?}: {said}");
+            let sbom = std::fs::read_to_string(base.join("real")).unwrap();
+            assert_eq!(sbom, "{}\n", "{args:?} {links:?}: {said}");
+        }
     }
     let linked = format!("cd ../linked; {pack}");
-    let out = mounted(&linked, ["-n -o ../refused", "../t"]).unwrap();
+    let out = mounted(&linked, ["-n -o ../refused", "../t"], &kept).unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("pass --sbom-file sbom.json"), "{said}");
@@ -5281,6 +5315,60 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
     }
 }
 
+// With no view, grype can miss a file behind a `..` in a kept link. The gate of the project must not pass
+// that either.
+#[test]
+fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_of_a_project() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let tools = fake_tools(base, &[("grype", r#"echo '{"matches":[]}'"#)]);
+    std::fs::write(base.join("plain"), "x").unwrap();
+    // As deep as this, the value that a view needs is too long.
+    let deep = format!("{}/link", "/d".repeat(1400));
+    for (name, value, gate, code) in [
+        ("gate", "/data/sub/../plain", true, 1),
+        ("none", "/data/sub/../plain", false, 0),
+        ("no-dotdot", "/data/plain", true, 0),
+    ] {
+        let dir = base.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(value, dir.join("link")).unwrap();
+        if gate {
+            std::fs::write(dir.join(".grype.yaml"), "fail-on-severity: critical\n").unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--scan", "-o", "out"])
+            .args(["--symlinks", "preserve"])
+            .args(["--add-file", "../plain:/data/plain"])
+            .args(["--add-file", "../plain:/data/sub/plain"])
+            .args(["--add-file", &format!("link:{deep}"), bin])
+            .current_dir(&dir)
+            .env("PATH", &tools)
+            .env_remove("GRYPE_CONFIG")
+            .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .output()
+            .unwrap();
+        let (report, err) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert_eq!(out.status.code(), Some(code), "{name}: {report}{err}");
+        let place = if code == 0 { &report } else { &err };
+        let why = if code == 0 {
+            "cannot make a tree for grype"
+        } else {
+            "--scan-fail-on cannot pass this pack: cannot make a tree for grype"
+        };
+        assert!(place.contains(why), "{name}: {report}{err}");
+        let counts = place.contains("Only its fail-on-severity still counts");
+        assert_eq!(counts, gate, "{name}: {report}{err}");
+    }
+}
+
 // In a shared directory, the kernel lets no user open a file or pipe of another one to create it, as
 // syft did. So the pack leaves such an entry alone.
 #[test]
@@ -5293,7 +5381,7 @@ fn the_default_sbom_does_not_go_into_the_file_of_another_user() {
     let script = r#"
 mount -t tmpfs tmpfs /mnt && cd /mnt && mkdir shared bin own && chmod 1777 shared &&
 chmod 755 . bin && chown 1001:1001 own && cp "$0" "$1" bin && printf '%s' "$SYFT" > bin/syft &&
-chmod 755 bin/* || exit 9
+chmod 755 bin/* && echo x > own/plain && ln -s /etc/plain own/link || exit 9
 as() { u=$1; shift; setpriv --reuid "$u" --regid "$u" --clear-groups "$@"; }
 as 1000 sh -c "umask 0; cd shared; $2" || exit 9
 # Without the protection, the open of the pipe waits for a reader, so 124 is such a host.
@@ -5308,11 +5396,15 @@ echo "exit $?"
         ("echo other > sbom.json", "other\n"),
         ("mkfifo sbom.json", ""),
     ] {
-        for deliver in ["-n -o ../own/out", "--oci-archive ../own/a.tar"] {
+        for deliver in [
+            "-n -o ../own/out",
+            "--oci-archive ../own/a.tar",
+            "-n -o ../own/out --symlinks preserve --add-file ../own/plain:/etc/plain --add-file ../own/link:/etc/link",
+        ] {
             let out = Command::new("unshare")
                 .args(["--map-root-user", "--map-auto", "-m", "sh", "-c", script])
                 .args([env!("CARGO_BIN_EXE_scratchsmith"), bin, make, deliver])
-                .env("SYFT", format!("#!/bin/sh\n{FAKE_SYFT}\n"))
+                .env("SYFT", format!("#!/bin/sh\n{IN_VIEW}\n{FAKE_SYFT}\n"))
                 .output();
             let ran = out.ok().filter(|out| {
                 let said = String::from_utf8_lossy(&out.stdout);
@@ -5344,8 +5436,10 @@ fn a_named_configuration_keeps_its_tool_in_the_directory_of_the_pack() {
     let base = std::fs::canonicalize(tmp.path()).unwrap().join("a,b");
     std::fs::create_dir_all(base.join(".syft")).unwrap();
     std::fs::write(base.join("../v.json"), "vex").unwrap();
-    let sees =
-        r#"echo "${0##*/} in $(pwd -P) with $GRYPE_CONFIG $SYFT_CONFIG $VCPKG_ROOT" >> "$ASKED""#;
+    let sees = &format!(
+        "{IN_VIEW}\n{}",
+        r#"echo "${0##*/} in $(pwd -P) with $GRYPE_CONFIG $SYFT_CONFIG $VCPKG_ROOT" >> "$ASKED""#
+    );
     let syft = format!("{sees}\n{FAKE_SYFT}");
     let grype = format!(
         r#"{sees}
@@ -5354,12 +5448,18 @@ cat "$GRYPE_VEX_DOCUMENTS" >> "$ASKED"; echo '{{"matches":[]}}'"#
     );
     let tools = fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
     let here = base.display();
-    for tmpdir in [".", "missing"] {
+    let kept = kept_link(&base);
+    let views = [("", &[][..]), ("view", &kept)];
+    for (tmpdir, (view, links)) in [".", "missing"]
+        .iter()
+        .flat_map(|tmpdir| views.map(|view| (*tmpdir, view)))
+    {
         for (syft, grype) in [("s.yaml", ""), ("", " , ../g.yaml"), ("s.yaml", "g.yaml")] {
-            let name = format!("{tmpdir}-{}-{}", syft.len(), grype.len());
+            let name = format!("{tmpdir}{view}-{}-{}", syft.len(), grype.len());
             let asked = base.join(format!("{name}.asked"));
             let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
                 .args(["pack", "-n", "--packages", "none", "--scan", "--sbom"])
+                .args(links)
                 .args(["-o", &name, bin])
                 .current_dir(&base)
                 .env("PATH", &tools)
