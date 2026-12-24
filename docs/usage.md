@@ -843,8 +843,11 @@ not hold it. [Temporary directories](#temporary-directories) says where it is.
 
 If no place can hold each file and link, because a path is too long or there is no room for a copy, the
 tools read the staged files as they are. The report then warns that the SBOM and the scan can list
-files that the image does not hold, and names the first file or link that did not fit. A pack with
-`--scan-fail-on` goes on too, and its gate can count findings in those files.
+files that the image does not hold, or miss files that it holds. It names the first file or link that
+did not fit, or the directory that `pack` could not use. The tools can miss a file behind a link whose
+value has `..` after another kept link, such as `/x/l/../dpkg` where `/x/l` is a kept link. A pack with
+`--scan-fail-on` goes on too, so its gate can count findings of the host, or pass without the findings
+in a missed file.
 
 #### The configuration of syft and grype
 
@@ -3085,7 +3088,8 @@ directory in the private folder of the stage. If the pack stages in the output d
 `DIR/.tmp*`, or in `/var/tmp` or `/tmp` if other users can write to `DIR`. If a place cannot hold each
 file and link, `pack` tries the next one. For a private stage, the next places are `$TMPDIR`, `/var/tmp`
 and `/tmp`. For a stage in `DIR`, they are `/var/tmp` and `/tmp`. The tree is gone when the two tools
-end, but it can stay behind if a signal ends scratchsmith while one of them runs. You can remove it.
+end, but it can stay behind if a signal ends scratchsmith while one of them runs, or if `pack` cannot
+remove it, which is a warning. You can remove it.
 
 `pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
 so both must fit at once.

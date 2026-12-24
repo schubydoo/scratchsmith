@@ -19,7 +19,8 @@ fn keeps_links(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> bool {
     mode != SymlinkMode::CopyAll && files.iter().any(is_link)
 }
 
-/// The second tree, with each file and link of the image. A drop removes it.
+/// The second tree, with each file of the staged tree, and each link that leads to a place in it. A
+/// drop removes it.
 pub(super) struct View {
     dir: tempfile::TempDir,
     root: PathBuf,
@@ -57,44 +58,58 @@ fn places(dest: &Path, goes: Goes) -> Vec<PathBuf> {
 impl View {
     /// The view of the staged tree at `dest`, if syft or grype runs and the tree keeps a link. If no
     /// place can hold it, there is a warning in its place, and the tools read `dest` itself. A gate
-    /// goes on then: grype misses no file there.
+    /// goes on then, as in 2.7.1, although grype can miss a file there.
     pub(super) fn for_tools(
         dest: &Path,
         opts: &PackOptions,
         goes: Goes,
-    ) -> (Option<Self>, Option<String>) {
+        warnings: &mut Vec<String>,
+    ) -> Option<Self> {
         let (tools, results) = match (&opts.sbom, &opts.scan) {
             (Some(_), Some(_)) => ("syft and grype", "the SBOM and the scan"),
             (Some(_), None) => ("syft", "the SBOM"),
             (None, Some(_)) => ("grype", "the scan"),
-            (None, None) => return (None, None),
+            (None, None) => return None,
         };
         if !keeps_links(dest, &opts.add_files, opts.symlinks) {
-            return (None, None);
+            return None;
         }
-        match Self::make(dest, &places(dest, goes)) {
-            Ok(view) => (Some(view), None),
-            Err(why) => {
-                let warning = format!(
-                    "cannot make a tree for {tools} in which each link leads where it leads in the \
-                     image, so {results} can list files that the image does not hold: {why}"
-                );
-                (None, Some(warning))
-            }
-        }
+        let made = Self::make(dest, &places(dest, goes), warnings);
+        let no_view = |why| {
+            warnings.push(format!(
+                "cannot make a tree for {tools} in which each link leads where it leads in the image, \
+                 so {results} can list files that the image does not hold, or miss files that it \
+                 holds: {why}"
+            ));
+        };
+        made.map_err(no_view).ok()
     }
 
     // In the first of `places` that can hold each entry. The error is about the place that leaves out
     // the fewest, with what to do.
-    fn make(dest: &Path, places: &[PathBuf]) -> std::result::Result<Self, String> {
+    fn make(
+        dest: &Path,
+        places: &[PathBuf],
+        warnings: &mut Vec<String>,
+    ) -> std::result::Result<Self, String> {
         let mut fewest: Option<(&Path, LeftOut)> = None;
         let mut failed = None;
         for place in places {
-            let made = crate::tempdir::private_tempdir_in(place, ".tmp")
-                .and_then(|dir| Self::fill(dest, dir));
-            match made {
-                Ok((view, left_out)) if left_out.is_empty() => return Ok(view),
-                Ok((_, left_out)) => {
+            let mut failed_at = |e: &std::io::Error| {
+                failed.get_or_insert(format!("{}: {e}", printable(place)));
+            };
+            let dir = match crate::tempdir::private_tempdir_in(place, ".tmp") {
+                Ok(dir) => dir,
+                Err(e) => {
+                    failed_at(&e);
+                    continue;
+                }
+            };
+            let root = dir.path().join("rootfs");
+            let view = Self { dir, root };
+            match view.fill(dest) {
+                Ok(left_out) if left_out.is_empty() => return Ok(view),
+                Ok(left_out) => {
                     if fewest
                         .as_ref()
                         .is_none_or(|(_, f)| left_out.len() < f.len())
@@ -102,10 +117,9 @@ impl View {
                         fewest = Some((place, left_out));
                     }
                 }
-                Err(e) => {
-                    failed.get_or_insert(format!("{}: {e}", printable(place)));
-                }
+                Err(e) => failed_at(&e),
             }
+            warnings.extend(view.close());
         }
         if let Some((place, left_out)) = fewest {
             return Err(cannot_hold(place, &left_out));
@@ -116,15 +130,13 @@ impl View {
 
     // The walk goes by path. In an output directory that another user can write to, that user can swap
     // an entry meanwhile, as before there was a view.
-    fn fill(dest: &Path, dir: tempfile::TempDir) -> std::io::Result<(Self, LeftOut)> {
-        let root = dir.path().join("rootfs");
-        std::fs::create_dir(&root)?;
+    fn fill(&self, dest: &Path) -> std::io::Result<LeftOut> {
+        std::fs::create_dir(&self.root)?;
         let mut left_out = Vec::new();
         // In the output directory itself, a view is below `dest`, which can be another path to there.
-        let own = dir.path().file_name().map(ToOwned::to_owned);
+        let own = self.dir.path().file_name();
         let walk = crate::walk(dest).min_depth(1).into_iter();
-        for entry in walk.filter_entry(|e| e.depth() != 1 || own.as_deref() != Some(e.file_name()))
-        {
+        for entry in walk.filter_entry(|e| e.depth() != 1 || own != Some(e.file_name())) {
             let in_image =
                 |path: &Path| Path::new("/").join(path.strip_prefix(dest).unwrap_or(path));
             let entry = match entry {
@@ -140,7 +152,7 @@ impl View {
                 }
             };
             let (kind, image) = (entry.file_type(), in_image(entry.path()));
-            let at = root.join(image.strip_prefix("/").unwrap_or(&image));
+            let at = self.root.join(image.strip_prefix("/").unwrap_or(&image));
             if kind.is_dir() {
                 match std::fs::create_dir(&at) {
                     // So is the path of each file in it.
@@ -160,7 +172,7 @@ impl View {
                 }
             }
         }
-        Ok((Self { dir, root }, left_out))
+        Ok(left_out)
     }
 
     pub(super) fn root(&self) -> &Path {
@@ -305,6 +317,13 @@ mod tests {
         )
     }
 
+    fn make(tree: &Path, places: &[PathBuf]) -> std::result::Result<View, String> {
+        let mut warnings = Vec::new();
+        let made = View::make(tree, places, &mut warnings);
+        assert_eq!(warnings, [""; 0]);
+        made
+    }
+
     // A tree with one link of each kind, beside a directory that is not in the tree.
     fn tree(base: &Path) -> PathBuf {
         let tree = base.join("rootfs");
@@ -349,7 +368,7 @@ mod tests {
     fn each_link_of_a_view_leads_inside_it_where_the_image_leads() {
         let (_tmp, base) = base();
         let tree = tree(&base);
-        let view = View::make(&tree, std::slice::from_ref(&base)).unwrap();
+        let view = make(&tree, std::slice::from_ref(&base)).unwrap();
         let root = std::fs::canonicalize(view.root()).unwrap();
         let mut links = 0;
         for entry in crate::walk(&root) {
@@ -396,14 +415,14 @@ mod tests {
         let (_tmp, base) = base();
         let tree = tree(&base);
         let before = listing(&tree);
-        let view = View::make(&tree, std::slice::from_ref(&base)).unwrap();
+        let view = make(&tree, std::slice::from_ref(&base)).unwrap();
         let ino = |path: PathBuf| std::fs::metadata(path).unwrap().ino();
         let file = "usr/lib/file";
         assert_eq!(ino(view.root().join(file)), ino(tree.join(file)));
         assert_eq!(listing(&tree), before);
         assert_eq!(view.close(), None);
         // The other way is a panic or an early return, which only drops it.
-        drop(View::make(&tree, std::slice::from_ref(&base)).unwrap());
+        drop(make(&tree, std::slice::from_ref(&base)).unwrap());
         let mut left: Vec<_> = std::fs::read_dir(&base).unwrap().collect();
         left.retain(|entry| {
             !["host", "rootfs"]
@@ -412,7 +431,7 @@ mod tests {
         });
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(listing(&tree), before);
-        let view = View::make(&tree, std::slice::from_ref(&base)).unwrap();
+        let view = make(&tree, std::slice::from_ref(&base)).unwrap();
         std::fs::remove_dir_all(view.dir.path()).unwrap();
         let said = view.close().unwrap();
         assert!(
@@ -432,7 +451,7 @@ mod tests {
             warned: true,
             within: Some(&output),
         };
-        let view = View::make(&out, &places(&out, in_place)).unwrap();
+        let view = make(&out, &places(&out, in_place)).unwrap();
         assert!(view.root().starts_with(&out), "{:?}", view.root());
         let mut names: Vec<_> = listing(view.root()).into_iter().map(|e| e.0).collect();
         names.remove(0);
@@ -456,7 +475,7 @@ mod tests {
         let tree = tree(&base);
         std::fs::set_permissions(tree.join("usr/lib/file"), Permissions::from_mode(0o751)).unwrap();
         let dir = optional!(other_file_system(&base), "no second file system");
-        let view = View::fill(&tree, dir).unwrap().0;
+        let view = make(&tree, &[dir.path().to_path_buf()]).unwrap();
         for file in ["usr/lib/file", "p/inner/file"] {
             let read = |root: &Path| std::fs::read(root.join(file)).unwrap();
             assert_eq!(read(view.root()), read(&tree));
@@ -503,9 +522,7 @@ mod tests {
         std::fs::create_dir_all(&long).unwrap();
         std::fs::create_dir(&wide).unwrap();
         // Two files, and four links whose own paths are too long.
-        let said = View::make(&tree, std::slice::from_ref(&long))
-            .err()
-            .unwrap();
+        let said = make(&tree, std::slice::from_ref(&long)).err().unwrap();
         assert!(said.contains(" and 5 more into "), "{said}");
         assert!(
             said.ends_with("Give it a shorter path in the image"),
@@ -513,7 +530,7 @@ mod tests {
         );
         assert_eq!(listing(&long).len(), 1);
         for places in [[&long, &wide], [&wide, &long]] {
-            let view = View::make(&tree, &places.map(PathBuf::clone)).unwrap();
+            let view = make(&tree, &places.map(PathBuf::clone)).unwrap();
             assert!(view.root().starts_with(&wide), "{:?}", view.root());
         }
         // The value of the one link is too long in each place.
@@ -521,12 +538,12 @@ mod tests {
         std::fs::create_dir_all(deep.join("d/".repeat(1400))).unwrap();
         put(&deep.join("file"), "x");
         symlink("/file", deep.join("d/".repeat(1400)).join("link")).unwrap();
-        let said = View::make(&deep, &[long, wide]).err().unwrap();
+        let said = make(&deep, &[long, wide]).err().unwrap();
         assert!(said.contains("/d/link into "), "{said}");
-        let err = View::make(&tree, &[base.join("none")]).err().unwrap();
+        let err = make(&tree, &[base.join("none")]).err().unwrap();
         assert!(err.contains("/none: No such file"), "{err}");
         assert!(err.ends_with(ROOM), "{err}");
-        let err = View::make(&tree, &[]).err().unwrap();
+        let err = make(&tree, &[]).err().unwrap();
         assert!(
             err.starts_with("no directory that other users cannot change. "),
             "{err}"
@@ -547,13 +564,11 @@ mod tests {
             most.current = Some(4096);
             rustix::process::setrlimit(limit, most).unwrap();
             let other = std::fs::read_link(base.join("other")).unwrap();
-            let said = View::make(&tree, std::slice::from_ref(&other))
-                .err()
-                .unwrap();
+            let said = make(&tree, std::slice::from_ref(&other)).err().unwrap();
             assert!(said.starts_with("cannot put /large into "), "{said}");
             assert!(said.ends_with(ROOM), "{said}");
             assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
-            let view = View::make(&tree, &[other, base.to_path_buf()]).unwrap();
+            let view = make(&tree, &[other, base.to_path_buf()]).unwrap();
             assert!(view.root().starts_with(base) && view.root().join("large").exists());
             return;
         }
@@ -591,8 +606,10 @@ mod tests {
     }
 
     const STATUS: &str = "/var/lib/dpkg/status";
-    const NO_VIEW: &str = "cannot make a tree for syft in which each link leads where it leads in the \
-                           image, so the SBOM can list files that the image does not hold: cannot put ";
+    const NO_VIEW: &str =
+        "cannot make a tree for syft in which each link leads where it leads in the \
+                           image, so the SBOM can list files that the image does not hold, or miss \
+                           files that it holds: cannot put ";
 
     // The record, and the link through which syft finds it, at `link`.
     fn record_behind(base: &Path, link: &str) -> Vec<AddFile> {
@@ -781,6 +798,26 @@ mod tests {
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
         let mut opts = options(record_behind(&base, STATUS));
+        opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
+        pack(id, &opts, Sink::Rootfs(base.join("out"))).unwrap();
+        assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
+    }
+
+    // The host reads the `..` after the other link from another place than the image does.
+    #[test]
+    fn a_record_behind_a_dotdot_after_a_kept_link_is_in_the_sbom() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        required!(runs("syft"), "no syft");
+        let (_tmp, base) = base();
+        put(&base.join("status"), &record("in-the-image"));
+        symlink("/data/sub", base.join("l")).unwrap();
+        symlink("/x/l/../dpkg", base.join("d")).unwrap();
+        let mut opts = options(vec![
+            added(&base.join("status"), "/data/sub/file"),
+            added(&base.join("status"), "/data/dpkg/status"),
+            added(&base.join("l"), "/x/l"),
+            added(&base.join("d"), "/y/var/lib/dpkg"),
+        ]);
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
         pack(id, &opts, Sink::Rootfs(base.join("out"))).unwrap();
         assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
