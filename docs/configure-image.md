@@ -503,7 +503,11 @@ Try these in order, and test the image after each step:
 1. **Build a static program**, if you can. The image then has no libraries.
     - Go: `CGO_ENABLED=0 go build`. [Test whether your program needs cgo](pack-go.md#pack-your-own-go-code).
     - Rust: `cargo build --release --target x86_64-unknown-linux-musl`, after
-      `rustup target add x86_64-unknown-linux-musl`
+      `rustup target add x86_64-unknown-linux-musl`. The program is then in
+      `target/x86_64-unknown-linux-musl/release/`. If the build fails with
+      `failed to find tool "x86_64-linux-musl-gcc"`, a crate compiles C code. Install `musl-gcc`, on Debian or
+      Ubuntu with `apt-get install musl-tools`. That package has no C++ compiler. If the build still fails,
+      keep your normal build and go on with step 2.
 
     A static program that uses TLS can still need [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
 
@@ -525,21 +529,20 @@ For a dynamic program that looks up host names, all steps together are:
 scratchsmith pack --strip --upx --smoke ./app
 ```
 
-If it looks up no names, add `--nss files` or `--nss none`. For a static program, leave out `--nss`.
+If it looks up no host names, add `--nss files`. If it looks up no users either, add `--nss none` instead. For
+a static program, leave out `--nss`.
 
-Four small release builds, as the bytes that `pack` reports. From left to right, each column adds a flag, and
-`--nss none` takes the place of `--nss files`:
+Four small release builds, as the bytes that `pack` reports:
 
-| Program | No flag | `--strip` | `--nss files` | `--nss none` | `--upx` |
-|---|---|---|---|---|---|
-| Rust, dynamic | 2,938,600 | 2,829,720 | 2,755,544 | 2,741,208 | 2,567,988 |
-| Rust, static (musl) | 549,800 | 439,048 | | | 206,308 |
-| Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 7,884,216 | 7,869,880 | 4,506,468 |
-| The same Go program, static | 8,266,220 | 5,597,976 | | | 2,266,088 |
+| Program | No flag | `--strip` | `--strip --upx` |
+|---|---|---|---|
+| Rust, dynamic | 2,938,600 | 2,829,720 | 2,656,500 |
+| Rust, static (musl) | 549,800 | 439,048 | 206,308 |
+| Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 4,594,988 |
+| The same Go program, static | 8,266,220 | 5,597,976 | 2,266,088 |
 
-In the two dynamic rows, the last three columns are for a program that looks up no names. An HTTP client that
-calls a host by its name needs DNS. For the Go client with cgo, `--strip --upx` with the default `--nss`
-gives 4,594,980 bytes.
+In the two dynamic rows, `--nss files` saves 74,176 bytes more, or `--nss none` 88,512. Use them only for a
+program that looks up no host names. An HTTP client normally needs DNS.
 
 These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. A static program has no NSS
 modules, so `--nss` saves nothing there. In the small dynamic Rust program, most of what is left is glibc.
