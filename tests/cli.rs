@@ -1627,6 +1627,13 @@ fn unpack_round_trips_an_oci_archive() {
     assert_eq!(report["stripped_setid"], serde_json::json!([]));
 }
 
+// The config of an image of the one uncompressed `layer`.
+fn config_of_layer(layer: &[u8]) -> Vec<u8> {
+    let ids = [format!("sha256:{}", sha256_hex(layer))];
+    serde_json::to_vec(&serde_json::json!({ "rootfs": { "type": "layers", "diff_ids": ids } }))
+        .unwrap()
+}
+
 // An OCI archive of one layer, from (path, mode, uid, gid).
 fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
     let blob = |ar: &mut tar::Builder<Vec<u8>>, name: &str, owner: (u32, u64, u64), body: &[u8]| {
@@ -1642,10 +1649,14 @@ fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
         blob(&mut layer, name, (mode, uid, gid), b"x");
     }
     let layer = layer.into_inner().unwrap();
-    let manifest = serde_json::to_vec(&serde_json::json!({ "layers": [{
-        "mediaType": "application/vnd.oci.image.layer.v1.tar",
-        "digest": format!("sha256:{}", sha256_hex(&layer)),
-    }]}))
+    let config = config_of_layer(&layer);
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "config": { "digest": format!("sha256:{}", sha256_hex(&config)) },
+        "layers": [{
+            "mediaType": "application/vnd.oci.image.layer.v1.tar",
+            "digest": format!("sha256:{}", sha256_hex(&layer)),
+        }],
+    }))
     .unwrap();
     let index = serde_json::to_vec(&serde_json::json!({ "manifests": [
         { "digest": format!("sha256:{}", sha256_hex(&manifest)) },
@@ -1654,7 +1665,7 @@ fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
     let mut archive = tar::Builder::new(Vec::new());
     let plain = (0o644, 0, 0);
     blob(&mut archive, "index.json", plain, &index);
-    for body in [&manifest, &layer] {
+    for body in [&manifest, &config, &layer] {
         let name = format!("blobs/sha256/{}", sha256_hex(body));
         blob(&mut archive, &name, plain, body);
     }
@@ -1752,7 +1763,9 @@ fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
         ar.into_inner().unwrap()
     }
     let layer = tar_of(&[("a", b"x")]);
+    let config = config_of_layer(&layer);
     let manifest = serde_json::to_vec(&serde_json::json!({
+        "config": { "digest": format!("sha256:{}", sha256_hex(&config)) },
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar",
             "digest": format!("sha256:{}", sha256_hex(&layer)),
@@ -1769,6 +1782,7 @@ fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
     .unwrap();
     let names = [
         format!("blobs/sha256/{digest}"),
+        format!("blobs/sha256/{}", sha256_hex(&config)),
         format!("blobs/sha256/{}", sha256_hex(&layer)),
     ];
     let tmp = tempfile::tempdir().unwrap();
@@ -1778,7 +1792,8 @@ fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
         tar_of(&[
             ("index.json", &index),
             (&names[0], &manifest),
-            (&names[1], &layer),
+            (&names[1], &config),
+            (&names[2], &layer),
         ]),
     )
     .unwrap();

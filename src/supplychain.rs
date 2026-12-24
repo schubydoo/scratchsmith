@@ -5,7 +5,7 @@
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
 //! SBOM runs against the staged rootfs and is usable on its own.
 
-use crate::error::tool_failed;
+use crate::error::{tool_failed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -919,7 +919,7 @@ fn run_to_end(
     let mut child = match crate::proc::spawn_watched(&mut command) {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            bail!("{tool} not found; {hint}")
+            return Err(ToolMissing(format!("{tool} not found; {hint}")).into());
         }
         Err(e) => return Err(e).with_context(|| format!("running {tool}")),
     };

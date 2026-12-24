@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -63,6 +63,17 @@ fn digest_of(blob: &[u8]) -> String {
     format!("sha256:{}", sha256_hex(blob))
 }
 
+// The digest of a layer that is gzip or not compressed, once decompressed.
+fn diff_id(layer: &[u8]) -> String {
+    let mut tar = Vec::new();
+    if layer.starts_with(&[0x1f, 0x8b]) {
+        let mut gz = flate2::read::MultiGzDecoder::new(layer);
+        gz.read_to_end(&mut tar).unwrap();
+        return digest_of(&tar);
+    }
+    digest_of(layer)
+}
+
 fn blob_path(blob: &[u8]) -> String {
     format!("blobs/sha256/{}", sha256_hex(blob))
 }
@@ -75,7 +86,15 @@ struct Image {
 }
 
 impl Image {
+    // The config gets the diff IDs of `layers`.
     fn new(config: &Value, media: &str, layers: Vec<Vec<u8>>) -> Self {
+        let mut config = config.clone();
+        let ids: Vec<_> = layers.iter().map(|layer| diff_id(layer)).collect();
+        config["rootfs"] = json!({ "type": "layers", "diff_ids": ids });
+        Image::with_config(&config, media, layers)
+    }
+
+    fn with_config(config: &Value, media: &str, layers: Vec<Vec<u8>>) -> Self {
         let config = serde_json::to_vec(config).unwrap();
         let descriptors: Vec<_> = layers
             .iter()
@@ -148,7 +167,10 @@ enum Source {
 use Source::{File, Pipe};
 
 fn unpack(archive: &[Entry], source: Source, dest: &Path, args: &[&str]) -> Output {
-    let archive = tar_of(archive);
+    unpack_bytes(&tar_of(archive), source, dest, args)
+}
+
+fn unpack_bytes(archive: &[u8], source: Source, dest: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
     cmd.arg("unpack").args(args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -162,7 +184,7 @@ fn unpack(archive: &[Entry], source: Source, dest: &Path, args: &[&str]) -> Outp
             cmd.arg("/dev/stdin").arg(dest).stdin(Stdio::piped());
             let mut child = cmd.spawn().unwrap();
             // A refusal can come before the end of the archive, and closes the pipe.
-            let _ = child.stdin.take().unwrap().write_all(&archive);
+            let _ = child.stdin.take().unwrap().write_all(archive);
             child.wait_with_output().unwrap()
         }
     }
@@ -411,5 +433,197 @@ fn an_archive_that_image_tools_read_as_another_image_is_refused() {
             let out = unpack(&archive, source, &tmp.path().join("out"), &[]);
             assert_refused(&out, &[want], &format!("{want} ({source:?})"));
         }
+    }
+}
+
+// TASK-860: `docker load` decompresses the whole archive by its first bytes, which in a tar are the
+// name of its first entry.
+#[test]
+fn an_archive_whose_first_bytes_are_compressed_data_is_refused() {
+    let shown = Image::amd64("shown");
+    let docker = json!([shown.docker_item()]);
+    let docker_save = layout(&index_of(&[&shown]), Some(&docker), &[&shown]);
+    let behind = |name: &[u8]| {
+        let mut entries = vec![file(name, "")];
+        entries.extend_from_slice(&docker_save);
+        tar_of(&entries)
+    };
+    // A zstd skippable frame that holds the whole tar, with other data after it. Its length is the
+    // rest of the first entry's name.
+    let len = u32::try_from(behind(b"").len() - 8).unwrap();
+    let mut skippable = behind(&[&[0x50, 0x2a, 0x4d, 0x18], &len.to_le_bytes()[..]].concat());
+    skippable.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0]);
+
+    for (archive, format) in [
+        (skippable, "zstd"),
+        (behind(&[0x5f, 0x2a, 0x4d, 0x18]), "zstd"),
+        (behind(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd"),
+        (behind(&[0x1f, 0x8b, 0x08]), "gzip"),
+        (behind(b"BZh"), "bzip2"),
+        (behind(&[0xfd, b'7', b'z', b'X', b'Z', 0]), "xz"),
+        // An honest archive that somebody compressed.
+        (gzip_of(&tar_of(&docker_save)), "gzip"),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let out = unpack_bytes(&archive, source, &dest, &[]);
+            let want = format!("refusing the OCI archive: its bytes start as {format} data");
+            assert_refused(&out, &[&want], &format!("{format} ({source:?})"));
+            assert!(!dest.exists(), "{format} ({source:?})");
+        }
+    }
+    // A plain archive unpacks, also one whose first name only comes near those bytes.
+    for archive in [
+        tar_of(&docker_save),
+        behind(b"BZ"),
+        behind(&[0x60, 0x2a, 0x4d, 0x18]),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let out = unpack_bytes(&archive, source, &dest, &[]);
+            assert!(out.status.success(), "{source:?}: {out:?}");
+            assert_eq!(std::fs::read(dest.join("who")).unwrap(), b"shown");
+        }
+    }
+}
+
+// TASK-861: Docker takes a layer that it already stores by its diff ID on the same lower layers, not
+// the archive's.
+#[test]
+fn a_layer_that_the_image_config_does_not_name_is_refused() {
+    let (a, b) = (tar_of(&[file("a", "a")]), tar_of(&[file("b", "b")]));
+    let (id_a, id_b) = (diff_id(&a), diff_id(&b));
+    let other = digest_of(b"another layer");
+    let upper = id_a.to_uppercase().replace("SHA256", "sha256");
+    let rootfs = |ids: Value| json!({ "rootfs": { "type": "layers", "diff_ids": ids } });
+    let count = "Each layer needs one";
+    let absent = "has no rootfs.diff_ids";
+    let list = "is not a list of strings";
+    // The config, the refusal, and whether `unpack` applied the first layer before it.
+    let cases = [
+        ("right", rootfs(json!([id_a, id_b])), None, true),
+        (
+            "wrong first",
+            rootfs(json!([other, id_b])),
+            Some("names \"sha256:"),
+            false,
+        ),
+        (
+            "wrong second",
+            rootfs(json!([id_a, other])),
+            Some("names \"sha256:"),
+            true,
+        ),
+        (
+            "swapped",
+            rootfs(json!([id_b, id_a])),
+            Some("names \"sha256:"),
+            false,
+        ),
+        (
+            "upper case",
+            rootfs(json!([upper, id_b])),
+            Some("names \"sha256:"),
+            false,
+        ),
+        ("too few", rootfs(json!([id_a])), Some(count), false),
+        (
+            "too many",
+            rootfs(json!([id_a, id_b, id_b])),
+            Some(count),
+            false,
+        ),
+        ("empty", rootfs(json!([])), Some(count), false),
+        ("null", rootfs(Value::Null), Some(absent), false),
+        (
+            "no diff_ids",
+            json!({ "rootfs": { "type": "layers" } }),
+            Some(absent),
+            false,
+        ),
+        ("no rootfs", json!({}), Some(absent), false),
+        ("not a list", rootfs(json!(id_a)), Some(list), false),
+        ("not strings", rootfs(json!([id_a, 1])), Some(list), false),
+        (
+            "RootFS",
+            json!({ "RootFS": { "diff_ids": [id_a, id_b] } }),
+            Some("read as `rootfs`"),
+            false,
+        ),
+        (
+            "Diff_IDs",
+            json!({ "rootfs": { "diff_ids": [id_a, id_b], "Diff_IDs": [other, other] } }),
+            Some("read as `diff_ids`"),
+            false,
+        ),
+    ];
+    for (case, config, want, first) in &cases {
+        for (media, layers) in [
+            (TAR, vec![a.clone(), b.clone()]),
+            (GZIP, vec![gzip_of(&a), gzip_of(&b)]),
+        ] {
+            let image = Image::with_config(config, media, layers);
+            let docker = json!([image.docker_item()]);
+            let archive = layout(&index_of(&[&image]), Some(&docker), &[&image]);
+            for source in [File, Pipe] {
+                let tmp = tempfile::tempdir().unwrap();
+                let dest = tmp.path().join("out");
+                let out = unpack(&archive, source, &dest, &[]);
+                let case = format!("{case} ({source:?}, {media})");
+                match want {
+                    Some(want) => assert_refused(&out, &[want], &case),
+                    None => assert!(out.status.success(), "{case}: {out:?}"),
+                }
+                assert_eq!(dest.join("a").exists(), *first, "{case}");
+                assert_eq!(dest.join("b").exists(), want.is_none(), "{case}");
+            }
+        }
+    }
+}
+
+// TASK-861: without `--platform` too, an image needs a config, and the archive must hold it.
+#[test]
+fn an_image_without_its_config_is_refused() {
+    let mut unnamed = Image::amd64("who");
+    let mut manifest: Value = serde_json::from_slice(&unnamed.manifest).unwrap();
+    manifest.as_object_mut().unwrap().remove("config");
+    unnamed.manifest = serde_json::to_vec(&manifest).unwrap();
+    let unnamed_archive = layout(&index_of(&[&unnamed]), None, &[&unnamed]);
+
+    let absent = Image::amd64("who");
+    let config = blob_path(&absent.config);
+    let mut absent_archive = layout(&index_of(&[&absent]), None, &[&absent]);
+    absent_archive.retain(|(name, ..)| *name != config.as_bytes());
+
+    let missing = format!("missing blob sha256:\"{}\"", sha256_hex(&absent.config));
+    for (archive, want) in [
+        (unnamed_archive, "image manifest has no config descriptor"),
+        (absent_archive, missing.as_str()),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let out = unpack(&archive, source, &dest, &[]);
+            assert_refused(&out, &[want], &format!("{want} ({source:?})"));
+            assert!(!dest.exists(), "{want} ({source:?})");
+        }
+    }
+}
+
+// TASK-861: Docker leaves `diff_ids` out of the config of an image with no layers.
+#[test]
+fn an_image_with_no_layers_needs_no_diff_ids() {
+    for rootfs in [
+        json!({ "type": "layers" }),
+        json!({ "type": "layers", "diff_ids": null }),
+        json!({ "type": "layers", "diff_ids": [] }),
+    ] {
+        let image = Image::with_config(&json!({ "rootfs": rootfs }), TAR, Vec::new());
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = layout(&index_of(&[&image]), None, &[&image]);
+        let out = unpack(&archive, File, &tmp.path().join("out"), &[]);
+        assert!(out.status.success(), "{rootfs}: {out:?}");
     }
 }

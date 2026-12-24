@@ -266,6 +266,8 @@ fn build_rootfs(
         started: Instant::now(),
         timings: Timings::default(),
     };
+    // What an earlier pack of this process left, as each image does.
+    drop(stager::take_cleared(dest));
     let (real, named) = locate_binary(binary, opts)?;
     // What a message calls it.
     let binary = if opts.sysroot.is_host() {
@@ -1474,7 +1476,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
             common.clock.timings.stage_ms += millis(copying);
         }
         let piped = output.write_pending();
-        Ok(common.and_then(|common| filled.and(piped).map(|()| common)))
+        let common = common.and_then(|common| filled.and(piped).map(|()| common));
+        Ok(name_cleared(common, &dest))
     });
     let mut common = match staged {
         Ok(common) => common?,
@@ -1497,7 +1500,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
                 warned,
                 within: Some(&output),
             };
-            let mut common = stage_rootfs(binary, goes, out_dir, &opts)?;
+            let staged = stage_rootfs(binary, goes, out_dir, &opts);
+            let mut common = name_cleared(staged, out_dir)?;
             common.clock.timings.stage_ms += lost;
             common
         }
@@ -1505,6 +1509,21 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     common.clock.started = started;
     let staged_dir = out_dir.display().to_string();
     Ok((Delivered::Rootfs { staged_dir }, common))
+}
+
+// Name the files staged in `dest` whose bits were cleared: in the report, or on standard error for a
+// failed pack, whose partial tree stays. Not for an image, whose layer sets its own modes. A stage
+// that is given up for one in the output directory does not come here, so the second names them.
+fn name_cleared(mut packed: Result<Common>, dest: &Path) -> Result<Common> {
+    let cleared = stager::take_cleared(dest);
+    if let Ok(common) = &mut packed {
+        common.warnings.extend(cleared);
+    } else {
+        for warning in cleared {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+    }
+    packed
 }
 
 fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {

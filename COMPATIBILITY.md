@@ -239,7 +239,11 @@ another file of the image, in `$TMPDIR`: the gate never checked that file. And i
 configuration file of syft or grype in the directory where `pack` runs, except `.grype.*` and
 `.syft.*` in your home directory: with it, the project under test decided what its own gate counts.
 The same goes for a link named `sbom.json` there, which led the default SBOM to a file that the user
-did not name.
+did not name. The same rule lets a
+minor or patch make a result safe in place of a refusal, with a warning and the same exit code,
+where the result itself is the hazard: `pack --no-build` clears the setuid, setgid and sticky bits
+of the files it stages, because each staged file belongs to the user who packs. A deployed tree that
+needs such a bit must set it again.
 
 ## How this is enforced
 
