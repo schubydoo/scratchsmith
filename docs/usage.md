@@ -2103,16 +2103,18 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
 [a PAX global header](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
-container runtimes make a directory that the unpacked tree lacks.
+container runtimes make a directory that the unpacked tree lacks, and about
+[an image config that names no layers](deprecations.md#a-layer-that-the-image-config-does-not-name), as
+that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. Three of them can hit honest input:
+names what it refused. Two of them can hit honest input:
 
 - an archive that somebody compressed. Decompress it first.
-- an OCI artifact that is not a container image, such as a Helm chart. `unpack` cannot read it.
-- [a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
-  `--pax-option`, if `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in the image.
+- [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
+  the latter with `--pax-option`, if a layer below has a file of its name, or if `/tmp` (or the
+  `$TMPDIR` of the tar run) is a symlink in a layer below.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2175,9 +2177,9 @@ It refuses these too:
 
 - a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes
-- an image whose config does not name each layer by its digest once decompressed, in order, in
-  `rootfs.diff_ids`, because Docker can take a layer that it already stores by that digest, on the same
-  lower layers
+- an image whose config names other layers in `rootfs.diff_ids`, by their digests once decompressed,
+  than the manifest lists, because Docker can take a layer that it already stores by that digest, on
+  the same lower layers
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 

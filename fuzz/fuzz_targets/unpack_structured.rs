@@ -510,6 +510,8 @@ struct Expect {
     refused: bool,
     // The layout itself does, so no image may unpack.
     layout_refused: bool,
+    // The first image has layers, but its config names none.
+    unnamed: bool,
 }
 
 // How many of `Spec::images` go into the archive. More than the 16 that one error names.
@@ -657,12 +659,26 @@ fn put_docker_manifest(
     );
 }
 
+// Give the config a wrong list of diff IDs for some inputs, and say whether it did. Non-zero
+// residues, for the reason `drop_first_digest` gives.
+fn tamper_diff_ids(tamper: u8, diff_ids: &mut Vec<String>) -> bool {
+    match tamper % 32 {
+        9 => diff_ids
+            .last_mut()
+            .map(|id| *id = format!("sha256:{}", "0".repeat(64)))
+            .is_some(),
+        10 => diff_ids.pop().is_some(),
+        _ => false,
+    }
+}
+
 // Assemble the OCI-layout tarball (oci-layout + index.json + blobs) into `out`.
 fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     let mut expect = Expect {
         extracted: 0,
         refused: false,
         layout_refused: false,
+        unnamed: false,
     };
     // Each layer: (blob bytes, media type string).
     let mut blobs: Vec<(String, Vec<u8>)> = Vec::new(); // (digest_name, bytes) to write
@@ -700,16 +716,10 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         blobs.push((digest, bytes));
     }
 
-    // The config names the diff ID of each layer, or a wrong list of them. Non-zero residues, for
-    // the reason `drop_first_digest` gives.
-    let wrong = match spec.tamper % 32 {
-        9 => diff_ids
-            .last_mut()
-            .map(|id| *id = format!("sha256:{}", "0".repeat(64))),
-        10 => diff_ids.pop().map(|_| ()),
-        _ => None,
-    };
-    expect.refused |= wrong.is_some();
+    let wrong = tamper_diff_ids(spec.tamper, &mut diff_ids);
+    // An empty list only gets a warning.
+    expect.unnamed = !layer_descs.is_empty() && diff_ids.is_empty();
+    expect.refused |= wrong && !expect.unnamed;
     let config_bytes = config_of(serde_json::Map::new(), &diff_ids);
     let config_digest = hex(Sha256::digest(&config_bytes));
     blobs.push((config_digest.clone(), config_bytes.clone()));
@@ -854,8 +864,9 @@ fuzz_target!(|spec: Spec| {
             );
             assert_eq!(
                 report.warnings.is_empty(),
-                spec.platform.is_none() && spec.images.is_empty(),
-                "unpack warns exactly when the index lists a second manifest"
+                spec.platform.is_none() && spec.images.is_empty() && !expect.unnamed,
+                "unpack warns exactly when the index lists a second manifest, or the config names \
+                 no layers"
             );
             for w in &report.warnings {
                 assert!(
@@ -921,8 +932,13 @@ fuzz_target!(|spec: Spec| {
                 ),
                 _ => panic!("{wanted}: {expected:?} expected, not an unpacked image"),
             }
-            // A pick applies one image and names it, so it never warns.
-            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+            // A pick applies one image and names it, so it warns only of a config that names no layers.
+            assert_eq!(
+                report.warnings.is_empty(),
+                !(expect.unnamed && matches!(expected, Pick::First)),
+                "{:?}",
+                report.warnings
+            );
         }
     }
 });

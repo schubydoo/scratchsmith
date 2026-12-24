@@ -106,6 +106,13 @@ fn run_within(
         );
     }
     let diff_ids = diff_ids(&blobs, manifest, layers.len())?;
+    if diff_ids.is_none() && !layers.is_empty() {
+        selected.warnings.push(
+            "the image config names no layers in rootfs.diff_ids, so unpack did not compare the \
+             layers with it. This can be an OCI artifact that is not a container image"
+                .to_owned(),
+        );
+    }
 
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     let mut files = 0usize;
@@ -116,7 +123,9 @@ fn run_within(
         total,
         left: total,
     };
-    for (layer, diff_id) in layers.iter().zip(&diff_ids) {
+    for (i, layer) in layers.iter().enumerate() {
+        // `diff_ids` checked the length.
+        let diff_id = diff_ids.as_ref().map(|ids| ids[i].as_str());
         files += stored.apply(layer, diff_id, dest, &mut applied)?;
     }
     let dest_canon =
@@ -153,31 +162,36 @@ fn run_within(
 // The diff IDs in the config of the image that `manifest` describes, one for each of its `layers`:
 // the digest of each layer once decompressed. Docker takes a layer that it already stores with that
 // diff ID on the same lower layers, and then does not read the archive's. So `StoredLayers::apply`
-// compares the two (TASK-861).
-fn diff_ids(blobs: &Blobs, manifest: &serde_json::Value, layers: usize) -> Result<Vec<String>> {
+// compares the two (TASK-861). `None` if the config names none, as that of an OCI artifact such as a
+// Helm chart, which can be other data than a JSON object. No runtime then has a layer to take instead.
+fn diff_ids(
+    blobs: &Blobs,
+    manifest: &serde_json::Value,
+    layers: usize,
+) -> Result<Option<Vec<String>>> {
     let config = strip_sha256(
         manifest["config"]["digest"]
             .as_str()
             .context("image manifest has no config descriptor")?,
     )?;
-    let config =
-        checked_json(&blob(blobs, config)?, Doc::Config).context("parsing image config")?;
+    let config = blob(blobs, config)?;
+    if config.trim_ascii_start().first() != Some(&b'{') {
+        return Ok(None);
+    }
+    let config = checked_json(&config, Doc::Config).context("parsing image config")?;
     // Docker leaves the key out for an image with no layers, and Go can write null.
-    let ids = match &config["rootfs"]["diff_ids"] {
-        serde_json::Value::Null if layers > 0 => bail!(
-            "the image config has no rootfs.diff_ids, which names the layers of a container image; \
-             refusing. An OCI artifact that is not an image cannot be unpacked"
-        ),
-        serde_json::Value::Null => Vec::new(),
-        ids => ids
-            .as_array()
-            .and_then(|ids| {
-                ids.iter()
-                    .map(|id| id.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .context("the rootfs.diff_ids of the image config is not a list of strings")?,
-    };
+    let ids = &config["rootfs"]["diff_ids"];
+    if ids.is_null() || ids.as_array().is_some_and(Vec::is_empty) {
+        return Ok(None);
+    }
+    let ids: Vec<String> = ids
+        .as_array()
+        .and_then(|ids| {
+            ids.iter()
+                .map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        })
+        .context("the rootfs.diff_ids of the image config is not a list of strings")?;
     if ids.len() != layers {
         bail!(
             "refusing the image: its config names {} diff IDs in rootfs.diff_ids, and its manifest \
@@ -185,7 +199,7 @@ fn diff_ids(blobs: &Blobs, manifest: &serde_json::Value, layers: usize) -> Resul
             ids.len()
         );
     }
-    Ok(ids)
+    Ok(Some(ids))
 }
 
 // The image's layers as the archive stores them, and what they may still hold once decompressed.
@@ -199,13 +213,13 @@ struct StoredLayers<'a> {
 
 impl StoredLayers<'_> {
     // Read the layer that `descriptor` names and apply it to `dest`, if it is the layer that the
-    // image config names as `diff_id`. A layer copied to a spool file of its own is checked against
-    // its digest again. A piped archive's uncompressed layer is not: `read_archive` checked it as it
-    // spooled it. Returns how many entries it extracted.
+    // image config names as `diff_id`, or the config names none. A layer copied to a spool file of
+    // its own is checked against its digest again. A piped archive's uncompressed layer is not:
+    // `read_archive` checked it as it spooled it. Returns how many entries it extracted.
     fn apply(
         &mut self,
         descriptor: &serde_json::Value,
-        diff_id: &str,
+        diff_id: Option<&str>,
         dest: &Path,
         applied: &mut Applied,
     ) -> Result<usize> {
@@ -281,7 +295,9 @@ impl StoredLayers<'_> {
             .left
             .checked_sub(tar.len.max(stored_len))
             .with_context(over)?;
-        if diff_id.strip_prefix("sha256:") != Some(unpacked.as_str()) {
+        if let Some(diff_id) =
+            diff_id.filter(|id| id.strip_prefix("sha256:") != Some(unpacked.as_str()))
+        {
             bail!(
                 "the image config names {} in rootfs.diff_ids, but layer sha256:{digest} holds \
                  sha256:{unpacked}; refusing, because a container runtime can run the layer that \
