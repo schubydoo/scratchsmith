@@ -2247,7 +2247,8 @@ fn outside_of(dest: &Path, base: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
 // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
 // no file, folder or link outside the output folder, also when planted links are on the way, and
 // each link it makes is relative and ends inside. The names are pseudo-random with a fixed seed,
-// so a failure repeats.
+// so a failure repeats. No host has the names at its root, so a stager that takes an image path for a
+// host path cannot write over a file of the host.
 #[test]
 fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
     const PARTS: [&str; 14] = [
@@ -2256,28 +2257,28 @@ fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
         "..",
         ".",
         "",
-        "usr",
-        "bin",
-        "lib",
-        "up",
-        "abs",
-        "new",
-        "libx.so.1",
-        "libx.so.1.0",
-        "a\n\u{1b}[2J",
+        "ssfz-usr",
+        "ssfz-bin",
+        "ssfz-lib",
+        "ssfz-up",
+        "ssfz-abs",
+        "ssfz-new",
+        "ssfz-libx.so.1",
+        "ssfz-libx.so.1.0",
+        "ssfz-a\n\u{1b}[2J",
     ];
     const MAX_PARTS: usize = 8;
     let tmp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
     let root = base.join("root");
-    let binary = make_file(&root.join("usr/bin/app"), b"binary");
-    let real = make_file(&root.join("usr/lib/libx.so.1.0"), b"LIB");
+    let binary = make_file(&root.join("ssfz-usr/ssfz-bin/ssfz-app"), b"binary");
+    let real = make_file(&root.join("ssfz-usr/ssfz-lib/ssfz-libx.so.1.0"), b"LIB");
     // Deeper than a name can climb, so an escape still lands in `base`, where it shows.
     let deep = base.join("d/".repeat(3 * MAX_PARTS));
     let (dest, host) = (deep.join("dest"), deep.join("host"));
     fs::create_dir_all(&host).unwrap();
     let before = outside_of(&dest, &base);
-    let planted = ["usr/bin/up", "usr/bin/abs"].map(|link| dest.join(link));
+    let planted = ["ssfz-up", "ssfz-abs"].map(|link| dest.join("ssfz-usr/ssfz-bin").join(link));
 
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut below = |n: usize| {
@@ -2290,7 +2291,7 @@ fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
     for case in 0..500 {
         // Planted links: one that climbs, and one with a host path. A pack starts with an empty
         // folder, but staging must hold without that.
-        fs::create_dir_all(dest.join("usr/bin")).unwrap();
+        fs::create_dir_all(dest.join("ssfz-usr/ssfz-bin")).unwrap();
         std::os::unix::fs::symlink("../../..", &planted[0]).unwrap();
         std::os::unix::fs::symlink(&host, &planted[1]).unwrap();
 
@@ -4039,16 +4040,16 @@ fn symlink_fixture() -> (tempfile::TempDir, PathBuf) {
     (tmp, dest)
 }
 
+// The warnings are those of a pack that adds only this link.
 fn add_link(dest: &Path, src: PathBuf, at: &str, mode: SymlinkMode) -> Result<Vec<String>> {
-    stage_added_files(
-        dest,
-        &[AddFile {
-            src,
-            dst: PathBuf::from(at),
-            bare: false,
-        }],
-        mode,
-    )
+    let files = [AddFile {
+        src,
+        dst: PathBuf::from(at),
+        bare: false,
+    }];
+    let mut warnings = stage_added_files(dest, &files, mode)?;
+    warnings.extend(dangling_links(dest, &files));
+    Ok(warnings)
 }
 
 #[test]
@@ -4192,6 +4193,74 @@ fn preserve_keeps_the_link_even_when_it_dangles() {
         .unwrap()
         .file_type()
         .is_symlink());
+}
+
+// TASK-924. Each link is judged in the finished tree, as the image reads it.
+#[test]
+fn only_a_link_that_leads_nowhere_in_the_finished_tree_is_said_to_dangle() {
+    let absent = "which is not in the image, so it will dangle";
+    let chain = "which leads to nothing in the image, so it will dangle";
+    // Each link's place and value, a file staged after them, and the links that dangle.
+    for (links, file, dangling) in [
+        (&[("/etc/a", "b")][..], "/etc/b", &[][..]),
+        (&[("/etc/a", "/opt")], "/opt/b", &[]),
+        // `..` starts at the place that the link before it leads to.
+        (
+            &[("/etc/d", "/opt/x/y"), ("/etc/a", "d/../f")],
+            "/opt/x/f",
+            &[("/etc/d", absent), ("/etc/a", absent)],
+        ),
+        (
+            &[("/etc/d", "/opt/x"), ("/etc/a", "d/../f")],
+            "/opt/x/y",
+            &[("/etc/a", absent)],
+        ),
+        (
+            &[("/etc/d", "/opt/x"), ("/etc/a", "d/../x/y")],
+            "/opt/x/y",
+            &[],
+        ),
+        (
+            &[("/etc/d", "/opt/x"), ("/etc/a", "d/../b")],
+            "/etc/b",
+            &[("/etc/d", absent), ("/etc/a", absent)],
+        ),
+        (
+            &[("/etc/a", "b"), ("/etc/b", "gone")],
+            "/etc/c",
+            &[("/etc/a", chain), ("/etc/b", absent)],
+        ),
+        (
+            &[("/etc/a", "b"), ("/etc/b", "a")],
+            "/etc/c",
+            &[("/etc/a", chain), ("/etc/b", chain)],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        let entry = |src: PathBuf, dst: &str| AddFile {
+            src,
+            dst: dst.into(),
+            bare: false,
+        };
+        let mut files = Vec::new();
+        for (i, (at, value)) in links.iter().enumerate() {
+            let src = tmp.path().join(i.to_string());
+            std::os::unix::fs::symlink(value, &src).unwrap();
+            files.push(entry(src, at));
+        }
+        files.push(entry(make_file(&tmp.path().join("file"), b"x"), file));
+        let said = stage_added_files(&dest, &files, SymlinkMode::Preserve).unwrap();
+        assert!(said.is_empty(), "{said:?}");
+        let want: Vec<String> = dangling
+            .iter()
+            .map(|(at, why)| {
+                let (_, value) = links.iter().find(|(link, _)| link == at).unwrap();
+                format!("--add-file: {at} is a symlink to {value}, {why}")
+            })
+            .collect();
+        assert_eq!(dangling_links(&dest, &files), want, "{links:?}");
+    }
 }
 
 #[test]
