@@ -287,14 +287,15 @@ not a library or an `--add-binary` program.
 1. Run the program on the host under `strace`, and use the features that load plugins:
 
     ```sh
-    strace -f -e trace=%file ./app 2>&1 | grep -v ENOENT
+    strace -f -o trace.txt -e trace=%file ./app
+    grep -v ENOENT trace.txt
     ```
 
-    The output shows each file that the program opens or looks at. For a glibc program,
+    The last command shows each file that the program opens or looks at. For a glibc program,
     `LD_DEBUG=libs ./app` also shows each library that the loader opens.
 
 2. Note each `.so` file that `scratchsmith graph ./app` does not show. To see only those lines, add
-   `| grep '\.so'` to the command of step 1. Compare the file names and not the directories, because
+   `| grep '\.so'` to the last command of step 1. Compare the file names and not the directories, because
    `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
    `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs.
@@ -318,13 +319,15 @@ scratchsmith pack \
 - If the program opens the library by a relative path, also set `--workdir` to the directory where that
   path starts.
 - If the library must have another path in the image, use
-  [`--add-binary`](#add-a-program-with-its-libraries). The pack fails if the library uses `$ORIGIN` and
+  [`--add-binary`](#add-a-program-with-its-libraries), as in
+  `--add-binary /opt/app/plugins/liba.so:/plugins/liba.so`. The pack fails if the library uses `$ORIGIN` and
   you give it another directory.
-- A glibc program finds an added library by its path. It also finds it by its soname alone, through the
-  image's `/etc/ld.so.cache`, if the file name starts with `lib` or `ld-` and holds `.so`, such as
-  `libplugin.so.1`. The soname is the name that the library records for itself. A plugin named
-  `myplugin.so` is found only by its path, or if it is in a directory that the loader searches: a search
-  path of the program, or a default directory such as `/usr/lib`.
+- A glibc program that opens the library by its path finds it.
+- If a glibc program opens the library by a name with no path, the file name decides:
+    - It starts with `lib` or `ld-` and holds `.so`, such as `libplugin.so.1`: the program finds it by its
+      soname, the name that the library records for itself.
+    - Another name, such as `myplugin.so`: the program finds it only in a directory that the loader
+      searches. That is a search path of the program, or a default directory such as `/usr/lib`.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
 
