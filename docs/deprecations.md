@@ -25,12 +25,16 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.7.2 | syft and grype [no longer read their configuration](security-changes.md#scanner-configuration-in-the-working-directory) from the directory where `pack` runs, such as a `.grype.yaml` there. Only its `fail-on-severity` still counts. In such a project, a mise or asdf shim of syft or grype can also fail | If you trust the project, set `GRYPE_CONFIG=.grype.yaml` or `SYFT_CONFIG=.syft.yaml` |
+| 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |
+| 2.7.3 | With cosign 3 before 3.1.6, `verify` now fails for an image that has [an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature). Other versions of cosign refused it before | Sign the digest of the image with `cosign sign` |
+| 2.7.3 | In `verify --certificate-identity-regexp`, each alternative of a pattern with <code>&#124;</code> [matches only at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored) | Write what can come before it, as in <code>^(a&#124;.&#42;b)$</code> |
+| 2.7.2 | syft and grype [ignore a configuration file](security-changes.md#scanner-configuration-in-the-working-directory) in the directory where `pack` runs, such as `.grype.yaml`. `pack` still applies the `fail-on-severity` value of a grype file there | If you trust the project, set `GRYPE_CONFIG=.grype.yaml` or `SYFT_CONFIG=.syft.yaml` |
+| 2.7.2 | In a project with such a file, a [mise or asdf shim](security-changes.md#scanner-configuration-in-the-working-directory) of syft or grype can fail | Set the same variable, or put the real program first in `PATH` |
 | 2.7.2 | `--scan-fail-on` fails if `pack` [cannot make a file readable](security-changes.md#scan-file-without-owner-read) for the scan | Give the owner read access to the source file |
 | 2.7.2 | A link at the default `sbom.json` is [replaced by a file](security-changes.md#link-at-the-default-sbom-path) | To write through the link, pass `--sbom-file sbom.json` |
 | 2.7.2 | A file in a `--no-build` directory has [no setuid, setgid or sticky bit](security-changes.md#setuid-file-in-a-no-build-rootfs) | Set the owner and the mode where you deploy the files |
 | 2.7.0 | `--scan-fail-on` fails if grype [could not unpack or copy a file](security-changes.md#scan-fail-on-file-not-checked) of the image | Set `TMPDIR` to a writable directory with more room |
-| 2.7.0 | `--no-build` fails if another user [has an entry in the output directory](security-changes.md#output-directory-that-changes-while-pack-runs), or can change the directory and changes the files during the pack | Use a new directory that only you can change |
+| 2.7.0 | `--no-build` fails if the output directory [holds a file or directory of another user](security-changes.md#output-directory-that-changes-while-pack-runs), or if another user adds, replaces or removes files there while `pack` runs | Use a new directory that only you can change |
 | 2.7.0 | Each [`--ca-certs`](configure-image.md#add-ca-certificates-or-the-time-zone) image has a new digest | Update a digest that you pinned |
 | 2.7.0 | [`--smoke`](check-image.md#smoke-run-the-image) with `--runtime nerdctl` fails if the container never started | Fix what the engine's message names |
 | 2.6.5 | Outside GitHub Actions, a [failed write to standard output](reference.md#when-output-cannot-be-written) exits `1`. Before, it exited `134`, or `0` for an output that was open only for reading | Do not close the pipe early, as a pipe into `head` does |
@@ -51,6 +55,26 @@ input that 3.0 refuses or reads in another way. [Deprecated input shapes](#depre
 says what to write instead.
 
 To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
+
+### New in 2.x
+
+The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
+has all of them.
+
+- **2.7:** [`pack github`](pack-go.md#fetch-and-pack-a-github-release-file) packs a file of a GitHub release.
+  [`--cgo-confine`](pack-go.md#build-with-cgo) limits what a cgo build can read. The container images are
+  also on Docker Hub.
+- **2.5:** [`pack go`](pack-go.md#fetch-and-pack-a-go-module) builds a Go module and packs it, with
+  `--cgo` if it needs cgo. [Hooks](ci.md#run-your-own-steps-before-and-after-a-pack) run your commands
+  before and after a pack.
+- **2.4:** [`--sysroot`](platforms.md#pack-against-a-sysroot) reads the libraries under another root, also
+  for another architecture. `unpack --platform` picks one image of a multi-arch archive.
+- **2.3:** `pack` takes [musl programs](platforms.md#pack-a-musl-binary) on x86_64.
+  [`verify`](verifying.md#with-scratchsmith-verify) checks the signature that `--sign` made.
+- **2.1:** [`--add-binary`](configure-image.md#add-a-program-with-its-libraries) adds a second program with
+  its libraries, and [`--tmp`](configure-image.md#add-a-writable-tmp) adds a writable `/tmp`.
+  [`--push-untagged`](usage.md#push-without-a-tag) pushes without a tag. `lint --format json` prints the
+  report as JSON.
 
 ## Deprecated input shapes
 

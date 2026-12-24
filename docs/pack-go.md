@@ -17,8 +17,10 @@ scratchsmith pack ./app
 With `CGO_ENABLED=0` the program is static, so the image holds no libraries. The pack prints a warning that
 it staged no NSS modules. That is expected.
 
-If your program needs cgo, build it with cgo on. Pack it on the host that built it, because the image gets
-the libc of the host where you run `pack`:
+Does your program need cgo? Build it with `CGO_ENABLED=0` first and test it. The packages `net` and `os/user`
+alone do not need cgo. Use cgo if the build fails, or if a feature fails when you run the program (some
+packages, such as SQLite drivers, say so only then). Pack a cgo program on the host that built it, because
+the image gets the libc of the host where you run `pack`:
 
 ```sh
 CGO_ENABLED=1 go build -o app .

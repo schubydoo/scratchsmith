@@ -72,7 +72,11 @@ Each release from v1.0.0 on also ships a CycloneDX SBOM of Scratchsmith's own de
 file is `scratchsmith-v<ver>.cdx.json`, and it is listed in `checksums.txt`, so the signature and
 provenance cover it too. It reflects the `Cargo.lock` graph of the `scratchsmith` package, so it
 includes build- and dev-dependencies, not only the crates that link into the shipped binary. It
-leaves out the fuzz harness, which shares the lockfile but does not ship.
+leaves out the fuzz harness, which shares the lockfile but does not ship. To download it:
+
+```sh
+gh release download v<ver> --repo schubydoo/scratchsmith --pattern scratchsmith-v<ver>.cdx.json
+```
 
 ### Docker Hub, floating tags and pre-releases
 
@@ -110,9 +114,11 @@ It shows that the file is in the release, not who built it. So run it in additio
 ### Verifying from the bundle
 
 To check the provenance against the `scratchsmith.intoto.jsonl` that ships in the release, instead
-of fetching it from GitHub, pass it with `--bundle`:
+of fetching it from GitHub, download it and pass it with `--bundle`:
 
 ```sh
+gh release download v<ver> --repo schubydoo/scratchsmith --pattern scratchsmith.intoto.jsonl
+
 gh attestation verify scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith \
   --bundle scratchsmith.intoto.jsonl \
   --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
@@ -177,12 +183,16 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 ```
 
 - **Identity:** give exactly one of `--certificate-identity` (an exact value) and
-  `--certificate-identity-regexp`. A pattern must start with `^`. cosign matches a pattern
-  anywhere in the identity, so without the anchor a longer identity that contains it passes too.
-  verify anchors the whole pattern, so in `^a|b` the `b` also matches only
+  `--certificate-identity-regexp` (a pattern).
+- **What the pattern accepts:** the pattern above ends after the `@`, so it accepts every branch and tag of
+  that workflow. To accept only version tags, end it with
+  `@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$`. To accept one branch, end it with `@refs/heads/main$`.
+- **The start of a pattern:** it must be `^`. Without it, a longer identity that contains the pattern would
+  pass too. To match text further in on purpose, write what can come before it, as in
+  `^.*@example\.com$`.
+- **A pattern with `|`:** each alternative matches only
   [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
-  The end stays open. To close it, give each alternative its own `$`, or write `^(a|b)$`. To match
-  text further in on purpose, write what can come before it, as in `^.*@example\.com$`.
+  The `$` closes only the alternative where it stands. So write `^(a|b)$`.
 - **`--sbom`:** also checks the SBOM attestation, of the type that `--sbom-format` names
   (`cyclonedx-json` by default, the same values as `pack`). Leave it out for an image signed
   with no SBOM, or for an index.

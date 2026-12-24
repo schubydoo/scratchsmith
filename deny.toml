@@ -22,8 +22,7 @@ skip = [
     { crate = "base64@0.22", reason = "older major still used by docker_credential" },
     # syn 2 via oci-spec 0.10: derive_builder 0.20 (its core and macro crates, darling_core and
     # darling_macro), getset and strum_macros. On Android jni-macros and jni-sys-macros (reqwest)
-    # also pull it in. `cargo tree -i syn@2 --target all --depth 1` lists them, and two windows
-    # macro crates that no single target builds.
+    # also pull it in. `cargo tree -i syn@2 --target all --depth 1` lists them.
     { crate = "syn@2", reason = "proc-macro crates under oci-client not yet on syn 3" },
 ]
 

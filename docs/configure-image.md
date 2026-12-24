@@ -293,7 +293,9 @@ not a library or an `--add-binary` program.
     The output shows each file that the program opens or looks at. For a glibc program,
     `LD_DEBUG=libs ./app` also shows each library that the loader opens.
 
-2. Note each `.so` file that `scratchsmith graph ./app` does not show. Leave out `libnss_files` and
+2. Note each `.so` file that `scratchsmith graph ./app` does not show. To see only those lines, add
+   `| grep '\.so'` to the command of step 1. Compare the file names and not the directories, because
+   `strace` and `graph` can show the same library under two paths. Leave out `libnss_files` and
    `libnss_dns`, which `pack` adds by default.
 3. Note each configuration file and data file that the program needs.
 
@@ -318,6 +320,11 @@ scratchsmith pack \
 - If the library must have another path in the image, use
   [`--add-binary`](#add-a-program-with-its-libraries). The pack fails if the library uses `$ORIGIN` and
   you give it another directory.
+- A glibc program finds an added library by its path. It also finds it by its soname alone, through the
+  image's `/etc/ld.so.cache`, if the file name starts with `lib` or `ld-` and holds `.so`, such as
+  `libplugin.so.1`. The soname is the name that the library records for itself. A plugin named
+  `myplugin.so` is found only by its path, or if it is in a directory that the loader searches: a search
+  path of the program, or a default directory such as `/usr/lib`.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
 
@@ -376,7 +383,7 @@ warning. `pack` and `graph` fail with `unresolved dependencies` in these cases:
 - The program needs `libb.so` directly, or through only one library.
 - Another `--include` library needs `libb.so`, and you name it before `liba.so`.
 
-In either case, if the loader first finds a file that scratchsmith refuses, such as a text file, the
+When `pack` warns, and the loader first finds a file that scratchsmith refuses, such as a text file, the
 warning names that file. The image can also hold another copy of a library than the loader's search leads
 to, and the warning does not always say so.
 
@@ -490,7 +497,7 @@ that module out with `--nss`. For the reason, see
 Try these in order, and test the image after each step:
 
 1. **Build a static program**, if you can. The image then has no libraries.
-    - Go: `CGO_ENABLED=0 go build`
+    - Go: `CGO_ENABLED=0 go build`. [Test whether your program needs cgo](pack-go.md#pack-your-own-go-code).
     - Rust: `cargo build --release --target x86_64-unknown-linux-musl`, after
       `rustup target add x86_64-unknown-linux-musl`
 
@@ -498,14 +505,26 @@ Try these in order, and test the image after each step:
 
 2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
    show less.
-3. **`--nss`** leaves out [modules for name lookups](#trim-the-nss-modules). `--nss files` leaves out DNS.
-   Use it if the program looks up no host names. `--nss none` also leaves out the user files. Use it
-   only if the program looks up no users either.
+3. **`--nss`** names the [modules for name lookups](#trim-the-nss-modules) that stay in the image. The
+   default is `files,dns`.
+    - `--nss files` drops DNS. Use it if the program looks up no host names.
+    - `--nss none` drops all modules, and `/etc/passwd` and `/etc/group` too. Use it only if the program
+      looks up no users either.
+
 4. **`--upx`** compresses the program, but not its libraries. The program starts more slowly and can
    break, so check the image with `--smoke`. A scan cannot see all that is in the compressed program, so
    [some flags do not go with it](#compress-with-upx).
 
-Four small release builds, as the bytes that `pack` reports. Each column adds one flag to the ones before it:
+For a dynamic program that looks up host names, all steps together are:
+
+```sh
+scratchsmith pack --strip --upx --smoke ./app
+```
+
+If it looks up no names, add `--nss files` or `--nss none`. For a static program, leave out `--nss`.
+
+Four small release builds, as the bytes that `pack` reports. From left to right, each column adds a flag, and
+`--nss none` takes the place of `--nss files`:
 
 | Program | No flag | `--strip` | `--nss files` | `--nss none` | `--upx` |
 |---|---|---|---|---|---|
@@ -513,6 +532,10 @@ Four small release builds, as the bytes that `pack` reports. Each column adds on
 | Rust, static (musl) | 549,800 | 439,048 | | | 206,308 |
 | Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 7,884,216 | 7,869,880 | 4,506,468 |
 | The same Go program, static | 8,266,220 | 5,597,976 | | | 2,266,088 |
+
+In the two dynamic rows, the last three columns are for a program that looks up no names. An HTTP client that
+calls a host by its name needs DNS. For the Go client with cgo, `--strip --upx` with the default `--nss`
+gives 4,594,980 bytes.
 
 These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. A static program has no NSS
 modules, so `--nss` saves nothing there. In the small dynamic Rust program, most of what is left is glibc.

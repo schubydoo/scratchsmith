@@ -5,8 +5,9 @@ musl Linux** ELF binary (plus its resolved shared libraries), a Go program it bu
 module (`pack go`), or a GitHub release file (`pack github`), into a minimal `FROM scratch` OCI
 image. This guide covers how to propose changes.
 
-Report bugs and request features through the [issue tracker][issues] first. For a bug,
-use the Bug Report template. For an idea, use the Feature Request template.
+For a small fix, open a pull request directly. You need no issue. For a new feature or a larger change,
+open an issue in the [issue tracker][issues] first, with the Feature Request template. To report a bug
+that you do not fix yourself, use the Bug Report template.
 
 [issues]: https://github.com/schubydoo/scratchsmith/issues
 
@@ -29,7 +30,7 @@ current stable.
 git clone https://github.com/schubydoo/scratchsmith
 cd scratchsmith
 cargo build
-cargo test            # a test whose tool is missing is skipped
+cargo test            # a test whose optional tool is missing is skipped
 cargo run -- doctor   # shows which external tools you have
 ```
 
@@ -93,8 +94,8 @@ On your own machine, the tools in this list are optional. If one is absent, its 
 You need this section only if a test fails in CI, if `CI` is set on your machine, or if you change a
 workflow.
 
-A skipped test is recorded as a pass. A runner that loses a tool then reports a green suite having run
-nothing. So in CI, a missing tool from the list below **fails** the test instead of skipping it. This is
+A skipped test is recorded as a pass. If a runner loses a tool, its tests are skipped, and the suite is still
+green. So in CI, a missing tool from the list below **fails** the test instead of skipping it. This is
 the strict gate. The workflow installs or guarantees everything on the list, so a miss there is a broken
 runner.
 

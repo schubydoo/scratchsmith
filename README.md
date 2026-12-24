@@ -15,8 +15,9 @@
   <a href="https://blog.rust-lang.org/2026/05/28/Rust-1.96.0/"><img src="https://img.shields.io/badge/MSRV-1.96-blue" alt="MSRV 1.96"></a>
 </p>
 
-Scratchsmith packs a prebuilt dynamic Linux binary and its shared libraries into a minimal, non-root `FROM scratch` OCI image, with no Dockerfile.
-It can also write an SBOM, scan the image for known vulnerabilities, and sign a pushed image.
+Scratchsmith puts a compiled Linux program and the libraries it needs into a small container image, with no Dockerfile.
+The image is a `FROM scratch` OCI image for Docker, podman and other engines, and it runs as a non-root user. The program can be a prebuilt dynamic binary, also one that you cannot recompile.
+Scratchsmith can also write an SBOM, scan the image for known vulnerabilities, and sign a pushed image.
 
 ## Install
 
@@ -44,7 +45,7 @@ docker run --rm scratchsmith/id:packed
 To pack your own program, give its path. Four things to know first:
 
 1. Pack a compiled program, not a script.
-2. The libraries in the image come from this host. Pack on a host at least as new as the one that built the program.
+2. The libraries in the image come from this host. Pack on a Linux release at least as new as the one that built the program. If the program runs on this host, that is normally the case. If a glibc program needs a newer glibc, libstdc++ or libgcc_s than the image has, `pack` prints a warning.
 3. The image has no CA certificates. Add `--ca-certs` if the program uses HTTPS.
 4. For your own Go code, run `go build` and pack the file. `pack go` is for a published module.
 
@@ -70,7 +71,7 @@ You get a non-root image without a hand-written multi-stage build. Add `--sbom` 
 
 ## How it works
 
-- Resolve: Scratchsmith finds the binary's shared libraries by the loader's own rules (RPATH/RUNPATH/`$ORIGIN`, the interpreter, versioned soname symlinks). It supports a dynamic glibc ELF, and a musl/Alpine one on x86_64.
+- Resolve: Scratchsmith finds the shared libraries that the program needs, by the same rules as the program's own loader. It supports a dynamic glibc program, and a musl one (Alpine) on x86_64.
 - Stage: it copies the loader and the libraries, and recreates the soname symlinks. It adds minimal `passwd` and `group` files. For glibc, it also stages the NSS modules and a working `nsswitch.conf`.
 - Assemble: it builds a non-root image with reproducible layers.
 
@@ -78,7 +79,7 @@ You get a non-root image without a hand-written multi-stage build. Add `--sbom` 
 
 ## Usage
 
-The image is `scratchsmith/<name>:packed`, where `<name>` is the file name in lowercase. [Usage](docs/usage.md#quick-start) has the full naming rule.
+The image is `scratchsmith/<name>:packed`, where `<name>` is the file name in lowercase. [Usage](docs/usage.md#quick-start) has the full naming rule. To use another name, run `docker tag`, or push with `--push <reference>`.
 
 ### Build and pack a Go program
 
@@ -99,9 +100,11 @@ scratchsmith pack --oci-archive ./app.oci.tar ./app       # an OCI archive (skop
 scratchsmith pack --push ghcr.io/you/app:latest ./app     # straight to a registry
 ```
 
-### In GitHub Actions
+<a id="in-github-actions"></a>
 
-The [GitHub Action](docs/github-action.md) installs scratchsmith and packs in a workflow. For GitLab CI, Jenkins and others, see [Other CI systems](docs/ci.md#other-ci-systems-gitlab-ci-jenkins).
+### In CI: GitHub Actions, GitLab CI, Jenkins
+
+On GitHub, the [GitHub Action](docs/github-action.md) installs scratchsmith and packs in a workflow. For GitLab CI, Jenkins and others, see [Other CI systems](docs/ci.md#other-ci-systems-gitlab-ci-jenkins).
 
 ### More recipes
 

@@ -12,11 +12,6 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
-link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
-If `--symlinks` keeps a link of an added file, see
-[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
-
 To set up all gates for a CI job, see [Security gates in CI](#security-gates-in-ci).
 [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) has the units of `--max-size`.
 
@@ -35,6 +30,23 @@ Other sections hold the related rules:
   the login rules of `--push`, `index` and `verify`.
 - [The `pack` JSON report](reference.md#the-pack-json-report) lists the fields of the report, such as `sbom`,
   `scan`, `smoke_ok` and `size`.
+
+## Write an SBOM
+
+`--sbom` lists what is in the image. It needs `syft`:
+
+```sh
+scratchsmith pack --sbom ./app
+```
+
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`:
+
+- If `sbom.json` is already there as a normal file, `pack` overwrites it.
+- If it is a symlink, `pack` replaces the link with a new file and prints a warning.
+
+The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
+added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan). To attach the SBOM to a
+pushed image, see [Sign the pushed image](usage.md#sign-the-pushed-image).
 
 ## Security gates in CI
 
@@ -72,9 +84,8 @@ A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so
   then fails.
 
 In the GitHub Action, use the inputs `scan-fail-on`, `deny`, `require`, `max-size` and `smoke` (see
-[Inputs](github-action.md#inputs)). Install syft and grype in an earlier step. The action has no input for
-`lint`, and it does not put scratchsmith on the `PATH`. To run `lint`, install scratchsmith with
-[`install.sh`](installation.md#one-line-install) in a step of your own.
+[Inputs](github-action.md#inputs)). [Security gates in GitHub Actions](#security-gates-in-github-actions)
+has the steps.
 
 ### List the findings
 
@@ -91,6 +102,69 @@ grype dir:./rootfs
 needs a host with a dpkg or an rpm database, and fails on another one. A grype that you run by hand reads
 the `.grype.yaml` of the directory where you run it, and
 [the gate does not](#the-configuration-of-syft-and-grype). So the two lists can differ.
+
+### Accept a finding that has no fix
+
+The gate also fails on a finding that the distribution does not fix. In the list of grype, `FIXED IN` then
+shows `(won't fix)` or is empty. If a fix exists, update the host and pack again. If there is none, and you
+accept the risk, name the finding in a file, such as `grype-accepted.yaml`:
+
+```yaml
+ignore:
+  # Say here why you accept it, and until when.
+  - vulnerability: CVE-2026-146837
+    package:
+      name: libc6
+```
+
+Give the file to grype with `GRYPE_CONFIG`:
+
+```sh
+GRYPE_CONFIG=grype-accepted.yaml scratchsmith pack --scan-fail-on high ./app
+```
+
+The gate still fails on every other finding. Name each finding on its own. A rule for all findings with no
+fix, such as `fix-state: wont-fix`, also hides the next one. Have changes to this file reviewed like code.
+
+For this run, `GRYPE_CONFIG` replaces your own `~/.grype.yaml` and a `.grype.yaml` of the project. The
+`fail-on-severity` of those files then does not count, so pass `--scan-fail-on`.
+
+### Security gates in GitHub Actions
+
+A GitHub-hosted runner has no syft and no grype. Put these steps after your build. To push and sign, use
+them in the workflow of [Push to GHCR and sign](github-action.md#push-to-ghcr-and-sign), in place of its
+scratchsmith step. For the gates alone, leave out the `args` line:
+
+```yaml
+- uses: anchore/sbom-action/download-syft@<sha>    # pin it, as with every action
+- uses: anchore/scan-action/download-grype@<sha>
+  id: grype
+- name: Put grype on the PATH
+  env:
+    GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
+  run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
+- name: Check the hardening
+  run: |
+    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \
+      | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
+    "$RUNNER_TEMP/scratchsmith/scratchsmith" lint \
+      --fail-on no-pie --fail-on no-relro --fail-on no-nx ./dist/app
+- uses: schubydoo/scratchsmith@v<ver>
+  id: pack
+  # env:                                   # only if you accept findings
+  #   GRYPE_CONFIG: grype-accepted.yaml    # the file must be in your repository
+  with:
+    binary: ./dist/app
+    sbom: true
+    scan-fail-on: high
+    max-size: 50MB
+    args: --push ghcr.io/you/app:${{ github.ref_name }} --sign
+```
+
+- For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`. It fails `no-pie` and `no-relro`.
+- The action has no input for `lint` and does not put scratchsmith on the `PATH`, so the job installs it for
+  that step.
+- The shell commands of these steps were tested on their own. The whole workflow was not run.
 
 ### What the scan gate can miss
 
