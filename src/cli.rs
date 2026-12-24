@@ -290,8 +290,8 @@ pub struct Cli {
     #[arg(long, value_enum, value_name = "SHELL")]
     pub completions: Option<Shell>,
     /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
-    /// check of a push, and the environment variables that a --cgo-confine build does not get, or
-    /// gets with another value.
+    /// check of a push, a stored registry login that is not used, and the environment variables
+    /// that a --cgo-confine build does not get, or gets with another value.
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]

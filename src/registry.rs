@@ -83,7 +83,7 @@ pub fn push_to_registry(
     let by_digest = by_digest(&reference, &pushed_digest);
 
     let digest_ref = rt.block_on(async {
-        let auth = auth.await?;
+        let (auth, _) = auth.await?;
         // The pack report is the single user-facing line (like the other sinks); don't
         // print here too.
         client
@@ -151,10 +151,7 @@ fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
         // The first names only the registry, which the user typed. The second is url::ParseError's
         // fixed text per variant about the registry address.
         e @ (E::UntrustedTokenRealm { .. } | E::UrlParseError(_)) => (e.to_string(), None),
-        E::RegistryTokenDecodeError(_) => (
-            "the answer of the token server holds no token".to_string(),
-            None,
-        ),
+        E::RegistryTokenDecodeError(_) => (NO_TOKEN.to_string(), None),
         // http's fixed text for a token that no header can hold. Other GenericError sites carry
         // dynamic text, such as the one for a realm that reqwest takes for too long a URL. But for
         // that one, these arms are all that blob_exists returns in oci-client 0.20.0: re-read them
@@ -172,7 +169,7 @@ fn blob_check_failure(err: OciDistributionError) -> BlobCheckFailure {
         ),
     };
     BlobCheckFailure {
-        shown: registry_error(anyhow::Error::msg(text)).to_string(),
+        shown: shown(&text),
         denied: matches!(status, Some(401 | 403)),
     }
 }
@@ -383,7 +380,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
         client, rt, auth, ..
     } = open_session(reference, Access::Pull)?;
     let (raw, served) = rt.block_on(async {
-        let auth = auth.await?;
+        let (auth, _) = auth.await?;
         client
             .pull_manifest_raw(reference, &auth, CHILD_MANIFEST_TYPES)
             .await
@@ -505,13 +502,13 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         last_put,
     } = open_session(&target_ref, Access::Push)?;
     rt.block_on(async {
-        let auth = auth.await?;
+        let (auth, holds_login) = auth.await?;
         // On a registry that sends a Bearer challenge, get the pull token once. The fetches
         // below share the cache, and on a cold cache each would ask for its own token. A
-        // failure here is left to the fetches, which report it per source as before. With a Basic
-        // login held (`hold_basic`), this asks without it. A registry that still asks for Basic
-        // gives no token, so the login stays held.
-        if let Some((_, first)) = source_refs.first() {
+        // failure here is left to the fetches, which report it per source as before. Not with a
+        // Basic login held: this asks without it, so a registry that asks for Bearer by now would
+        // give an anonymous token, which takes the login's place.
+        if let Some((_, first)) = source_refs.first().filter(|_| !holds_login) {
             let _ = client.auth(first, &auth, RegistryOperation::Pull).await;
         }
         // `buffered` keeps input order, so the index and its digest do not depend on which
@@ -612,7 +609,7 @@ pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)
             "source {source} is itself a multi-arch index ({}); pass the single-arch images, \
              not an index",
             // A registry-served string, matched only by a substring test above.
-            crate::display::escape_for_display(&media_type)
+            shown(&media_type)
         );
     }
     let config_digest = manifest
@@ -679,7 +676,7 @@ fn build_index(children: &[Child]) -> Result<OciImageIndex> {
                 "two source images resolve to the same platform {}; each platform must be \
                  unique in an index",
                 // The os/arch/variant strings come from a registry-served config blob.
-                crate::display::escape_for_display(&platform_label(c))
+                shown(&platform_label(c))
             );
         }
     }
@@ -760,7 +757,7 @@ fn digest_ref_from<'a>(
             return PushedDigest::Mismatch(anyhow::anyhow!(
                 "the registry reported digest {} for the manifest just pushed, but that \
                  manifest's digest is {pushed}",
-                crate::display::escape_for_display(reported)
+                shown(reported)
             ));
         }
         confirmed = true;
@@ -999,8 +996,7 @@ async fn login_with_password(
     pass: String,
 ) -> Result<RegistryAuth> {
     // Text from a registry or token host in `why` is escaped where it is made, so escaping all of it
-    // again would double each backslash. A transport error of the login exchange is not. This keeps
-    // one line either way.
+    // again would double each backslash. This keeps one line whatever a caller passes.
     let without_login = |why: &str| {
         let why = crate::display::escape_if_line_breaking(why);
         crate::stderr::line(format_args!(
@@ -1015,10 +1011,16 @@ async fn login_with_password(
             late,
         } => (realm, service, late),
         Challenge::Other => return Ok(RegistryAuth::Basic(user, pass)),
-        Challenge::None => return Ok(RegistryAuth::Anonymous),
+        Challenge::None => {
+            crate::verbose::line(|| {
+                format!(
+                    "{endpoint} asks for no login at /v2/, so the stored login for it is not used"
+                )
+            });
+            return Ok(RegistryAuth::Anonymous);
+        }
         Challenge::Failed(why) => return without_login(&why),
     };
-    let shown = crate::display::escape_for_display;
     url.query_pairs_mut()
         .append_pair("service", &service)
         .append_pair("scope", scope);
@@ -1027,6 +1029,7 @@ async fn login_with_password(
         .basic_auth(&user, Some(&pass))
         .send()
         .await
+        .map_err(registry_error)
         .with_context(|| format!("logging in at {}", shown(url.as_str())));
     let redirected = matches!(&res, Ok(r) if r.status().is_redirection());
     let token = match res {
@@ -1101,20 +1104,20 @@ async fn anonymous_token(
         url.query_pairs_mut().append_pair("service", &service);
     }
     url.query_pairs_mut().append_pair("scope", scope);
-    let shown = crate::display::escape_for_display(url.as_str());
-    let request = http.get(url).build().map_err(BoxError::from);
+    let asked = shown(shown_url(&url).as_str());
+    let request = http.get(url).build().map_err(with_shown_url);
     let res = match request {
         Ok(request) => follow(http, request).await,
-        Err(e) => Err(e),
+        Err(e) => Err(e.into()),
     };
     let res = res
-        .map_err(anyhow::Error::from_boxed)
-        .with_context(|| format!("asking {shown} for an anonymous token"))?;
+        .map_err(|e| registry_error(anyhow::Error::from_boxed(e)))
+        .with_context(|| format!("asking {asked} for an anonymous token"))?;
     let url = res.url().clone();
     if res.status().is_redirection() {
         bail!(
             "the token endpoint {} answered with a redirect ({}) that scratchsmith cannot follow",
-            crate::display::escape_for_display(shown_url(&url).as_str()),
+            shown(url.as_str()),
             res.status()
         );
     }
@@ -1139,7 +1142,7 @@ enum Challenge {
 }
 
 // The waits before each probe of `/v2/`. A failed probe says nothing about the login, so a short
-// outage must not turn into a push without it.
+// outage must not turn into a push without it. An answer can ask for a longer wait.
 const PROBE_WAITS: [Duration; 4] = [
     Duration::ZERO,
     Duration::from_millis(250),
@@ -1147,15 +1150,20 @@ const PROBE_WAITS: [Duration; 4] = [
     Duration::from_secs(2),
 ];
 
+// The longest wait that a `Retry-After` header gets. The registry chooses its value.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
+
 // The auth challenge that `/v2/` answers with, its realm checked by `token_realm`. Both logins use
-// it, so both see every challenge and the same checks (TASK-468). A failed probe is repeated, and
-// each repeat gets every check. A registry that cannot be reached at the first try is an error.
+// it, so both see every challenge and the same checks (TASK-468). A failed probe is repeated if
+// that can help, and each repeat gets every check. A registry that cannot be reached at the first
+// try is an error.
 async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challenge> {
     let mut why = String::new();
     let mut answered = None;
+    let mut asked = Duration::ZERO;
     for (n, wait) in PROBE_WAITS.into_iter().enumerate() {
-        tokio::time::sleep(wait).await;
-        match probe_v2(http, endpoint).await {
+        tokio::time::sleep(wait.max(asked)).await;
+        let failed = match probe_v2(http, endpoint).await {
             Ok(Probe::Answer {
                 answer,
                 redirected,
@@ -1164,10 +1172,12 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
                 answered = Some((answer, plain_hop, redirected || n > 0));
                 break;
             }
-            Ok(Probe::Failed(e)) => why = e,
-            Err(e) if n == 0 => return Err(e),
-            Err(e) => why = crate::display::escape_for_display(&format!("{e:#}")),
-        }
+            Err(failed) if n == 0 => return Err(anyhow::Error::msg(failed.why)),
+            Ok(Probe::Failed(failed)) | Err(failed) => failed,
+        };
+        why = failed.why;
+        let Some(after) = failed.again else { break };
+        asked = after.min(RETRY_AFTER_MAX);
     }
     let Some((probe, plain_hop, late)) = answered else {
         return Ok(Challenge::Failed(why));
@@ -1183,7 +1193,6 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
             Challenge::None
         });
     };
-    let shown = crate::display::escape_for_display;
     // Anyone on the path of a plain http answer could name an https realm of their own.
     if let Some(hop) = plain_hop {
         anyhow::bail!(
@@ -1228,22 +1237,44 @@ enum Probe {
         redirected: bool,
         plain_hop: Option<reqwest::Url>,
     },
-    // No challenge, but a 429 or 5xx, or a redirect target that gave no answer. Why, escaped.
-    Failed(String),
+    // No challenge, but a 429 or 5xx, or a redirect target that gave no answer.
+    Failed(FailedProbe),
+}
+
+struct FailedProbe {
+    // Escaped for display.
+    why: String,
+    // Whether to probe again, after this wait or a longer one.
+    again: Option<Duration>,
+}
+
+// Whether a request that got no answer is worth another try. An address that reqwest cannot ask
+// and a certificate that is not trusted stay as they are. No crate here names the rustls type, so
+// the certificate is known by its text.
+fn can_pass(e: &reqwest::Error) -> bool {
+    let untrusted = std::iter::successors(std::error::Error::source(e), |e| e.source())
+        .any(|e| e.to_string().contains("invalid peer certificate"));
+    !e.is_builder() && !untrusted
 }
 
 // Ask `/v2/` for the auth challenge, with no login. A registry can redirect `/v2/` to the
 // address that holds its challenge, so the redirects are followed, by hand because the token
 // client follows none. An answer that already has a challenge is the last one. So is a redirect
 // with no `Location` that parses. An error when the registry itself gives no answer.
-async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
+async fn probe_v2(
+    http: &reqwest::Client,
+    endpoint: &str,
+) -> std::result::Result<Probe, FailedProbe> {
+    let no_answer = |what: String, e: reqwest::Error| FailedProbe {
+        again: can_pass(&e).then_some(Duration::ZERO),
+        why: format!("{what}: {}", registry_error(with_shown_url(e))),
+    };
     let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
     let mut answer = http
         .get(&v2)
         .send()
         .await
-        .with_context(|| format!("probing {v2} for an auth challenge"))?;
-    let shown = crate::display::escape_for_display;
+        .map_err(|e| no_answer(format!("probing {v2} for an auth challenge"), e))?;
     let (mut redirected, mut plain_hop) = (false, None);
     for _ in 0..REDIRECTS {
         let headers = answer.headers();
@@ -1263,10 +1294,9 @@ async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
         let followed = match http.get(next.clone()).send().await {
             Ok(followed) => followed,
             Err(e) => {
-                let e = format!("{:#}", anyhow::Error::new(e));
-                return Ok(Probe::Failed(format!(
-                    "{endpoint} redirects {v2} to an address that gives no answer: {}",
-                    shown(&e)
+                return Ok(Probe::Failed(no_answer(
+                    format!("{endpoint} redirects {v2} to an address that gives no answer"),
+                    e,
                 )));
             }
         };
@@ -1281,10 +1311,19 @@ async fn probe_v2(http: &reqwest::Client, endpoint: &str) -> Result<Probe> {
         .headers()
         .contains_key(reqwest::header::WWW_AUTHENTICATE);
     if !asks && (status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS) {
-        return Ok(Probe::Failed(format!(
-            "{} answered {status} and named no login challenge",
-            shown(answer.url().as_str())
-        )));
+        // In seconds. The other form, a date, is not read.
+        let after = answer
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+            .map_or(Duration::ZERO, Duration::from_secs);
+        return Ok(Probe::Failed(FailedProbe {
+            why: format!(
+                "{} answered {status} and named no login challenge",
+                shown(answer.url().as_str())
+            ),
+            again: Some(after),
+        }));
     }
     Ok(Probe::Answer {
         answer,
@@ -1390,14 +1429,14 @@ async fn exchange_identity_token(
         .form(&params)
         .send()
         .await
-        .with_context(|| format!("exchanging the identity token at {realm}"))?;
+        .map_err(registry_error)
+        .with_context(|| format!("exchanging the identity token at {}", shown(realm.as_str())))?;
     read_token(res, &realm, "identity-token exchange").await
 }
 
 // The token from a token endpoint's answer to a request sent to `url`. `what` names the
 // exchange in an error.
 async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> Result<String> {
-    let shown = crate::display::escape_for_display;
     let status = res.status();
     // The token client follows no redirect, so the credential is never sent on to a host the
     // challenge did not name. A redirect is refused, not followed by hand. A client that did
@@ -1416,20 +1455,18 @@ async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> R
             shown(url.as_str())
         );
     }
-    let at = shown(shown_url(url).as_str());
+    let at = shown(url.as_str());
     // A body that cannot be READ is not an empty body. `unwrap_or_default()` turned a
     // connection reset mid-response into "", which then surfaced as a token-decoding error
     // that named the wrong cause. The status rides along in the context, so a non-success
     // exchange still reports it even when the body is unreadable.
     if !status.is_success() {
-        let (head, cut) = read_capped(res, TOKEN_ERROR_SHOWN)
+        // More than `shown` keeps, because it cuts the text only after the URLs in it.
+        let (body, _) = read_capped(res, TOKEN_BODY_LIMIT)
             .await
             .with_context(|| format!("reading the {what} response from {at} ({status})"))?;
-        let more = if cut { "..." } else { "" };
-        anyhow::bail!(
-            "{what} at {at} failed ({status}): {}{more}",
-            shown(&String::from_utf8_lossy(&head))
-        );
+        let body = String::from_utf8_lossy(&body);
+        anyhow::bail!("{what} at {at} failed ({status}): {}", shown(&body));
     }
     let (body, cut) = read_capped(res, TOKEN_BODY_LIMIT)
         .await
@@ -1443,22 +1480,70 @@ async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> R
 // The most of a token response that is read. A token is a few KiB; this only stops a host
 // that streams without end from filling memory.
 const TOKEN_BODY_LIMIT: usize = 1 << 20;
-// How much of a failed exchange's body the error shows.
-const TOKEN_ERROR_SHOWN: usize = 1024;
+const NO_TOKEN: &str = "the answer of the token server holds no token";
 
-// An oci-client error, for the chain. Its text can quote the registry's own answer, so it is
-// escaped and cut before it joins the chain, as a failed token exchange is (TASK-353).
+// The most that an error shows of one text from a registry or token host.
+const REGISTRY_TEXT_SHOWN: usize = 1024;
+
+// An error of oci-client or reqwest, for the chain. Its text can quote the registry's own
+// answer or a URL, so all of it goes through `shown` before it joins the chain (TASK-353).
 fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
-    let text = format!("{:#}", err.into());
-    let mut end = text.len().min(TOKEN_ERROR_SHOWN);
+    let err = err.into();
+    let text = match err.downcast_ref() {
+        // It displays as `Generic error: Some("...")`.
+        Some(OciDistributionError::GenericError(Some(text))) => text.clone(),
+        // Its text can quote the answer, which can be a token.
+        Some(OciDistributionError::RegistryTokenDecodeError(_)) => NO_TOKEN.to_string(),
+        _ => format!("{err:#}"),
+    };
+    anyhow::Error::msg(shown(&text))
+}
+
+// Text that a registry or token host can choose, for an error or a warning: with no URL secret,
+// cut to `REGISTRY_TEXT_SHOWN` and escaped. Text that went through it must not do so again, which
+// would double each backslash.
+fn shown(text: &str) -> String {
+    let text = without_url_secrets(text);
+    let mut end = text.len().min(REGISTRY_TEXT_SHOWN);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     let shown = crate::display::escape_for_display(&text[..end]);
     match text.len() - end {
-        0 => anyhow::Error::msg(shown),
-        cut => anyhow::Error::msg(format!("{shown}…(+{cut} bytes)")),
+        0 => shown,
+        cut => format!("{shown}…(+{cut} bytes)"),
     }
+}
+
+// `text` with the user info, the query and the fragment cut out of each URL in it. A redirect or an
+// upload `Location` can name a signed storage URL, whose query lets anyone use it. No serialized URL
+// holds whitespace, `<` or `>`, so those end one. A `"` can stand in its host, but not in its user
+// info or after its `?`, so only there it ends the part to cut. A query can hold `,` and `;`, so in
+// `url=https://h/?a=b,code=1` all after the `?` goes. JSON can write each `/` as `\/`.
+fn without_url_secrets(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || matches!(c, '<' | '>');
+    // What closes the URL in the text stays, such as the `)` of reqwest's `for url (...)`.
+    let closes = |c: char| ends(c) || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.');
+    let text = text.replace(r"\/", "/");
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(ends) {
+        let mut rest = word;
+        while let Some(at) = rest.find("://") {
+            let (before, url) = rest.split_at(at + 3);
+            out.push_str(before);
+            let authority = &url[..url.find(['/', '?', '#', '"']).unwrap_or(url.len())];
+            rest = &url[authority.rfind('@').map_or(0, |user| user + 1)..];
+            let next = rest.find("://").unwrap_or(rest.len());
+            if let Some(query) = rest[..next].find(['?', '#']) {
+                out.push_str(&rest[..query]);
+                rest = &rest[query..];
+                let cut = &rest[..rest.find('"').unwrap_or(rest.len())];
+                rest = &rest[cut.trim_end_matches(closes).len()..];
+            }
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 // Read at most `limit` bytes of the body, and whether there was more.
@@ -1478,18 +1563,19 @@ async fn read_capped(mut res: reqwest::Response, limit: usize) -> Result<(Vec<u8
 // The realm a login or refresh token may be sent to. The registry names it in its challenge, so
 // it is untrusted, and `may_get_login` must allow it.
 fn token_realm(realm: &str, endpoint: &str) -> Result<reqwest::Url> {
-    let shown = crate::display::escape_for_display;
+    // The whole text is one address, also where it does not read as a URL in running text.
+    let bare = |address: &str| shown(address.split(['?', '#']).next().unwrap_or_default());
     let url = reqwest::Url::parse(realm).with_context(|| {
         format!(
             "the auth challenge from {endpoint} names a realm that is not a URL: \"{}\"",
-            shown(realm)
+            bare(realm)
         )
     })?;
     if !may_get_login(&url, endpoint) {
         anyhow::bail!(
             "the auth challenge from {endpoint} names the realm \"{}\", which is not https; \
              scratchsmith sends a registry login or identity token only over https",
-            shown(realm)
+            bare(url.as_str())
         );
     }
     Ok(url)
@@ -1521,6 +1607,18 @@ fn may_get_login(url: &reqwest::Url, endpoint: &str) -> bool {
 /// Fails when `body` is not a JSON token response, or its tokens are all missing or empty.
 pub fn select_token(body: &[u8], realm: &str) -> Result<String> {
     let parsed: TokenResponse = serde_json::from_slice(body)
+        .map_err(|e| {
+            // An error about the data quotes a value of it, which can be a token. The type that
+            // it expected comes after the value, and is our own text. A repeated key names none.
+            if e.is_data() {
+                let text = e.to_string();
+                let expected = text.rsplit_once(", expected ").map(|(_, t)| t);
+                let expected = expected.map(|t| format!(": expected {t}"));
+                anyhow::anyhow!("{NO_TOKEN}{}", expected.unwrap_or_default())
+            } else {
+                anyhow::Error::new(e)
+            }
+        })
         .with_context(|| format!("decoding the token response from {realm}"))?;
     // Prefer a non-empty `access_token`, else a non-empty `token` — filter each candidate
     // before the fallback so an empty `access_token` can't mask a usable `token`.
@@ -1660,11 +1758,12 @@ fn token_client(connect: Duration, read: Duration) -> reqwest::ClientBuilder {
 }
 
 /// What one registry command works with: the registry client, a runtime to drive it, and the
-/// auth to use, which is not asked for until `auth` is awaited inside `rt`.
+/// auth to use, which is not asked for until `auth` is awaited inside `rt`. With it comes whether
+/// `client` holds a Basic login (`hold_basic`).
 struct Session {
     client: Client,
     rt: tokio::runtime::Runtime,
-    auth: futures_util::future::LocalBoxFuture<'static, Result<RegistryAuth>>,
+    auth: futures_util::future::LocalBoxFuture<'static, Result<(RegistryAuth, bool)>>,
     last_put: LastPut,
 }
 
@@ -1715,7 +1814,8 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
                 );
             }
         }
-        Ok(hold_basic(&held, &reference, auth).await)
+        let holds_login = matches!(auth, RegistryAuth::Basic(..));
+        Ok((hold_basic(&held, &reference, auth).await, holds_login))
     });
     Ok(Session {
         client,
@@ -1731,7 +1831,7 @@ const REDIRECTS: usize = 10;
 const TOO_MANY_REDIRECTS: &str = "too many redirects, the last from ";
 
 /// `url` as an error may show it. The query of a redirect target can hold a signature that opens
-/// the blob.
+/// the blob. `shown` finds only a URL with `://` in a text, and the server can choose another.
 fn shown_url(url: &reqwest::Url) -> reqwest::Url {
     let mut url = url.clone();
     // These fail only for a URL that can hold no user info.
@@ -1740,6 +1840,13 @@ fn shown_url(url: &reqwest::Url) -> reqwest::Url {
     url.set_query(None);
     url.set_fragment(None);
     url
+}
+
+fn with_shown_url(mut e: reqwest::Error) -> reqwest::Error {
+    if let Some(url) = e.url_mut() {
+        *url = shown_url(url);
+    }
+    e
 }
 
 /// Send `request` with a client that follows no redirect, and follow its redirects here, as
@@ -1753,12 +1860,7 @@ async fn follow(
     let mut followed = 0;
     loop {
         let again = request.try_clone();
-        let answer = client.execute(request).await.map_err(|mut e| {
-            if let Some(url) = e.url_mut() {
-                *url = shown_url(url);
-            }
-            e
-        })?;
+        let answer = client.execute(request).await.map_err(with_shown_url)?;
         let status = answer.status().as_u16();
         let to = answer
             .headers()
@@ -1971,16 +2073,420 @@ mod tests {
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // TASK-427 (criterion 2): a registry error cut at TOKEN_ERROR_SHOWN inside a multi-byte
+    // TASK-427 (criterion 2): a registry error cut at REGISTRY_TEXT_SHOWN inside a multi-byte
     // character ends before that character.
     #[test]
     fn a_registry_error_cuts_before_a_character_across_the_limit() {
-        let text = format!("{}日 and more", "a".repeat(TOKEN_ERROR_SHOWN - 1));
-        let cut = text.len() - (TOKEN_ERROR_SHOWN - 1);
+        let text = format!("{}日 and more", "a".repeat(REGISTRY_TEXT_SHOWN - 1));
+        let cut = text.len() - (REGISTRY_TEXT_SHOWN - 1);
         assert_eq!(
             registry_error(anyhow::anyhow!("{text}")).to_string(),
-            format!("{}…(+{cut} bytes)", "a".repeat(TOKEN_ERROR_SHOWN - 1))
+            format!("{}…(+{cut} bytes)", "a".repeat(REGISTRY_TEXT_SHOWN - 1))
         );
+    }
+
+    // TASK-815. A signed storage URL lets anyone use it, so no text shows more than its address.
+    #[test]
+    fn registry_text_shows_no_query_fragment_or_user_info_of_a_url() {
+        for (text, want) in [
+            // The forms of oci-client, reqwest and a JSON or XML answer.
+            (
+                "Server error: url https://s3/b?X-Sig=SEC,RET&a=b, code: 403, message: no",
+                "Server error: url https://s3/b, code: 403, message: no",
+            ),
+            (
+                "error sending request for url (https://s3/b?sig=SEC(RET): refused",
+                "error sending request for url (https://s3/b): refused",
+            ),
+            (
+                r#"{"see":"https://s3/b?SECRET"}"#,
+                r#"{\"see\":\"https://s3/b\"}"#,
+            ),
+            ("<Url>https://s3/b?SECRET</Url>", "<Url>https://s3/b</Url>"),
+            (
+                r#"{"see":"https:\/\/u:SECRET@s3\/b?SECRET"}"#,
+                r#"{\"see\":\"https://s3/b\"}"#,
+            ),
+            // The user info, also with an `@` in it, and the fragment.
+            ("https://u:SEC@RET@h:1/p@q#SECRET.", "https://h:1/p@q."),
+            ("a https://SECRET@h\nb", "a https://h\\nb"),
+            // One URL in another, and two in one text.
+            ("https://h/p?to=https://s3/b?SECRET", "https://h/p"),
+            ("https://h/https://u:SECRET@s3/b", "https://h/https://s3/b"),
+            ("http://a/?SECRET http://b/#SECRET", "http://a/ http://b/"),
+            // Characters that the `url` crate leaves in a host.
+            (r#"http://a"b.invalid/x?SECRET"#, r#"http://a\"b.invalid/x"#),
+            (r#"http://u:SECRET@a"b/x#SECRET"#, r#"http://a\"b/x"#),
+            // Compact text: JSON goes on after the quote, other text ends with the query.
+            (
+                r#"{"a":"https://s3/b?SECRET","b":"https://u:SECRET@h/?SECRET","c":1}"#,
+                r#"{\"a\":\"https://s3/b\",\"b\":\"https://h/\",\"c\":1}"#,
+            ),
+            (
+                r#"{"a":"https://h","b":"c@d"}"#,
+                r#"{\"a\":\"https://h\",\"b\":\"c@d\"}"#,
+            ),
+            (
+                "url=https://s3/b?sig=SECRET,code=Denied",
+                "url=https://s3/b",
+            ),
+            // Not a URL: nothing goes.
+            ("really? #1 at 5:30, a@b", "really? #1 at 5:30, a@b"),
+            ("http://a/b is there?", "http://a/b is there?"),
+        ] {
+            assert_eq!(shown(text), want);
+            assert_eq!(registry_error(anyhow::anyhow!("{text}")).to_string(), want);
+        }
+        // Whatever the `url` crate leaves as it is in one part of a URL.
+        let mut read = 0;
+        for c in ' '..='~' {
+            for text in [
+                format!("http://a{c}b/x?SECRET"),
+                format!("other://a{c}b/x?SECRET"),
+                format!("http://u:SEC{c}RET@h/?SEC{c}RET"),
+                format!("http://h/a{c}b?SECRET"),
+                format!("http://h/x#SEC{c}RET"),
+            ] {
+                let Ok(url) = reqwest::Url::parse(&text) else {
+                    continue;
+                };
+                read += 1;
+                let got = shown(&format!("at {url} no"));
+                assert!(!got.contains("SEC") && !got.contains("RET"), "{url}: {got}");
+                assert!(got.ends_with(" no"), "{url}: {got}");
+            }
+        }
+        assert!(read > 400, "{read}");
+    }
+
+    #[test]
+    fn a_generic_registry_client_error_reads_as_plain_text() {
+        let err = OciDistributionError::GenericError(Some("a \"b\" https://h/?SECRET".into()));
+        assert_eq!(registry_error(err).to_string(), r#"a \"b\" https://h/"#);
+    }
+
+    // TASK-815. Each error on the way of a login, for a realm or a redirect with a secret in it.
+    // `{port}` is the mock's port.
+    #[test]
+    fn a_login_error_shows_no_secret_of_a_realm_or_redirect() {
+        let realm = "http://127.0.0.1:{port}/token?k=SECRET";
+        let user = "http://u:SECRET@127.0.0.1:{port}/token";
+        let dead = "http://127.0.0.1:1/token?k=SECRET";
+        let far = "http://auth.example.com/t?k=SECRET";
+        let answer = |status| ResponseTemplate::new(status).set_body_string("no");
+        for (hop, realm, token, want) in [
+            (
+                "/moved",
+                realm,
+                answer(401),
+                "127.0.0.1:{port}/token failed (401",
+            ),
+            (
+                "/moved",
+                user,
+                answer(200),
+                "decoding the token response from http://127.0.0.1:{port}/token: ",
+            ),
+            (
+                "/moved",
+                realm,
+                answer(307),
+                "/token answered with a redirect",
+            ),
+            (
+                "/moved",
+                realm,
+                answer(200),
+                "decoding the token response from http://127",
+            ),
+            (
+                "/moved",
+                realm,
+                ResponseTemplate::new(200).set_body_string("{}"),
+                "/token returned no access_token",
+            ),
+            (
+                "/moved",
+                realm,
+                answer(200).set_body_string("x".repeat(TOKEN_BODY_LIMIT + 1)),
+                "/token is larger than",
+            ),
+            (
+                "/moved",
+                dead,
+                answer(200),
+                "at http://127.0.0.1:1/token: error sending",
+            ),
+            (
+                "/moved",
+                far,
+                answer(200),
+                "\"http://auth.example.com/t\", which is not https",
+            ),
+            (
+                "/moved",
+                "urn:h/t?k=SECRET x",
+                answer(200),
+                "\"urn:h/t\", which is not https",
+            ),
+            (
+                "/moved",
+                "/t?k=SEC RET SECRET",
+                answer(200),
+                "a realm that is not a URL: \"/t\"",
+            ),
+            (
+                "http://0.0.0.0:{port}/moved?k=SECRET",
+                realm,
+                answer(200),
+                "redirects its auth challenge to http://0.0.0.0:{port}/moved, which",
+            ),
+            (
+                dead,
+                realm,
+                answer(200),
+                "gives no answer: error sending request",
+            ),
+            (
+                "/gone?k=SECRET",
+                realm,
+                answer(200),
+                "{port}/gone answered 503",
+            ),
+        ] {
+            let (got, seen) = auth_via_redirect_with(identity_token(), 0, hop, realm, token);
+            let host = seen[0].headers["host"].to_str().unwrap();
+            let port = host.rsplit(':').next().unwrap();
+            let err = format!("{:#}", got.expect_err(want));
+            assert!(err.contains(&want.replace("{port}", port)), "{want}: {err}");
+            assert!(!err.contains("SECRET") && !err.contains("RET"), "{err}");
+        }
+        // The password login has its own request.
+        let (got, _) = login_via_mock(Some(&format!(r#"Bearer realm="{dead}""#)), token_ok());
+        let err = format!("{:#}", got.expect_err("nothing listens there"));
+        assert!(
+            err.contains("logging in at http://127.0.0.1:1/token: "),
+            "{err}"
+        );
+        assert!(!err.contains("SECRET") && !err.contains("scope="), "{err}");
+    }
+
+    // TASK-815. Each error of an anonymous token request, which is a warning, for a realm and a
+    // redirect with a secret in them. The answers have a long body.
+    #[test]
+    fn an_anonymous_token_error_shows_no_secret_and_no_long_text() {
+        let answer = |status| ResponseTemplate::new(status).set_body_string("x".repeat(5000));
+        for (to, end, want) in [
+            (
+                None,
+                answer(403),
+                "anonymous login at {tokens}/token failed (403",
+            ),
+            (
+                None,
+                answer(200),
+                "decoding the token response from {tokens}/token: ",
+            ),
+            (
+                Some("/end?k=SECRET"),
+                answer(403),
+                "anonymous login at {tokens}/end failed (403",
+            ),
+            (
+                Some("/end?k=SECRET"),
+                answer(200),
+                "decoding the token response from {tokens}/end: ",
+            ),
+            (
+                Some("http://u:SECRET@127.0.0.1:1/x?k=SECRET"),
+                answer(200),
+                "asking {tokens}/token for an anonymous token: error sending request for url \
+                 (http://127.0.0.1:1/x): ",
+            ),
+            (
+                Some("/token?k=SECRET"),
+                answer(200),
+                "too many redirects, the last from {tokens}",
+            ),
+            (
+                Some("http://[SECRET"),
+                answer(200),
+                "the token endpoint {tokens}/token answered with a redirect (307",
+            ),
+        ] {
+            let (got, tokens) = block_on(async {
+                let (registry, tokens) = (MockServer::start().await, MockServer::start().await);
+                let realm = format!("{}/token?k=SECRET", tokens.uri());
+                mount_v2(&registry, 401, &[&format!(r#"Bearer realm="{realm}""#)]).await;
+                let first = match to {
+                    Some(to) => ResponseTemplate::new(307).insert_header("Location", to),
+                    None => end.clone(),
+                };
+                for (at, answer) in [("/token", first), ("/end", end)] {
+                    Mock::given(path(at))
+                        .respond_with(answer)
+                        .mount(&tokens)
+                        .await;
+                }
+                let endpoint = registry.address().to_string();
+                let got = anonymous_token(&test_token_client(), &endpoint, "s").await;
+                (got, tokens.uri())
+            });
+            let err = format!("{:#}", got.expect_err(want));
+            assert!(
+                err.contains(&want.replace("{tokens}", &tokens)),
+                "{want}: {err}"
+            );
+            assert!(!err.contains("SECRET") && !err.contains("scope="), "{err}");
+            assert!(err.len() < 2 * REGISTRY_TEXT_SHOWN, "{}", err.len());
+        }
+    }
+
+    // TASK-815. A URL without `://`.
+    #[test]
+    fn an_opaque_realm_or_redirect_target_shows_no_secret() {
+        let got = block_on(async {
+            let registry = MockServer::start().await;
+            mount_v2(&registry, 401, &[r#"Bearer realm="data:t?k=SECRET""#]).await;
+            let endpoint = registry.address().to_string();
+            anonymous_token(&test_token_client(), &endpoint, "s").await
+        });
+        let err = format!("{:#}", got.expect_err("no http address"));
+        assert!(
+            err.contains("asking data:t for an anonymous token"),
+            "{err}"
+        );
+        assert!(!err.contains("SECRET"), "{err}");
+        let hop = "data:t?k=SECRET";
+        let (failed, _) = auth_via_redirect(identity_token(), 0, hop, "https://h/");
+        let err = format!("{:#}", failed.expect_err("no challenge"));
+        assert!(err.contains("builder error for url (data:t)"), "{err}");
+        assert!(!err.contains("SECRET"), "{err}");
+    }
+
+    // TASK-815. A token host that ends the connection inside its answer.
+    #[test]
+    fn an_unreadable_token_answer_shows_no_secret_of_the_realm() {
+        for status in ["200 OK", "500 Internal Server Error"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = listener.local_addr().unwrap().to_string();
+            let answers = [
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer \
+                     realm=\"http://{endpoint}/t?k=SECRET\"\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                ),
+                format!("HTTP/1.1 {status}\r\nContent-Length: 99\r\n\r\n{{"),
+            ];
+            let server = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                for answer in answers {
+                    let (mut conn, _) = listener.accept().unwrap();
+                    let _ = conn.read(&mut [0; 4096]).unwrap();
+                    conn.write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            let http = test_token_client();
+            let got = block_on(resolve_auth(
+                identity_token(),
+                &endpoint,
+                "app",
+                Access::Push,
+                &http,
+            ));
+            server.join().unwrap();
+            let err = format!("{:#}", got.expect_err("the answer is cut short"));
+            assert!(
+                err.contains(&format!("response from http://{endpoint}/t (")),
+                "{err}"
+            );
+            assert!(!err.contains("SECRET"), "{err}");
+        }
+    }
+
+    // TASK-815. A token answer that is JSON but not a token response can still hold a token.
+    #[test]
+    fn an_undecodable_token_answer_is_not_quoted() {
+        for (body, want) in [
+            (
+                r#""SECRET""#,
+                "expected struct TokenResponse at line 1 column 8",
+            ),
+            (r#"{"token":["SECRET"]}"#, "expected a string at line 1"),
+            (
+                r#"{"access_token": 123}"#,
+                "holds no token: expected a string at line 1 column 20",
+            ),
+            ("SECRET", "expected value at line 1 column 1"),
+            (r#"{"token":"SECRET","token":"SECRET"}"#, NO_TOKEN),
+        ] {
+            let err = format!("{:#}", select_token(body.as_bytes(), "r").unwrap_err());
+            assert!(
+                err.contains("decoding the token response from r: "),
+                "{err}"
+            );
+            assert!(err.contains(want), "{err}");
+            assert!(!err.contains("SECRET") && !err.contains("123"), "{err}");
+            assert!(!err.ends_with(' '), "{err}");
+        }
+        let err = OciDistributionError::RegistryTokenDecodeError("invalid type: SECRET".into());
+        assert_eq!(registry_error(err).to_string(), NO_TOKEN);
+    }
+
+    // TASK-815. docs/usage.md promises that an error shows at most 1 KiB of a registry's text.
+    #[test]
+    fn each_error_cuts_long_registry_text() {
+        let long = "x".repeat(900_000);
+        let reference: Reference = "localhost:5000/app:1".parse().unwrap();
+        let realm = |realm: &str| {
+            let challenge = format!(r#"Bearer realm="{realm}""#);
+            let (got, _) = auth_via_challenges(identity_token(), &[&challenge], token_ok());
+            got.expect_err("a bad realm")
+        };
+        // hyper takes a header of a few hundred KiB at most.
+        let header = &long[..100_000];
+        let no_realm = format!("Bearer service={header}");
+        for (what, err) in [
+            (
+                "media type",
+                parse_child_manifest(
+                    format!(r#"{{"mediaType":"index{long}"}}"#).as_bytes(),
+                    "src",
+                )
+                .unwrap_err(),
+            ),
+            (
+                "platform",
+                build_index(&[
+                    child(&long, "linux", "sha256:a"),
+                    child(&long, "linux", "sha256:b"),
+                ])
+                .unwrap_err(),
+            ),
+            (
+                "digest",
+                digest_ref_from(&reference, [&*format!("sha256:{long}")], PUSHED)
+                    .for_signing()
+                    .unwrap_err(),
+            ),
+            ("no URL", realm(&format!("/{header}"))),
+            ("not https", realm(&format!("http://h/{header}"))),
+            (
+                "unreachable",
+                realm(&format!("http://127.0.0.1:1/{header}")),
+            ),
+            (
+                "no realm",
+                auth_via_challenges(identity_token(), &[&no_realm], token_ok())
+                    .0
+                    .unwrap_err(),
+            ),
+        ] {
+            let err = format!("{err:#}");
+            assert!(err.contains("…(+"), "{what}: {}", err.len());
+            // "unreachable" names the address twice, once in the text of reqwest.
+            assert!(err.len() < 3 * REGISTRY_TEXT_SHOWN, "{what}: {}", err.len());
+        }
     }
 
     #[test]
@@ -3820,6 +4326,17 @@ mod tests {
         hop: &str,
         realm: &str,
     ) -> (Result<RegistryAuth>, Vec<wiremock::Request>) {
+        auth_via_redirect_with(plan, failures, hop, realm, token_ok())
+    }
+
+    // As `auth_via_redirect`, with the answer of `/token`. `/gone` answers 503.
+    fn auth_via_redirect_with(
+        plan: CredentialPlan,
+        failures: u64,
+        hop: &str,
+        realm: &str,
+        token: ResponseTemplate,
+    ) -> (Result<RegistryAuth>, Vec<wiremock::Request>) {
         block_on(async {
             let server = MockServer::start().await;
             let port = server.address().port().to_string();
@@ -3842,7 +4359,8 @@ mod tests {
                     ResponseTemplate::new(401)
                         .insert_header("WWW-Authenticate", challenge.as_str()),
                 ),
-                ("/token", token_ok()),
+                ("/token", token),
+                ("/gone", ResponseTemplate::new(503)),
             ] {
                 Mock::given(path(at))
                     .respond_with(answer)
@@ -3907,6 +4425,127 @@ mod tests {
             let (got, seen) = auth_via_redirect(password(), 0, hop, "https://auth.example.com/");
             assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
             assert_eq!(probes(&seen), asked, "{hop}");
+        }
+    }
+
+    // TASK-843. A redirect target that takes a whole time limit can be a slow start, so it gets
+    // every try. An address that reqwest cannot ask gets one.
+    #[test]
+    fn a_redirect_target_is_asked_again_only_if_that_can_help() {
+        let (listener, _held) = stalled_listener();
+        let stalled = format!("http://{}/", listener.local_addr().unwrap());
+        let http = token_client(Duration::from_millis(500), Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for (hop, asked) in [
+            (stalled.as_str(), PROBE_WAITS.len()),
+            ("ftp://127.0.0.1/", 1),
+        ] {
+            let (got, seen) = block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(path("/v2/"))
+                    .respond_with(ResponseTemplate::new(307).insert_header("Location", hop))
+                    .mount(&server)
+                    .await;
+                let at = server.address().to_string();
+                let got = resolve_auth(password(), &at, "owner/img", Access::Push, &http).await;
+                (got, server.received_requests().await.unwrap())
+            });
+            assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
+            assert_eq!(probes(&seen), asked, "{hop}");
+        }
+    }
+
+    // TASK-843.
+    #[test]
+    fn a_redirect_to_a_certificate_that_is_not_trusted_is_asked_once() {
+        struct Stopped(std::process::Child);
+        impl Drop for Stopped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let openssl = |args: &str| {
+            let mut command = std::process::Command::new("openssl");
+            command
+                .args(args.split(' '))
+                .current_dir(tmp.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            command
+        };
+        let made = openssl(
+            "req -x509 -newkey rsa:2048 -nodes -keyout key -out cert -days 2 -subj /CN=localhost \
+             -addext subjectAltName=IP:127.0.0.1",
+        )
+        .status();
+        crate::test_support::required!(
+            made.ok().filter(std::process::ExitStatus::success),
+            "no openssl that makes a certificate"
+        );
+        let mut server = Stopped(
+            openssl("s_server -accept 127.0.0.1:0 -key key -cert cert -www")
+                .spawn()
+                .unwrap(),
+        );
+        // It prints `ACCEPT 127.0.0.1:<port>`. The thread ends with the server.
+        let said = std::io::BufReader::new(server.0.stdout.take().unwrap());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(said).map_while(std::result::Result::ok) {
+                if let Some(at) = line.strip_prefix("ACCEPT ") {
+                    let _ = tell.send(at.to_string());
+                }
+            }
+        });
+        let at = told
+            .recv_timeout(Duration::from_secs(20))
+            .expect("openssl names its port");
+        let hop = format!("https://{at}/");
+        let (_, seen) = auth_via_redirect(password(), 0, &hop, "https://auth.example.com/");
+        let probe = block_on(async { test_token_client().get(&hop).send().await });
+        let why = registry_error(probe.unwrap_err()).to_string();
+        assert!(why.contains("invalid peer certificate"), "{why}");
+        assert_eq!(probes(&seen), 1, "{why}");
+    }
+
+    // TASK-843. The registry chooses the value of `Retry-After`, so the wait has a limit.
+    #[test]
+    fn a_probe_waits_as_long_as_the_registry_asks_up_to_a_limit() {
+        for (after, least, most) in [
+            ("2", Duration::from_secs(2), Duration::from_secs(8)),
+            ("99999999", RETRY_AFTER_MAX, RETRY_AFTER_MAX * 2),
+            // Not a number of seconds: the usual wait.
+            (
+                "Fri, 31 Dec 2099 23:59:59 GMT",
+                PROBE_WAITS[1],
+                Duration::from_secs(8),
+            ),
+        ] {
+            let (got, took) = block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(path("/v2/"))
+                    .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", after))
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+                mount_v2(&server, 401, &[r#"Basic realm="x""#]).await;
+                let started = std::time::Instant::now();
+                let got = resolve_auth(
+                    password(),
+                    &server.address().to_string(),
+                    "owner/img",
+                    Access::Push,
+                    &test_token_client(),
+                )
+                .await;
+                (got, started.elapsed())
+            });
+            assert!(matches!(got, Ok(RegistryAuth::Basic(..))), "{after}");
+            assert!(took >= least && took < most, "{after}: {took:?}");
         }
     }
 
@@ -4383,8 +5022,17 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(!msg.contains('\n') && !msg.contains('\x1b'), "{msg:?}");
         assert!(msg.contains("bad\\n\\u{1b}[2Jforged line"), "{msg}");
-        assert!(msg.ends_with("..."), "{msg}");
-        assert!(msg.len() < 2 * TOKEN_ERROR_SHOWN, "{}", msg.len());
+        assert!(msg.ends_with(" bytes)"), "{msg}");
+        assert!(msg.len() < 2 * REGISTRY_TEXT_SHOWN, "{}", msg.len());
+        // The cut comes after the URLs: this one's user info goes past it, up to its `@`.
+        let err = resolve_via_mock(
+            Some(r#"Bearer realm="{realm}",service="mock""#),
+            ResponseTemplate::new(500)
+                .set_body_string(format!("https://u:SECRET{}@h/ no", "x".repeat(2000))),
+            "owner/img",
+        )
+        .expect_err("a 500 is a failure");
+        assert!(format!("{err:#}").ends_with("): https://h/ no"), "{err:#}");
     }
 
     #[test]
