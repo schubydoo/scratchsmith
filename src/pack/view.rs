@@ -943,6 +943,14 @@ mod tests {
         assert_eq!(value, Some(base.join("outside/var/lib")));
     }
 
+    // The names of the file components. syft 1.51.0 puts the staged root in front of the path of a file,
+    // and 1.57.2 does not.
+    fn file_names(sbom: &serde_json::Value) -> Vec<&str> {
+        let all = sbom["components"].as_array().into_iter().flatten();
+        let files = all.filter(|c| c["type"] == "file");
+        files.map(|c| c["name"].as_str().unwrap()).collect()
+    }
+
     fn pack_named(base: &Path, link: bool, sink: Sink, sbom: SbomRequest) -> Result<PackReport> {
         // A CycloneDX SBOM names the path of a record.
         let mut files = vec![
@@ -980,19 +988,25 @@ mod tests {
                     std::fs::remove_dir_all(&out).unwrap();
                     std::fs::read_to_string(file).unwrap()
                 });
+                let staged = format!("{}{STATUS}", base.join("out").display());
                 let [plain, viewed] = texts.map(|text| {
                     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    let files = file_names(&json);
+                    if format == SbomFormat::CyclonedxJson {
+                        assert!(files == [STATUS] || files == [&staged], "{files:?}");
+                    }
                     let mut names = Vec::new();
                     strings(&json, &mut names);
-                    names.retain(|s| s.contains(base.to_str().unwrap()) || s.contains(".tmp"));
+                    names.retain(|s| {
+                        s.contains(base.to_str().unwrap())
+                            || s.contains(".tmp")
+                            || s.ends_with(STATUS)
+                    });
                     // The namespace of an SPDX document ends in a new id.
                     names.retain(|s| !s.starts_with("https://"));
                     names
                 });
-                let a_file = plain
-                    .iter()
-                    .any(|name| name.ends_with("/out/var/lib/dpkg/status"));
-                assert!(a_file || format != SbomFormat::CyclonedxJson, "{plain:?}");
+                assert!(plain.len() > 1, "{plain:?}");
                 assert_eq!(viewed, plain, "{format:?}");
             }
             return;
@@ -1121,15 +1135,13 @@ mod tests {
         let name = json["metadata"]["component"]["name"].as_str().unwrap();
         let staged = Path::new(name);
         assert_eq!(staged.file_name(), Some("rootfs".as_ref()), "{name}");
+        let files = file_names(&json);
+        let staged = format!("{name}{STATUS}");
+        assert!(files == [STATUS] || files == [&staged], "{files:?}");
         // One private folder, and not the one of the view in it.
         let mut all = Vec::new();
         strings(&json, &mut all);
         all.retain(|text| text.contains("/.tmp"));
-        assert!(
-            all.iter()
-                .any(|text| text.ends_with("/var/lib/dpkg/status")),
-            "{all:?}"
-        );
         assert!(all.iter().all(|text| text.starts_with(name)), "{all:?}");
         assert_eq!(name.matches("/.tmp").count(), 1, "{name}");
     }
