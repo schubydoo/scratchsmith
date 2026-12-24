@@ -15,7 +15,7 @@
         <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/dev/verifying/">
       
       
-        <link rel="prev" href="../deprecations/">
+        <link rel="prev" href="../security-changes/">
       
       
         <link rel="next" href="../comparison/">
@@ -384,6 +384,168 @@
   
   
     <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../github-action/" class="md-nav__link">
         
   
@@ -438,6 +600,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../deprecations/" class="md-nav__link">
         
   
@@ -446,6 +635,33 @@
     
   
     Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
   
 
     
@@ -1015,7 +1231,7 @@ cosign's names for the identity and issuer flags:</p>
   <code>--certificate-identity-regexp</code>. A pattern must start with <code>^</code>. cosign matches a pattern
   anywhere in the identity, so without the anchor a longer identity that contains it passes too.
   verify anchors the whole pattern, so in <code>^a|b</code> the <code>b</code> also matches only
-  <a href="../deprecations/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>.
+  <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>.
   The end stays open. To close it, give each alternative its own <code>$</code>, or write <code>^(a|b)$</code>. To match
   text further in on purpose, write what can come before it, as in <code>^.*@example\.com$</code>.</li>
 <li><strong><code>--sbom</code>:</strong> also checks the SBOM attestation, of the type that <code>--sbom-format</code> names
@@ -1023,15 +1239,15 @@ cosign's names for the identity and issuer flags:</p>
   with no SBOM, or for an index.</li>
 <li><strong>A tag:</strong> verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.</li>
-<li><strong>An attestation alone</strong> <a href="../deprecations/#an-image-with-an-attestation-and-no-signature">does not pass</a>,
+<li><strong>An attestation alone</strong> <a href="../security-changes/#an-image-with-an-attestation-and-no-signature">does not pass</a>,
   whatever version of cosign you have.</li>
 <li><strong>An index</strong> that <code>index --sign</code> signed: verify checks the signature on the index. It does not
   check the images that the index lists, and <code>--sbom</code> is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
-  <a href="../usage/#multi-arch-images">Multi-arch images</a> explains. To check the images before you sign, see
-  <a href="../usage/#check-the-child-images-before-you-sign-the-index">Check the child images</a>.</li>
+  <a href="../platforms/#multi-arch-images">Multi-arch images</a> explains. To check the images before you sign, see
+  <a href="../platforms/#check-the-child-images-before-you-sign-the-index">Check the child images</a>.</li>
 <li><strong>A private image:</strong> <code>verify</code> reads the registry login from your Docker config, as <code>--push</code>
-  does, under the same rules (see <a href="../usage/#registry-connections">Usage</a>).</li>
+  does, under the same rules (see <a href="../reference/#registry-connections">Reference</a>).</li>
 </ul>
 <p>It exits <code>0</code> when every check passed, <code>1</code> when a check failed or could not run (for example the
 image is not found), and <code>2</code> when the command line is refused. <code>--format json</code> prints <code>requested</code>

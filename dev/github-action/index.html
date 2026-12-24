@@ -15,7 +15,7 @@
         <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/dev/github-action/">
       
       
-        <link rel="prev" href="../usage/">
+        <link rel="prev" href="../ci/">
       
       
         <link rel="next" href="../configuration/">
@@ -381,6 +381,168 @@
       
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
     
   
   
@@ -507,6 +669,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../deprecations/" class="md-nav__link">
         
   
@@ -515,6 +704,33 @@
     
   
     Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
   
 
     
@@ -771,7 +987,7 @@ GitHub-hosted Ubuntu runners have all of them.</p>
 </code></pre></div>
 <p>A musl binary (x86_64 only) packs the same way, but <code>pack</code> reads its libraries from the runner,
 so the runner needs musl's loader at <code>/lib/ld-musl-x86_64.so.1</code>. On an Ubuntu runner, install
-the <code>musl</code> package in an earlier step. See <a href="../usage/#pack-a-musl-binary">Pack a musl binary</a>.
+the <code>musl</code> package in an earlier step. See <a href="../platforms/#pack-a-musl-binary">Pack a musl binary</a>.
 musl needs scratchsmith v2.3.0 or later.</p>
 <p>To pack an arm64 glibc binary on an amd64 runner (or the other way round), set <code>sysroot</code> to a
 root of the binary's architecture, such as the one the <code>gcc-aarch64-linux-gnu</code> package
@@ -784,7 +1000,7 @@ installs:</p>
 </code></pre></div>
 <p>With <code>smoke</code>, the runner also needs an emulator for that architecture, which
 <code>docker/setup-qemu-action</code> registers. See
-<a href="../usage/#pack-for-another-architecture">Pack for another architecture</a>.
+<a href="../platforms/#pack-for-another-architecture">Pack for another architecture</a>.
 <code>sysroot</code> needs scratchsmith v2.4.0 or later.</p>
 <p>To publish the built image, log in first and set <code>push</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">docker/login-action@v4</span>
@@ -818,7 +1034,7 @@ the size:</p>
 </code></pre></div>
 <p>From v2.7.2, grype does not read a <code>.grype.yaml</code> of your repository. Only its <code>fail-on-severity</code> still counts, like
 <code>scan-fail-on</code>. To have grype read the whole file, set <code>GRYPE_CONFIG: .grype.yaml</code> in the <code>env</code> of the
-step. See <a href="../usage/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a>.</p>
+step. See <a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a>.</p>
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or <code>entrypoint</code> has to name that path, not a short one like <code>/app</code>.</p>
 <p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code> or
@@ -842,7 +1058,7 @@ image with no message. With <code>--cgo</code>, C code can copy any file that th
 as a whole, for example a registry login that an earlier step wrote. From
 v2.7.0, <code>--cgo-confine</code>, which needs <code>--cgo</code>, limits what the build can read, and keeps a
 <code>GITHUB_TOKEN</code> in the job's environment from the build (see
-<a href="../usage/#build-with-cgo">Build with cgo</a>).</p>
+<a href="../pack-go/#build-with-cgo">Build with cgo</a>).</p>
 <p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.
 The script comes from that release's tag too, not <code>main</code>, so a later change to it cannot
 change what the job runs.</p>
@@ -883,7 +1099,7 @@ overrides a <code>--config</code> file's <code>runtime</code>. <code>--runtime p
 fails the step before the pack. For podman or nerdctl, leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code>
 in <code>args</code>. On a runner where <code>docker</code> is the podman-docker shim, remove <code>--runtime</code> from <code>args</code>.</p>
 <p><code>--config &lt;file&gt;</code> in <code>args</code> also runs that file's
-<a href="../usage/#run-your-own-steps-before-and-after-a-pack">hooks</a> on the runner, and their output goes
+<a href="../ci/#run-your-own-steps-before-and-after-a-pack">hooks</a> on the runner, and their output goes
 to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
 forks would run the fork's commands. <code>--no-hooks</code> in <code>args</code> skips them. Hooks and <code>--no-hooks</code>
 need scratchsmith v2.5.0 or later.</p>
@@ -893,7 +1109,7 @@ commands</a> in
 its own output and in hook output. So a line such as <code>::error::</code> or <code>::group::</code>, which can hold
 names from the packed binary, does nothing. From v2.6.5, an OCI archive on standard output or
 standard error is the exception, as
-<a href="../usage/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a>
+<a href="../ci/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a>
 explains.</p>
 <p>In hook output it keeps a line that starts with <code>::add-mask::</code>, in lowercase and after any
 leading whitespace. So a hook that masks a secret still keeps it out of the job log.
@@ -902,7 +1118,7 @@ blank the outputs of the action. File commands such as <code>$GITHUB_OUTPUT</cod
 <code>$GITHUB_STEP_SUMMARY</code> still work.</p>
 <p>The action does this through scratchsmith alone, so a <code>version</code> input older than v2.6.0 rewrites
 nothing. A <code>run:</code> step gets the same rewrite. A container that <code>docker run</code> starts needs
-<code>-e GITHUB_ACTIONS</code> for it (see <a href="../usage/#in-ci">Usage</a>).</p>
+<code>-e GITHUB_ACTIONS</code> for it (see <a href="../ci/#in-ci">CI and automation</a>).</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
 the <code>packages</code> input to <code>none</code>.</p>
@@ -933,7 +1149,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>entrypoint</code></td>
 <td><em>(the binary's real path, after symlinks)</em></td>
-<td>Image <code>ENTRYPOINT</code>. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image <code>ENTRYPOINT</code>. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -943,7 +1159,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>env</code></td>
 <td></td>
-<td>Image environment entries, one <code>KEY=VALUE</code> per line. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image environment entries, one <code>KEY=VALUE</code> per line. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>workdir</code></td>
@@ -953,17 +1169,17 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>user</code></td>
 <td><em>(empty: the non-root <code>65532:65532</code>)</em></td>
-<td>Image user <code>UID[:GID]</code>. A root user prints a warning. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image user <code>UID[:GID]</code>. A root user prints a warning. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
 <td></td>
-<td>OCI image labels, one <code>KEY=VALUE</code> per line. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>OCI image labels, one <code>KEY=VALUE</code> per line. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>healthcheck</code></td>
 <td></td>
-<td><code>HEALTHCHECK</code> in exec form, one token per line. It must name an executable in the image. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td><code>HEALTHCHECK</code> in exec form, one token per line. It must name an executable in the image. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>strip</code></td>
@@ -973,12 +1189,12 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>false</code></td>
-<td>Compress the binary with UPX (needs <code>upx</code> on the runner). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../usage/#compress-with-upx">refused or deprecated</a>.</td>
+<td>Compress the binary with UPX (needs <code>upx</code> on the runner). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../configure-image/#compress-with-upx">refused or deprecated</a>.</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
 <td><code>false</code></td>
-<td>Run the built image once, and fail the job if the binary cannot start. Not with <code>output</code>, which builds no image. See <a href="../usage/#smoke-run-the-image">Usage</a>.</td>
+<td>Run the built image once, and fail the job if the binary cannot start. Not with <code>output</code>, which builds no image. See <a href="../check-image/#smoke-run-the-image">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -998,82 +1214,82 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>scan</code></td>
 <td><code>false</code></td>
-<td>Vulnerability-scan the rootfs with grype (needs <code>grype</code> on the runner). See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Vulnerability-scan the rootfs with grype (needs <code>grype</code> on the runner). See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>scan-fail-on</code></td>
 <td></td>
-<td>Fail on a grype finding at or above this severity (<code>negligible</code>…<code>critical</code>). Implies <code>scan</code>. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Fail on a grype finding at or above this severity (<code>negligible</code>…<code>critical</code>). Implies <code>scan</code>. See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>ca-certs</code></td>
 <td><code>false</code></td>
-<td>Add the TLS CA bundle to the image. See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the TLS CA bundle to the image. See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tz</code></td>
 <td><code>false</code></td>
-<td>Add the resolved local timezone to the image. See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the resolved local timezone to the image. See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>init</code></td>
 <td><code>false</code></td>
-<td>Add a minimal init (tini) as pid 1 wrapping the entrypoint. See <a href="../usage/#add-an-init">Usage</a>.</td>
+<td>Add a minimal init (tini) as pid 1 wrapping the entrypoint. See <a href="../configure-image/#add-an-init">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tmp</code></td>
 <td><code>false</code></td>
-<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../usage/#add-a-writable-tmp">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
+<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../configure-image/#add-a-writable-tmp">Configure the image</a>. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>add-file</code></td>
 <td></td>
-<td>Copy host files into the image, one <code>SRC:DST</code> per line, or a bare absolute <code>SRC</code> to keep its path. Do not add a secret this way. See <a href="../usage/#add-a-host-file">Usage</a>.</td>
+<td>Copy host files into the image, one <code>SRC:DST</code> per line, or a bare absolute <code>SRC</code> to keep its path. Do not add a secret this way. See <a href="../configure-image/#add-a-host-file">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
 <td></td>
-<td>Copy host ELF programs into the image with the shared libraries they need, one per line in the form of <code>add-file</code>. A path can hold spaces. See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
+<td>Copy host ELF programs into the image with the shared libraries they need, one per line in the form of <code>add-file</code>. A path can hold spaces. See <a href="../configure-image/#add-a-program-with-its-libraries">Configure the image</a>. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
 <td></td>
-<td>Compiled glibc locales to stage, one name per line, such as <code>en_US.UTF-8</code>. Also set <code>LANG</code> through <code>env</code>. glibc only. See <a href="../usage/#stage-a-locale">Usage</a>.</td>
+<td>Compiled glibc locales to stage, one name per line, such as <code>en_US.UTF-8</code>. Also set <code>LANG</code> through <code>env</code>. glibc only. See <a href="../configure-image/#stage-a-locale">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
 <td><code>copy-all</code></td>
-<td>What a symlink you name becomes in the image: <code>copy-all</code>, <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../usage/#keep-a-symlink-as-a-symlink">Usage</a>.</td>
+<td>What a symlink you name becomes in the image: <code>copy-all</code>, <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../configure-image/#keep-a-symlink-as-a-symlink">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>include</code></td>
 <td></td>
-<td>Extra libraries to force-stage, one soname or path per line. See <a href="../usage/#add-a-library-loaded-with-dlopen">Usage</a>. A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
+<td>Extra libraries to force-stage, one soname or path per line. See <a href="../configure-image/#add-a-library-loaded-with-dlopen">Configure the image</a>. A relative path with a directory in it needs scratchsmith v2.6.5 or later, and one that starts with <code>$ORIGIN/</code> needs v2.7.0 or later.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
 <td></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../usage/#pack-against-a-sysroot">Usage</a>. Needs scratchsmith v2.4.0 or later.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of the runner's <code>/</code>. The path can hold spaces. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>. Needs scratchsmith v2.4.0 or later.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
 <td><code>files,dns</code></td>
-<td>NSS modules to stage for glibc lookups, comma-separated: <code>files</code>, <code>dns</code>, or <code>none</code>. glibc only. See <a href="../usage/#trim-the-nss-modules">Usage</a>.</td>
+<td>NSS modules to stage for glibc lookups, comma-separated: <code>files</code>, <code>dns</code>, or <code>none</code>. glibc only. See <a href="../configure-image/#trim-the-nss-modules">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
 <td><code>report,sbom</code></td>
-<td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. See <a href="../usage/#name-the-packages-behind-the-bundled-files">Usage</a>. With a 1.x <code>version</code>, the default is <code>report</code>.</td>
+<td>Where to record the distribution packages that own the bundled files, comma-separated: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. See <a href="../check-image/#name-the-packages-behind-the-bundled-files">Check the image</a>. With a 1.x <code>version</code>, the default is <code>report</code>.</td>
 </tr>
 <tr>
 <td><code>max-size</code></td>
 <td></td>
-<td>If the packed image exceeds this size, such as <code>25MB</code> or <code>512KiB</code>, the job fails. See <a href="../usage/#limit-the-size-of-the-image">Usage</a>.</td>
+<td>If the packed image exceeds this size, such as <code>25MB</code> or <code>512KiB</code>, the job fails. See <a href="../configure-image/#limit-the-size-of-the-image">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
 <td></td>
-<td>If a listed library ships, the pack fails. One per line. See <a href="../usage/#gate-on-libraries">Usage</a>. A match on every name, and on a library that you add with <code>add-binary</code> itself, needs scratchsmith v2.6.0 or later.</td>
+<td>If a listed library ships, the pack fails. One per line. See <a href="../check-image/#gate-on-libraries">Check the image</a>. A match on every name, and on a library that you add with <code>add-binary</code> itself, needs scratchsmith v2.6.0 or later.</td>
 </tr>
 <tr>
 <td><code>require</code></td>

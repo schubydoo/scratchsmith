@@ -1,0 +1,1685 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+      
+      
+        <meta name="author" content="schubydoo">
+      
+      
+        <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/dev/reference/">
+      
+      
+        <link rel="prev" href="../configuration/">
+      
+      
+        <link rel="next" href="../deprecations/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+  
+    
+      
+        <title>Reference - Scratchsmith</title>
+      
+    
+  
+
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  
+  
+  
+    
+  
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Scratchsmith">
+  <meta property="og:title" content="Reference - Scratchsmith">
+  <meta property="og:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta property="og:image" content="https://schubydoo.github.io/scratchsmith/dev/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Scratchsmith">
+  <meta property="og:url" content="https://schubydoo.github.io/scratchsmith/dev/reference/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Reference - Scratchsmith">
+  <meta name="twitter:description" content="Package a prebuilt dynamic Linux binary into a minimal, non-root FROM scratch OCI image — no Dockerfile, no static linking.">
+  <meta name="twitter:image" content="https://schubydoo.github.io/scratchsmith/dev/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Scratchsmith">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#reference" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're reading docs for an unreleased or older version of Scratchsmith.
+  <a href="../.."><strong>Go to the latest release →</strong></a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL(".."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Scratchsmith" class="md-header__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Scratchsmith
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Reference
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Scratchsmith" class="md-nav__button md-logo" aria-label="Scratchsmith" data-md-component="logo">
+      
+  <img src="../assets/logo-mark-white.svg" alt="logo">
+
+    </a>
+    Scratchsmith
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/schubydoo/scratchsmith" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    schubydoo/scratchsmith
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-action/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GitHub Action
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-pack-json-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pack JSON report
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The pack JSON report">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-timings-object-the-time-of-each-phase" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The timings object: the time of each phase
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#exit-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exit codes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-output-cannot-be-written" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When output cannot be written
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-scratchsmith-escapes-a-path-in-its-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How scratchsmith escapes a path in its messages
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How scratchsmith escapes a path in its messages">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-escapes-and-the-exceptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The escapes and the exceptions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-tools-that-scratchsmith-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The tools that scratchsmith runs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The tools that scratchsmith runs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How scratchsmith passes a signal on to a running tool
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-an-error-quotes-the-messages-of-a-tool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How an error quotes the messages of a tool
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#registry-connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Registry connections
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Registry connections">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#logins-and-token-servers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Logins and token servers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#temporary-directories" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Temporary directories
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deprecations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verifying releases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparison & limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-pack-json-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pack JSON report
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The pack JSON report">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-timings-object-the-time-of-each-phase" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The timings object: the time of each phase
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#exit-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exit codes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-output-cannot-be-written" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When output cannot be written
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-scratchsmith-escapes-a-path-in-its-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How scratchsmith escapes a path in its messages
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How scratchsmith escapes a path in its messages">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-escapes-and-the-exceptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The escapes and the exceptions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-tools-that-scratchsmith-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The tools that scratchsmith runs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The tools that scratchsmith runs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How scratchsmith passes a signal on to a running tool
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-an-error-quotes-the-messages-of-a-tool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How an error quotes the messages of a tool
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#registry-connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Registry connections
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Registry connections">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#logins-and-token-servers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Logins and token servers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#temporary-directories" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Temporary directories
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="reference">Reference<a class="headerlink" href="#reference" title="Permanent link">&para;</a></h1>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
+<h2 id="the-pack-json-report">The <code>pack</code> JSON report<a class="headerlink" href="#the-pack-json-report" title="Permanent link">&para;</a></h2>
+<p>This section lists the fields of the report that <code>pack --format json</code> prints.</p>
+<p>The report names the loader the image carries, because the binary's <code>PT_INTERP</code> (the ELF entry
+that names its loader) chooses that path and not scratchsmith. <code>--format json</code> carries it as
+<code>interpreter</code>, so a job can assert it without unpacking the image. An ELF that carries no
+<code>PT_INTERP</code> reports null, which is the case for a static binary.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.interpreter == "/lib64/ld-linux-x86-64.so.2"'</span>
+</code></pre></div>
+<p><code>libc</code> names the C library behind that loader: <code>"glibc"</code>, <code>"musl"</code>, or null with no loader.
+<code>sysroot</code> names the directory the libraries were read under, which is <code>/</code> unless
+<a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> is set.</p>
+<p>The other fields of the pack report:</p>
+<ul>
+<li><code>tag</code>, <code>archive</code>, <code>pushed</code>, <code>staged_dir</code>: where the image went. The one for the sink you used
+  is set and the others are null: the loaded image tag, the <code>--oci-archive</code> path, the <code>--push</code>
+  reference, or the <code>--no-build</code> directory.</li>
+<li><code>entrypoint</code>: the packed binary's real path in the image, after symlinks
+  (<code>/usr/local/bin/&lt;name&gt;</code> for a program from a source). It does not change with <code>--entrypoint</code> or
+  <code>--init</code>.</li>
+<li><code>size</code>: <code>entries</code> (each with <code>path</code>, <code>before</code> and <code>after</code> in bytes), <code>total_before</code>,
+  <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
+  the loader, the libraries and the NSS modules. An <code>--add-binary</code> program's libraries are
+  included, and the added program itself is not.</li>
+<li><code>warnings</code>: a list of warning lines, empty when there are none. Paths in them are escaped, as
+  <a href="#how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages</a>
+  says, so a file or link name with a newline or a terminal control character cannot forge a line
+  or change the terminal. Some warnings go only to standard error,
+  such as those of a <code>--smoke</code> run, those about the <code>--output</code> directory, the one about too little
+  room for syft and grype, and some deprecations.</li>
+<li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, otherwise null.</li>
+<li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
+<li><code>scan</code>: with <code>--scan</code>, the finding counts <code>critical</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>negligible</code>,
+  <code>unknown</code> and <code>total</code>. Otherwise null.</li>
+<li><code>signed</code>: the by-digest reference that <code>--sign</code> signed, otherwise null.</li>
+<li><code>packages</code>: see <a href="../check-image/#the-packages-list-in-the-json-report">The <code>packages</code> list in the JSON report</a>.</li>
+<li><code>source</code>: with <code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>, where the program came from, otherwise
+  null. Its fields are <code>ecosystem</code> (<code>go</code> or <code>github</code>), <code>spec</code> (the source as given), <code>name</code> (the
+  module or repository), <code>version</code>, <code>asset</code> and <code>asset_member</code> (for <code>github</code>), <code>digest</code> (the
+  module's <code>h1:</code> hash or null, or the release file's <code>sha256:</code> hash), <code>builder</code> (<code>host:</code> and the
+  Go version that built it, or <code>none</code>) and <code>verified</code> (<code>["user-sha256"]</code> for <code>github</code>,
+  <code>["go-sumdb"]</code> when the Go checksum database checked the module you named, else empty).</li>
+</ul>
+<p><code>--format json</code> also carries <code>timings</code>: the time that each phase of the pack took, in
+milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
+of a build trace.</p>
+<details>
+<summary>
+<h3 id="the-timings-object-the-time-of-each-phase">The <code>timings</code> object: the time of each phase<a class="headerlink" href="#the-timings-object-the-time-of-each-phase" title="Permanent link">&para;</a></h3>
+</summary>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--sbom<span class="w"> </span>--oci-archive<span class="w"> </span>app.tar<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.timings
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p">{</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">"fetch_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span><span class="nt">"resolve_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">19</span><span class="p">,</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span><span class="nt">"stage_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">9</span><span class="p">,</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span><span class="nt">"sbom_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">1569</span><span class="p">,</span>
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span><span class="nt">"scan_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span><span class="nt">"deliver_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">734</span><span class="p">,</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span><span class="nt">"smoke_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">  </span><span class="nt">"sign_ms"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">  </span><span class="nt">"total_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">2332</span>
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Phase</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fetch_ms</code></td>
+<td>Build or download the program (<code>pack go</code>, <code>pack github</code> or <code>[fetch]</code>)</td>
+</tr>
+<tr>
+<td><code>resolve_ms</code></td>
+<td>Read the binary and resolve its libraries</td>
+</tr>
+<tr>
+<td><code>stage_ms</code></td>
+<td>Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into <code>--output</code></td>
+</tr>
+<tr>
+<td><code>sbom_ms</code></td>
+<td>Generate the SBOM (<code>--sbom</code>)</td>
+</tr>
+<tr>
+<td><code>scan_ms</code></td>
+<td>Scan for vulnerabilities (<code>--scan</code>)</td>
+</tr>
+<tr>
+<td><code>deliver_ms</code></td>
+<td>Build the image and load it, write the archive, or push it</td>
+</tr>
+<tr>
+<td><code>smoke_ms</code></td>
+<td>Smoke-run the image (<code>--smoke</code>)</td>
+</tr>
+<tr>
+<td><code>sign_ms</code></td>
+<td>Sign the image and attest the SBOM (<code>--sign</code>)</td>
+</tr>
+<tr>
+<td><code>total_ms</code></td>
+<td>The whole pack, from the first read of the binary, or from the start of the fetch, to the finished report. Hook run time is not counted</td>
+</tr>
+</tbody>
+</table>
+<p>A phase that did not run is <code>null</code>. With <code>--no-build</code>, <code>deliver_ms</code> is <code>null</code>, because no image
+is built. The phases add up to a little less than <code>total_ms</code>. The text report does not show the
+timings.</p>
+</details>
+<h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">&para;</a></h2>
+<p><code>0</code> is success, <code>2</code> is a usage error (scratchsmith refused the command line, or a value that it
+could parse in <code>scratchsmith.toml</code>), and <code>1</code> is any other failure.
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
+full rule and its exceptions.</p>
+<p><a href="#when-output-cannot-be-written">When output cannot be written</a> covers a failed write of the
+output.
+<a href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool">How scratchsmith passes a signal on to a running tool</a>
+covers the end by a signal.</p>
+<h2 id="when-output-cannot-be-written">When output cannot be written<a class="headerlink" href="#when-output-cannot-be-written" title="Permanent link">&para;</a></h2>
+<p>If a command cannot write its output to standard output, scratchsmith prints <code>error: writing stdout
+failed:</code> with the reason on standard error and exits 1. A full disk is one cause. A standard output
+that is open only for reading, as with <code>1&lt; file</code>, is another. The line and the exit code come at the
+end of the command, so a <code>--push</code> still completes. <code>pack --watch</code> goes on instead (see <a href="../ci/#pack-again-on-every-change">Pack again on
+every change</a>).</p>
+<p>A write to a closed pipe fails too. When <code>head</code> (or <code>grep -q</code>) exits before scratchsmith ends its
+output, scratchsmith exits 1. When the pipe takes the whole output before <code>head</code> exits, no write
+fails, so scratchsmith exits 0. With standard output closed (<code>&gt;&amp;-</code>), scratchsmith drops the output
+and exits 0.</p>
+<p>An archive on standard output (<code>pack --oci-archive /dev/stdout</code>) is different. A failed write of the
+archive fails the pack at once, with <code>error: writing the OCI archive /dev/stdout:</code> and the reason.</p>
+<p>A usage error still exits 2. clap's own <code>--help</code>, <code>--version</code> and parse-error text keeps its own exit
+code. A message that scratchsmith cannot write to standard error is lost, and the exit code does not
+change.</p>
+<h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
+<p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
+path you typed, such as an <code>--output</code> directory, an <code>--oci-archive</code> file, a config file, a binary
+that is not there, or the archive and directory of <code>unpack</code>.</p>
+<p>The <code>warnings</code> list in <code>--format json</code> holds the same escaped text, so a script that matches a
+path in a warning must match the escaped form. The text report also escapes any whole warning line
+that still holds a character that breaks or reorders a line.</p>
+<details>
+<summary>
+<h3 id="the-escapes-and-the-exceptions">The escapes and the exceptions<a class="headerlink" href="#the-escapes-and-the-exceptions" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The escapes are:</p>
+<ul>
+<li>a newline shows as <code>\n</code></li>
+<li>a tab shows as <code>\t</code></li>
+<li>an escape character shows as <code>\u{1b}</code></li>
+<li>a quote, apostrophe or backslash shows as <code>\"</code>, <code>\'</code> or <code>\\</code>, also in an honest name such as
+  <code>/opt/John's app</code></li>
+<li>bytes that are not UTF-8 show as <code>�</code></li>
+<li>a carriage return shows as <code>\r</code></li>
+<li>any other control character, or an invisible format character such as a bidi mark, shows as
+  <code>\u{…}</code>, for example <code>\u{202e}</code></li>
+</ul>
+<p>Some errors end with <code>at path</code> and a path in double quotes, often of a temporary file. There, an
+apostrophe shows as it is, and a byte that is not UTF-8 shows as <code>\xFF</code>, for example.</p>
+<p>The text reports, such as those of <code>pack</code>, <code>index</code>, <code>unpack</code> and <code>verify</code>, escape a path, a
+reference, an identity or an issuer only when it holds a character that breaks or reorders a line.
+So do most errors about a value that you typed, that the config file holds or that Go reported. An
+error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
+the file itself, such as one that cannot be read, escapes its path as in the list above.</p>
+</details>
+<h2 id="the-tools-that-scratchsmith-runs">The tools that scratchsmith runs<a class="headerlink" href="#the-tools-that-scratchsmith-runs" title="Permanent link">&para;</a></h2>
+<p>syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
+10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
+error that names the tool and the limit. For syft, grype, ldconfig and the cosign checks of
+<code>verify</code> (<code>cosign verify</code> and <code>cosign verify-attestation</code>), the stop also ends every process in the
+tool's process group.
+<code>cosign sign</code> and <code>cosign attest</code> share the terminal, so the stop ends only cosign itself.
+grype's limit leaves room for its first run, which downloads its vulnerability database.</p>
+<p>syft and grype run with <code>-vvv</code> and a private folder in <code>$TMPDIR</code> as their <code>TMPDIR</code>, if scratchsmith
+can make one. It <a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">reads that log</a>.</p>
+<p>If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
+of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
+an entry holds file names, not the configuration.</p>
+<p>A log file that you set in the configuration of syft or grype gets the whole log. It holds file
+names and that configuration, which can include a secret, such as a database URL with a password.</p>
+<details>
+<summary>
+<h3 id="how-scratchsmith-passes-a-signal-on-to-a-running-tool">How scratchsmith passes a signal on to a running tool<a class="headerlink" href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool" title="Permanent link">&para;</a></h3>
+</summary>
+<p>If scratchsmith ends early, the running tool ends too. syft, grype, ldconfig, the cosign checks of
+<code>verify</code>, <code>rpmdb --exportdb</code> (for the rpm package records), the <code>go install</code> of <code>pack go</code> and each
+hook run in a process group of their own. So a terminal's Ctrl-C does not reach them directly.
+scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
+dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
+process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
+SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.</p>
+<p><code>cosign sign</code> and <code>cosign attest</code> share the process group of scratchsmith, so a terminal's Ctrl-C
+or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
+or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
+that <code>kill</code> sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the
+2 seconds.</p>
+<p>The container engine's command of a <code>--smoke</code> run shares the process group too, and gets the same
+signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
+it with <code>rm -f</code> before it ends.</p>
+<p>Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
+<code>cosign sign</code> or <code>strip</code>. The container of a <code>--smoke</code> run goes on, and its program can get the
+Ctrl-Z from the engine. A tool in a process group of its own runs on. But a tool whose output
+scratchsmith reads, such as grype, waits once it has printed a lot. Every time limit goes on in the
+pause, and a tool that still runs past its limit is stopped as soon as you resume scratchsmith.</p>
+<p>A signal that scratchsmith starts with as ignored, as a background job of a shell does with
+SIGINT, stays ignored.</p>
+<p>Cancelling a GitHub Actions run stops the step's shell, not scratchsmith. scratchsmith and the tool
+go on until they finish, unless the runner's end-of-job cleanup stops them first.</p>
+<p>If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
+that the tool started runs on until it finishes. The kernel does not kill <code>rpmdb --exportdb</code>, by
+design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
+write to the closed pipe, or runs on until it finishes. The kernel does not kill the engine's
+command of a <code>--smoke</code> run, and nothing removes the container. Its name starts with
+<code>scratchsmith-smoke-</code>, so <code>docker ps -a --filter name=scratchsmith-smoke-</code> finds it, and
+<code>docker rm -f</code> with that name removes it.</p>
+<p>scratchsmith can be PID 1 in a container, as in the toolbox image started by <code>docker run</code> without
+<code>--init</code>. There the kernel does not let it end by its own signal. Once a tool or hook has started,
+it exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM. Ctrl-Z
+does nothing there.</p>
+</details>
+<details>
+<summary>
+<h3 id="how-an-error-quotes-the-messages-of-a-tool">How an error quotes the messages of a tool<a class="headerlink" href="#how-an-error-quotes-the-messages-of-a-tool" title="Permanent link">&para;</a></h3>
+</summary>
+<p>These tools quote their messages in the error when they fail:</p>
+<ul>
+<li>syft, grype, <code>cosign version</code>, <code>cosign verify</code> and <code>cosign verify-attestation</code></li>
+<li><code>strip</code>, <code>upx</code>, <code>ldconfig</code> and <code>localedef</code></li>
+<li><code>dpkg-query</code>, <code>rpm</code> and <code>rpmdb</code></li>
+<li>the engine's <code>load</code></li>
+<li><code>go env</code> and <code>go version -m</code> for <code>pack go</code>, and <code>go install -n</code>, the download before a build with
+  <code>--cgo-confine</code></li>
+</ul>
+<p>A failed <code>--smoke</code> run quotes the container's messages the same way. The quote follows these
+rules:</p>
+<ul>
+<li>It holds the last 20 lines of the messages. For syft and grype, these are the
+  <a href="#the-tools-that-scratchsmith-runs">warnings, errors and a crash</a>.</li>
+<li>For syft, grype, <code>ldconfig</code>, <code>cosign version</code>, <code>cosign verify</code>, <code>cosign verify-attestation</code> or
+  <code>go install -n</code> stopped at its time limit, it holds the last 10 lines.</li>
+<li>One line stays on the error's own line. Two or more lines go on lines of their own behind <code>|</code>.</li>
+<li>Each line is cut at 512 bytes.</li>
+<li>A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
+  or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's own.</li>
+</ul>
+<p><code>cosign sign</code> and <code>cosign attest</code> are the exception, because keyless signing shows a login link and
+can ask for a code. scratchsmith shows their messages as they come, also a prompt without a line
+end, and their error says that their messages are above. Every line goes behind <code>|</code>, and none is left
+out. So text that a registry gave cosign cannot pass for a line of scratchsmith's own either:</p>
+<ul>
+<li>A character that breaks or reorders a line, such as an escape character or a carriage return, is
+  escaped, but not a tab. Bytes that are not UTF-8 show as <code>�</code>.</li>
+<li>A line of more than about 21 KiB goes on in a new line behind <code>|</code>.</li>
+<li>In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.</li>
+</ul>
+<p>For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
+more lines than it quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in
+<code>…(+N bytes)</code>, and a tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that
+fails with only a warning puts the tool's lines on one line, separated by <code>|</code>.</p>
+</details>
+<h2 id="registry-connections">Registry connections<a class="headerlink" href="#registry-connections" title="Permanent link">&para;</a></h2>
+<p><a href="../usage/#push-to-a-registry">Push to a registry</a> has the login from the Docker configuration, the
+anonymous access and the plain HTTP rule.</p>
+<p><code>--push</code>, <code>index</code> and <code>verify</code> use these time limits:</p>
+<ul>
+<li>Connection: each try to connect to a registry or token host ends after 30 seconds. With no stored
+  login, a command tries a silent registry up to three times, so it gives up after up to about
+  90 seconds. The error names the endpoint.
+  <a href="#logins-and-token-servers">Logins and token servers</a> says when the command goes on instead.</li>
+<li>Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
+  fails. So does the request for an anonymous token at a token server on another host.</li>
+<li>Registry reads: there is no limit. A slow upload of a large layer is not cut off. A registry
+  that accepts the connection and then sends nothing keeps the command waiting. The one exception is
+  the first request with a stored login: after 60 seconds without an answer, the command fails.</li>
+</ul>
+<p>If the host has no CA certificate store that works, such as a minimal container, <code>--push</code>,
+<code>index</code> and <code>verify</code> use the Mozilla root certificates built into scratchsmith. They print a
+warning when they do. To use your own certificates, set <code>SSL_CERT_FILE</code>. <code>pack github</code> follows the
+same rules. The
+<a href="../ci/#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a> sets <code>SSL_CERT_FILE</code> to its own
+certificates, so scratchsmith does not use the built-in ones there.</p>
+<details>
+<summary>
+<h3 id="logins-and-token-servers">Logins and token servers<a class="headerlink" href="#logins-and-token-servers" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A realm is the token server that a registry names for logins. A login stored as an identity
+token (<code>identitytoken</code> in the Docker config) is exchanged for an access token at that realm. So
+is a username and password, at a registry that asks for a token, as Docker Hub and GHCR do.</p>
+<p>scratchsmith sends either one only to an <code>https</code> realm, or to a loopback <code>http</code> realm for a local
+registry. A loopback address, such as <code>localhost</code>, points back to your own host. scratchsmith
+follows no redirect from the realm. The error names the realm that the registry sent. If it is
+your own registry, configure its token service to advertise an <code>https</code> realm. You can also run a
+local test registry at <code>127.0.0.1</code>.</p>
+<p>scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
+does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
+repeated realm, the two can find different realms, or only one of them finds a realm. See
+<a href="../security-changes/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">Security changes</a>.</p>
+<p>Before scratchsmith uses a stored login, it asks the registry's <code>/v2/</code> address for the challenge,
+without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
+answer decides what happens to the login, and no later one sends it to another address:</p>
+<ul>
+<li>A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
+  through an <code>http</code> address, other than a loopback one for a local registry, the command fails with
+  exit code 1. Make the registry, or the proxy before it, redirect to <code>https</code>.</li>
+<li>Another challenge, such as Basic: the registry itself gets the username and password, as Basic
+  auth.</li>
+<li>No challenge: scratchsmith goes on without the username and password. If the command then fails
+  with a <code>401</code>, configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header. With
+  <code>--verbose</code>, a line says that the login is not used.</li>
+</ul>
+<p>An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.</p>
+<p>A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
+answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
+to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
+asks for a longer pause in seconds with a <code>Retry-After</code> header, that pause is as long as it asks, up to
+10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
+that is not <code>http</code> or <code>https</code>. If the last try fails with a username and password, it prints a warning
+and goes on without them. Except at Docker Hub, it then asks <code>/v2/</code> once more, to see where to get an
+anonymous token.</p>
+<p>A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
+redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
+and port of the registry. The first redirect to another address drops it for the rest of that
+request. See <a href="../security-changes/#login-after-a-second-redirect">Security changes</a>.</p>
+<p>Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
+token. If that fails, it prints a warning with the reason and goes on without a token. The command then
+fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+there is no such warning: a token that the server refuses fails the command.</p>
+<p>If the token exchange fails, the command fails with exit code 1. The exception is a username and
+password whose realm scratchsmith found only behind a redirect of <code>/v2/</code> or after a failed try. Then
+it prints a warning and goes on without them, unless the realm answered with a redirect.</p>
+<p>A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
+error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows it the same
+way.</p>
+<p>These errors and warnings show a URL without its query, its fragment and its user info. The query of
+a signed storage address is a short-lived credential. This covers scratchsmith's own messages. A
+message of cosign that scratchsmith passes on keeps its URLs as cosign wrote them.</p>
+<p>scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
+fails.</p>
+</details>
+<h2 id="temporary-directories">Temporary directories<a class="headerlink" href="#temporary-directories" title="Permanent link">&para;</a></h2>
+<p><code>pack</code> puts these files in directories under <code>$TMPDIR</code> (or <code>/tmp</code>): the staged image or <code>--no-build</code>
+rootfs, the archive it hands the engine, the default <code>sbom.json</code> until it is whole (beside <code>sbom.json</code>, if the pack stages in the output
+directory and it can), the SBOM that <code>--sign</code> attests, the rpm database for <code>--packages</code>, the copy of the package
+database under <code>--sysroot</code>, what syft and grype unpack or copy, and the program of <code>pack go</code> or
+<code>pack github</code>. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
+umask. If there is no room for the rootfs, a <code>--no-build</code> pack
+<a href="../usage/#stage-a-rootfs-directory-and-build-no-image">stages it in the output directory</a>. If <code>$TMPDIR</code>
+cannot take the copy of the package database, that copy goes to
+<a href="../platforms/#packages-from-the-database-of-the-root">another place</a>. The program of
+<code>pack go</code> or <code>pack github</code> must fit under <code>$TMPDIR</code>, beside what the build or the download needs
+there, or the pack exits <code>1</code>.</p>
+<p>With a kept link, <a href="../check-image/#links-in-the-sbom-and-the-scan">the tree that syft and grype read</a> is a <code>.tmp*</code>
+directory in the private folder of the stage. If the pack stages in the output directory itself, it is
+<code>DIR/.tmp*</code>, or in <code>/var/tmp</code> or <code>/tmp</code> if other users can write to <code>DIR</code>. If a place cannot hold each
+file and link, <code>pack</code> tries the next one. For a private stage, the next places are <code>$TMPDIR</code>, <code>/var/tmp</code>
+and <code>/tmp</code>. For a stage in <code>DIR</code>, they are <code>/var/tmp</code> and <code>/tmp</code>. The tree is gone when the two tools
+end, but it can stay behind if a signal ends scratchsmith while one of them runs, or if <code>pack</code> cannot
+remove it, which is a warning. You can remove it.</p>
+<p><code>pack github</code> also keeps the release file there, up to 500 MB, until it has taken the program out,
+so both must fit at once.
+That file has no name, so it is gone when scratchsmith ends, however it ends.</p>
+<p>If a signal ends scratchsmith, its directories can stay behind, and so can an <code>--output</code> directory
+that is empty, partly filled, or complete but not yet scanned, or a <code>.tmp*</code> file or directory beside the
+default <code>sbom.json</code>. Remove the output directory before you pack again. The directory of the program
+is <code>scratchsmith-go-*</code> or <code>scratchsmith-github-*</code>. The second holds up to 2 GB. The copy of a package
+database is <code>scratchsmith-db-*</code>, and it can also be in
+<a href="../platforms/#packages-from-the-database-of-the-root">one of the other places</a>. You can remove that copy and the
+directories under <code>$TMPDIR</code> too.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      MIT
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.sections", "navigation.tracking", "toc.follow", "content.code.copy", "search.suggest", "search.highlight"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
+      
+    
+  </body>
+</html>

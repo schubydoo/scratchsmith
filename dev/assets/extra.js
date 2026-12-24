@@ -1,3 +1,8 @@
+// An old address can name a section that is on another page now. Its anchor is in the list of moved
+// sections, beside the link to the new place, so go there at once.
+const movedAnchor = document.getElementById(location.hash.slice(1))?.closest(".moved a[id]");
+if (movedAnchor) location.replace(movedAnchor.parentElement.querySelector("a[href]").href);
+
 // A click on a search result adds `?h=<words>` to the address, and the theme then marks those
 // words. A match in a closed section stays hidden, so open the sections that hold one.
 if (new URLSearchParams(location.search).get("h")) {

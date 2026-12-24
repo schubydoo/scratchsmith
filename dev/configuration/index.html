@@ -18,7 +18,7 @@
         <link rel="prev" href="../github-action/">
       
       
-        <link rel="next" href="../deprecations/">
+        <link rel="next" href="../reference/">
       
       
         
@@ -384,6 +384,168 @@
   
   
     <li class="md-nav__item">
+      <a href="../configure-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../check-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Check the image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pack-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go and GitHub sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../platforms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Platforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect and compare
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and automation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../github-action/" class="md-nav__link">
         
   
@@ -518,6 +680,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../deprecations/" class="md-nav__link">
         
   
@@ -526,6 +715,33 @@
     
   
     Deprecations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security changes
   
 
     
@@ -804,42 +1020,42 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>fetch.ecosystem</code></td>
 <td><em>(first of two positional args)</em></td>
-<td>Where to get the program instead of packing a file: <a href="../usage/#fetch-and-pack-a-go-module"><code>go</code></a> or <a href="../usage/#fetch-and-pack-a-github-release-file"><code>github</code></a>. Needs <code>fetch.source</code>, and does not go with <code>binary</code>. See <a href="#the-fetch-table">The <code>[fetch]</code> table</a>.</td>
+<td>Where to get the program instead of packing a file: <a href="../pack-go/#fetch-and-pack-a-go-module"><code>go</code></a> or <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>github</code></a>. Needs <code>fetch.source</code>, and does not go with <code>binary</code>. See <a href="#the-fetch-table">The <code>[fetch]</code> table</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.source</code></td>
 <td><em>(second positional arg)</em></td>
-<td>The exact source: <a href="../usage/#fetch-and-pack-a-go-module"><code>&lt;package&gt;@&lt;version&gt;</code></a> for <code>go</code>, or <a href="../usage/#fetch-and-pack-a-github-release-file"><code>&lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt;</code></a> for <code>github</code>. Needs <code>fetch.ecosystem</code>. For <code>go</code>, name only a module you trust, with cgo on or off.</td>
+<td>The exact source: <a href="../pack-go/#fetch-and-pack-a-go-module"><code>&lt;package&gt;@&lt;version&gt;</code></a> for <code>go</code>, or <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>&lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt;</code></a> for <code>github</code>. Needs <code>fetch.ecosystem</code>. For <code>go</code>, name only a module you trust, with cgo on or off.</td>
 </tr>
 <tr>
 <td><code>fetch.cgo</code></td>
 <td><code>--cgo</code></td>
-<td>For <code>go</code>: build the program with cgo on. Set it only for code you trust. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+<td>For <code>go</code>: build the program with cgo on. Set it only for code you trust. See <a href="../pack-go/#build-with-cgo">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.cgo-confine</code></td>
 <td><code>--cgo-confine</code></td>
-<td>For <code>go</code>: confine the <code>fetch.cgo</code> build with Landlock. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+<td>For <code>go</code>: confine the <code>fetch.cgo</code> build with Landlock. See <a href="../pack-go/#build-with-cgo">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.asset</code></td>
 <td><code>--asset</code></td>
-<td>For <code>github</code>: the release file's exact name. Required. See <a href="../usage/#fetch-and-pack-a-github-release-file">Usage</a>.</td>
+<td>For <code>github</code>: the release file's exact name. Required. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.asset-member</code></td>
 <td><code>--asset-member</code></td>
-<td>For <code>github</code>: the program's path in the archive. See <a href="../usage/#fetch-and-pack-a-github-release-file">Usage</a>.</td>
+<td>For <code>github</code>: the program's path in the archive. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>fetch.sha256</code></td>
 <td><code>--sha256</code></td>
-<td>For <code>github</code>: the file's SHA-256, 64 hex digits, with or without <code>sha256:</code> in front. Required. See <a href="../usage/#fetch-and-pack-a-github-release-file">Usage</a>.</td>
+<td>For <code>github</code>: the file's SHA-256, 64 hex digits, with or without <code>sha256:</code> in front. Required. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
 <td><code>entrypoint</code></td>
 <td><code>--entrypoint</code></td>
-<td>Image <code>ENTRYPOINT</code>. Default: the packed binary's real path, after symlinks. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image <code>ENTRYPOINT</code>. Default: the packed binary's real path, after symlinks. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -849,7 +1065,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>env</code></td>
 <td><code>--env</code></td>
-<td>Image environment entries, each <code>KEY=VALUE</code> (list). See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image environment entries, each <code>KEY=VALUE</code> (list). See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>workdir</code></td>
@@ -859,17 +1075,17 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>--user</code></td>
-<td>Image user <code>UID[:GID]</code>. Default: the non-root <code>65532:65532</code>. A root user prints a warning. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Image user <code>UID[:GID]</code>. Default: the non-root <code>65532:65532</code>. A root user prints a warning. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
 <td><code>--label</code></td>
-<td>OCI image label <code>KEY=VALUE</code> (list, and <code>--label</code> is repeatable). A program from a source also gets <a href="../usage/#fetch-and-pack-a-go-module">two labels</a> that name it. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>OCI image label <code>KEY=VALUE</code> (list, and <code>--label</code> is repeatable). A program from a source also gets <a href="../pack-go/#fetch-and-pack-a-go-module">two labels</a> that name it. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>healthcheck</code></td>
 <td><code>--healthcheck</code></td>
-<td>Container <code>HEALTHCHECK</code> in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See <a href="../usage/#image-metadata-and-entrypoint">Usage</a>.</td>
+<td>Container <code>HEALTHCHECK</code> in exec form (list, and repeatable). It must name an executable in the image, typically the packed binary. See <a href="../configure-image/#image-metadata-and-entrypoint">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>strip</code></td>
@@ -879,12 +1095,12 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>--upx</code></td>
-<td>Compress the packed binary with UPX (it self-decompresses at runtime). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../usage/#compress-with-upx">refused or deprecated</a>.</td>
+<td>Compress the packed binary with UPX (it self-decompresses at runtime). With <code>scan-fail-on</code>, <code>sbom</code> or <code>scan</code>, it is <a href="../configure-image/#compress-with-upx">refused or deprecated</a>.</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
 <td><code>--smoke</code></td>
-<td>Run the built image once, and fail the pack if the binary cannot start. Not with <code>push</code>, <code>--oci-archive</code> or <code>--no-build</code>. See <a href="../usage/#smoke-run-the-image">Usage</a>.</td>
+<td>Run the built image once, and fail the pack if the binary cannot start. Not with <code>push</code>, <code>--oci-archive</code> or <code>--no-build</code>. See <a href="../check-image/#smoke-run-the-image">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -904,77 +1120,77 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>scan</code></td>
 <td><code>--scan</code></td>
-<td>Vulnerability-scan the packed rootfs with grype. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Vulnerability-scan the packed rootfs with grype. See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>scan-fail-on</code></td>
 <td><code>--scan-fail-on</code></td>
-<td>Fail the pack on a grype finding at or above this severity: <code>negligible</code>, <code>low</code>, <code>medium</code>, <code>high</code> or <code>critical</code>. Implies <code>scan</code>. See <a href="../usage/#scan-for-vulnerabilities">Usage</a>.</td>
+<td>Fail the pack on a grype finding at or above this severity: <code>negligible</code>, <code>low</code>, <code>medium</code>, <code>high</code> or <code>critical</code>. Implies <code>scan</code>. See <a href="../check-image/#scan-for-vulnerabilities">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>ca-certs</code></td>
 <td><code>--ca-certs</code></td>
-<td>Add the TLS CA bundle (<code>/etc/ssl/certs/ca-certificates.crt</code>). See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the TLS CA bundle (<code>/etc/ssl/certs/ca-certificates.crt</code>). See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tz</code></td>
 <td><code>--tz</code></td>
-<td>Add the resolved local timezone (<code>/etc/localtime</code>). See <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a>.</td>
+<td>Add the resolved local timezone (<code>/etc/localtime</code>). See <a href="../configure-image/#add-ca-certificates-or-the-time-zone">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>tmp</code></td>
 <td><code>--tmp</code></td>
-<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../usage/#add-a-writable-tmp">Usage</a>.</td>
+<td>Add an empty <code>/tmp</code>, mode <code>1777</code>, so the non-root user can write there. See <a href="../configure-image/#add-a-writable-tmp">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>init</code></td>
 <td><code>--init</code></td>
-<td>Add a minimal init (<code>tini</code>) as pid 1 wrapping the entrypoint. See <a href="../usage/#add-an-init">Usage</a>.</td>
+<td>Add a minimal init (<code>tini</code>) as pid 1 wrapping the entrypoint. See <a href="../configure-image/#add-an-init">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>add-file</code></td>
 <td><code>--add-file</code></td>
-<td>Copy a host file into the image (list): <code>SRC:DST</code>, or a bare absolute <code>SRC</code> to keep the host path. Do not add a secret this way. See <a href="../usage/#add-a-host-file">Usage</a>.</td>
+<td>Copy a host file into the image (list): <code>SRC:DST</code>, or a bare absolute <code>SRC</code> to keep the host path. Do not add a secret this way. See <a href="../configure-image/#add-a-host-file">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
 <td><code>--add-binary</code></td>
-<td>Copy a host ELF into the image with the shared libraries it needs (list, same form as <code>add-file</code>). See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>.</td>
+<td>Copy a host ELF into the image with the shared libraries it needs (list, same form as <code>add-file</code>). See <a href="../configure-image/#add-a-program-with-its-libraries">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
 <td><code>--locale</code></td>
-<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list), such as <code>en_US.UTF-8</code>. glibc only. See <a href="../usage/#stage-a-locale">Usage</a>.</td>
+<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list), such as <code>en_US.UTF-8</code>. glibc only. See <a href="../configure-image/#stage-a-locale">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
 <td><code>--symlinks</code></td>
-<td>What a symlink you name becomes in the image: <code>copy-all</code> (default), <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../usage/#keep-a-symlink-as-a-symlink">Usage</a>.</td>
+<td>What a symlink you name becomes in the image: <code>copy-all</code> (default), <code>preserve</code>, <code>copy-unsafe</code>, or <code>skip-unsafe</code>. See <a href="../configure-image/#keep-a-symlink-as-a-symlink">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>include</code></td>
 <td><code>--include</code></td>
-<td>Force-stage extra libraries by soname or path, for example <code>dlopen</code>'d plugins (list). See <a href="../usage/#add-a-library-loaded-with-dlopen">Usage</a>.</td>
+<td>Force-stage extra libraries by soname or path, for example <code>dlopen</code>'d plugins (list). See <a href="../configure-image/#add-a-library-loaded-with-dlopen">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
 <td><code>--sysroot</code></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>. Not with <a href="../usage/#build-with-cgo"><code>fetch.cgo</code></a>. See <a href="../usage/#pack-against-a-sysroot">Usage</a>.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>. Not with <a href="../pack-go/#build-with-cgo"><code>fetch.cgo</code></a>. See <a href="../platforms/#pack-against-a-sysroot">Platforms</a>.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
 <td><code>--nss</code></td>
-<td>Name-service (NSS) modules to stage for glibc name lookups (list): <code>files</code>, <code>dns</code>, or <code>none</code>. Default: <code>files</code> and <code>dns</code>. glibc only. See <a href="../usage/#trim-the-nss-modules">Usage</a>.</td>
+<td>Name-service (NSS) modules to stage for glibc name lookups (list): <code>files</code>, <code>dns</code>, or <code>none</code>. Default: <code>files</code> and <code>dns</code>. glibc only. See <a href="../configure-image/#trim-the-nss-modules">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
 <td><code>--packages</code></td>
-<td>Where to record the distribution packages that own the bundled files (list): <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. Default: <code>report,sbom</code>. See <a href="../usage/#name-the-packages-behind-the-bundled-files">Usage</a>.</td>
+<td>Where to record the distribution packages that own the bundled files (list): <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code>. Default: <code>report,sbom</code>. See <a href="../check-image/#name-the-packages-behind-the-bundled-files">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
 <td><code>--deny</code></td>
-<td>If this library ships, the pack fails (list). See <a href="../usage/#gate-on-libraries">Usage</a>.</td>
+<td>If this library ships, the pack fails (list). See <a href="../check-image/#gate-on-libraries">Check the image</a>.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
@@ -999,7 +1215,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>max-size</code></td>
 <td><code>--max-size</code></td>
-<td>If the packed image exceeds this size, such as <code>12MB</code> or <code>512KiB</code>, the pack fails. See <a href="../usage/#limit-the-size-of-the-image">Usage</a>.</td>
+<td>If the packed image exceeds this size, such as <code>12MB</code> or <code>512KiB</code>, the pack fails. See <a href="../configure-image/#limit-the-size-of-the-image">Configure the image</a>.</td>
 </tr>
 <tr>
 <td><code>runtime</code></td>
@@ -1082,7 +1298,7 @@ the binary's real file. Whether <code>[fetch]</code> or the command line names t
 config keys.</p>
 <h2 id="the-fetch-table">The <code>[fetch]</code> table<a class="headerlink" href="#the-fetch-table" title="Permanent link">&para;</a></h2>
 <p>To build a Go program from its module, or to download a
-<a href="../usage/#fetch-and-pack-a-github-release-file">GitHub release file</a>, set the <code>[fetch]</code> table in
+<a href="../pack-go/#fetch-and-pack-a-github-release-file">GitHub release file</a>, set the <code>[fetch]</code> table in
 place of <code>binary</code>. A file that sets both fails the pack with exit code 2. A path or a source on the
 command line replaces whichever of the two the file sets:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
@@ -1150,12 +1366,12 @@ scratchsmith, not from the directory of the file. A bare name, such as <code>go<
 <code>PATH</code>. In GitHub Actions, a workflow command such as <code>::group::</code> in a hook's output (standard
 output or standard error) does nothing. A line that starts with <code>::add-mask::</code>, in lowercase and
 after any leading whitespace, still masks its value, and file commands such as <code>$GITHUB_OUTPUT</code>
-still work (see <a href="../usage/#in-ci">Usage</a>). A config file with hooks makes this host run its
+still work (see <a href="../ci/#in-ci">CI and automation</a>). A config file with hooks makes this host run its
 commands, so pass <code>--config</code> only for a file you trust. An empty command, as in <code>pre-pack = [[]]</code>,
 or <code>timeout-secs = 0</code> fails the pack with exit code 2, even with the hooks off.</p>
 <p>In this release, hooks cannot run with a program from a source or <code>--watch</code>. If <code>[hooks]</code> lists a
 command, those packs exit with code 2. For those packs, pass <code>--no-hooks</code> or set <code>enabled = false</code>.
-<a href="../usage/#run-your-own-steps-before-and-after-a-pack">Usage</a> says when each hook runs, what it
+<a href="../ci/#run-your-own-steps-before-and-after-a-pack">CI and automation</a> says when each hook runs, what it
 is given, and what a failure does.</p>
 
 
