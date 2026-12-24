@@ -253,6 +253,12 @@ fn require_signature(json: &[u8]) -> Result<()> {
     let Some(first) = entries.first() else {
         bail!("cosign exited 0, but it reported no signature");
     };
+    if entries.iter().all(|e| e.critical.kind.is_empty()) {
+        bail!(
+            "cosign did not say whether it found a signature or an attestation. cosign 3 before \
+             3.1.6 can do that for a signed image too, so try cosign 3.1.6 or later"
+        );
+    }
     let kind: String = first.critical.kind.chars().take(200).collect();
     bail!(
         "the image has no signature from this identity and issuer. cosign found only entries of \
@@ -1161,12 +1167,21 @@ mod tests {
             &[SBOM_TYPE][..],
             &[SBOM_TYPE, "https://slsa.dev/provenance/v1"],
             &["https://sigstore.dev/cosign/sign/v10"],
-            &[""],
         ] {
             let err = require_signature(verify_output(types).as_bytes()).unwrap_err();
             let err = err.to_string();
             assert!(err.contains("the image has no signature"), "{err}");
             assert!(err.contains(&format!("{:?}", types[0])), "{err}");
+        }
+    }
+
+    #[test]
+    fn output_with_no_type_fails_and_names_the_cosign_version() {
+        for types in [&[""][..], &["", ""]] {
+            let err = require_signature(verify_output(types).as_bytes()).unwrap_err();
+            let err = err.to_string();
+            assert!(err.contains("try cosign 3.1.6 or later"), "{err}");
+            assert!(!err.contains("the image has no signature"), "{err}");
         }
     }
 

@@ -1268,6 +1268,10 @@ and later refuse such an image themselves. Every version of cosign still works, 
 `pack --push --sign` or `index --sign` signed still passes. If `verify` now fails for your image, sign
 it: `cosign sign` with the image's digest adds the signature.
 
+In a rare case, `verify` can also refuse a signed image. By their source code, cosign 3.0.x to 3.1.5
+name no type for anything they found if they cannot convert one of the signer's attestations on the
+image. The error then says so, and cosign 3.1.6 or later avoids it.
+
 </details>
 
 <details markdown="1">
