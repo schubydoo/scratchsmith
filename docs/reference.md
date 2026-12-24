@@ -594,9 +594,10 @@ way.
 
 These errors and warnings show a full URL, such as `https://…`, without its query, its fragment and its
 user info. The query of a signed storage address is a short-lived credential. An address without a
-scheme, such as `host/path?query`, or a percent-encoded one loses only its query. It starts at a `?`
-with a `=` after it in the same word, and ends before the next space, `"`, `<` or `>`. This covers scratchsmith's own messages. A
-message of cosign that scratchsmith passes on keeps its URLs as cosign wrote them.
+scheme, such as `host/path?key=value`, or a percent-encoded one loses only its query. The query starts
+at a `?` with a `=` after it in the same word, and ends before the next space, `"`, `<` or `>`. This
+covers scratchsmith's own messages. A message of cosign that scratchsmith passes on keeps its URLs as
+cosign wrote them.
 
 scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
 fails.

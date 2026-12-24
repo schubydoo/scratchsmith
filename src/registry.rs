@@ -1555,7 +1555,7 @@ fn closes_url(c: char) -> bool {
 
 // `text` without the query of an address that does not show itself by `://`: one with no scheme, or a
 // percent-encoded one. A `?` starts one if a `=` follows it in the same word, as in each signed address.
-// So the `?` of a question, of a regular expression or of a lost letter (`N?o`) stays.
+// So the `?` of a question, of most regular expressions or of a lost letter (`N?o`) stays.
 fn without_queries(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for word in text.split_inclusive(|c| ends_url(c) || c == '"') {

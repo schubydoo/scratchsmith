@@ -1,5 +1,5 @@
 # libFuzzer dictionary for registry_text: what starts and ends the parts of a URL, the
-# percent-encoded forms, what stands around a URL in JSON, XML and reqwest's errors, and the NUL
+# encoded forms, what stands around a URL in JSON, XML and reqwest's errors, and the NUL
 # that splits the input.
 "\x00"
 "http://"
@@ -14,6 +14,11 @@
 "%3F"
 "%3f"
 "%253F"
+"\\u003f"
+"="
+"%3D"
+"%253D"
+"\\u003d"
 "%3A%2F%2F"
 "?X-Amz-Signature="
 "\x22"
