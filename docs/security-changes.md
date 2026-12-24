@@ -723,9 +723,9 @@ that the file left out. A warning names the file.
 
 One value still counts: in a pack with a scan, `pack` applies the `fail-on-severity` of a grype file as if
 you passed it to `--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file
-of the image that grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key in a form that it
-does not read, or cannot read the configuration file, it exits `1` too. It does not see a key written
-with escapes.
+of the image that grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key
+in a form that it does not read, or cannot read the configuration file, it exits `1` too. It does not see
+a key written with escapes.
 
 To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. The tool then
 starts in the directory where you run `pack`, as before. A relative path inside that file starts there

@@ -368,16 +368,37 @@ the compiled program.
 **`cannot pack: unresolved dependencies:`**
 
 `pack` did not find a library that the program needs. The program can still run on your host, because
-`pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`. Do one of these:
+`pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`.
 
-- Install the library in a default library directory: `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`, or
-  the multiarch directory below `/lib` or `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a
-  glibc program, `/usr/local/lib` does not count. For a musl program, the defaults are `/lib`,
-  `/usr/local/lib` and `/usr/lib`.
-- Link the program again with a search path. For a library beside the program, use
-  `-Wl,-rpath,'$ORIGIN'`.
-- Pack a glibc program against a root that has the library, with
+If you did not build the program:
+
+- **A package has the library.** Install that package on the host. The library must be in a default
+  directory: `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`, or the multiarch directory below `/lib` or
+  `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a glibc program, `/usr/local/lib` does not count.
+  For a musl program, the defaults are `/lib`, `/usr/local/lib` and `/usr/lib`.
+- **The program has its own library directory, and a start script sets `LD_LIBRARY_PATH`.** Write that
+  directory into a copy of the program with `patchelf`. For the directory `lib` beside a glibc program:
+
+    ```sh
+    cp app app-packed
+    patchelf --force-rpath --set-rpath '$ORIGIN/lib' app-packed
+    scratchsmith pack ./app-packed
+    ```
+
+    Keep `--force-rpath`. Without it, the loader does not use the directory for a library that another
+    library needs. `--set-rpath` replaces a search path that the program already has. The start script is
+    not in the image, so set its other variables with `--env`. A program that checks its own file can
+    refuse the changed copy.
+
+- **You have a root directory with the library.** Pack a glibc program against it, with
   [`--sysroot`](platforms.md#pack-against-a-sysroot).
+
+If you build the program yourself, you can also link it again with a search path. For a library beside the
+program:
+
+```sh
+gcc -o app main.o -L. -lfoo -Wl,-rpath,'$ORIGIN'
+```
 
 `--include` does not help here. It is for a library that the program opens later.
 
@@ -423,8 +444,15 @@ the file that needs the library, with links followed, and not at the current dir
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read counts as no login, with no warning.
-4. Run the push again with `--verbose`.
-5. For your own registry, see [Logins and token servers](reference.md#logins-and-token-servers).
+4. Test the stored login: run `docker login <host>` again, with the same `DOCKER_CONFIG` as the pack. If the
+   login is good, Docker prints `Login Succeeded` and asks for nothing. If it asks for a user or a
+   password, or in a CI job prints `cannot perform an interactive login from a non-TTY device`, there is no
+   login for that host, or the registry refused it. A good login does not prove that you may push. For that,
+   see step 2.
+5. For your own registry, run the push with `--verbose`. If a line says `asks for no login at /v2/, so the
+   stored login for it is not used`, configure the registry to answer `/v2/` with a `WWW-Authenticate`
+   header. For other causes, see [Logins and token servers](reference.md#logins-and-token-servers).
+   Without that line, `--verbose` does not say whether `pack` found your login.
 
 **The scan fails, or finds nothing**
 
@@ -474,11 +502,13 @@ Read the warnings of the pack:
 - Otherwise the program probably opens the library while it runs. See
   [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
-**`Name or service not known`**
+**`Name or service not known`, or `Temporary failure in name resolution`**
 
-Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
-`--nss files,dns`. If the program looks up users or groups, keep `files`. If you did not set `--nss`,
-check the host name.
+- Check `--nss` and the `nss` key. `--nss files` leaves DNS out. Remove it, or write
+  `--nss files,dns`. If the program looks up users or groups, keep `files`.
+- If you did not set `--nss`, check the host name, and the network and the DNS server of the container. To
+  test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
+  `--network` and `--dns` options.
 
 **A certificate error, such as `curl: (77) error setting certificate file` or `x509: certificate
 signed by unknown authority`**
@@ -493,7 +523,18 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-A plugin, a configuration file or a data file is probably missing. To see which files it opens, see
+A plugin, a configuration file or a data file is probably missing. For a glibc program, the loader can show
+which library it looks for in the image:
+
+```sh
+docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
+```
+
+Look for the last `find library=` before the error. If no `calling init:` line names that library, the
+library is missing. A library that the program opens by a path has no `find library=` line. musl has no
+`LD_DEBUG`.
+
+To see all files that the program opens on the host, see
 [Find what the program opens](configure-image.md#find-what-the-program-opens). Add a library with
 [`--include`](configure-image.md#add-a-library-loaded-with-dlopen), and any other file with
 [`--add-file`](configure-image.md#add-a-host-file). If the program needs a `/tmp`, add
