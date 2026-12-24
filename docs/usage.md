@@ -1,81 +1,80 @@
 # Usage
 
-This page shows how to use the `scratchsmith` command line. To install it, see
-[Installation](installation.md). [Configuration](configuration.md) lists the keys of
-`scratchsmith.toml`, and [GitHub Action](github-action.md) shows the composite action.
-
-This page has the first two parts and Troubleshooting. Each other part has a page of its own:
-
-- [Quick start](#quick-start): pack a binary, run the image, and find the section for a task.
-- [Choose where the image goes](#choose-where-the-image-goes): a container engine, a rootfs
-  directory, an OCI archive or a registry, and the signature of a pushed image.
-- [Configure the image](configure-image.md): what the image runs, and the files that you add
-  to it.
-- [Check the image](check-image.md): the SBOM, the vulnerability
-  scan, the smoke run and the gates.
-- [Other programs and platforms](platforms.md): a musl binary, a [Go module](pack-go.md), a
-  sysroot, another architecture and a multi-arch image.
-- [Inspect and compare](inspect.md): `graph`, `--verbose`, `diff` and `unpack`.
-- [Automate the pack](ci.md): `--watch`, hooks, CI and the `:toolbox` image.
-- [Troubleshooting](#troubleshooting): a pack or a container that fails.
-- [Reference](reference.md): the `pack` JSON report, the exit codes, the messages, the time limits and the
-  registry rules.
+This page shows how to pack a program and where the image can go. To install scratchsmith, see
+[Installation](installation.md).
 
 Some sections are closed at first. Select the title of a section to open it.
 
 ## Quick start
 
-Pack a dynamic binary into a scratch image and run it:
+You need a compiled Linux program and a running Docker. Pack the program, and run the image:
 
 ```sh
 scratchsmith pack ./app
-docker run --rm scratchsmith/app:packed --version   # image is scratchsmith/<name>:packed
+docker run --rm scratchsmith/app:packed --version
 ```
 
-The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercase. Each character
-that an image name cannot hold becomes `-`. A run of separators that an image name cannot hold
-becomes one `-`, and a separator at the start or the end is dropped. If no letter or digit is
-left, `<name>` is `image`.
+The words after the image name are arguments for your program. If it has no `--version`, leave that
+out. To try scratchsmith without a program of your own, pack `/usr/bin/id` and run
+`scratchsmith/id:packed`.
 
-The image gets the build host's glibc (or, for a musl binary, its musl). A binary can be built
-against a newer glibc than the host's. It packs, but then fails to start with an error like
-``version `GLIBC_2.38' not found``. A binary can need a newer libstdc++ or libgcc_s in the
-same way. For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_`, `CXXABI_` and `GCC_` versions
-that the binary, each `--add-binary` file and each library need. `GLIBCXX_` and `CXXABI_` are the
-versions of libstdc++, and `GCC_` those of libgcc_s. When the staged library does not define a
-version that an object needs, `pack` adds a warning. A version that it needs only weakly does not
-count, because the loader starts the program without it. There is one warning for each object and
-each of the four kinds, and it names the highest missing version:
+What you get:
 
-- The text report prints it on standard output as `warning: …`.
-- `--format json` lists it in `warnings`.
-- The pack still succeeds, unless `--smoke` finds that the loader refuses the binary.
+- **The name.** The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercase,
+  with `-` for a character that an image name cannot hold. `pack` has no flag for another local
+  name. Use `docker tag scratchsmith/app:packed you/app:1.0`, or push with `--push <reference>`.
+- **The libraries.** They come from the host that runs `pack`. Pack on a host whose glibc, libstdc++
+  and libgcc_s are as new as the ones that the program was built with. If they are older, the
+  container can fail with ``version `GLIBC_2.38' not found``.
+- **The user.** The program runs as user `65532`, not as root.
+- **Not in it.** The image has no shell, no CA certificates and no `/tmp`. Your configuration files
+  and plugins are not in it. The table below shows how to add them. Besides the program and its
+  libraries, the image has only small system files, such as `/etc/passwd`, and for glibc the modules
+  for name lookups.
 
-Pack on a host whose glibc, libstdc++ and libgcc_s are as new as the ones the binary was built
-against.
+`pack` loads the image into Docker. To send it to another place, see
+[Choose where the image goes](#choose-where-the-image-goes). If something fails, see
+[Troubleshooting](#troubleshooting).
 
-By default, `pack` loads the image into Docker. To deliver the image to another place, see
-[Choose where the image goes](#choose-where-the-image-goes). If the pack or the container fails,
-see [Troubleshooting](#troubleshooting).
+<details markdown="1">
+<summary markdown="block">
 
-The table shows where to read for a task:
+#### The full rule for the image name
+
+</summary>
+
+`<name>` is the file name in lowercase. Each character that an image name cannot hold becomes `-`. A
+run of separators that an image name cannot hold becomes one `-`, and a separator at the start or
+the end is dropped. If no letter or digit is left, `<name>` is `image`.
+
+</details>
+
+### Find your task
 
 | Task | Section |
 |---|---|
-| Load the image with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
-| Write a rootfs directory or an OCI archive, with no Docker daemon (`--no-build`, `--oci-archive`) | [Stage a rootfs directory and build no image](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
-| Push to a registry and sign the image (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
+| Add CA certificates, for a program that uses HTTPS (`--ca-certs`) | [Add CA certificates or the time zone](configure-image.md#add-ca-certificates-or-the-time-zone) |
+| Add a file, a program or a `/tmp` | [Configure the image](configure-image.md) |
+| Add a plugin that the program opens (`--include`) | [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen) |
 | Set the entrypoint, the arguments, the environment or the user | [Image metadata and entrypoint](configure-image.md#image-metadata-and-entrypoint) |
-| Add CA certificates, a `/tmp`, a file or a program | [Configure the image](configure-image.md) |
-| Write an SBOM, scan for vulnerabilities, or fail the build on a gate | [Check the image](check-image.md) |
-| Check at pack time that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
-| Pack an arm64 binary on an amd64 host, or the other way round | [Pack for another architecture](platforms.md#pack-for-another-architecture) |
-| Publish the images of two architectures under one tag | [Multi-arch images](platforms.md#multi-arch-images) |
-| Build a Go program from its module and pack it | [Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module) |
+| Keep the settings in a file | [Configuration](configuration.md) |
+| Make the image smaller (`--strip`, `--upx`), or limit its size | [Compress with UPX](configure-image.md#compress-with-upx), [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) |
+| Load with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
+| Write a directory or an archive, with no Docker (`--no-build`, `--oci-archive`) | [Stage a rootfs directory](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
+| Push and sign (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
+| Check that the image starts (`--smoke`) | [Smoke-run the image](check-image.md#smoke-run-the-image) |
+| Write an SBOM, scan, or fail the build on a finding | [Check the image](check-image.md) |
+| Build a published Go module and pack it | [Fetch and pack a Go module](pack-go.md#fetch-and-pack-a-go-module) |
 | Pack a program from a GitHub release | [Fetch and pack a GitHub release file](pack-go.md#fetch-and-pack-a-github-release-file) |
-| Extract an image that you did not build | [Unpack an image](inspect.md#unpack-an-image) |
-| Move the temporary files of a pack to another file system (`$TMPDIR`) | [Temporary directories](reference.md#temporary-directories) |
-| Pack in GitHub Actions or inside a container | [In CI](ci.md#in-ci), [Run `pack` in a container](ci.md#run-pack-in-a-container-the-toolbox-image) |
+| Pack a program from Alpine | [Pack a musl binary](platforms.md#pack-a-musl-binary) |
+| Pack for arm64 on amd64, or the other way round | [Pack for another architecture](platforms.md#pack-for-another-architecture) |
+| Publish two architectures under one tag | [Multi-arch images](platforms.md#multi-arch-images) |
+| See which libraries go into the image, or compare two builds | [Inspect and compare](inspect.md) |
+| Look into an image that you did not build | [Unpack an image](inspect.md#unpack-an-image) |
+| Pack in GitHub Actions | [GitHub Action](github-action.md) |
+| Pack in another CI system or in a container, pack again on each change, or run your own commands | [Automate the pack](ci.md) |
+| Read the JSON report or the exit code in a script | [Reference](reference.md) |
+| Move the temporary files of a pack (`$TMPDIR`) | [Temporary directories](reference.md#temporary-directories) |
 
 ## Choose where the image goes
 
