@@ -49,12 +49,14 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 | 2.7.0 | [`--smoke`](check-image.md#smoke-run-the-image) with `--runtime nerdctl` fails if the container never started | Fix what the engine's message names |
 | 2.6.5 | Outside GitHub Actions, a [failed write to standard output](reference.md#when-output-cannot-be-written) exits `1`. Before, it exited `134`, or `0` for an output that was open only for reading | Do not close the pipe early, as a pipe into `head` does |
 | 2.6.4 | In GitHub Actions, a [failed write to standard output](reference.md#when-output-cannot-be-written) exits `1`. With `pipefail`, a step that pipes scratchsmith into `head` can fail | Write the output to a file first |
+| 2.6.3 | The `push` input of the GitHub Action [refuses `--runtime podman` or `--runtime nerdctl`](github-action.md#inputs) in `args` | Remove `--runtime`, or leave `push` empty and put `--push <ref>` in `args` |
 | 2.6.0 | `--upx` with `--scan-fail-on` [exits `2` for a Go program](security-changes.md#upx-with-scan-fail-on-on-a-go-program) | Drop `--upx`, or scan a second pack without it |
 | 2.6.0 | `--deny` and `--require` match [every name of a library](security-changes.md#denied-library-under-another-name), also of one that `--add-binary` adds | If a pack fails now, the image held a library that you deny. Remove it, or change the list |
 | 2.6.0 | `--smoke` fails if the loader [refuses a library version](security-changes.md#smoke-run-whose-loader-refused-a-library-version) | Pack on a host that has the version in the message |
 | 2.6.0 | With a stored login, `--push`, `index` and `verify` fail if the token server of your registry [has only `http`, or redirects](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http`. For an identity token, this is new in 2.0.3 | Give the token server an `https` address that does not redirect |
 | 2.6.0 | In GitHub Actions, [workflow commands](ci.md#in-ci) in the output of a hook do nothing, except `::add-mask::` | Write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` or `$GITHUB_STEP_SUMMARY`, or print the command in a step of its own |
 | 2.6.0 | The text output of [`graph`](inspect.md#inspect-the-dependency-graph) starts with `binary: ` | Read `graph --format json` |
+| 2.1.0 | [`diff --exit-code`](inspect.md#diff-two-builds) also compares modes and empty directories. Two staged trees from builders with different umasks now differ | Stage both builds on one builder, or `unpack` both images and compare those trees |
 
 After the upgrade, run your pack once and read its standard error. A deprecation warning names an
 input that 3.0 refuses or reads in another way. [Deprecated input shapes](#deprecated-input-shapes)
