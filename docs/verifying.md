@@ -6,7 +6,9 @@ To check an image that you made, see
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), and `gh` 2.68.0 or
 newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
-an image that has an attestation and no signature.
+an image that has an attestation and no signature. Run the `cosign` commands with no `COSIGN_*` variable set
+that you do not need: cosign reads its options from them too, and `COSIGN_KEY`, for example, can replace the
+check of the identity.
 
 ```sh
 # The archive (or linux-arm64), the checksums and their signature
@@ -194,6 +196,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   digests the index lists, so sign an index from sources given by digest, as
   [Multi-arch images](platforms.md#multi-arch-images) explains. To check the images before you sign, see
   [Check the child images](platforms.md#check-the-child-images-before-you-sign-the-index).
+- **`COSIGN_*` variables:** cosign gets yours, for example for a private Sigstore, except those that
+  [replace what `verify` checks](security-changes.md#cosign-variable-in-verify).
 - **A private image:** `verify` reads the registry login from your Docker config, as `--push`
   does, under the same rules (see [Reference](reference.md#registry-connections)).
 
@@ -220,7 +224,8 @@ the SBOM is complete.
 
 ### With cosign directly
 
-If you use cosign 3, use 3.1.6 or later, as for [a release](#verifying-releases).
+If you use cosign 3, use 3.1.6 or later, and set no `COSIGN_*` variable that you do not need, as for
+[a release](#verifying-releases).
 
 ```sh
 IMAGE=ghcr.io/you/app:latest   # or the @sha256:... reference that the pack printed

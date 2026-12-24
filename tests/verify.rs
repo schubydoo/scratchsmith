@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod common;
-use common::fake_tools;
+use common::{fake_tools, LOG_SETTINGS};
 
 const IMAGE_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":2},"layers":[]}"#;
 const INDEX_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":2,"platform":{"architecture":"amd64","os":"linux"}}]}"#;
@@ -405,4 +405,50 @@ fn no_cosign_exits_1_with_the_install_hint() {
             && stderr.contains("install cosign: https://github.com/sigstore/cosign"),
         "{stderr}"
     );
+}
+
+// cosign takes an option that is not on its command line from `COSIGN_<OPTION>`, with `_` or `-` for
+// each dash of the option. A fake cosign cannot show what each one does, only which ones it gets.
+#[test]
+fn cosign_gets_no_setting_that_contradicts_the_report() {
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    let image = format!("{host}/app@{}", digest_of(IMAGE_MANIFEST));
+    let tmp = tempfile::tempdir().unwrap();
+    let cosign = format!("{LOG_SETTINGS}\n{FAKE_COSIGN}");
+    let ignored = [
+        "ATTACHMENT",
+        "CERTIFICATE-IDENTITY",
+        "CERTIFICATE-IDENTITY-REGEXP",
+        "CERTIFICATE-OIDC-ISSUER-REGEXP",
+        "CHECK-CLAIMS",
+        "KEY",
+        "LOCAL-IMAGE",
+        "SK",
+    ]
+    .map(|option| format!("COSIGN_{option}"));
+    // A private Sigstore, a check that the user relaxed on purpose, and a password.
+    let kept = [
+        "COSIGN_INSECURE_IGNORE_TLOG",
+        "COSIGN_PASSWORD",
+        "COSIGN_REKOR_URL",
+        "COSIGN_TRUSTED_ROOT",
+        "SIGSTORE_ROOT_FILE",
+    ];
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["verify", &image, "--certificate-identity", "x", "--sbom"])
+        .args(["--certificate-oidc-issuer", ISSUER])
+        .env("PATH", fake_tools(tmp.path(), &[("cosign", &cosign)]))
+        .env("ASKED", tmp.path().join("asked"))
+        .env("HOME", tmp.path())
+        .envs(ignored.iter().map(|name| (name, "x")))
+        .envs(ignored.iter().map(|name| (name.replace('-', "_"), "x")))
+        .envs(kept.map(|name| (name, "x")))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out).1);
+    for verb in ["verify", "verify-attestation"] {
+        let got = std::fs::read_to_string(tmp.path().join(format!("asked.{verb}"))).unwrap();
+        assert_eq!(got.lines().collect::<Vec<_>>(), kept, "{verb}");
+    }
 }

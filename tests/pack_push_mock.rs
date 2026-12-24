@@ -10,7 +10,7 @@
 use std::process::Command;
 
 mod common;
-use common::{fake_tools, skip_required, small_fixture, FAKE_SYFT};
+use common::{fake_tools, skip_required, small_fixture, FAKE_SYFT, LOG_SETTINGS};
 
 // A mock registry for repository `app` that accepts any blob and manifest, so a push
 // succeeds with no Docker daemon. A manifest PUT answers with its own digest.
@@ -1278,6 +1278,41 @@ fn a_changed_sbom_file_does_not_change_the_attestation() {
         assert_eq!(read(name), "changed\n", "{args:?}");
         let left: Vec<_> = std::fs::read_dir(dir.join("private")).unwrap().collect();
         assert!(left.is_empty(), "{args:?}: {left:?}");
+    }
+}
+
+// The report names a signed digest, so no setting of cosign may sign something else or keep the
+// signature out of the registry. Who signs, and with which services, stays the user's choice.
+#[test]
+fn a_signed_push_ignores_the_settings_that_leave_the_digest_unsigned() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let kept = ["COSIGN_KEY", "COSIGN_PASSWORD", "COSIGN_TLOG_UPLOAD"];
+    let ignored = [
+        ("sign", &["ATTACHMENT", "PAYLOAD", "UPLOAD"][..]),
+        ("attest", &["NO_UPLOAD"]),
+    ];
+    for (command, options) in ignored {
+        let out = signed_push(tmp.path(), &host, [LOG_SETTINGS, FAKE_SYFT], &[])
+            .arg(bin)
+            .env("ASKED", tmp.path().join("asked"))
+            .envs(kept.map(|name| (name, "x")))
+            .envs(
+                options
+                    .iter()
+                    .map(|option| (format!("COSIGN_{option}"), "x")),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{command}: {stderr}");
+        let got = std::fs::read_to_string(tmp.path().join(format!("asked.{command}"))).unwrap();
+        assert_eq!(got.lines().collect::<Vec<_>>(), kept, "{command}");
     }
 }
 

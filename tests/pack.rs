@@ -2164,6 +2164,8 @@ fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
             .args(args)
             .env("PATH", &tools)
             .env("HOME", dir)
+            // Without a signature in the registry, the last check here fails.
+            .env("COSIGN_UPLOAD", "false")
             .output()
             .unwrap()
     };
