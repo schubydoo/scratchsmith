@@ -18,7 +18,7 @@
 ///
 /// - `cc`, `strip` and `/usr/bin/id` ship on `ubuntu-latest`.
 /// - `getent` ships in `libc-bin`, which is `Essential: yes` — the same package as `ldconfig`,
-///   which `CONTRIBUTING.md` already names as the suite's one hard prerequisite.
+///   which `CONTRIBUTING.md` names as a tool that the suite fails without.
 /// - `docker info` answers on the runner.
 /// - `ci.yml` installs `upx-ucl` and `syft` for the test and coverage jobs, the two
 ///   jobs that run the suite on a PR.

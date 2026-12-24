@@ -1,13 +1,37 @@
-# Go modules and GitHub release files
+# Go and GitHub sources
 
-This page shows how `pack` gets a program from its source: a Go module or a file of a GitHub
-release.
+This page shows how to pack a Go program, from your own code or from a published module, and how to
+pack a file of a GitHub release.
+
 Some sections are closed at first. Select the title of a section to open it.
+
+## Pack your own Go code
+
+Build the program with `go build`, then pack the file:
+
+```sh
+CGO_ENABLED=0 go build -o app .
+scratchsmith pack ./app
+```
+
+With `CGO_ENABLED=0` the program is static, so the image holds no libraries. The pack prints a warning that
+it staged no NSS modules. That is expected.
+
+If your program needs cgo, build it with cgo on. Pack it on the host that built it, because the image gets
+the libc of the host where you run `pack`:
+
+```sh
+CGO_ENABLED=1 go build -o app .
+scratchsmith pack ./app
+```
+
+If the program connects over TLS, add
+[`--ca-certs`](configure-image.md#add-ca-certificates-or-the-time-zone).
 
 ## Fetch and pack a Go module
 
-`pack go` builds a Go program from its module with your Go toolchain, then packs it like any
-other binary. Name the package to build and an exact version:
+For a published program, you need no copy of the code. `pack go <package>@<version>` builds it from its
+module with your Go toolchain, then packs it like any other binary. Name the package and an exact version:
 
 ```sh
 scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2
@@ -30,7 +54,7 @@ exits `1` and says how to build a Go program instead. The other ecosystem is
     - a query, such as `<v2`
     - a commit hash
     - a package pattern with `...`
-    - a relative path
+    - a relative path, such as `.` (see [Pack your own Go code](#pack-your-own-go-code))
     - a path whose first element has no dot
 
     The message shows the command that prints the exact version (`go list -m <module>@<query>`).
@@ -107,7 +131,7 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
 - **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
-  gets only [a part of it](#build-with-cgo) after the download. So `GOPROXY`, `GOPRIVATE`,
+  gets only [a part of it](#the-environment-of-a-confined-build) after the download. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. Go's own output goes to standard error, so `--format json` stays clean on
   standard output.
@@ -184,23 +208,8 @@ through Go's own resolver.
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
-    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`:
-        - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
-        - the Go settings that a build uses, such as `CC` and `CGO_CFLAGS`, also from `go env -w`
-        - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
-        - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
-          `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
-          `LD_LIBRARY_PATH`, `LD_RUN_PATH` and `SOURCE_DATE_EPOCH`
-        - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
-          `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
-          `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
-    - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
-      `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
-      `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
-    - If your compiler runs through ccache, ccache is off.
-
-    With `--verbose`, the pack names each variable of yours that the build does not get, or gets
-    with another value.
+    - It gets only a part of your environment, so no token such as `GITHUB_TOKEN`. See
+      [the lists below](#the-environment-of-a-confined-build).
 
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
@@ -232,6 +241,34 @@ through Go's own resolver.
   so `--cgo` is refused before the build, with exit code `1`.
 - **Only for a Go source.** `--cgo` or `--cgo-confine` with a path to a file or with `pack github`
   exits `2`, since there is nothing to build.
+
+<details markdown="1">
+<summary markdown="block">
+
+### The environment of a confined build
+
+</summary>
+
+- **What a build with `--cgo-confine` gets:**
+    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`:
+        - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
+        - the Go settings that a build uses, such as `CC` and `CGO_CFLAGS`, also from `go env -w`
+        - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
+        - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+          `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
+          `LD_LIBRARY_PATH`, `LD_RUN_PATH` and `SOURCE_DATE_EPOCH`
+        - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
+          `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
+          `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
+    - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
+      `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
+      `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
+    - If your compiler runs through ccache, ccache is off.
+
+    With `--verbose`, the pack names each variable of yours that the build does not get, or gets
+    with another value.
+
+</details>
 
 ## Fetch and pack a GitHub release file
 

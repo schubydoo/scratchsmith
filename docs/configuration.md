@@ -2,7 +2,8 @@
 
 Instead of a long command line, put the defaults for `pack` in a `scratchsmith.toml` and load it
 with `--config`. Most keys below map to a `pack` flag or positional argument (the `[hooks]` keys
-have none), and **a command-line value overrides the file**.
+have none), and **a command-line value overrides the file**. For a small file to start from, see
+[Pack a service](#pack-a-service).
 
 A key with a dot is in a table of its own, so `fetch.source` is `source` in the `[fetch]` table. A
 `true` or `false` key defaults to `false`, except `hooks.enabled`.
@@ -140,6 +141,39 @@ source = "github.com/owner/repo/cmd/tool@v1.4.2"
 A source on the command line replaces the whole `[fetch]` table. If the table sets `cgo` and you
 still want it, pass `--cgo`, and `--cgo-confine` to confine the build. With only `--cgo`, the build
 is not confined, and the pack warns if the table sets `cgo-confine`.
+
+## Pack a service
+
+This file packs a server that listens on port 8080:
+
+```toml
+# scratchsmith.toml
+binary = "./dist/app"
+cmd = ["serve", "--port", "8080"]
+user = "65532:65532"              # the default, which is not root
+add-file = ["./app.conf:/etc/app.conf"]
+ca-certs = true                   # so that the program can check https servers
+smoke = true
+```
+
+Pack it, and then run the image:
+
+```sh
+scratchsmith pack --config scratchsmith.toml
+docker run --rm -p 8080:8080 scratchsmith/app:packed
+```
+
+- **Config file:** scratchsmith reads the file only if you pass `--config`.
+- **Image name:** the image is `scratchsmith/<binary name>:packed`. No key changes that name. To give the
+  image another one, run `docker tag scratchsmith/app:packed you/app:1.0`.
+- **Port:** there is no key for a port. Publish it with `-p`, as above. The image needs no `EXPOSE` for
+  that.
+- **Stop:** if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
+  `docker run --init`, or set `init = true` to put [an init](configure-image.md#add-an-init) in the image.
+- **Added file:** in the image, it belongs to root and has mode `0644`, or `0755` if the source is
+  executable. So your program can read it but not write it. Do not add a secret this way.
+- **Smoke run:** `smoke` runs the image once with the arguments in `cmd`. A server that still runs after
+  15 seconds passes, so the pack takes that much longer.
 
 ## Profiles
 
