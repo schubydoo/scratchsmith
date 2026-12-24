@@ -1,6 +1,6 @@
 use super::*;
 use crate::unpack::fixtures::{
-    ended, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
+    ended, pax, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use crate::unpack::limits::META_MAX;
@@ -103,28 +103,110 @@ fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
     }
 }
 
-// TASK-685: a PAX global header is no entry to the scan, so a marker for the path it names is no
-// conflict and deletes the lower file.
-#[test]
-fn a_whiteout_of_the_path_a_pax_global_header_names_applies() {
-    let body = b"20 comment=a commit\n";
-    let mut layer = raw_entry(
-        tar::EntryType::XGlobalHeader,
-        "d/x",
-        body.len() as u64,
-        body,
-    );
-    layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "d/.wh.x", 0, &[]));
+// A layer that holds `u`, `v/w` and then a PAX global header named `name`, whose records are `body`.
+fn global_header_layer(name: &[u8], body: &[u8]) -> Vec<u8> {
+    let (mut global, body) = raw_name(name, body);
+    global.set_entry_type(tar::EntryType::XGlobalHeader);
+    tar_raw(vec![
+        raw_name(b"u", b"u"),
+        raw_name(b"v/w", b"w"),
+        (global, body),
+    ])
+}
+
+// Apply `layer` over a tree that holds `low` and `d/f`.
+fn over_a_lower_tree(layer: &[u8]) -> (tempfile::TempDir, Result<usize>) {
     let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("low"), b"low").unwrap();
     std::fs::create_dir(tmp.path().join("d")).unwrap();
-    std::fs::write(tmp.path().join("d/x"), b"lower").unwrap();
-    apply_layer(
-        Cursor::new(&ended(layer)),
-        tmp.path(),
-        &mut Applied::default(),
-    )
-    .unwrap();
-    assert!(!tmp.path().join("d/x").exists());
+    std::fs::write(tmp.path().join("d/f"), b"f").unwrap();
+    let applied = apply_layer(Cursor::new(layer), tmp.path(), &mut Applied::default());
+    (tmp, applied)
+}
+
+// TASK-862: some runtimes act on the name of a PAX global header, as its header or its own `path`
+// record gives it.
+#[test]
+fn a_pax_global_header_whose_name_a_runtime_acts_on_refuses_the_layer() {
+    const DIR: &str = "has a parent directory";
+    const MARKER: &str = "is a whiteout marker";
+    const ROOT: &str = "is the image root";
+    const USED: &str = "has a file or directory of that name";
+    for (name, want) in [
+        ("d/f", DIR),
+        ("d/.wh.f", DIR),
+        ("d/.wh..wh..opq", DIR),
+        ("tmp/GlobalHead.1", DIR),
+        ("../x", DIR),
+        ("..", DIR),
+        (".wh.low", MARKER),
+        (".wh..wh..opq", MARKER),
+        ("/.wh.low/", MARKER),
+        (".", ROOT),
+        ("/", ROOT),
+        // In the layer, as a directory that it implies, and in the layers below.
+        ("u", USED),
+        ("v", USED),
+        ("low", USED),
+        ("./low", USED),
+        ("/d/", USED),
+    ] {
+        // `pax` makes the record. A later `path` wins, and an empty one counts as none.
+        let record = pax(&[("path", "first"), ("path", name)]).1;
+        for (header, body) in [
+            (name, pax(&[("comment", "a")]).1),
+            (name, pax(&[("path", "")]).1),
+            ("pax_global_header", record),
+        ] {
+            let layer = global_header_layer(header.as_bytes(), &body);
+            let (tmp, applied) = over_a_lower_tree(&layer);
+            let err = format!("{:#}", applied.unwrap_err());
+            assert!(
+                err.contains("refusing PAX global header") && err.contains(want),
+                "{name} as {header}: {err}"
+            );
+            assert!(
+                !tmp.path().join("u").exists(),
+                "{name}: refused before a write"
+            );
+            assert!(tmp.path().join("low").is_file() && tmp.path().join("d/f").is_file());
+        }
+    }
+}
+
+#[test]
+fn a_pax_global_header_that_a_runtime_cannot_read_refuses_the_layer() {
+    let mut long = b"1048600 comment=".to_vec();
+    long.resize(1_048_599, b'a');
+    long.push(b'\n');
+    for (body, want) in [
+        (&b"99 comment=a\n"[..], "a malformed record"),
+        (b"12 path=a\0b\n", "a malformed record"),
+        (&long, "longer than 1048576 bytes"),
+    ] {
+        let layer = global_header_layer(b"pax_global_header", body);
+        let (tmp, applied) = over_a_lower_tree(&layer);
+        let err = format!("{:#}", applied.unwrap_err());
+        assert!(err.contains(want), "{want}: {err}");
+        assert!(!tmp.path().join("u").exists());
+    }
+}
+
+// `git archive` starts its tar with this header, and `docker import` keeps it in the layer.
+// Python's `tarfile` writes the second name.
+#[test]
+fn a_pax_global_header_with_an_unused_name_unpacks() {
+    let body = pax(&[("comment", "0123456789abcdef0123456789abcdef01234567")]).1;
+    for name in ["pax_global_header", "././@PaxHeader"] {
+        let (tmp, applied) = over_a_lower_tree(&global_header_layer(name.as_bytes(), &body));
+        assert_eq!(applied.unwrap(), 2, "{name}");
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["d", "low", "u", "v"], "{name}");
+    }
 }
 
 // A target where a lower layer made `var/run -> /run`, which holds `old.pid`.
@@ -238,8 +320,13 @@ fn a_marker_naming_no_file_conflicts_with_no_entry() {
         (PathBuf::from("d/f"), entry(false, 1)),
     ]
     .into();
+    let scan = LayerScan {
+        markers: Vec::new(),
+        entries,
+        globals: BTreeSet::new(),
+    };
     for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
-        read_paths_two_ways(tmp.path(), &entries, &[PathBuf::from(marker)])
+        read_paths_two_ways(tmp.path(), &scan, &[PathBuf::from(marker)])
             .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
     }
 }
@@ -610,7 +697,7 @@ fn a_lower_link_is_found_beneath_each_of_several_paths() {
     ] {
         let layer: Vec<_> = names.iter().map(|n| (*n, &b""[..])).collect();
         let scan = scan_layer(Cursor::new(&tar_of(&layer))).unwrap();
-        let read = read_paths_two_ways(tmp.path(), &scan.entries, &scan.markers);
+        let read = read_paths_two_ways(tmp.path(), &scan, &scan.markers);
         assert_eq!(read.is_err(), refused, "{names:?}: {read:?}");
         if let Err(err) = read {
             assert!(err.to_string().contains("beneath \"a/z\""), "{err}");

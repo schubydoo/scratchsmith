@@ -2,12 +2,12 @@
 //! place another way.
 
 use super::blobs::SPOOL_BUF;
-use super::headers::{is_sparse, read_two_ways, refuse_zero_byte};
+use super::headers::{global_header_names, is_sparse, read_two_ways, refuse_zero_byte};
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
 };
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -58,6 +58,8 @@ pub(super) fn clean_marker_path(path: &Path) -> Result<PathBuf> {
 pub(super) struct LayerScan {
     pub(super) markers: Vec<PathBuf>,
     pub(super) entries: HashMap<PathBuf, LayerEntry>,
+    // The names of its PAX global headers, each one part long.
+    pub(super) globals: BTreeSet<OsString>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,46 @@ pub(super) fn is_marker(path: &Path) -> bool {
         .is_some_and(|n| n.as_bytes().starts_with(b".wh."))
 }
 
+// Check one path's length, and charge it to the `total` of its layer.
+fn charge_path(path: &Path, total: &mut u64) -> Result<()> {
+    if path.as_os_str().len() > MAX_IMAGE_PATH {
+        bail!(
+            "refusing entry {} in a layer: its path runs past {MAX_IMAGE_PATH} bytes",
+            shown(path.display(), SHOWN_MAX)
+        );
+    }
+    *total += path.as_os_str().len() as u64;
+    if *total > MAX_LAYER_PATHS {
+        bail!(
+            "refusing a layer whose paths take more than {} MiB in all",
+            MAX_LAYER_PATHS >> 20
+        );
+    }
+    Ok(())
+}
+
+// The name of a PAX global header, which carries no file. A runtime that applies a layer file by
+// file still makes the directories above that name, honors it as a whiteout marker, and deletes
+// what is there, before it looks at the type. So only a name in the image root that is no marker
+// passes, as `git archive` writes it, and `read_paths_two_ways` refuses one that is in use.
+fn global_name(path: &Path) -> Result<OsString> {
+    let refuse = |why: &str| {
+        let name = shown(path.display(), SHOWN_MAX);
+        bail!("refusing PAX global header {name} in a layer: {why}, which some container runtimes act on")
+    };
+    let mut parts = path
+        .components()
+        .filter(|part| !matches!(part, Component::RootDir | Component::CurDir));
+    match (parts.next(), parts.next()) {
+        (None, _) => refuse("its name is the image root"),
+        (Some(Component::Normal(_)), None) if is_marker(path) => {
+            refuse("its name is a whiteout marker")
+        }
+        (Some(Component::Normal(name)), None) => Ok(name.to_os_string()),
+        _ => refuse("its name has a parent directory"),
+    }
+}
+
 // Read one layer's tar end to end, refusing what the extraction would get wrong, and return
 // a `LayerScan` of it. A truncated entry fails as tar reads past it. tar stops at the
 // first zero block, but a reader that goes on (GNU tar `--ignore-zeros`) would find whatever
@@ -95,26 +137,19 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut whiteouts = Vec::new();
     let mut path_bytes = 0;
     let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
+    let mut globals = BTreeSet::new();
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
+            for name in global_header_names(&mut e, "a layer")? {
+                charge_path(&name, &mut path_bytes)?;
+                globals.insert(global_name(&name)?);
+            }
             continue;
         }
         refuse_zero_byte(&e, "a layer")?;
         let path = e.path()?.into_owned();
-        if path.as_os_str().len() > MAX_IMAGE_PATH {
-            bail!(
-                "refusing entry {} in a layer: its path runs past {MAX_IMAGE_PATH} bytes",
-                shown(path.display(), SHOWN_MAX)
-            );
-        }
-        path_bytes += path.as_os_str().len() as u64;
-        if path_bytes > MAX_LAYER_PATHS {
-            bail!(
-                "refusing a layer whose paths take more than {} MiB in all",
-                MAX_LAYER_PATHS >> 20
-            );
-        }
+        charge_path(&path, &mut path_bytes)?;
         // `read_paths_two_ways` looks up each directory above an entry.
         let parts = path
             .components()
@@ -174,6 +209,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     Ok(LayerScan {
         markers: whiteouts,
         entries,
+        globals,
     })
 }
 
@@ -231,9 +267,13 @@ impl<'a> LowerAbove<'a> {
 //   it, where a runtime that extracts each layer on its own does not. This reads the path's text
 //   only, so an entry that reaches that link through the layer's own link is refused later, by
 //   the walk that makes its parent (TASK-430).
+// - A PAX global header named as a path of the layer or of the layers below (TASK-862): some
+//   runtimes delete what is there. The place of either in the tar does not matter here.
 pub(super) fn read_paths_two_ways(
     dest: &Path,
-    entries: &HashMap<PathBuf, LayerEntry>,
+    LayerScan {
+        entries, globals, ..
+    }: &LayerScan,
     markers: &[PathBuf],
 ) -> Result<()> {
     // Sorted by component, so what lies beneath a path comes right after it.
@@ -244,6 +284,15 @@ pub(super) fn read_paths_two_ways(
         let at = sorted.partition_point(|path| *path < target);
         sorted.get(at).is_some_and(|path| path.starts_with(target))
     };
+    for name in globals {
+        if held(Path::new(name)) || std::fs::symlink_metadata(dest.join(name)).is_ok() {
+            bail!(
+                "refusing PAX global header {} in a layer: the image has a file or directory of \
+                 that name, which some container runtimes delete",
+                shown(Path::new(name).display(), SHOWN_MAX)
+            );
+        }
+    }
     let mut lower = LowerAbove {
         dest,
         chain: Vec::new(),

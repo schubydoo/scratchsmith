@@ -1191,6 +1191,9 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
         "{err:#}"
     );
     apply_layer(Cursor::new(&held), &dest, &mut near(4)).unwrap();
+    let kept = tar_with_modes(&[(".wh..wh.plnk/a", tar::EntryType::Regular, 0o644)]);
+    apply_layer(Cursor::new(&kept), &dest, &mut near(14)).unwrap_err();
+    apply_layer(Cursor::new(&kept), &dest, &mut near(15)).unwrap();
 }
 
 // TASK-514: a whiteout's errors name the directory as the user gave it, not its canonical path.
@@ -1252,4 +1255,116 @@ fn an_entry_drops_the_link_record_of_its_inode_number() {
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
     assert!(applied.linked.is_empty());
+}
+
+// An entry of `owned` that holds `body`.
+fn kept(name: &str, body: &[u8], mode: u32, uid: u64) -> (tar::Header, Vec<u8>) {
+    let (mut h, _) = owned(name, mode, uid, 0);
+    h.set_size(body.len() as u64);
+    (h, body.to_vec())
+}
+
+// A hard link to `target` whose entry gives `mode` and `uid`.
+fn link_to(name: &str, target: &str, mode: u32, uid: u64) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, mode, uid, 0);
+    e.0.set_entry_type(tar::EntryType::Link);
+    e.0.set_link_name(target).unwrap();
+    e
+}
+
+fn dir(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, 0o700, 0, 0);
+    e.0.set_entry_type(tar::EntryType::Directory);
+    e
+}
+
+// TASK-862: some runtimes make a file of its own from the one kept in the AUFS link directory.
+#[test]
+fn a_hard_link_that_differs_from_its_aufs_file_refuses_the_layer() {
+    const FILE: &str = ".wh..wh.plnk/1.2";
+    let first = || kept(FILE, b"first", 0o4755, 0);
+    let symlink = |name: &str, target: &str| {
+        let mut e = owned(name, 0o777, 0, 0);
+        e.0.set_entry_type(tar::EntryType::Symlink);
+        e.0.set_link_name(target).unwrap();
+        e
+    };
+    for (case, layer) in [
+        ("mode", vec![first(), link_to("tool", FILE, 0o755, 0)]),
+        ("owner", vec![first(), link_to("tool", FILE, 0o4755, 7)]),
+        (
+            "text of the link",
+            vec![
+                first(),
+                link_to("tool", "x/.././.wh..wh.plnk//1.2", 0o755, 0),
+            ],
+        ),
+        (
+            "a second link",
+            vec![
+                first(),
+                link_to("a", FILE, 0o4755, 0),
+                link_to(".wh..wh.plnk/b", FILE, 0o755, 0),
+            ],
+        ),
+        (
+            "the last part alone",
+            vec![
+                first(),
+                kept(".wh..wh.plnk/d/1.2", b"second", 0o4755, 0),
+                link_to("tool", FILE, 0o4755, 0),
+            ],
+        ),
+        (
+            "written again through a link",
+            vec![
+                first(),
+                symlink("z", ".wh..wh.plnk"),
+                kept("z/1.2", b"second", 0o4755, 0),
+                link_to("tool", FILE, 0o4755, 0),
+            ],
+        ),
+        (
+            "linked through a link",
+            vec![
+                first(),
+                symlink("z", ".wh..wh.plnk"),
+                link_to("tool", "z/1.2", 0o755, 0),
+            ],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = tar_raw(layer);
+        let err =
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("mode and owner of the AUFS file"),
+            "{case}: {err:#}"
+        );
+    }
+}
+
+#[test]
+fn a_layer_with_honest_aufs_entries_unpacks() {
+    let empty = || {
+        vec![
+            dir(".wh..wh.aufs/"),
+            dir(".wh..wh.orph/"),
+            dir(".wh..wh.plnk/"),
+            owned("after", 0o644, 0, 0),
+        ]
+    };
+    assert_eq!(report_of(vec![empty()]).files, 1);
+    let mut linked = empty();
+    linked.push(kept(".wh..wh.plnk/1.2", b"x", 0o4755, 0));
+    linked.push(link_to("bin/a", ".wh..wh.plnk/1.2", 0o4755, 0));
+    linked.push(link_to("bin/b", ".wh..wh.plnk/1.2", 0o4755, 0));
+    // The last part of a name is that of the kept file, but neither link leads there.
+    linked.push(kept("c/1.2", b"y", 0o644, 0));
+    linked.push(link_to("c/link", "c/1.2", 0o644, 0));
+    let report = report_of(vec![linked]);
+    assert_eq!(
+        report.stripped_setid,
+        ["/.wh..wh.plnk/1.2", "/bin/a", "/bin/b"]
+    );
 }

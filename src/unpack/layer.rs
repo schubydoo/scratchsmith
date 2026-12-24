@@ -13,7 +13,7 @@ use super::walk::{
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -60,8 +60,8 @@ pub(super) struct Applied {
     pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
-    // The path bytes ever added to the two records above and to `linked_names`, against
-    // MAX_RECORD_BYTES.
+    // The path bytes ever added to the two records above, to `linked_names` and to the `kept` files
+    // of a layer, against MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
@@ -102,13 +102,13 @@ impl Applied {
         Ok(())
     }
 
-    // Charge a path newly added to the setid, dir_modes or linked_names record.
+    // Charge a path newly added to the setid, dir_modes or linked_names record, or to `kept`.
     fn record(&mut self, image: &Path) -> Result<()> {
         self.recorded += image.as_os_str().len() as u64;
         if self.recorded > MAX_RECORD_BYTES {
             bail!(
-                "the image's setuid, setgid, restricted directory and hard link paths run past \
-                 {MAX_RECORD_BYTES} bytes in all; refusing"
+                "the image's setuid, setgid, restricted directory, hard link and AUFS file paths run \
+                 past {MAX_RECORD_BYTES} bytes in all; refusing"
             );
         }
         Ok(())
@@ -190,7 +190,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .iter()
         .map(|p| clean_marker_path(p))
         .collect::<Result<Vec<_>>>()?;
-    read_paths_two_ways(dest.canon, &scan.entries, &markers)?;
+    read_paths_two_ways(dest.canon, &scan, &markers)?;
     apply_whiteouts(dest, &markers, applied)?;
 
     // Pass 2: real files (skip the whiteout markers themselves).
@@ -208,6 +208,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
         root: None,
         own_links: std::collections::HashSet::new(),
         fast: true,
+        kept: HashMap::new(),
     };
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
@@ -240,6 +241,35 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[PathBuf], applied: &mut Applied) -
     Ok(())
 }
 
+// The directory in which AUFS keeps the files that have hard links, as the start of a name, which is
+// how Docker matches it.
+const AUFS_LINKS: &[u8] = b".wh..wh.plnk";
+
+// Whether a clean path starts in the AUFS link directory.
+fn in_aufs_links(rel: &Path) -> bool {
+    let first = rel.components().next();
+    first.is_some_and(|part| part.as_os_str().as_bytes().starts_with(AUFS_LINKS))
+}
+
+// The mode, user ID and group ID that an entry gives.
+type ModeAndOwner = (u32, Option<u32>, Option<u32>);
+
+fn mode_and_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<ModeAndOwner> {
+    let (uid, gid) = go_owner(e)?;
+    Ok((e.header().mode().unwrap_or(0) & 0o7777, uid, gid))
+}
+
+// A file that the layer stores in the AUFS link directory (TASK-862). Docker's storage drivers
+// without overlay do not extract it. They look a hard link into that directory up by its last part
+// alone, and make a file of its own with the kept file's bytes, mode and owner.
+struct Kept {
+    // Where `unpack` wrote it.
+    image: PathBuf,
+    given: ModeAndOwner,
+    // A later entry wrote to the same place.
+    replaced: bool,
+}
+
 // The second pass over one layer, which writes its entries.
 struct Extraction<'a> {
     dest: Dest<'a>,
@@ -252,6 +282,8 @@ struct Extraction<'a> {
     own_links: std::collections::HashSet<DirId>,
     // Whether `make_dir_in_root` still tries openat2.
     fast: bool,
+    // The files in the AUFS link directory, by the last part of their name.
+    kept: HashMap<OsString, Kept>,
 }
 
 impl Extraction<'_> {
@@ -289,6 +321,9 @@ impl Extraction<'_> {
             image: &image,
         };
         let kind = e.header().entry_type();
+        if let Some(kept) = self.kept.get_mut(&name) {
+            kept.replaced |= kept.image == image;
+        }
         replace_existing(
             at,
             &self.dest.given.join(parent_rel),
@@ -300,6 +335,7 @@ impl Extraction<'_> {
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
             let target = hard_link_in_root(root, e, path, at)?;
+            self.check_aufs_link(e, path, &target)?;
             link_mode(e, at, &target, setid, applied)?;
         } else {
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
@@ -330,6 +366,45 @@ impl Extraction<'_> {
         }
         if kind.is_dir() {
             hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
+        }
+        if kind.is_file() && in_aufs_links(&rel) {
+            applied.record(&image)?;
+            let kept = Kept {
+                image,
+                given: mode_and_owner(e)?,
+                replaced: false,
+            };
+            self.kept.insert(name, kept);
+        }
+        Ok(())
+    }
+
+    // Refuse the hard link `e`, made to the file at `target` in the image, where a runtime makes
+    // another file of it (see `Kept`). An honest AUFS layer passes: the link and the kept file are
+    // one inode there, so their entries agree. Without a kept file such a runtime fails, so no
+    // image runs that differs from this tree.
+    fn check_aufs_link<R: Read>(
+        &self,
+        e: &mut tar::Entry<'_, R>,
+        path: &Path,
+        target: &Path,
+    ) -> Result<()> {
+        let (src, parent, name) = hard_link_rel(e, path)?;
+        let Some(kept) = self.kept.get(&name) else {
+            return Ok(());
+        };
+        let same_file = kept.image == target;
+        if !same_file && !in_aufs_links(&parent) {
+            return Ok(());
+        }
+        if !same_file || kept.replaced || kept.given != mode_and_owner(e)? {
+            bail!(
+                "refusing hard link {} to {}: some container runtimes give it the content, mode \
+                 and owner of the AUFS file {}, which differ from the link's",
+                shown(path.display(), SHOWN_MAX),
+                shown(src.display(), SHOWN_MAX),
+                shown(kept.image.display(), SHOWN_MAX)
+            );
         }
         Ok(())
     }
