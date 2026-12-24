@@ -1847,6 +1847,31 @@ fn a_library_or_loader_that_changed_after_resolution_refuses_the_pack() {
 }
 
 #[test]
+fn a_staged_copy_that_is_gone_is_not_named_as_cleared() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    fs::write(&src, b"x").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o4755)).unwrap();
+    let image = Path::new("/lib/x");
+    let copy = || copy_into(&src, Path::new("/"), &dest, image).unwrap();
+    copy();
+    copy();
+    let named = take_cleared(&dest);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].starts_with("cleared the setuid bit of /lib/x "));
+
+    copy();
+    write_into(&dest, image, b"other").unwrap();
+    assert_eq!(take_cleared(&dest), [""; 0], "replaced by a file");
+    copy();
+    link_to_loader(&dest, image, Path::new("/lib/ld.so")).unwrap();
+    assert_eq!(take_cleared(&dest), [""; 0], "replaced by a link");
+    refuse_staged_copy(&copy(), anyhow!("refused")).unwrap_err();
+    assert_eq!(take_cleared(&dest), [""; 0], "removed");
+}
+
+#[test]
 fn a_pinned_library_or_loader_stages_what_the_resolver_read() {
     // TASK-405. The resolver held each file it read open, so a file swapped in at the path
     // afterwards, even an ELF of the same type, never ships: the copy reads the open file.

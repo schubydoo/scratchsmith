@@ -59,6 +59,12 @@ fn json_blob(value: &serde_json::Value) -> (String, Vec<u8>) {
     (digest_of(&bytes[..]), bytes)
 }
 
+// The config of an image of one layer, by the digest of that layer once decompressed.
+fn config_of(diff_id: &str) -> (String, Vec<u8>) {
+    let ids = [format!("sha256:{diff_id}")];
+    json_blob(&serde_json::json!({ "rootfs": { "type": "layers", "diff_ids": ids } }))
+}
+
 // An OCI archive at `path`: index.json, then each small blob, then one blob of `big_size` zero
 // bytes under `big_digest` (zero bytes stream, so the fixture is never in memory).
 fn write_archive(
@@ -136,7 +142,9 @@ fn assert_refused_in_little_memory(layer: impl FnOnce(&mut dyn Write), want: &st
     layer(&mut enc);
     let gz = enc.finish().unwrap();
     let gz_digest = digest_of(&gz[..]);
+    let config = config_of(&digest_of(flate2::read::MultiGzDecoder::new(&gz[..])));
     let manifest = json_blob(&serde_json::json!({
+        "config": { "digest": format!("sha256:{}", config.0) },
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
             "digest": format!("sha256:{gz_digest}"),
@@ -145,7 +153,7 @@ fn assert_refused_in_little_memory(layer: impl FnOnce(&mut dyn Write), want: &st
     let index =
         serde_json::json!({ "manifests": [{ "digest": format!("sha256:{}", manifest.0) }] });
     let archive = tmp.path().join("img.tar");
-    write_archive(&archive, &index, &[manifest, (gz_digest, gz)], None);
+    write_archive(&archive, &index, &[manifest, config, (gz_digest, gz)], None);
     let dest = tmp.path().join("out");
     let args = [archive.to_str().unwrap(), dest.to_str().unwrap()];
     let (rss, code, stderr) = measured_unpack(&args, tmp.path(), &[]);
@@ -231,13 +239,15 @@ fn a_large_unselected_platform_blob_is_not_held_in_memory() {
     .unwrap();
     let big_digest = digest_of(std::fs::File::open(&big_layer).unwrap());
     let tar = "application/vnd.oci.image.layer.v1.tar";
-    let manifest = |digest: &str| {
+    let (small_config, big_config) = (config_of(&small_digest), config_of(&big_digest));
+    let manifest = |config: &str, digest: &str| {
         json_blob(&serde_json::json!({
+            "config": { "digest": format!("sha256:{config}") },
             "layers": [{ "mediaType": tar, "digest": format!("sha256:{digest}") }],
         }))
     };
-    let amd64 = manifest(&small_digest);
-    let arm64 = manifest(&big_digest);
+    let amd64 = manifest(&small_config.0, &small_digest);
+    let arm64 = manifest(&big_config.0, &big_digest);
     let index = serde_json::json!({ "manifests": [
         { "digest": format!("sha256:{}", amd64.0),
           "platform": { "os": "linux", "architecture": "amd64" } },
@@ -248,7 +258,13 @@ fn a_large_unselected_platform_blob_is_not_held_in_memory() {
     write_archive(
         &archive,
         &index,
-        &[amd64, arm64, (small_digest, small_layer)],
+        &[
+            amd64,
+            arm64,
+            small_config,
+            big_config,
+            (small_digest, small_layer),
+        ],
         Some((&big_digest, &big_layer)),
     );
     let dest = tmp.path().join("out");
@@ -276,7 +292,9 @@ fn a_selected_gzip_layer_is_not_inflated_in_memory() {
     layer_of("big", BIG, &mut enc);
     let gz = enc.finish().unwrap();
     let gz_digest = digest_of(&gz[..]);
+    let config = config_of(&digest_of(flate2::read::MultiGzDecoder::new(&gz[..])));
     let manifest = json_blob(&serde_json::json!({
+        "config": { "digest": format!("sha256:{}", config.0) },
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
             "digest": format!("sha256:{gz_digest}"),
@@ -285,7 +303,7 @@ fn a_selected_gzip_layer_is_not_inflated_in_memory() {
     let index =
         serde_json::json!({ "manifests": [{ "digest": format!("sha256:{}", manifest.0) }] });
     let archive = tmp.path().join("img.tar");
-    write_archive(&archive, &index, &[manifest, (gz_digest, gz)], None);
+    write_archive(&archive, &index, &[manifest, config, (gz_digest, gz)], None);
     let dest = tmp.path().join("out");
     let rss = unpack_peak_rss(
         &[archive.to_str().unwrap(), dest.to_str().unwrap()],
@@ -304,7 +322,9 @@ fn the_spool_is_beside_the_target_not_in_tmpdir() {
     let tmp = scratch();
     let layer = layer_of("f", 3, Vec::new());
     let layer_digest = digest_of(&layer[..]);
+    let config = config_of(&layer_digest);
     let manifest = json_blob(&serde_json::json!({
+        "config": { "digest": format!("sha256:{}", config.0) },
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar",
             "digest": format!("sha256:{layer_digest}"),
@@ -313,7 +333,12 @@ fn the_spool_is_beside_the_target_not_in_tmpdir() {
     let index =
         serde_json::json!({ "manifests": [{ "digest": format!("sha256:{}", manifest.0) }] });
     let archive = tmp.path().join("img.tar");
-    write_archive(&archive, &index, &[manifest, (layer_digest, layer)], None);
+    write_archive(
+        &archive,
+        &index,
+        &[manifest, config, (layer_digest, layer)],
+        None,
+    );
     // A TMPDIR that does not exist, so a spool there fails the unpack, as root too.
     let unwritable: PathBuf = tmp.path().join("no-tmp/missing");
     let dest = tmp.path().join("out");
