@@ -3363,8 +3363,10 @@ the SBOM as a signed attestation:</p>
 <ul>
 <li>Before anything is pushed, <code>--sign</code> checks that cosign runs.</li>
 <li>If the registry reports no digest, scratchsmith still signs the digest it sent.</li>
-<li>If the registry reports a different digest, <code>--sign</code> refuses to sign. Without <code>--sign</code>, a
+<li>If the registry reports a different <code>sha256:</code> digest, in the <code>Location</code> or the
+  <code>Docker-Content-Digest</code> header of its answer, <code>--sign</code> refuses to sign. Without <code>--sign</code>, a
   different digest does not fail the push. The report gets a warning that names both digests.</li>
+<li>A digest of another algorithm there, such as a <code>sha512:</code> one, counts as not reported.</li>
 <li>If signing fails after the push, the error says that the image was pushed but is not signed.</li>
 <li>cosign attests a private copy of the SBOM that <code>pack</code> made, so a later change to the file at the
   SBOM path does not change the attestation. The copy is in a
@@ -4798,7 +4800,7 @@ that you release from, such as <code>@refs/heads/main$</code>.</p>
 <li><code>signed</code>: the by-digest reference that <code>--sign</code> signed, or <code>null</code> without <code>--sign</code>.</li>
 <li><code>warnings</code>: a list of warnings about the push, such as a registry that answered with another
   digest. It is empty when there are none. With <code>--sign</code>, a digest mismatch fails the command
-  instead, so <code>warnings</code> stays empty. The tag-source deprecation goes to standard error, not
+  instead. The tag-source deprecation goes to standard error, not
   into <code>warnings</code>.</li>
 </ul>
 </details>
@@ -5571,8 +5573,6 @@ warning to standard error to say so. To use your own certificates, mount a PEM f
 <p>The compiled-in certificates are as new as the scratchsmith release that carries them. A
 certificate store on the host gets updates from the operating system. The compiled-in set
 changes only with a newer scratchsmith release.</p>
-<p>Scratchsmith reads the compiled-in certificates through <code>/proc</code>. A container runtime mounts
-<code>/proc</code> by default. Without it, the command fails and says so.</p>
 <p>If <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> is set, scratchsmith never uses the compiled-in
 certificates. If the path that you set gives no certificates, the command fails and names the
 variable.</p>
@@ -5968,6 +5968,14 @@ answer decides what happens to the login, and no later one sends it to another a
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If every try fails with
 a username and password, it prints a warning and goes on without them.</p>
+<p>A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
+redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
+and port of the registry. The first redirect to another address drops it for the rest of that
+request. See <a href="../deprecations/#login-after-a-second-redirect">Deprecations</a>.</p>
+<p>Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
+token. If that fails, it prints a warning with the reason and goes on without a token. The command then
+fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+there is no such warning: a token that the server refuses fails the command.</p>
 <p>If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of <code>/v2/</code> or after a failed try. Then
 it prints a warning and goes on without them, unless the realm answered with a redirect.</p>
