@@ -301,7 +301,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, the names that `--deny` and `--require` match, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -360,6 +360,7 @@ release is under each of them, with the part that changed.
       a path that took the host's walk
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database)
     - [A `--smoke` run whose loader refused a library version](#smoke-run-whose-loader-refused-a-library-version)
+    - [A library on `--deny` that ships under another name](#denied-library-under-another-name)
     - [`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)
     - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect)
     - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
@@ -857,7 +858,7 @@ The lookup also fails if neither `$TMPDIR` nor
 
 ### Other flags of `pack`
 
-These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
+These cases are about `--smoke`, about `--deny` and `--require`, about `--scan-fail-on` with `--upx` or with a file that grype
 could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
 grype in the directory where `pack` runs, about a link at the default SBOM path, about `--oci-archive`
 to a stream, and about the `--output` directory of `--no-build` and the files in it.
@@ -877,6 +878,28 @@ smoke run passed.
 Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. The
 loader refuses before the program runs, so no working image depends on the old reading. Pack on
 a host whose glibc, libstdc++ or libgcc_s has the version that the message names.
+
+</details>
+
+<details markdown="1" id="denied-library-under-another-name">
+<summary markdown="block">
+
+#### A library on `--deny` that ships under another name
+
+</summary>
+
+`--deny` fails the pack if a library on its list ships. Through 2.5.0, it knew each library only by
+one name that the program or a library asked for, and by its file name. It did not check a shared
+library that `--add-binary` adds. So a denied library could ship, and the pack exited `0`, when the
+binary named it by a path or by another link, or when `--add-binary` added it.
+
+Now `--deny` and `--require` match
+[every name that a library has in the image](usage.md#gate-on-libraries), `--add-binary` libraries
+included. A pack that ships a denied library exits `1`, and the error names the library. `--require`
+can now pass where it failed before.
+
+Only a pack that ships a library on your own `--deny` list fails. Build the program without that
+library. If you accept the library, take its name off `--deny` or the `deny` key or Action input.
 
 </details>
 
