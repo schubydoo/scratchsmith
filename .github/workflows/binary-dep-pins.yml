@@ -2,8 +2,8 @@ name: Binary dep pins
 
 # Verify each version + sha256 release-asset pin against the digest GitHub publishes for the
 # asset (scripts/check_binary_dep_pins.py, verify mode). Today those are the arbitre pin in
-# security.yml, the ruff, uv and duckdb pins of the `pack real tools` job in ci.yml, and the
-# usage pin of its `usage diff` job.
+# security.yml, the ruff, uv and duckdb pins of the `pack real tools` job in ci.yml, the
+# usage pin of its `usage diff` job, and the pins of the install-knope and install-syft actions.
 # Renovate CE runs the same script with --fix as a postUpgradeTask, so this job also proves
 # that the script still works: an upstream change (a renamed asset, a dropped digest) fails
 # here instead of first appearing as a failed Renovate PR.
@@ -18,6 +18,7 @@ on:
       - "scripts/check_binary_dep_pins.py"
       - ".github/workflows/security.yml"
       - ".github/workflows/ci.yml"
+      - ".github/actions/*/action.yml"
       - ".github/workflows/binary-dep-pins.yml"
   push:
     branches: [main]
@@ -25,6 +26,7 @@ on:
       - "scripts/check_binary_dep_pins.py"
       - ".github/workflows/security.yml"
       - ".github/workflows/ci.yml"
+      - ".github/actions/*/action.yml"
       - ".github/workflows/binary-dep-pins.yml"
   schedule:
     - cron: "17 6 * * 1"
@@ -53,3 +55,7 @@ jobs:
         run: python3 scripts/check_binary_dep_pins.py
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      # Only the two release workflows run knope, so this is where a PR that bumps it shows that
+      # the archive downloads, passes its hash and unpacks.
+      - name: Install knope as the release workflows do
+        uses: $/.github/actions/install-knope

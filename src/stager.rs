@@ -3,14 +3,16 @@
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
 use crate::display::printable;
-use crate::error::tool_failed;
+use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// A staged rootfs ready to become an image layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1076,8 +1078,9 @@ fn copy_dir_from(
             let copying = || format!("copying {} -> {}", printable(&from), printable(&to));
             let mut out = std::fs::File::create(&to).with_context(copying)?;
             std::io::copy(&mut &file, &mut out).with_context(copying)?;
-            out.set_permissions(meta.permissions())
+            out.set_permissions(staged_mode(meta.mode()))
                 .with_context(copying)?;
+            note_cleared(&to, meta.mode());
         } else {
             return Err(neither(&from));
         }
@@ -1243,7 +1246,8 @@ pub fn stage(
     symlinks: SymlinkMode,
 ) -> Result<StagedTree> {
     let tree = stage_files(binary, resolution, dest, symlinks)?;
-    configure_loader(dest, resolution)?;
+    // This entry point has no report for the warnings.
+    let _ = configure_loader(dest, resolution)?;
     Ok(tree)
 }
 
@@ -1289,8 +1293,9 @@ pub fn stage_with_includes(
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
     let tree = stage_files_at(binary, resolution, dest, opts.place)?;
-    let includes = stage_default_includes(resolution, dest, opts.nss)?;
-    configure_loader(dest, resolution)?;
+    let mut includes = stage_default_includes(resolution, dest, opts.nss)?;
+    let unlisted = configure_loader(dest, resolution)?;
+    includes.warnings.extend(unlisted);
     Ok((tree, includes))
 }
 
@@ -1835,6 +1840,7 @@ fn check_staged_nss(
 fn refuse_staged_copy(staged: &Path, refusal: anyhow::Error) -> Result<()> {
     std::fs::remove_file(staged)
         .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
+    note_cleared(staged, 0);
     Err(refusal)
 }
 
@@ -2227,13 +2233,13 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // image skips the cache before any `ldconfig` call. A static binary has no loader to read
 // either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
 // cache, so it skips both: on Alpine, where `ldconfig` is a stub that writes no cache, it still
-// packs.
-fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<()> {
+// packs. Returns warnings for the report.
+fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     match &resolution.musl {
         Some(search) => write_musl_path_file(dest, search),
         None if is_static(resolution) => {
             crate::verbose::line(|| "no loader cache: the binary is static".to_string());
-            Ok(())
+            Ok(Vec::new())
         }
         None => generate_ld_cache(dest, resolution),
     }
@@ -2244,16 +2250,43 @@ fn is_static(resolution: &Resolution) -> bool {
     resolution.interpreter.is_none() && resolution.libs.is_empty()
 }
 
+// `dirs` without those whose name holds a line break, and a warning for each of these. `list`
+// holds one directory per line, so such a name would add lines of its own, and glibc's ldconfig
+// reads an `include` line there as an instruction.
+fn listable(dirs: BTreeSet<PathBuf>, list: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let (left_out, listed): (Vec<_>, Vec<_>) = dirs
+        .into_iter()
+        .partition(|dir| dir.as_os_str().as_bytes().contains(&b'\n'));
+    let warnings = left_out
+        .iter()
+        .map(|dir| {
+            format!(
+                "the name of the directory {} holds a line break, so {} leaves it out, and the \
+                 loader may not find a library there. Rename the directory.",
+                printable(dir),
+                printable(list)
+            )
+        })
+        .collect();
+    (listed, warnings)
+}
+
 // Write musl's search path file only when the system search found a library outside musl's
 // default directories. Once the file exists, musl searches only what it lists, so it lists
 // those directories and the defaults, sorted, one per line. A library found through the
 // binary's own search path needs no entry, because that search path works in the image too.
-fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
+fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<Vec<String>> {
     let defaults: Vec<PathBuf> = MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
     if search.system_dirs.iter().all(|dir| defaults.contains(dir)) {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let dirs: BTreeSet<&PathBuf> = search.system_dirs.iter().chain(&defaults).collect();
+    let dirs = search
+        .system_dirs
+        .iter()
+        .chain(&defaults)
+        .cloned()
+        .collect();
+    let (dirs, warnings) = listable(dirs, &search.path_file);
     // The raw bytes, as musl reads them: `display()` would turn a non-UTF-8 name into U+FFFD.
     let body: Vec<u8> = dirs
         .iter()
@@ -2271,15 +2304,15 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
                 .join(", ")
         )
     });
-    Ok(())
+    Ok(warnings)
 }
 
 // Regenerate /etc/ld.so.cache inside the staged root. A fresh root has no
-// ld.so.conf, so write one listing every dir we staged into, then let ldconfig
-// (which knows the glibc cache format) build the cache against that root. The host's
+// ld.so.conf, so write one listing every dir we staged into, make the soname links, then let
+// ldconfig (which knows the glibc cache format) build the cache against that root. The host's
 // ldconfig skips libraries of another architecture, so for a loader of another
 // architecture the cache is built in Rust instead (`ldcache`).
-fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
+fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     use std::fmt::Write;
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
@@ -2293,30 +2326,38 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         }
     }
 
+    let all: Vec<PathBuf> = dirs.iter().cloned().collect();
+    let conf = Path::new("/etc/ld.so.conf");
+    let (listed, mut warnings) = listable(dirs, conf);
     let mut body = String::new();
-    for dir in &dirs {
+    for dir in &listed {
         let _ = writeln!(body, "{}", dir.display());
     }
-    write_into(dest, Path::new("/etc/ld.so.conf"), body.as_bytes())?;
+    write_into(dest, conf, body.as_bytes())?;
 
-    if let Some(machine) = foreign_loader(resolution) {
-        let dirs: Vec<PathBuf> = dirs.iter().cloned().collect();
-        let cache = crate::ldcache::build(dest, &dirs, machine)?;
+    let cached = if let Some(machine) = foreign_loader(resolution) {
+        // This cache takes a directory of any name, so the loader misses nothing.
+        warnings.clear();
+        let cache = crate::ldcache::build(dest, &all, machine)?;
         write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
+        all
     } else {
         refuse_climbing_sonames(dest)?;
-        run_ldconfig(dest)?;
-    }
+        let host = crate::resolver::host_machine();
+        warnings.extend(crate::ldcache::link_sonames(dest, &listed, host)?);
+        run_ldconfig(dest, LDCONFIG_LIMIT)?;
+        listed
+    };
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
     if !cache.exists() {
         bail!("ldconfig produced no cache at {}", printable(&cache));
     }
     crate::verbose::line(|| {
-        let shown: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
+        let shown: Vec<_> = cached.iter().map(|d| d.display().to_string()).collect();
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
-    Ok(())
+    Ok(warnings)
 }
 
 // The staged loader's ELF machine when it is not this host's. The loader names the image's
@@ -2404,6 +2445,8 @@ fn persist_sibling(
     fill(&mut tmp)?;
     tmp.persist(target)
         .with_context(|| format!("replacing {}", printable(target)))?;
+    // What was at the name is gone. A copy records its own source after this.
+    note_cleared(target, 0);
     Ok(())
 }
 
@@ -2438,6 +2481,7 @@ fn link_to_loader(dest: &Path, image_path: &Path, loader: &Path) -> Result<()> {
     let link = under(dest, &at);
     if link.symlink_metadata().is_ok_and(|md| !md.is_dir()) {
         std::fs::remove_file(&link).with_context(|| format!("replacing {}", printable(&link)))?;
+        note_cleared(&link, 0);
     }
     let value = relative_link_value(&dir, loader);
     std::os::unix::fs::symlink(&value, &link)
@@ -2476,7 +2520,7 @@ fn copy_pinned(
     copy_from_handle(src, &file, None, root, abs_target)
 }
 
-// The copy of an open file: to a sibling, renamed over the name, with the bytes and the mode
+// The copy of an open file: to a sibling, renamed over the name, with the bytes and the rwx bits
 // read from the file. A file already at the name is replaced, never written into: a read-only
 // copy (a 0444 CA bundle) would refuse the write for anyone but root, and a hard link or a
 // symlink would carry it elsewhere. With `read`, the resolver's read of a held file, a copy
@@ -2491,6 +2535,7 @@ fn copy_from_handle(
     use std::io::Seek;
     let target = staged_path(root, abs_target, true)?;
     let copying = || format!("copying {} -> {}", printable(src), printable(&target));
+    let mut mode = 0;
     persist_sibling(&target, |tmp| {
         // The resolver read the file to its end, and another copy may share the offset.
         let mut from = file;
@@ -2517,11 +2562,58 @@ fn copy_from_handle(
                 );
             }
         }
+        mode = meta.mode();
         tmp.as_file()
-            .set_permissions(meta.permissions())
+            .set_permissions(staged_mode(mode))
             .with_context(copying)
     })?;
+    note_cleared(&target, mode);
     Ok(target)
+}
+
+// The rwx bits of the source and no others: the staged file belongs to the user who packs, so a
+// kept setuid or setgid bit would lend that user's identity to whoever can run it.
+fn staged_mode(source: u32) -> std::fs::Permissions {
+    std::fs::Permissions::from_mode(source & 0o777)
+}
+
+// Each staged file whose source had a setuid, setgid or sticky bit, by its host path, with the
+// source's mode. Kept per thread, not returned by each copy, so that a pack that fails half-way
+// can still name the files it left. By path, so a file staged twice is named once.
+// Every copy must run on the thread that calls `take_cleared`.
+std::thread_local!(static CLEARED: std::cell::RefCell<std::collections::BTreeMap<PathBuf, u32>> =
+    const { std::cell::RefCell::new(std::collections::BTreeMap::new()) });
+
+// `source` is the mode of the file copied to `staged`, or 0 when that copy is gone.
+fn note_cleared(staged: &Path, source: u32) {
+    let mode = source & 0o7777;
+    CLEARED.with_borrow_mut(|cleared| {
+        if mode & 0o7000 == 0 {
+            cleared.remove(staged);
+        } else {
+            cleared.insert(staged.to_path_buf(), mode);
+        }
+    });
+}
+
+/// One warning for each file staged in `dest` since the last call whose source had a setuid,
+/// setgid or sticky bit. Also forgets the files of any other tree.
+pub(crate) fn take_cleared(dest: &Path) -> Vec<String> {
+    let cleared = CLEARED.take();
+    let warnings = cleared.iter().filter_map(|(staged, mode)| {
+        let image = Path::new("/").join(staged.strip_prefix(dest).ok()?);
+        let bits = [(0o4000, "setuid"), (0o2000, "setgid"), (0o1000, "sticky")];
+        let bits = bits.iter().filter(|(bit, _)| mode & bit != 0);
+        let bits: Vec<_> = bits.map(|(_, name)| *name).collect();
+        Some(format!(
+            "cleared the {} {} of {} (its source has mode {mode:04o}). If the deployed file \
+             needs that, set its owner and mode there",
+            bits.join(" and "),
+            if bits.len() == 1 { "bit" } else { "bits" },
+            printable(&image)
+        ))
+    });
+    warnings.collect()
 }
 
 // A file the resolver read past MAX_PINS is opened again for its copy, inside the root under
@@ -2632,15 +2724,14 @@ fn soname_context(soname: &str) -> String {
 // copies.
 const SONAME_SHOWN_MAX: usize = crate::ldcache::NAME_KEPT_MAX;
 
-// The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
-// does not check that the name stays in that directory (F4). glibc 2.39 keeps the link inside
-// the root, but a `..` in the name still puts it anywhere in the image, over a link staged
-// there, and an older ldconfig may walk out of the root. DT_SONAME comes from the file, so a
-// name with a `..` part is refused. No library needs one: the loader matches DT_SONAME against
+// ldconfig would make a link named for each library's DT_SONAME next to the library, and does
+// not check that the name stays in that directory (F4): run without root, it follows a `..` in
+// the name out of the staging root too. So `ldcache` makes the links, none for a name with `/`,
+// and ldconfig runs with `-X`. This check is the second guard: DT_SONAME comes from the file, so
+// a name with a `..` part is refused. No library needs one: the loader matches DT_SONAME against
 // DT_NEEDED names, and a name with `..` is one no build tool writes. ldconfig scans more than
 // the listed directories (its own system and hwcaps directories), and a library link can
-// lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
-// (`ldcache`) makes no link for a name with `/`.
+// lead to a file of any name, so every ELF in the tree is checked.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig
 // touches (TASK-554), with at most a few blocks, 65536 name starts (all readings together)
 // and the first 256 bytes of a refused name held at a time (TASK-584, TASK-605), and in time
@@ -2692,8 +2783,8 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
                 n => format!("…(+{n} bytes)"),
             };
             bail!(
-                "{} has the soname {}{cut}, and its `..` would have ldconfig make a link outside \
-                 the library's directory. Refusing it, because the name comes from the file. \
+                "{} has the soname {}{cut}, and its `..` names a file outside the library's \
+                 directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
                 printable(&image),
                 crate::display::escape_for_display(&String::from_utf8_lossy(kept))
@@ -2703,24 +2794,23 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     Ok(())
 }
 
-// Run ldconfig against `root`. ldconfig lives in a system sbin that is not always
-// on PATH, so try the usual locations; a genuine failure is reported, not skipped.
-fn run_ldconfig(root: &Path) -> Result<()> {
+// ldconfig takes less than a second for the tree of an image.
+const LDCONFIG_LIMIT: Duration = Duration::from_mins(5);
+
+// Run ldconfig against `root`. It makes no soname link (`-X`): see `refuse_climbing_sonames`.
+// ldconfig lives in a system sbin that is not always on PATH, so try the usual locations; a
+// genuine failure is reported, not skipped.
+fn run_ldconfig(root: &Path, limit: Duration) -> Result<()> {
+    let hint = "install glibc tools (libc-bin) to build the loader cache";
     for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
-        match Command::new(prog).arg("-r").arg(root).output() {
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => {
-                let said = crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES);
-                return Err(tool_failed(
-                    Some("ldconfig"),
-                    anyhow!("ldconfig failed:{said}"),
-                ));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).context("running ldconfig"),
+        let mut command = Command::new(prog);
+        command.arg("-r").arg(root).arg("-X");
+        match crate::supplychain::run_captured(command, "ldconfig", hint, limit) {
+            Err(e) if e.is::<ToolMissing>() => {}
+            ran => return ran.map(drop),
         }
     }
-    bail!("ldconfig not found; install glibc tools (libc-bin) to build the loader cache")
+    bail!("ldconfig not found; {hint}")
 }
 
 #[cfg(test)]

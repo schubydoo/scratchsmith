@@ -52,6 +52,18 @@ impl std::error::Error for ToolFailed {
     }
 }
 
+/// A tool that is not installed, so a caller can try it at another place.
+#[derive(Debug)]
+pub(crate) struct ToolMissing(pub(crate) String);
+
+impl std::fmt::Display for ToolMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToolMissing {}
+
 /// Mark `err` as [`ToolFailed`], with its text and causes kept. An I/O error stays as it is: it
 /// has its own reason, such as a tool that is not installed.
 pub(crate) fn tool_failed(retry: Option<&str>, err: anyhow::Error) -> anyhow::Error {

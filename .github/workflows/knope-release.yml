@@ -249,14 +249,8 @@ jobs:
             --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           echo "staged and checked ${total} assets"
-      - name: Install knope
-        uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
-        with:
-          # renovate: datasource=github-releases depName=knope-dev/knope extractVersion=^knope/v(?<version>.+)$
-          version: 0.24.0
-          # The App token, not the default github.token: the shared GITHUB_TOKEN rate
-          # limit ran out after a merge and the download failed as "release not found".
-          github-token: ${{ steps.app-token.outputs.token }}
+      - name: Install knope (sha256 pinned)
+        uses: $/.github/actions/install-knope
       # knope creates the draft, uploads dist/release-assets/*, and publishes (the
       # tag is created at publish). The App token (not GITHUB_TOKEN) is what lets the
       # published tag trigger release.yml. No-op when the version already has a

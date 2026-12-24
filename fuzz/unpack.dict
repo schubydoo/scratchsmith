@@ -43,6 +43,10 @@
 "Config"
 "Layers"
 "RepoTags"
+# The annotations that name an index entry. unpack refuses one name for two images.
+"annotations"
+"io.containerd.image.name"
+"org.opencontainers.image.ref.name"
 "Layer\xc5\xbf"
 # A name that an extracting tool cleans to index.json.
 "/index.json"

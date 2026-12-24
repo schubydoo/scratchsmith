@@ -1,8 +1,8 @@
 use super::*;
 use crate::unpack::fixtures::{
-    archive_of, assert_escaped, digest_of, gzip_of, hex_of, layer_descriptor, oci_archive,
-    one_layer_archive, raw_name, rewrite_in_place, tar_entries, tar_of, tar_raw, EVIL, GZIP_LAYER,
-    TAR,
+    archive_of, assert_escaped, config_of, digest_of, gzip_of, hex_of, layer_descriptor,
+    oci_archive, one_layer_archive, raw_name, rewrite_in_place, tar_entries, tar_of, tar_raw, EVIL,
+    GZIP_LAYER, TAR,
 };
 use std::path::PathBuf;
 
@@ -70,7 +70,9 @@ fn an_archive_cut_short_between_the_passes_is_named() {
 fn run_errors_escape_media_types_and_digests() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
+    let config = config_of(serde_json::json!({}), &[&layer]);
     let manifest = serde_json::to_vec(&serde_json::json!({
+        "config": { "digest": digest_of(&config) },
         "layers": [layer_descriptor(EVIL, &layer)],
     }))
     .unwrap();
@@ -78,7 +80,7 @@ fn run_errors_escape_media_types_and_digests() {
     // An unsupported media type, a digest naming no blob, a digest that is not sha256.
     for digest in [manifest_digest, format!("sha256:{EVIL}"), EVIL.to_string()] {
         let index = serde_json::json!({ "manifests": [{ "digest": digest }] });
-        let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
+        let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
         assert_escaped(&run(&archive, &tmp.path().join("out")).unwrap_err());
     }
 }
