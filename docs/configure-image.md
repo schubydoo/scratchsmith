@@ -382,7 +382,7 @@ warning. `pack` and `graph` fail with `unresolved dependencies` in these cases:
 - The program needs `libb.so` directly, or through only one library.
 - Another `--include` library needs `libb.so`, and you name it before `liba.so`.
 
-In either case, if the loader first finds a file that scratchsmith refuses, such as a text file, the
+When `pack` warns, and the loader first finds a file that scratchsmith refuses, such as a text file, the
 warning names that file. The image can also hold another copy of a library than the loader's search leads
 to, and the warning does not always say so.
 
