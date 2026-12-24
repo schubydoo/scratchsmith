@@ -277,74 +277,131 @@ fn a_token_server_that_gives_no_anonymous_token_is_named_with_its_reason() {
     );
 }
 
+// Serve a linux/amd64 image in `app`, as a source for `index`. Returns its digest.
+async fn mount_index_source(server: &wiremock::MockServer) -> String {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let config = br#"{"architecture":"amd64","os":"linux"}"#;
+    let config_digest = format!("sha256:{}", common::sha256_hex(config));
+    let child = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": config_digest,
+            "size": config.len(),
+        },
+        "layers": [],
+    })
+    .to_string();
+    let child_digest = format!("sha256:{}", common::sha256_hex(child.as_bytes()));
+    let manifest = ResponseTemplate::new(200)
+        .set_body_raw(child, "application/vnd.oci.image.manifest.v1+json");
+    let blob = ResponseTemplate::new(200).set_body_bytes(config.to_vec());
+    for (at, answer) in [
+        (format!("/v2/app/manifests/{child_digest}"), manifest),
+        (format!("/v2/app/blobs/{config_digest}"), blob),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(answer)
+            .mount(server)
+            .await;
+    }
+    child_digest
+}
+
 #[test]
-fn a_digest_header_that_differs_fails_sign_and_an_unreadable_one_warns() {
+fn another_digest_in_the_answer_fails_sign_and_warns_without_it() {
     use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
     let other = format!("sha256:{}", "0".repeat(64));
-    for (header, sign, want, says) in [
-        (
-            other.as_str(),
-            true,
-            1,
-            "cannot sign: the registry reported digest",
-        ),
-        (
-            other.as_str(),
-            false,
-            0,
-            "warning: the registry reported digest",
-        ),
-        (
-            "sha512:abc",
-            true,
-            0,
-            "warning: the registry reported a digest \"sha512:abc\"",
-        ),
-        (
-            "sha512:abc",
-            false,
-            0,
-            "warning: the registry reported a digest \"sha512:abc\"",
-        ),
+    let at_other = format!("/v2/app/manifests/{other}");
+    let at_tag = "/v2/app/manifests/1";
+    // The `Location`, the `Docker-Content-Digest`, and whether one of them names another digest.
+    for (location, header, differs) in [
+        (None, None, false),
+        (None, Some("sha512:abc"), false),
+        (Some(at_tag), Some("sha512:abc"), false),
+        (None, Some(other.as_str()), true),
+        (Some(at_tag), Some(other.as_str()), true),
+        (Some(at_other.as_str()), None, true),
+        (Some(at_other.as_str()), Some("sha512:abc"), true),
     ] {
-        let (rt, server) = mock_registry();
-        rt.block_on(
-            wiremock::Mock::given(method("PUT"))
-                .and(path_regex("^/v2/app/manifests/"))
-                .respond_with(
-                    wiremock::ResponseTemplate::new(201)
-                        .insert_header("Location", "/v2/app/manifests/1")
-                        .insert_header("Docker-Content-Digest", header),
-                )
-                .with_priority(1)
-                .mount(&server),
-        );
-        let tmp = tempfile::tempdir().unwrap();
-        let asked = tmp.path().join("asked");
-        let tools = fake_tools(tmp.path(), &[("cosign", r#"echo "$*" >> "$ASKED""#)]);
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "--packages", "none", "--push"])
-            .arg(format!("{}/app:1", server.address()))
-            .args(sign.then_some("--sign"))
-            .arg(bin)
-            .env("HOME", tmp.path())
-            .env("DOCKER_CONFIG", tmp.path())
-            .env("PATH", tools)
-            .env("ASKED", &asked)
-            .output()
-            .unwrap();
-        // The report's warnings are on stdout.
-        let said = [out.stdout, out.stderr].concat();
-        let said = String::from_utf8_lossy(&said);
-        assert_eq!(out.status.code(), Some(want), "{header} {sign}: {said}");
-        assert!(said.contains(says), "{header} {sign}: {said}");
-        let signed = std::fs::read_to_string(&asked)
-            .is_ok_and(|a| a.lines().any(|l| l.starts_with("sign ")));
-        assert_eq!(signed, sign && want == 0, "{header} {sign}: {said}");
+        for (index, sign) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{location:?} {header:?}, index {index}, sign {sign}");
+            let (rt, server) = mock_registry();
+            let source = rt.block_on(mount_index_source(&server));
+            let mut answer = ResponseTemplate::new(201);
+            for (name, value) in [("Location", location), ("Docker-Content-Digest", header)] {
+                if let Some(value) = value {
+                    answer = answer.insert_header(name, value);
+                }
+            }
+            rt.block_on(async {
+                Mock::given(method("PUT"))
+                    .and(path_regex("^/v2/app/manifests/"))
+                    .respond_with(answer)
+                    .with_priority(1)
+                    .mount(&server)
+                    .await;
+            });
+            let tmp = tempfile::tempdir().unwrap();
+            let asked = tmp.path().join("asked");
+            let tools = fake_tools(tmp.path(), &[("cosign", r#"echo "$*" >> "$ASKED""#)]);
+            let repo = format!("{}/app", server.address());
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            if index {
+                cmd.args(["index", &format!("{repo}:1")])
+                    .arg(format!("{repo}@{source}"));
+            } else {
+                cmd.args(["pack", "--packages", "none", "--push"])
+                    .arg(format!("{repo}:1"))
+                    .arg(bin);
+            }
+            let out = cmd
+                .args(sign.then_some("--sign"))
+                .env("HOME", tmp.path())
+                .env("DOCKER_CONFIG", tmp.path())
+                .env("PATH", tools)
+                .env("ASKED", &asked)
+                .output()
+                .unwrap();
+            // The report's warnings are on stdout.
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            let refused = differs && sign;
+            assert_eq!(
+                out.status.code(),
+                Some(i32::from(refused)),
+                "{case}: {said}"
+            );
+            for (text, want) in [
+                ("cannot sign: the registry reported digest", refused),
+                ("warning: the registry reported digest", differs && !sign),
+            ] {
+                assert_eq!(said.contains(text), want, "{case}: {said}");
+            }
+            // What was signed is the manifest that the registry got, never one that it named.
+            let puts = rt.block_on(server.received_requests()).unwrap();
+            let put = puts
+                .iter()
+                .find(|r| r.method.as_str() == "PUT" && r.url.path().contains("/manifests/"))
+                .unwrap();
+            let ours = format!("{repo}@sha256:{}", common::sha256_hex(&put.body));
+            let asked = std::fs::read_to_string(&asked).unwrap_or_default();
+            let signed: Vec<_> = asked.lines().filter(|l| l.starts_with("sign ")).collect();
+            assert_eq!(
+                signed.len(),
+                usize::from(sign && !differs),
+                "{case}: {asked}"
+            );
+            assert!(signed.iter().all(|l| l.ends_with(&ours)), "{case}: {asked}");
+        }
     }
 }
 

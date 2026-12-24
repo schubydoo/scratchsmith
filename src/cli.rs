@@ -1559,8 +1559,8 @@ fn cli_sink_untagged(sink: &str, drop_it: &str) -> String {
 }
 
 // The `index` report: sign the pushed index if asked. A registry that names a manifest other than
-// the one just pushed, or one that cannot be compared with it, must not pass in silence, so that is
-// a warning, as `pack` reports it too. With `--sign`, the first is a refusal.
+// the one just pushed must not pass in silence, so that is a warning, as `pack` reports it too. With
+// `--sign`, it is a refusal.
 fn index_report(
     target: String,
     outcome: crate::registry::IndexOutcome,
@@ -1705,13 +1705,6 @@ mod tests {
             .starts_with("warning: the registry reported X\n"));
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["warnings"][0], "the registry reported X");
-
-        let unreadable = PushedDigest::Unreadable {
-            reference: "r@sha256:x".into(),
-            warning: "a digest that cannot be read".into(),
-        };
-        let report = index_report("r:1".into(), outcome(unreadable), false).unwrap();
-        assert_eq!(report.warnings, ["a digest that cannot be read"]);
 
         for quiet in [
             PushedDigest::Confirmed("r@sha256:x".into()),

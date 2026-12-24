@@ -338,9 +338,7 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 - If the registry reports a different `sha256:` digest, in the `Location` or the
   `Docker-Content-Digest` header of its answer, `--sign` refuses to sign. Without `--sign`, a
   different digest does not fail the push. The report gets a warning that names both digests.
-- If the `Docker-Content-Digest` header holds anything else, such as a `sha512:` digest, scratchsmith
-  compares no digest, not even one in the `Location`. The report gets a warning, and `--sign` signs
-  the digest that scratchsmith sent.
+- A digest of another algorithm there, such as a `sha512:` one, counts as not reported.
 - If signing fails after the push, the error says that the image was pushed but is not signed.
 
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
@@ -3105,7 +3103,8 @@ a username and password, it prints a warning and goes on without them.
 
 Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
 token. If that fails, it prints a warning with the reason and goes on without a token. The command then
-fails only if the registry needs one.
+fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+there is no such warning: a token that the server refuses fails the command.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
