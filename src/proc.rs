@@ -291,6 +291,8 @@ pub(crate) fn wait_within(
     let _unwatch = Unwatch(pid);
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
     let deadline = Instant::now().checked_add(limit);
+    // Short at first: ldconfig ends in a few milliseconds, and most packs run it.
+    let mut nap = Duration::from_millis(1);
     loop {
         if let Some(status) = try_reap(child).with_context(|| format!("waiting for {what}"))? {
             return Ok(Some(status));
@@ -303,7 +305,8 @@ pub(crate) fn wait_within(
             reap(child);
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(50));
     }
 }
 
