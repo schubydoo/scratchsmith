@@ -290,7 +290,7 @@ fn two_layouts(little: bool) -> Vec<u8> {
         [1, 0, 0, 0, 0x2_1000, 0x2_1000, 4, 4],       // PT_LOAD
         [2, dynamic, dynamic, dynamic, 64, 64, 6, 4], // PT_DYNAMIC
         [0x6474_e551, 0, 0, 0, 0, 0, 6, 4],           // PT_GNU_STACK
-        [0x6474_e552, dynamic, dynamic, dynamic, 64, 64, 4, 4], // PT_GNU_RELRO
+        [0x6474_e552, dynamic, dynamic, dynamic, 0x1000, 0x1000, 4, 4], // PT_GNU_RELRO, one page
     ];
     let words = |b: &mut Vec<u8>, at: u32, values: &[u32]| {
         for (i, v) in values.iter().enumerate() {

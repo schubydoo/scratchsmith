@@ -161,6 +161,8 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.4:
+    - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
 
 </details>
 
@@ -441,6 +443,27 @@ Now `lint` reports NX only when the binary has a `PT_GNU_STACK` entry and none o
 stack executable. Such a binary reports `nx: false` in `--format json` and fails
 `--fail-on no-nx` with exit `1`. Linkers write a single `PT_GNU_STACK` entry, so no working gate
 depends on the old reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A binary whose RELRO entry protects no page
+
+</summary>
+
+A `PT_GNU_RELRO` entry names a range of data that the loader makes read-only once it has relocated it.
+The loaders of glibc and musl use only the last such entry, and round both ends of its range down to a
+page. If no page is left, they protect nothing. Through 2.7.3, `lint` reported RELRO for any such entry,
+so a binary with an empty one passed `--fail-on no-relro` and could pass `--fail-on partial-relro`.
+
+Now `lint` reads the entry as the loaders do. Such a binary has `RELRO: none` (`"none"` in
+`--format json`) and fails both gates with exit `1`. Linkers write one entry, and its range reaches the
+end of a page, so no working gate depends on the old reading.
+
+`lint` counts pages of 4 KiB. A kernel with larger pages, as some arm64 hosts have, can protect less than
+the report says. In a static musl program nothing reads the entry, but `lint` still reports it.
 
 </details>
 

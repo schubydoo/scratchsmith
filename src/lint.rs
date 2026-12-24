@@ -167,12 +167,14 @@ fn analyze_elf(elf: &Elf) -> Hardening {
     // (a shared library is also ET_DYN), so the flag is what distinguishes a PIE.
     let pie = elf.header.e_type == header::ET_DYN && flags_1 & dynamic::DF_1_PIE != 0;
 
-    // RELRO: the PT_GNU_RELRO segment makes relocations read-only; BIND_NOW upgrades
-    // that to full RELRO by resolving the GOT eagerly.
+    // RELRO: the loader makes the pages of the PT_GNU_RELRO segment read-only after it relocates
+    // them; BIND_NOW upgrades that to full RELRO by resolving the GOT eagerly. glibc and musl keep
+    // the last of several entries.
     let has_relro = elf
         .program_headers
         .iter()
-        .any(|ph| ph.p_type == program_header::PT_GNU_RELRO);
+        .rfind(|ph| ph.p_type == program_header::PT_GNU_RELRO)
+        .is_some_and(|ph| protects_a_page(ph.p_vaddr, ph.p_memsz));
     let bind_now = flags & dynamic::DF_BIND_NOW != 0 || flags_1 & dynamic::DF_1_NOW != 0;
     let relro = match (has_relro, bind_now) {
         (true, true) => Relro::Full,
@@ -203,6 +205,17 @@ fn analyze_elf(elf: &Elf) -> Hardening {
         canary,
         fortify,
     }
+}
+
+/// Whether a loader protects any page of a `PT_GNU_RELRO` range. glibc and musl round both ends down
+/// to a page and skip an empty range. 4 KiB is the smallest page of the kernels that run these
+/// files: a range that is empty with it is empty with any larger page. The reverse does not hold,
+/// so an arm64 file linked for 4 KiB pages counts, though a kernel with 64 KiB pages may protect
+/// none of it. An end that wraps around does not count: `mprotect` then fails, and the program does
+/// not start.
+fn protects_a_page(vaddr: u64, memsz: u64) -> bool {
+    const PAGE: u64 = 4096;
+    vaddr / PAGE < vaddr.wrapping_add(memsz) / PAGE
 }
 
 impl Hardening {
@@ -517,6 +530,63 @@ mod tests {
         set(&mut bytes, first, rw | program_header::PF_X);
         set(&mut bytes, last, rw);
         assert!(!hardening_from_bytes(&bytes).unwrap().nx);
+    }
+
+    // An ELF whose only program headers are PT_GNU_RELRO entries of these (p_vaddr, p_memsz).
+    fn with_relro((is_64, little): (bool, bool), entries: &[(u64, u64)]) -> Vec<u8> {
+        let (ehsize, size, word) = if is_64 { (64, 56, 8) } else { (52, 32, 4) };
+        let mut b = vec![0u8; ehsize + entries.len() * size];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = if is_64 { 2 } else { 1 };
+        b[5] = if little { 1 } else { 2 };
+        b[6] = 1;
+        let mut put = |at: usize, len: usize, v: u64| {
+            let (le, be) = (v.to_le_bytes(), v.to_be_bytes());
+            b[at..at + len].copy_from_slice(if little { &le[..len] } else { &be[8 - len..] });
+        };
+        put(16, 2, 3); // ET_DYN
+        put(24 + word, word, ehsize as u64); // e_phoff
+        put(if is_64 { 54 } else { 42 }, 2, size as u64); // e_phentsize
+        put(if is_64 { 56 } else { 44 }, 2, entries.len() as u64); // e_phnum
+        for (i, (vaddr, memsz)) in entries.iter().enumerate() {
+            let at = ehsize + i * size;
+            put(at, 4, u64::from(program_header::PT_GNU_RELRO));
+            put(at + 2 * word, word, *vaddr);
+            put(at + 5 * word, word, *memsz);
+        }
+        b
+    }
+
+    #[test]
+    fn relro_needs_a_page_that_the_loader_protects() {
+        let relro = |layout, entries: &[(u64, u64)]| {
+            hardening_from_bytes(&with_relro(layout, entries))
+                .expect("an ELF")
+                .relro
+        };
+        let page = (0x3000, 0x1000);
+        let empty = (0x3000, 0);
+        for (entries, want) in [
+            (&[page][..], Relro::Partial),
+            // The range that GNU ld writes: it starts inside a page and ends at a page.
+            (&[(0x3dd0, 0x230)], Relro::Partial),
+            (&[empty], Relro::None),
+            (&[(0x3dd0, 0)], Relro::None),
+            (&[(0x3000, 0xfff)], Relro::None),
+            (&[(0x3010, 0x40)], Relro::None),
+            // An end that wraps around.
+            (&[(0x3000, u64::MAX - 0x1000)], Relro::None),
+            // The last entry counts, in both orders.
+            (&[page, empty], Relro::None),
+            (&[empty, page], Relro::Partial),
+        ] {
+            assert_eq!(relro((true, true), entries), want, "{entries:x?}");
+        }
+        // The fields lie elsewhere in the other layouts.
+        for layout in [(true, false), (false, true), (false, false)] {
+            assert_eq!(relro(layout, &[page]), Relro::Partial, "{layout:?}");
+            assert_eq!(relro(layout, &[empty]), Relro::None, "{layout:?}");
+        }
     }
 
     #[test]
