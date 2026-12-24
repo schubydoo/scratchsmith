@@ -44,6 +44,8 @@
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
+/// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry.rs` whose certificate
+///   is not trusted.
 /// - `jq` ships on `ubuntu-latest`, for the documented comparison of two `unpack` reports in
 ///   `tests/cli.rs`.
 /// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and

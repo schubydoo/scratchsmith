@@ -3042,13 +3042,14 @@ anonymous access and the plain HTTP rule.
 `--push`, `index` and `verify` use these time limits:
 
 - Connection: each try to connect to a registry or token host ends after 30 seconds. With no stored
-  login, a command tries a silent registry two or three times, so it gives up after up to about
+  login, a command tries a silent registry up to three times, so it gives up after up to about
   90 seconds. The error names the endpoint.
   [Logins and token servers](#logins-and-token-servers) says when the command goes on instead.
 - Token exchange: if the token host sends nothing for 60 seconds, the token exchange for a login
   fails. So does the request for an anonymous token at a token server on another host.
 - Registry reads: there is no limit. A slow upload of a large layer is not cut off. A registry
-  that accepts the connection and then sends nothing keeps the command waiting.
+  that accepts the connection and then sends nothing keeps the command waiting. The one exception is
+  the first request with a stored login: after 60 seconds without an answer, the command fails.
 
 If the host has no CA certificate store that works, such as a minimal container, `--push`,
 `index` and `verify` use the Mozilla root certificates built into scratchsmith. They print a
@@ -3104,8 +3105,7 @@ A try fails on a 429 or 5xx answer with no challenge, on a redirect to an addres
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
 asks for a longer pause in seconds with a `Retry-After` header, that pause is as long as it asks, up to
-10 seconds. After a try that ends at a time limit, scratchsmith asks once more, and stops at the second
-such try. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
+10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
 that is not `http` or `https`. If the last try fails with a username and password, it prints a warning
 and goes on without them.
 
@@ -3123,7 +3123,8 @@ error that quotes a registry's answer, from `--push`, `index` or `verify`, shows
 way.
 
 These errors and warnings show a URL without its query, its fragment and its user info. The query of
-a signed storage address is a short-lived credential.
+a signed storage address is a short-lived credential. This covers scratchsmith's own messages. A
+message of cosign that scratchsmith passes on keeps its URLs as cosign wrote them.
 
 scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
 fails.

@@ -1158,7 +1158,7 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
 async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challenge> {
     let mut why = String::new();
     let mut answered = None;
-    let (mut asked, mut timed_out) = (Duration::ZERO, false);
+    let mut asked = Duration::ZERO;
     for (n, wait) in PROBE_WAITS.into_iter().enumerate() {
         tokio::time::sleep(wait.max(asked)).await;
         let failed = match probe_v2(http, endpoint).await {
@@ -1174,14 +1174,8 @@ async fn auth_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Challe
             Ok(Probe::Failed(failed)) | Err(failed) => failed,
         };
         why = failed.why;
-        asked = match failed.again {
-            Again::After(wait) => wait.min(RETRY_AFTER_MAX),
-            Again::Once if !timed_out => {
-                timed_out = true;
-                Duration::ZERO
-            }
-            Again::Once | Again::Never => break,
-        };
+        let Some(after) = failed.again else { break };
+        asked = after.min(RETRY_AFTER_MAX);
     }
     let Some((probe, plain_hop, late)) = answered else {
         return Ok(Challenge::Failed(why));
@@ -1248,34 +1242,17 @@ enum Probe {
 struct FailedProbe {
     // Escaped for display.
     why: String,
-    again: Again,
+    // Whether to probe again, after this wait or a longer one.
+    again: Option<Duration>,
 }
 
-// Whether to probe again after a failed probe.
-enum Again {
-    // Yes, after this wait or a longer one.
-    After(Duration),
-    // Only after the first such failure: it took a whole time limit, with no output.
-    Once,
-    Never,
-}
-
-// Whether a request that got no answer is worth another try. A time limit (`CONNECT_TIMEOUT` or
-// `TOKEN_READ_TIMEOUT`) can be a lost packet or a slow start. An address that reqwest cannot ask
+// Whether a request that got no answer is worth another try. An address that reqwest cannot ask
 // and a certificate that is not trusted stay as they are. No crate here names the rustls type, so
 // the certificate is known by its text.
-fn again_after(e: &reqwest::Error) -> Again {
-    let untrusted = || {
-        std::iter::successors(std::error::Error::source(e), |e| e.source())
-            .any(|e| e.to_string().contains("invalid peer certificate"))
-    };
-    if e.is_builder() || untrusted() {
-        Again::Never
-    } else if e.is_timeout() {
-        Again::Once
-    } else {
-        Again::After(Duration::ZERO)
-    }
+fn can_pass(e: &reqwest::Error) -> bool {
+    let untrusted = std::iter::successors(std::error::Error::source(e), |e| e.source())
+        .any(|e| e.to_string().contains("invalid peer certificate"));
+    !e.is_builder() && !untrusted
 }
 
 // The most redirects the `/v2/` probe follows, as many as oci-client's own probe.
@@ -1290,7 +1267,7 @@ async fn probe_v2(
     endpoint: &str,
 ) -> std::result::Result<Probe, FailedProbe> {
     let no_answer = |what: String, e: reqwest::Error| FailedProbe {
-        again: again_after(&e),
+        again: can_pass(&e).then_some(Duration::ZERO),
         why: format!("{what}: {}", registry_error(e)),
     };
     let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
@@ -1346,7 +1323,7 @@ async fn probe_v2(
                 "{} answered {status} and named no login challenge",
                 shown(answer.url().as_str())
             ),
-            again: Again::After(after),
+            again: Some(after),
         }));
     }
     Ok(Probe::Answer {
@@ -1485,17 +1462,12 @@ async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> R
     // that named the wrong cause. The status rides along in the context, so a non-success
     // exchange still reports it even when the body is unreadable.
     if !status.is_success() {
-        let (head, cut) = read_capped(res, REGISTRY_TEXT_SHOWN)
+        // More than `shown` keeps, because it cuts the text only after the URLs in it.
+        let (body, _) = read_capped(res, TOKEN_BODY_LIMIT)
             .await
             .with_context(|| format!("reading the {what} response from {at} ({status})"))?;
-        let head = String::from_utf8_lossy(&head);
-        // The cut can split a character, which then reads as U+FFFD.
-        let (head, more) = if cut {
-            (head.trim_end_matches('\u{fffd}'), "...")
-        } else {
-            (&*head, "")
-        };
-        anyhow::bail!("{what} at {at} failed ({status}): {}{more}", shown(head));
+        let body = String::from_utf8_lossy(&body);
+        anyhow::bail!("{what} at {at} failed ({status}): {}", shown(&body));
     }
     let (body, cut) = read_capped(res, TOKEN_BODY_LIMIT)
         .await
@@ -1514,7 +1486,7 @@ const NO_TOKEN: &str = "the answer of the token server holds no token";
 // The most that an error shows of one text from a registry or token host.
 const REGISTRY_TEXT_SHOWN: usize = 1024;
 
-// An error of oci-client, reqwest or serde, for the chain. Its text can quote the registry's own
+// An error of oci-client or reqwest, for the chain. Its text can quote the registry's own
 // answer or a URL, so all of it goes through `shown` before it joins the chain (TASK-353).
 fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
     let err = err.into();
@@ -1545,40 +1517,32 @@ fn shown(text: &str) -> String {
 }
 
 // `text` with the user info, the query and the fragment cut out of each URL in it. A redirect or an
-// upload `Location` can name a signed storage URL, whose query lets anyone use it. A URL in running
-// text ends at a space, a quote or an angle bracket, which no serialized URL holds. JSON can write
-// each `/` as `\/`.
+// upload `Location` can name a signed storage URL, whose query lets anyone use it. No serialized URL
+// holds whitespace, `<` or `>`, so those end one. A `"` can stand in its host, but not in its user
+// info or after its `?`, so only there it ends the part to cut. A query can hold `,` and `;`, so in
+// `url=https://h/?a=b,code=1` all after the `?` goes. JSON can write each `/` as `\/`.
 fn without_url_secrets(text: &str) -> String {
-    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>');
+    let ends = |c: char| c.is_whitespace() || matches!(c, '<' | '>');
+    // What closes the URL in the text stays, such as the `)` of reqwest's `for url (...)`.
+    let closes = |c: char| ends(c) || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.');
     let text = text.replace(r"\/", "/");
     let mut out = String::with_capacity(text.len());
     for word in text.split_inclusive(ends) {
-        let Some(at) = word.find("://") else {
-            out.push_str(word);
-            continue;
-        };
-        let (url, after) = match word[at..].find(['?', '#']) {
-            // What closes the URL in the text stays, such as the `)` of reqwest's `for url (...)`.
-            Some(n) => {
-                let closes =
-                    |c: char| ends(c) || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.');
-                (
-                    &word[..at + n],
-                    &word[word.trim_end_matches(closes).len()..],
-                )
+        let mut rest = word;
+        while let Some(at) = rest.find("://") {
+            let (before, url) = rest.split_at(at + 3);
+            out.push_str(before);
+            let authority = &url[..url.find(['/', '?', '#', '"']).unwrap_or(url.len())];
+            rest = &url[authority.rfind('@').map_or(0, |user| user + 1)..];
+            let next = rest.find("://").unwrap_or(rest.len());
+            if let Some(query) = rest[..next].find(['?', '#']) {
+                out.push_str(&rest[..query]);
+                rest = &rest[query..];
+                let cut = &rest[..rest.find('"').unwrap_or(rest.len())];
+                rest = &rest[cut.trim_end_matches(closes).len()..];
             }
-            None => (word, ""),
-        };
-        let mut parts = url.split("://");
-        out.push_str(parts.next().unwrap_or_default());
-        for part in parts {
-            let host = part[..part.find('/').unwrap_or(part.len())]
-                .rfind('@')
-                .map_or(0, |user| user + 1);
-            out.push_str("://");
-            out.push_str(&part[host..]);
         }
-        out.push_str(after);
+        out.push_str(rest);
     }
     out
 }
@@ -1645,10 +1609,12 @@ fn may_get_login(url: &reqwest::Url, endpoint: &str) -> bool {
 pub fn select_token(body: &[u8], realm: &str) -> Result<String> {
     let parsed: TokenResponse = serde_json::from_slice(body)
         .map_err(|e| {
-            // An error about the data quotes a value of it, which can be a token.
+            // An error about the data quotes a value of it, which can be a token. The type that
+            // it expected comes after the value, and is our own text.
             if e.is_data() {
-                let (line, column) = (e.line(), e.column());
-                anyhow::anyhow!("{NO_TOKEN}, at line {line} column {column}")
+                let text = e.to_string();
+                let expected = text.rsplit_once(", expected ").map_or("", |(_, t)| t);
+                anyhow::anyhow!("{NO_TOKEN}: expected {expected}")
             } else {
                 anyhow::Error::new(e)
             }
@@ -2129,6 +2095,22 @@ mod tests {
             ("https://h/p?to=https://s3/b?SECRET", "https://h/p"),
             ("https://h/https://u:SECRET@s3/b", "https://h/https://s3/b"),
             ("http://a/?SECRET http://b/#SECRET", "http://a/ http://b/"),
+            // Characters that the `url` crate leaves in a host.
+            (r#"http://a"b.invalid/x?SECRET"#, r#"http://a\"b.invalid/x"#),
+            (r#"http://u:SECRET@a"b/x#SECRET"#, r#"http://a\"b/x"#),
+            // Compact text: JSON goes on after the quote, other text ends with the query.
+            (
+                r#"{"a":"https://s3/b?SECRET","b":"https://u:SECRET@h/?SECRET","c":1}"#,
+                r#"{\"a\":\"https://s3/b\",\"b\":\"https://h/\",\"c\":1}"#,
+            ),
+            (
+                r#"{"a":"https://h","b":"c@d"}"#,
+                r#"{\"a\":\"https://h\",\"b\":\"c@d\"}"#,
+            ),
+            (
+                "url=https://s3/b?sig=SECRET,code=Denied",
+                "url=https://s3/b",
+            ),
             // Not a URL: nothing goes.
             ("really? #1 at 5:30, a@b", "really? #1 at 5:30, a@b"),
             ("http://a/b is there?", "http://a/b is there?"),
@@ -2136,6 +2118,26 @@ mod tests {
             assert_eq!(shown(text), want);
             assert_eq!(registry_error(anyhow::anyhow!("{text}")).to_string(), want);
         }
+        // Whatever the `url` crate leaves as it is in one part of a URL.
+        let mut read = 0;
+        for c in ' '..='~' {
+            for text in [
+                format!("http://a{c}b/x?SECRET"),
+                format!("other://a{c}b/x?SECRET"),
+                format!("http://u:SEC{c}RET@h/?SEC{c}RET"),
+                format!("http://h/a{c}b?SECRET"),
+                format!("http://h/x#SEC{c}RET"),
+            ] {
+                let Ok(url) = reqwest::Url::parse(&text) else {
+                    continue;
+                };
+                read += 1;
+                let got = shown(&format!("at {url} no"));
+                assert!(!got.contains("SEC") && !got.contains("RET"), "{url}: {got}");
+                assert!(got.ends_with(" no"), "{url}: {got}");
+            }
+        }
+        assert!(read > 400, "{read}");
     }
 
     #[test]
@@ -2365,10 +2367,14 @@ mod tests {
     #[test]
     fn an_undecodable_token_answer_is_not_quoted() {
         for (body, want) in [
-            (r#""SECRET""#, "holds no token, at line 1 column 8"),
             (
-                r#"{"token":["SECRET"]}"#,
-                "holds no token, at line 1 column",
+                r#""SECRET""#,
+                "expected struct TokenResponse at line 1 column 8",
+            ),
+            (r#"{"token":["SECRET"]}"#, "expected a string at line 1"),
+            (
+                r#"{"access_token": 123}"#,
+                "holds no token: expected a string at line 1 column 20",
             ),
             ("SECRET", "expected value at line 1 column 1"),
         ] {
@@ -2377,7 +2383,8 @@ mod tests {
                 err.contains("decoding the token response from r: "),
                 "{err}"
             );
-            assert!(err.contains(want) && !err.contains("SECRET"), "{err}");
+            assert!(err.contains(want), "{err}");
+            assert!(!err.contains("SECRET") && !err.contains("123"), "{err}");
         }
         let err = OciDistributionError::RegistryTokenDecodeError("invalid type: SECRET".into());
         assert_eq!(registry_error(err).to_string(), NO_TOKEN);
@@ -4335,22 +4342,44 @@ mod tests {
         }
     }
 
-    // TASK-843. A redirect target that no other try can reach is asked once. Each try at one that
-    // drops packets costs the whole connect limit, so that one is asked once more, not three times.
+    // TASK-843. A redirect target that takes a whole time limit can be a slow start, so it gets
+    // every try. An address that reqwest cannot ask gets one.
     #[test]
-    fn a_redirect_target_that_cannot_answer_is_not_asked_four_times() {
+    fn a_redirect_target_is_asked_again_only_if_that_can_help() {
         let (listener, _held) = stalled_listener();
         let stalled = format!("http://{}/", listener.local_addr().unwrap());
-        for (hop, asked) in [(stalled.as_str(), 2), ("ftp://127.0.0.1/", 1)] {
-            let (got, seen) = auth_via_redirect(password(), 0, hop, "https://auth.example.com/");
+        let http = token_client(Duration::from_millis(500), Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for (hop, asked) in [
+            (stalled.as_str(), PROBE_WAITS.len()),
+            ("ftp://127.0.0.1/", 1),
+        ] {
+            let (got, seen) = block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(path("/v2/"))
+                    .respond_with(ResponseTemplate::new(307).insert_header("Location", hop))
+                    .mount(&server)
+                    .await;
+                let at = server.address().to_string();
+                let got = resolve_auth(password(), &at, "owner/img", Access::Push, &http).await;
+                (got, server.received_requests().await.unwrap())
+            });
             assert!(matches!(got, Ok(RegistryAuth::Anonymous)), "{hop}");
             assert_eq!(probes(&seen), asked, "{hop}");
         }
     }
 
-    // TASK-843. Not proven for the CI runner: the openssl command.
+    // TASK-843.
     #[test]
     fn a_redirect_to_a_certificate_that_is_not_trusted_is_asked_once() {
+        struct Stopped(std::process::Child);
+        impl Drop for Stopped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let tmp = tempfile::tempdir().unwrap();
         let openssl = |args: &str| {
             let mut command = std::process::Command::new("openssl");
@@ -4367,32 +4396,34 @@ mod tests {
              -addext subjectAltName=IP:127.0.0.1",
         )
         .status();
-        crate::test_support::optional!(
+        crate::test_support::required!(
             made.ok().filter(std::process::ExitStatus::success),
             "no openssl that makes a certificate"
         );
-        let mut server = openssl("s_server -accept 127.0.0.1:0 -key key -cert cert -www")
-            .spawn()
-            .unwrap();
-        // It prints `ACCEPT 127.0.0.1:<port>`.
-        let said = std::io::BufReader::new(server.stdout.take().unwrap());
-        let at = std::io::BufRead::lines(said)
-            .map_while(std::result::Result::ok)
-            .find_map(|l| l.strip_prefix("ACCEPT ").map(str::to_string));
-        let got = at.as_ref().map(|at| {
-            let hop = format!("https://{at}/");
-            let (_, seen) = auth_via_redirect(password(), 0, &hop, "https://auth.example.com/");
-            let probe = block_on(async { test_token_client().get(&hop).send().await });
-            (
-                probes(&seen),
-                registry_error(probe.unwrap_err()).to_string(),
-            )
+        let mut server = Stopped(
+            openssl("s_server -accept 127.0.0.1:0 -key key -cert cert -www")
+                .spawn()
+                .unwrap(),
+        );
+        // It prints `ACCEPT 127.0.0.1:<port>`. The thread ends with the server.
+        let said = std::io::BufReader::new(server.0.stdout.take().unwrap());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(said).map_while(std::result::Result::ok) {
+                if let Some(at) = line.strip_prefix("ACCEPT ") {
+                    let _ = tell.send(at.to_string());
+                }
+            }
         });
-        let _ = server.kill();
-        let _ = server.wait();
-        let (asked, why) = got.expect("openssl names its port");
+        let at = told
+            .recv_timeout(Duration::from_secs(20))
+            .expect("openssl names its port");
+        let hop = format!("https://{at}/");
+        let (_, seen) = auth_via_redirect(password(), 0, &hop, "https://auth.example.com/");
+        let probe = block_on(async { test_token_client().get(&hop).send().await });
+        let why = registry_error(probe.unwrap_err()).to_string();
         assert!(why.contains("invalid peer certificate"), "{why}");
-        assert_eq!(asked, 1, "{why}");
+        assert_eq!(probes(&seen), 1, "{why}");
     }
 
     // TASK-843. The registry chooses the value of `Retry-After`, so the wait has a limit.
@@ -4905,17 +4936,17 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(!msg.contains('\n') && !msg.contains('\x1b'), "{msg:?}");
         assert!(msg.contains("bad\\n\\u{1b}[2Jforged line"), "{msg}");
-        assert!(msg.ends_with("..."), "{msg}");
+        assert!(msg.ends_with(" bytes)"), "{msg}");
         assert!(msg.len() < 2 * REGISTRY_TEXT_SHOWN, "{}", msg.len());
-        // A character across the limit is left out.
+        // The cut comes after the URLs: this one's user info goes past it, up to its `@`.
         let err = resolve_via_mock(
             Some(r#"Bearer realm="{realm}",service="mock""#),
             ResponseTemplate::new(500)
-                .set_body_string(format!("{}日 more", "x".repeat(REGISTRY_TEXT_SHOWN - 1))),
+                .set_body_string(format!("https://u:SECRET{}@h/ no", "x".repeat(2000))),
             "owner/img",
         )
         .expect_err("a 500 is a failure");
-        assert!(format!("{err:#}").ends_with("xxx..."), "{err:#}");
+        assert!(format!("{err:#}").ends_with("): https://h/ no"), "{err:#}");
     }
 
     #[test]
