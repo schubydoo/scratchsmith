@@ -150,11 +150,17 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **Identity:** give exactly one of `--certificate-identity` (an exact value) and
   `--certificate-identity-regexp`. A pattern must start with `^`. cosign matches a pattern
   anywhere in the identity, so without the anchor a longer identity that contains it passes too.
+  verify anchors the whole pattern, so in `^a|b` the `b` also matches only
+  [at the start of the identity](deprecations.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
+  The end stays open. To close it, give each alternative its own `$`, or write `^(a|b)$`. To match
+  text further in on purpose, write what can come before it, as in `^.*@example\.com$`.
 - **`--sbom`:** also checks the SBOM attestation, of the type that `--sbom-format` names
   (`cyclonedx-json` by default, the same values as `pack`). Leave it out for an image signed
   with no SBOM, or for an index.
 - **A tag:** verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.
+- **An attestation alone** [does not pass](deprecations.md#an-image-with-an-attestation-and-no-signature),
+  whatever version of cosign you have.
 - **An index** that `index --sign` signed: verify checks the signature on the index. It does not
   check the images that the index lists, and `--sbom` is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
@@ -173,6 +179,9 @@ A pass proves who signed that image digest. It does not prove that the image is 
 the SBOM is complete.
 
 ### With cosign directly
+
+Use cosign 3.1.6 or later here: older versions of cosign 3 also exit `0` for an image that has only an
+attestation.
 
 ```sh
 IMAGE=ghcr.io/you/app:latest   # or the @sha256:... reference that the pack printed

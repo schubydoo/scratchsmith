@@ -299,6 +299,12 @@ credential helper fails, the command stops and names the registry.
 A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
+For a registry on your own machine, use `127.0.0.1` and not `localhost`, which can also mean `::1`. If
+the registry listens on IPv4 only, another local user can answer on `[::1]` at the same port, and then
+gets the login stored for `localhost`. Run `docker login` with the new address too, such as
+`127.0.0.1:5000`: scratchsmith does not use a login stored for `localhost:5000` there. If the registry
+names a token server on your machine, give that one a `127.0.0.1` address as well.
+
 In `scratchsmith.toml`, the `push` key sets the reference. `--push`, `--oci-archive` or `--no-build`
 on the command line replaces it. With one of the last two, a `sign` or `push-untagged` key has no
 push target, and the pack exits `2`.
@@ -340,14 +346,19 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
   different digest does not fail the push. The report gets a warning that names both digests.
 - A digest of another algorithm there, such as a `sha512:` one, counts as not reported.
 - If signing fails after the push, the error says that the image was pushed but is not signed.
+- cosign attests a private copy of the SBOM that `pack` made, so a later change to the file at the
+  SBOM path does not change the attestation. The copy is in a
+  [private folder](#temporary-directories) in `$TMPDIR`, which cosign must be able to read.
 
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
 as [Multi-arch images](#multi-arch-images) explains.
 
-cosign signs and attests with your terminal's standard input and standard error. Outside CI,
-keyless signing prints a login URL there and can ask for a code, and you answer it as you would
-when you run cosign yourself. cosign's standard output stays captured, so `--format json` stays
-parseable. A failed cosign run is reported with its exit status, and its own messages are above.
+cosign signs and attests with your terminal's standard input, and scratchsmith shows its messages on
+standard error as they come, each line behind `|`, with [its
+escapes](#how-an-error-quotes-the-messages-of-a-tool). Outside CI, keyless signing prints a login
+URL there and can ask for a code, and you answer it as you would when you run cosign yourself.
+cosign's standard output stays captured, so `--format json` stays parseable. A failed cosign run is
+reported with its exit status, and its own messages are above.
 
 To check the signature later, against the signer you expect, run `scratchsmith verify`. See
 [Verifying an image you signed with `pack`](verifying.md#with-scratchsmith-verify).
@@ -2166,16 +2177,16 @@ that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. Two of them can hit honest input:
+names what it refused. These can hit honest input:
 
 - an archive that somebody compressed. Decompress it first.
 - [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
+- [rare valid content](deprecations.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
 
-Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
-other refused image as crafted, and do not run it until you know who built it. If a tool you trust
-wrote it, report the error as a scratchsmith bug.
+Docker, BuildKit, skopeo and `pack --oci-archive` write no such content in an image. So do not run a
+refused image until you know who built it, or why `unpack` refuses it.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -2667,6 +2678,9 @@ that you set fails too. The default stays quiet. The toolbox has no Go either, s
 exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
 path, or run `pack go` on that host.
 
+The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
+and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.
+
 ```sh
 # Daemonless — no socket needed; write an OCI archive or push straight to a registry.
 docker run --rm -v "$PWD:/w" -w /w ghcr.io/schubydoo/scratchsmith:toolbox \
@@ -3023,14 +3037,20 @@ rules:
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
   or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's own.
 
-`cosign sign` and `cosign attest` are the exception. They print to the terminal as they are,
-because keyless signing shows a login link there. Their error says that their messages are
-above.
+`cosign sign` and `cosign attest` are the exception, because keyless signing shows a login link and
+can ask for a code. scratchsmith shows their messages as they come, also a prompt without a line
+end, and their error says that their messages are above. Every line goes behind `|`, and none is left
+out. So text that a registry gave cosign cannot pass for a line of scratchsmith's own either:
 
-scratchsmith keeps only the last 64 KiB of those messages. When there were more lines than it
-quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in `…(+N bytes)`, and a
-tool that printed nothing shows `(no messages)`. A `--packages` lookup that fails with only a
-warning puts the tool's lines on one line, separated by ` | `.
+- A character that breaks or reorders a line, such as an escape character or a carriage return, is
+  escaped, but not a tab. Bytes that are not UTF-8 show as `�`.
+- A line of more than about 21 KiB goes on in a new line behind `|`.
+- In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.
+
+For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
+more lines than it quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in
+`…(+N bytes)`, and a tool that printed nothing shows `(no messages)`. A `--packages` lookup that
+fails with only a warning puts the tool's lines on one line, separated by ` | `.
 
 </details>
 
@@ -3073,7 +3093,7 @@ scratchsmith sends either one only to an `https` realm, or to a loopback `http` 
 registry. A loopback address, such as `localhost`, points back to your own host. scratchsmith
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an `https` realm. You can also run a
-local test registry at `localhost`.
+local test registry at `127.0.0.1`.
 
 scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
 does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
@@ -3095,12 +3115,6 @@ answer decides what happens to the login, and no later one sends it to another a
 
 An identity token needs a Bearer challenge. Without one, the command fails with exit code 1.
 
-A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
-redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
-and port of the registry. The first redirect to another address drops it for the rest of that
-request, even if a later one leads back to the registry. See
-[Deprecations](deprecations.md#login-after-a-second-redirect).
-
 A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
@@ -3108,6 +3122,11 @@ asks for a longer pause in seconds with a `Retry-After` header, that pause is as
 10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
 that is not `http` or `https`. If the last try fails with a username and password, it prints a warning
 and goes on without them.
+
+A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
+redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
+and port of the registry. The first redirect to another address drops it for the rest of that
+request. See [Deprecations](deprecations.md#login-after-a-second-redirect).
 
 Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
 token. If that fails, it prints a warning with the reason and goes on without a token. The command then
@@ -3135,7 +3154,7 @@ fails.
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
-directory and it can), the rpm database for `--packages`, the copy of the package
+directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack

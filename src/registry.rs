@@ -319,8 +319,8 @@ impl PushedDigest {
     /// Fails on a [`PushedDigest::Mismatch`].
     pub fn for_signing(self) -> Result<String> {
         match self {
-            // `Unreported`: the registry named no digest (a tag-based `Location`), so it chose
-            // nothing: sign the digest of the bytes we sent. cosign looks it up, so a registry
+            // `Unreported`: the registry named no `sha256:` digest (a tag-based `Location`), so it
+            // chose nothing: sign the digest of the bytes we sent. cosign looks it up, so a registry
             // that stored other bytes fails the signing instead of passing it.
             Self::Confirmed(reference) | Self::Unreported(reference) => Ok(reference),
             // The same refusal text as before the enum: the facts, framed as a refusal.
@@ -1055,7 +1055,9 @@ async fn login_with_password(
 /// can leave by that way.
 ///
 /// All this is how oci-client 0.20.0 works inside. On each bump, read `answer_challenge`,
-/// `Client::auth` and `apply_auth_for_scopes` again.
+/// `Client::auth` and `apply_auth_for_scopes` again. Read these too, for `follow` and
+/// `registry_transport`: `targets_credential_registry`, which puts a login only on a request to the
+/// registry, and `fetch_token`, the only place that marks a request `NoRedirect`.
 async fn hold_basic(client: &Client, reference: &Reference, auth: RegistryAuth) -> RegistryAuth {
     let RegistryAuth::Basic(user, pass) = auth else {
         return auth;
@@ -1102,11 +1104,11 @@ async fn anonymous_token(
         url.query_pairs_mut().append_pair("service", &service);
     }
     url.query_pairs_mut().append_pair("scope", scope);
-    let asked = shown(url.as_str());
-    let request = http.get(url).build().map_err(BoxError::from);
+    let asked = shown(shown_url(&url).as_str());
+    let request = http.get(url).build().map_err(with_shown_url);
     let res = match request {
         Ok(request) => follow(http, request).await,
-        Err(e) => Err(e),
+        Err(e) => Err(e.into()),
     };
     let res = res
         .map_err(|e| registry_error(anyhow::Error::from_boxed(e)))
@@ -1255,9 +1257,6 @@ fn can_pass(e: &reqwest::Error) -> bool {
     !e.is_builder() && !untrusted
 }
 
-// The most redirects the `/v2/` probe follows, as many as oci-client's own probe.
-const PROBE_REDIRECTS: usize = 10;
-
 // Ask `/v2/` for the auth challenge, with no login. A registry can redirect `/v2/` to the
 // address that holds its challenge, so the redirects are followed, by hand because the token
 // client follows none. An answer that already has a challenge is the last one. So is a redirect
@@ -1268,7 +1267,7 @@ async fn probe_v2(
 ) -> std::result::Result<Probe, FailedProbe> {
     let no_answer = |what: String, e: reqwest::Error| FailedProbe {
         again: can_pass(&e).then_some(Duration::ZERO),
-        why: format!("{what}: {}", registry_error(e)),
+        why: format!("{what}: {}", registry_error(with_shown_url(e))),
     };
     let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
     let mut answer = http
@@ -1277,7 +1276,7 @@ async fn probe_v2(
         .await
         .map_err(|e| no_answer(format!("probing {v2} for an auth challenge"), e))?;
     let (mut redirected, mut plain_hop) = (false, None);
-    for _ in 0..PROBE_REDIRECTS {
+    for _ in 0..REDIRECTS {
         let headers = answer.headers();
         // The statuses that reqwest follows.
         if !matches!(answer.status().as_u16(), 301 | 302 | 303 | 307 | 308)
@@ -1825,10 +1824,29 @@ fn open_session(reference: &Reference, access: Access) -> Result<Session> {
     })
 }
 
-// The most redirects of one request, as many as reqwest follows by itself.
+// The most redirects of one request, also of the `/v2/` probe. reqwest's own limit is the same.
 const REDIRECTS: usize = 10;
 // How the error for more starts. The rest names a host with no path or query, so it can be shown.
 const TOO_MANY_REDIRECTS: &str = "too many redirects, the last from ";
+
+/// `url` as an error may show it. The query of a redirect target can hold a signature that opens
+/// the blob. `shown` finds only a URL with `://` in a text, and the server can choose another.
+fn shown_url(url: &reqwest::Url) -> reqwest::Url {
+    let mut url = url.clone();
+    // These fail only for a URL that can hold no user info.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+fn with_shown_url(mut e: reqwest::Error) -> reqwest::Error {
+    if let Some(url) = e.url_mut() {
+        *url = shown_url(url);
+    }
+    e
+}
 
 /// Send `request` with a client that follows no redirect, and follow its redirects here, as
 /// `redirected` says. A redirect that cannot be followed is the answer: one with no `Location` that
@@ -1841,7 +1859,7 @@ async fn follow(
     let mut followed = 0;
     loop {
         let again = request.try_clone();
-        let answer = client.execute(request).await?;
+        let answer = client.execute(request).await.map_err(with_shown_url)?;
         let status = answer.status().as_u16();
         let to = answer
             .headers()
@@ -2321,6 +2339,28 @@ mod tests {
             assert!(!err.contains("SECRET") && !err.contains("scope="), "{err}");
             assert!(err.len() < 2 * REGISTRY_TEXT_SHOWN, "{}", err.len());
         }
+    }
+
+    // TASK-815. A URL without `://`.
+    #[test]
+    fn an_opaque_realm_or_redirect_target_shows_no_secret() {
+        let got = block_on(async {
+            let registry = MockServer::start().await;
+            mount_v2(&registry, 401, &[r#"Bearer realm="data:t?k=SECRET""#]).await;
+            let endpoint = registry.address().to_string();
+            anonymous_token(&test_token_client(), &endpoint, "s").await
+        });
+        let err = format!("{:#}", got.expect_err("no http address"));
+        assert!(
+            err.contains("asking data:t for an anonymous token"),
+            "{err}"
+        );
+        assert!(!err.contains("SECRET"), "{err}");
+        let hop = "data:t?k=SECRET";
+        let (failed, _) = auth_via_redirect(identity_token(), 0, hop, "https://h/");
+        let err = format!("{:#}", failed.expect_err("no challenge"));
+        assert!(err.contains("builder error for url (data:t)"), "{err}");
+        assert!(!err.contains("SECRET"), "{err}");
     }
 
     // TASK-815. A token host that ends the connection inside its answer.
@@ -3342,7 +3382,7 @@ mod tests {
             (ManifestAnswer::NoLocation(None), "Unreported"),
             (ManifestAnswer::NoLocation(Some("sha512:abc")), "Unreported"),
             (ManifestAnswer::Tag, "Unreported"),
-            // oci-client fails on these headers, after the registry took the manifest.
+            // oci-client would fail on these headers, so the transport keeps them from it.
             (ManifestAnswer::Header(b"sha512:abc"), "Confirmed"),
             (ManifestAnswer::Header(b"sha256:\xff"), "Confirmed"),
         ] {
@@ -3408,7 +3448,7 @@ mod tests {
             (ManifestAnswer::NoLocation(None), "Unreported"),
             (ManifestAnswer::NoLocation(Some("sha512:abc")), "Unreported"),
             (ManifestAnswer::Tag, "Unreported"),
-            // oci-client fails on these headers, after the registry took the manifest.
+            // oci-client would fail on these headers, so the transport keeps them from it.
             (ManifestAnswer::Header(b"sha512:abc"), "Confirmed"),
             (ManifestAnswer::Header(b"sha256:\xff"), "Confirmed"),
         ] {
@@ -4026,6 +4066,49 @@ mod tests {
         }
     }
 
+    // A blob store's address holds a signature in its query. No answer comes from these.
+    #[test]
+    fn a_redirect_target_that_does_not_answer_is_named_without_its_query() {
+        for (to, shown) in [
+            (
+                "http://us3r:s3cret@127.0.0.1:1/blob?sig=s3cret#s3cret",
+                "http://127.0.0.1:1/blob",
+            ),
+            // A URL with an opaque origin, where the user info cannot be set.
+            ("data:blob?sig=s3cret", "data:blob"),
+        ] {
+            let server = block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(wiremock::matchers::path_regex("^/v2/app/"))
+                    .respond_with(ResponseTemplate::new(307).insert_header("Location", to))
+                    .mount(&server)
+                    .await;
+                server
+            });
+            let host = server.address().to_string();
+            let image: Reference = format!("{host}/app:1").parse().unwrap();
+            let client = registry_clients(&host).unwrap().registry;
+            let auth = RegistryAuth::Anonymous;
+            let (pull, push) = block_on(async {
+                (
+                    client
+                        .pull_manifest_raw(&image, &auth, &[])
+                        .await
+                        .map(|_| ()),
+                    client
+                        .push_blob(&image, b"blob".to_vec(), PUSHED)
+                        .await
+                        .map(|_| ()),
+                )
+            });
+            for answer in [pull, push] {
+                let e = format!("{:#}", registry_error(answer.unwrap_err()));
+                assert!(e.contains(shown), "{e}");
+                assert!(!e.contains("s3cret") && !e.contains("us3r"), "{e}");
+            }
+        }
+    }
+
     // The client the commands build, with short limits.
     fn test_token_client() -> reqwest::Client {
         token_client(Duration::from_secs(5), Duration::from_secs(5))
@@ -4333,7 +4416,7 @@ mod tests {
     fn a_redirect_that_leads_nowhere_uses_no_login() {
         // A loop ends at the limit. Nothing listens on port 1, which is a failed probe.
         for (hop, asked) in [
-            ("/v2/", PROBE_REDIRECTS + 1),
+            ("/v2/", REDIRECTS + 1),
             ("http://127.0.0.1:1/", PROBE_WAITS.len()),
         ] {
             let (got, seen) = auth_via_redirect(password(), 0, hop, "https://auth.example.com/");

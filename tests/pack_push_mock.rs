@@ -487,10 +487,12 @@ fn run_with_login(
         ),
     )
     .unwrap();
+    // `verify` needs a signature in cosign's answer.
+    let found = r#"echo '[{"critical":{"type":"https://sigstore.dev/cosign/sign/v1"}}]'"#;
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(args)
         .env("HOME", tmp.path())
-        .env("PATH", fake_tools(tmp.path(), &[("cosign", "exit 0")]))
+        .env("PATH", fake_tools(tmp.path(), &[("cosign", found)]))
         .env("DOCKER_CONFIG", tmp.path())
         .output()
         .unwrap();
@@ -847,6 +849,9 @@ fn an_anonymous_token_redirect_that_leads_nowhere_is_named_without_its_query() {
             307,
             Some(("Location", to)),
         );
+        let nowhere = Some(("Location", "http://["));
+        mount_get(&rt, &tokens, "/stuck", u64::MAX, 307, nowhere);
+        mount_get(&rt, &tokens, "/refused", u64::MAX, 403, None);
         need_token(&rt, &server, &realm, "tok");
         let (code, stderr) = push_anonymously(&server, bin);
         assert_eq!(code, Some(1), "{to}: {stderr}");
@@ -860,10 +865,13 @@ fn an_anonymous_token_redirect_that_leads_nowhere_is_named_without_its_query() {
     let (host, said) = tokens_say("/token?sig=s3cret");
     let many = format!("too many redirects, the last from {host};");
     assert!(said.contains(&many), "{said}");
-    let (_, said) = tokens_say("http://[");
+    let (_, said) = tokens_say("/stuck?sig=s3cret");
     let unread =
         "answered with a redirect (307 Temporary Redirect) that scratchsmith cannot follow";
     assert!(said.contains(unread), "{said}");
+    let (host, said) = tokens_say("/refused?sig=s3cret");
+    let refused = format!("{host}/refused failed (403 Forbidden)");
+    assert!(said.contains(&refused), "{said}");
 }
 
 // A status and one header.
@@ -1144,12 +1152,18 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
     let host = server.address().to_string();
     let tmp = tempfile::tempdir().unwrap();
     let sbom = tmp.path().join("sbom.json");
+    // TASK-917: a cosign in a container may not see the private SBOM, so the error says where it is.
+    let not_attested = format!(
+        "app:1 was pushed and signed, but its SBOM attestation failed. cosign reads the SBOM from \
+         a private folder in $TMPDIR ({}), so a cosign in a container must see that folder: ",
+        tmp.path().display()
+    );
     for (fails, extra, says) in [
         ("sign", &[][..], "app:1 was pushed, but it is not signed"),
         (
             "attest",
             &["--sbom", "--sbom-file", sbom.to_str().unwrap()][..],
-            "app:1 was pushed and signed, but its SBOM attestation failed",
+            &not_attested,
         ),
     ] {
         let dir = tmp.path().join(fails);
@@ -1172,15 +1186,15 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
             .arg(bin)
             .env("PATH", tools)
             .env("HOME", tmp.path())
+            .env("TMPDIR", tmp.path())
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{fails}: {stderr}");
         assert!(
-            // TASK-233: cosign writes to scratchsmith's own stderr, so its message shows
-            // as it is, and the error points to it.
+            // TASK-233: cosign's message shows on scratchsmith's stderr, and the error points to it.
             stderr.contains(&format!("{host}/{says}"))
-                && stderr.contains("no OIDC token\n")
+                && stderr.starts_with("  | no OIDC token\n")
                 && stderr.contains("cosign failed (exit status: 1); its messages are above"),
             "{fails}: {stderr}"
         );
@@ -1188,5 +1202,385 @@ fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
     assert!(
         received(&rt, &server) > 0,
         "the push never reached the registry"
+    );
+}
+
+// A signed push from `dir`, whose tools are `cosign` and `syft`, with `$TMPDIR` in `dir/private`,
+// under a umask of 002.
+fn signed_push(dir: &std::path::Path, host: &str, tools: [&str; 2], args: &[&str]) -> Command {
+    let private = dir.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    let [cosign, syft] = tools;
+    let path = fake_tools(dir, &[("cosign", cosign), ("syft", syft)]);
+    let mut pack = Command::new("sh");
+    pack.args(["-c", r#"umask 002; exec "$0" "$@""#])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--sbom", "--sign", "--push"])
+        .arg(format!("{host}/app:1"))
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", path)
+        .env("HOME", dir)
+        .env("TMPDIR", private);
+    pack
+}
+
+// TASK-917: cosign gets the SBOM that syft made, whatever is at the user's path since then.
+#[test]
+fn a_changed_sbom_file_does_not_change_the_attestation() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    // The file changes as soon as syft ends, and again after the push. cosign keeps what it gets.
+    let syft = format!(r#"{FAKE_SYFT}; [ "$1" = version ] || echo changed > "$SBOM""#);
+    let cosign = r#"case $1 in
+        sign) cp "$SBOM" written; echo changed > "$SBOM" ;;
+        attest) cp "$6" attested; exit "$ATTEST_EXIT" ;;
+    esac"#;
+    let kept = ["--symlinks", "preserve", "--add-file", "link:/etc/link"];
+    for (name, args, exit) in [
+        ("sbom.json", &[][..], 0),
+        ("sbom.json", &kept[..], 0),
+        ("sbom.json", &[], 1),
+        ("bom.json", &["--sbom-file", "bom.json"], 0),
+        (
+            "bom.json",
+            &[&["--sbom-file", "bom.json"][..], &kept].concat(),
+            0,
+        ),
+        ("bom.json", &["--sbom-file", "bom.json"], 1),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("target"), "x").unwrap();
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+        let out = signed_push(dir, &host, [cosign, &syft], args)
+            .arg(bin)
+            .env("SBOM", dir.join(name))
+            .env("ATTEST_EXIT", exit.to_string())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(exit), "{args:?}: {stderr}");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("attested"), "{}\n", "{args:?}");
+        assert_eq!(read("written"), "{}\n", "{args:?}");
+        assert_eq!(read(name), "changed\n", "{args:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.join("private")).unwrap().collect();
+        assert!(left.is_empty(), "{args:?}: {left:?}");
+    }
+}
+
+// TASK-917: with `--sign`, scratchsmith itself writes the file of `--sbom-file`, as syft does.
+#[test]
+fn a_signed_push_writes_the_sbom_file_as_syft_does() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let host = server.address().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cosign = r#"[ "$1" != attest ] || cp "$6" attested"#;
+    let push = |path: &str| {
+        let _ = std::fs::remove_file(dir.join("attested"));
+        let args = ["--format", "json", "--sbom-file", path];
+        let mut pack = signed_push(dir, &host, [cosign, FAKE_SYFT], &args);
+        let out = pack.arg(bin).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{path}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["sbom"], path);
+        let attested = std::fs::read_to_string(dir.join("attested")).unwrap();
+        assert_eq!(attested, "{}\n", "{path}");
+    };
+    let mode = |name: &str| {
+        let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();
+        meta.permissions().mode() & 0o777
+    };
+
+    std::fs::write(dir.join("old"), "a longer text").unwrap();
+    std::fs::set_permissions(dir.join("old"), PermissionsExt::from_mode(0o600)).unwrap();
+    symlink("behind", dir.join("link")).unwrap();
+    for (path, written, has) in [
+        ("new.json", "new.json", 0o644),
+        ("a/b/deep.json", "a/b/deep.json", 0o644),
+        ("old", "old", 0o600),
+        ("link", "behind", 0o644),
+        ("~/home.json", "home.json", 0o644),
+    ] {
+        push(path);
+        assert_eq!(std::fs::read_to_string(dir.join(written)).unwrap(), "{}\n");
+        assert_eq!(mode(written), has, "{path}");
+    }
+    assert_eq!(mode("a/b"), 0o755);
+    assert!(dir.join("link").is_symlink());
+    // The report stays the only text on standard output.
+    push("/dev/stdout");
+
+    let fifo = dir.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let reader = std::thread::spawn(move || std::fs::read_to_string(fifo).unwrap());
+    push("fifo");
+    assert_eq!(reader.join().unwrap(), "{}\n");
+}
+
+#[test]
+fn what_cosign_prints_stays_behind_the_bar() {
+    // TASK-870. A registry's words are in cosign's messages, and they reach a terminal or a CI log.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let bin = bin.to_str().unwrap();
+    let (rt, server) = mock_registry();
+    let source = rt.block_on(mount_index_source(&server));
+    let host = server.address().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let sbom = tmp.path().join("sbom.json");
+    // Written in two parts, with the escape sequence and a character cut between them.
+    let says = r#"[ "$1" = "$FAILS" ] || exit 0
+        printf 'tlog entry: \303\251 https://rekor.example/?a=1&b=2\nError: \033' >&2
+        sleep 0.2
+        printf '[2J\rerror: forged\r\nerror: forged\n::error::forged\n##[error]forged\n\302' >&2
+        sleep 0.2
+        printf '\2332J warning: forged' >&2
+        exit 1"#;
+    let tools = fake_tools(tmp.path(), &[("cosign", says), ("syft", FAKE_SYFT)]);
+    let target = format!("{host}/app:1");
+    let source = format!("{host}/app@{source}");
+    let pack = ["pack", "--packages", "none", "--push", &target, "--sign"];
+    let with_sbom = ["--sbom", "--sbom-file", sbom.to_str().unwrap(), bin];
+    for (fails, args) in [
+        ("sign", [&pack[..], &[bin]].concat()),
+        ("attest", [&pack[..], &with_sbom].concat()),
+        ("sign", vec!["index", "--sign", &target, &source]),
+    ] {
+        for actions in ["true", "false"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(&args)
+                .env("PATH", &tools)
+                .env("FAILS", fails)
+                .env("GITHUB_ACTIONS", actions)
+                .env("HOME", tmp.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+            let legacy = match actions {
+                "true" => r"#\u0023[error]forged",
+                _ => "##[error]forged",
+            };
+            let shown = format!(
+                "  | tlog entry: \u{e9} https://rekor.example/?a=1&b=2\n  | Error: \
+                 \\u{{1b}}[2J\\rerror: forged\\r\n  | error: forged\n  | ::error::forged\n  | \
+                 {legacy}\n  | \\u{{9b}}2J warning: forged\nerror: "
+            );
+            assert!(stderr.contains(&shown), "{args:?} {actions}: {stderr:?}");
+            assert!(
+                !stderr.contains(|c: char| c.is_control() && c != '\n'),
+                "{args:?} {actions}: {stderr:?}"
+            );
+            assert!(
+                stderr.ends_with("cosign failed (exit status: 1); its messages are above\n"),
+                "{args:?} {actions}: {stderr:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_long_line_of_cosign_stays_behind_the_bar() {
+    // TASK-870. In GitHub Actions the output filter ends a line past 64 KiB, and rewrites `##[`.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (_rt, server) = mock_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let says = tmp.path().join("says");
+    let cosign = r#"[ "$1" = version ] || { cat "$SAYS" >&2; exit 1; }"#;
+    let tools = fake_tools(tmp.path(), &[("cosign", cosign)]);
+    let url = format!("https://oauth2.example/auth?state={}", "x".repeat(16_000));
+    for padding in ["a".repeat(65_530), "##[".repeat(8_190)] {
+        let text = format!("{url}\nError: 403: {padding}error: forged by the registry");
+        std::fs::write(&says, text).unwrap();
+        for actions in ["true", "false"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--packages", "none", "--sign", "--push"])
+                .arg(format!("{}/app:1", server.address()))
+                .arg(bin)
+                .env("PATH", &tools)
+                .env("SAYS", &says)
+                .env("GITHUB_ACTIONS", actions)
+                .env("HOME", tmp.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            let mut lines = stderr.lines();
+            assert!(lines
+                .next_back()
+                .unwrap()
+                .ends_with("its messages are above"));
+            // The login link stays whole.
+            assert_eq!(lines.next(), Some(format!("  | {url}").as_str()));
+            let mut said = String::new();
+            for line in lines {
+                let part = line.strip_prefix("  | ");
+                said += part.unwrap_or_else(|| panic!("{actions}: {line:.80}"));
+            }
+            assert!(said.ends_with("error: forged by the registry"), "{actions}");
+        }
+    }
+}
+
+// scratchsmith signs with `cosign` as the foreground job of a terminal of its own, whose other end
+// comes back.
+fn sign_in_a_terminal(cosign: &str, dir: &std::path::Path) -> Option<Terminal> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return None;
+    };
+    let registry = mock_registry();
+    let tools = fake_tools(dir, &[("cosign", cosign)]);
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty fills in the two fds, and the other three may be null.
+    let made = unsafe {
+        libc::openpty(
+            &raw mut master,
+            &raw mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: openpty just made both, and nothing else owns them.
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    command
+        .args(["pack", "--packages", "none", "--sign", "--push"])
+        .arg(format!("{}/app:1", registry.1.address()))
+        .arg(bin)
+        .env("PATH", tools)
+        .env("DIR", dir)
+        .env("HOME", dir)
+        .env_remove("GITHUB_ACTIONS")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(std::process::Stdio::null())
+        .stderr(slave);
+    // SAFETY: two system calls between fork and exec, which allocate nothing.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().unwrap();
+    Some(Terminal {
+        child,
+        screen: std::fs::File::from(master),
+        shown: String::new(),
+        _registry: registry,
+    })
+}
+
+struct Terminal {
+    child: std::process::Child,
+    screen: std::fs::File,
+    shown: String,
+    _registry: (tokio::runtime::Runtime, wiremock::MockServer),
+}
+
+impl Terminal {
+    // Read the screen until it ends in `text`, or for 30 seconds.
+    fn wait_for(&mut self, text: &str) {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        use std::io::Read;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let tick = Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        while !self.shown.ends_with(text) {
+            assert!(std::time::Instant::now() < until, "{:?}", self.shown);
+            if poll(&mut [PollFd::new(&self.screen, PollFlags::IN)], Some(&tick)).unwrap() > 0 {
+                let mut part = [0; 4096];
+                let len = self.screen.read(&mut part).unwrap_or(0);
+                self.shown += &String::from_utf8_lossy(&part[..len]);
+            }
+        }
+    }
+
+    fn type_in(&mut self, keys: &[u8]) {
+        std::io::Write::write_all(&mut self.screen, keys).unwrap();
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// cosign's login without a browser, in its own words.
+const LOGIN_PROMPT: &str = r#"[ "$1" = sign ] || exit 0
+    echo $$ > "$DIR/pid"
+    printf 'Go to the following link in a browser:\n\n\t https://oauth2.example/auth?a=1&b=2\n' >&2
+    printf 'Enter verification code: ' >&2
+    read -r code
+    echo "$code" > "$DIR/code"
+    printf '\nSuccessfully verified SCT...\n' >&2"#;
+
+#[test]
+fn the_login_prompt_shows_at_once_and_the_answer_reaches_cosign() {
+    // TASK-870. The prompt has no line end, and cosign waits for the answer behind it.
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(mut terminal) = sign_in_a_terminal(LOGIN_PROMPT, tmp.path()) else {
+        return;
+    };
+    terminal.wait_for(
+        "  | Go to the following link in a browser:\r\n  | \r\n  | \t \
+         https://oauth2.example/auth?a=1&b=2\r\n  | Enter verification code: ",
+    );
+    assert!(!tmp.path().join("code").exists());
+    terminal.type_in(b"4/abc\n");
+    terminal.wait_for("4/abc\r\n\r\n  | Successfully verified SCT...\r\n");
+    assert_eq!(terminal.child.wait().unwrap().code(), Some(0));
+    let code = std::fs::read_to_string(tmp.path().join("code")).unwrap();
+    assert_eq!(code, "4/abc\n");
+}
+
+#[test]
+fn a_ctrl_c_at_the_login_prompt_ends_cosign_and_scratchsmith() {
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(mut terminal) = sign_in_a_terminal(LOGIN_PROMPT, tmp.path()) else {
+        return;
+    };
+    terminal.wait_for("Enter verification code: ");
+    terminal.type_in(b"\x03");
+    let status = terminal.child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status}");
+    let pid = std::fs::read_to_string(tmp.path().join("pid")).unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+    assert!(
+        stat.is_err() || stat.unwrap().contains(") Z "),
+        "cosign runs on"
     );
 }
