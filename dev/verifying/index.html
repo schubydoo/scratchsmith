@@ -838,6 +838,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="With scratchsmith verify">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-verify-json-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The verify JSON report
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -845,6 +862,17 @@
     <span class="md-ellipsis">
       
         With cosign directly
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-program-from-pack-go-or-pack-github" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A program from pack go or pack github
       
     </span>
   </a>
@@ -1123,6 +1151,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="With scratchsmith verify">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-verify-json-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The verify JSON report
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1130,6 +1175,17 @@
     <span class="md-ellipsis">
       
         With cosign directly
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-program-from-pack-go-or-pack-github" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A program from pack go or pack github
       
     </span>
   </a>
@@ -1166,7 +1222,8 @@
 To check an image that you made, see
 <a href="#verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code></a>.</p>
 <p>You need <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a>, and <code>gh</code> 2.68.0 or
-newer, signed in (<code>gh auth login</code>).</p>
+newer, signed in (<code>gh auth login</code>). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
+an image that has an attestation and no signature.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># The archive (or linux-arm64), the checksums and their signature</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--pattern<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span><span class="se">\</span>
@@ -1285,19 +1342,9 @@ yourself, follow <a href="https://github.com/schubydoo/scratchsmith/blob/main/RE
 <h2 id="verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code><a class="headerlink" href="#verifying-an-image-you-signed-with-pack" title="Permanent link">&para;</a></h2>
 <p>The commands above verify Scratchsmith's own <strong>release artifacts</strong>. To sign an image Scratchsmith
 <em>builds</em> for you, <code>pack --push --sign</code> cosign-signs the pushed image by digest (keyless), and
-<code>--sbom --sign</code> attaches the SBOM as a signed attestation. Both only apply to the registry-push
-sink, since cosign signs a registry image. See <a href="../usage/">Usage</a>.</p>
-<p>For an image of a program that <code>pack go</code> built, the signature says who packed it, not who wrote
-the module. The <code>org.opencontainers.image.source</code> and <code>org.opencontainers.image.version</code> labels
-and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
-<code>/v2</code>-style suffix, for the source label) and the version Go built. A <code>--label</code> you set for
-either one wins over it. Go's checksum
-database checks the module's contents when it applies (the report's <code>source.verified</code>), but
-nothing here proves that the module's publisher signed off on the build.</p>
-<p>The same holds for <code>pack github</code>: the signature says who packed the file, not who made it. The two
-labels and the SBOM's subject record the repository and the release's tag, and a <code>--label</code> wins there
-too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
-not that the repository's owner made it.</p>
+<code>--sbom --sign</code> attaches the SBOM as a signed attestation. Both work only with <code>--push</code>, because cosign signs
+an image in a registry. See <a href="../usage/#sign-the-pushed-image">Sign the pushed image</a>. For a program from
+<code>pack go</code> or <code>pack github</code>, see also <a href="#a-program-from-pack-go-or-pack-github">what the signature does not say</a>.</p>
 <p>Scratchsmith runs <code>cosign sign</code> and <code>cosign attest</code> with no key, so the signature carries the
 OIDC identity of whoever ran <code>--sign</code>. Verify with the identity and issuer of that signer:</p>
 <table>
@@ -1367,15 +1414,55 @@ cosign's names for the identity and issuer flags:</p>
   does, under the same rules (see <a href="../reference/#registry-connections">Reference</a>).</li>
 </ul>
 <p>It exits <code>0</code> when every check passed, <code>1</code> when a check failed or could not run (for example the
-image is not found), and <code>2</code> when the command line is refused. <code>--format json</code> prints <code>requested</code>
-(the reference as given), <code>image</code> (the digest reference that cosign checked), <code>kind</code> (<code>image</code> or
-<code>index</code>, <strong><a href="../reference/#for-scripts">open to new values</a></strong>), <code>identity</code>, <code>identity_is_regexp</code>,
-<code>issuer</code>, <code>signature</code> and <code>attestation</code> (the type checked, or null). A failure prints no report.</p>
+image is not found), and <code>2</code> when the command line is refused.</p>
 <p>A pass proves who signed that image digest. It does not prove that the image is safe, or that
 the SBOM is complete.</p>
+<h4 id="the-verify-json-report">The <code>verify</code> JSON report<a class="headerlink" href="#the-verify-json-report" title="Permanent link">&para;</a></h4>
+<p><code>scratchsmith verify --format json</code> prints one object if every check passed. A failure prints no report.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>requested</code></td>
+<td>the reference as given</td>
+</tr>
+<tr>
+<td><code>image</code></td>
+<td>the digest reference that cosign checked</td>
+</tr>
+<tr>
+<td><code>kind</code></td>
+<td><code>"image"</code> or <code>"index"</code>, <strong><a href="../reference/#for-scripts">open to new values</a></strong></td>
+</tr>
+<tr>
+<td><code>identity</code></td>
+<td>the identity or the pattern that you gave</td>
+</tr>
+<tr>
+<td><code>identity_is_regexp</code></td>
+<td><code>true</code> if <code>identity</code> is a pattern, otherwise <code>false</code></td>
+</tr>
+<tr>
+<td><code>issuer</code></td>
+<td>the issuer that you gave</td>
+</tr>
+<tr>
+<td><code>signature</code></td>
+<td><code>true</code>: the signature check passed</td>
+</tr>
+<tr>
+<td><code>attestation</code></td>
+<td>the type of the attestation that <code>--sbom</code> checked, such as <code>"cyclonedx"</code>, or null without <code>--sbom</code></td>
+</tr>
+</tbody>
+</table>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
-<p>If you use cosign 3, use 3.1.6 or later: older versions of it also exit <code>0</code> for an image that has only an
-attestation.</p>
+<p>If you use cosign 3, use 3.1.6 or later, as for <a href="#verifying-releases">a release</a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nv">IMAGE</span><span class="o">=</span>ghcr.io/you/app:latest<span class="w">   </span><span class="c1"># or the @sha256:... reference that the pack printed</span>
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># The signature that --sign made</span>
@@ -1398,6 +1485,18 @@ decode its payload:</p>
 <p>Scratchsmith's <code>push-auth-smoke</code> workflow packs a binary and a <code>pack go</code> build, pushes both images
 to GHCR and signs them. It then runs the same <code>cosign verify</code> and <code>cosign verify-attestation</code>
 checks, and <code>scratchsmith verify</code>, on each image with its own workflow identity.</p>
+<h3 id="a-program-from-pack-go-or-pack-github">A program from <code>pack go</code> or <code>pack github</code><a class="headerlink" href="#a-program-from-pack-go-or-pack-github" title="Permanent link">&para;</a></h3>
+<p>For an image of a program that <code>pack go</code> built, the signature says who packed it, not who wrote
+the module. The <code>org.opencontainers.image.source</code> and <code>org.opencontainers.image.version</code> labels
+and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
+<code>/v2</code>-style suffix, for the source label) and the version Go built. A <code>--label</code> you set for
+either one wins over it. Go's checksum
+database checks the module's contents when it applies (the report's <code>source.verified</code>), but
+nothing here proves that the module's publisher signed off on the build.</p>
+<p>The same holds for <code>pack github</code>: the signature says who packed the file, not who made it. The two
+labels and the SBOM's subject record the repository and the release's tag, and a <code>--label</code> wins there
+too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
+not that the repository's owner made it.</p>
 
 
 

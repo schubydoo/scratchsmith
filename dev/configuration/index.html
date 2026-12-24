@@ -1272,9 +1272,8 @@ have none), and <strong>a command-line value overrides the file</strong>. For a 
 ecosystem, such as <code>cgo = true</code> with <code>github</code>, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is <code>include</code>: a relative path there starts at the directory of
-the binary's real file. Whether <code>[fetch]</code> or the command line names the source, that is
-<code>/usr/local/bin</code> for <code>github</code>, and for <code>go</code> the temporary directory of the build
-<a href="../deprecations/#go-relative-include">until 3.0</a>.</p>
+the binary's real file. For a program from <code>[fetch]</code>, <code>pack go</code> or <code>pack github</code>, see the closed
+section under <a href="../configure-image/#add-what-you-found">Add what you found</a>.</p>
 <p>A config file with every top-level key, and how to run it (<code>[fetch]</code> and <code>[hooks]</code> follow below):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/opt/app/bin/app"</span>
@@ -1343,7 +1342,7 @@ is not confined, and the pack warns if the table sets <code>cgo-confine</code>.<
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./dist/app"</span>
 <a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">cmd</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"serve"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--port"</span><span class="p">,</span><span class="w"> </span><span class="s2">"8080"</span><span class="p">]</span>
 <a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="n">user</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"65532:65532"</span><span class="w">              </span><span class="c1"># the default, which is not root</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">add-file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"./app.conf:/etc/app.conf"</span><span class="p">]</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">add-file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"./app.conf:/etc/app.conf"</span><span class="p">]</span><span class="w">   </span><span class="c1"># to the path where your program looks for it</span>
 <a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">ca-certs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                   </span><span class="c1"># so that the program can check https servers</span>
 <a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                       </span><span class="c1"># writes sbom.json, needs syft</span>
 <a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="n">smoke</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
@@ -1354,16 +1353,19 @@ is not confined, and the pack warns if the table sets <code>cgo-confine</code>.<
 </code></pre></div>
 <ul>
 <li><strong>Config file:</strong> scratchsmith reads the file only if you pass <code>--config</code>.</li>
+<li><strong>Paths:</strong> <code>./dist/app</code> and <code>./app.conf</code> start at the directory where you run the command.</li>
 <li><strong>Image name:</strong> the image is <code>scratchsmith/&lt;binary name&gt;:packed</code>. No key changes that name. To give the
   image another one, run <code>docker tag scratchsmith/app:packed you/app:1.0</code>.</li>
 <li><strong>Port:</strong> there is no key for a port. Publish it with <code>-p</code>, as above. The image needs no <code>EXPOSE</code> for
-  that.</li>
+  that. The server must listen on all interfaces (<code>0.0.0.0</code>), not only on <code>127.0.0.1</code>.</li>
 <li><strong>Stop:</strong> if Ctrl-C does not stop the server, it does not handle that signal as process 1. Run it with
   <code>docker run --init</code>, or set <code>init = true</code> to put <a href="../configure-image/#add-an-init">an init</a> in the image.</li>
 <li><strong>Added file:</strong> in the image, it belongs to root and has mode <code>0644</code>, or <code>0755</code> if the source is
   executable. So your program can read it but not write it. Do not add a secret this way.</li>
 <li><strong>Smoke run:</strong> <code>smoke</code> runs the image once with the arguments in <code>cmd</code>. A server that still runs after
-  15 seconds passes, so the pack takes that much longer.</li>
+  15 seconds passes, so the pack takes that much longer. A server that starts and then stops with its own
+  error, such as a bad config file, <a href="../check-image/#smoke-run-the-image">usually passes too</a>. So also run
+  the image yourself, as above.</li>
 </ul>
 <h2 id="profiles">Profiles<a class="headerlink" href="#profiles" title="Permanent link">&para;</a></h2>
 <p>Group keys under <code>[profile.&lt;name&gt;]</code> and pick one with <code>--profile &lt;name&gt;</code> (which requires

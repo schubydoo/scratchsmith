@@ -1567,7 +1567,7 @@ report. With exit <code>1</code>, it depends on the command:</p>
 <td>Yes if they differ. No if <code>diff</code> could not run</td>
 </tr>
 <tr>
-<td><a href="../verifying/#with-scratchsmith-verify"><code>verify</code></a></td>
+<td><a href="../verifying/#the-verify-json-report"><code>verify</code></a></td>
 <td>A check failed or could not run</td>
 <td>No</td>
 </tr>
@@ -1600,8 +1600,14 @@ report. With exit <code>1</code>, it depends on the command:</p>
 </ul>
 <p>This section describes what the commands do now.
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> says what stays
-the same between releases. Three of its rules matter for a parser:</p>
+the same between releases. Four of its rules matter for a script:</p>
 <ul>
+<li>A minor or patch release can make a run fail that exited <code>0</code> before. It does so to
+  <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix a wrong exit <code>0</code></a>
+  (the run then exits <code>1</code>) or to
+  <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">close a security hole</a>
+  (<code>1</code> or <code>2</code>). <code>pack go --cgo-confine</code> can also stop more in a minor release.
+  <a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a> lists the likely cases.</li>
 <li>A minor release can add a field to a report. Ignore a field that you do not know.</li>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
   expect a value that you do not know. The marked fields are <code>libc</code> (<code>pack</code>, <code>graph</code> and <code>lint</code>), <code>kind</code>
@@ -1610,17 +1616,7 @@ the same between releases. Three of its rules matter for a parser:</p>
   as in <code>violations</code>.</li>
 </ul>
 <h2 id="the-pack-json-report">The <code>pack</code> JSON report<a class="headerlink" href="#the-pack-json-report" title="Permanent link">&para;</a></h2>
-<p>This section lists the fields of the report that <code>pack --format json</code> prints.</p>
-<p>The report names the loader the image carries, because the binary's <code>PT_INTERP</code> (the ELF entry
-that names its loader) chooses that path and not scratchsmith. <code>--format json</code> carries it as
-<code>interpreter</code>, so a job can assert it without unpacking the image. An ELF that carries no
-<code>PT_INTERP</code> reports null, which is the case for a static binary.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.interpreter == "/lib64/ld-linux-x86-64.so.2"'</span>
-</code></pre></div>
-<p><code>libc</code> names the C library behind that loader: <code>"glibc"</code>, <code>"musl"</code>, or null with no loader. This field
-is <strong><a href="#for-scripts">open to new values</a></strong>. <code>sysroot</code> names the directory the libraries were read under, which is <code>/</code> unless
-<a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> is set.</p>
-<p>The other fields of the pack report:</p>
+<p><code>pack --format json</code> prints one object with these fields:</p>
 <ul>
 <li><code>tag</code>, <code>archive</code>, <code>pushed</code>, <code>staged_dir</code>: where the image went. The one for the sink you used
   is set and the others are null: the loaded image tag, the <code>--oci-archive</code> path, the <code>--push</code>
@@ -1628,6 +1624,12 @@ is <strong><a href="#for-scripts">open to new values</a></strong>. <code>sysroot
 <li><code>entrypoint</code>: the packed binary's real path in the image, after symlinks
   (<code>/usr/local/bin/&lt;name&gt;</code> for a program from a source). It does not change with <code>--entrypoint</code> or
   <code>--init</code>.</li>
+<li><code>interpreter</code>: the path of the loader in the image, such as <code>/lib64/ld-linux-x86-64.so.2</code>. The binary's
+  <code>PT_INTERP</code> entry names it. It is null for a binary with no such entry, such as a static one.</li>
+<li><code>libc</code>: the C library behind that loader: <code>"glibc"</code>, <code>"musl"</code>, or null with no loader. This field is
+  <strong><a href="#for-scripts">open to new values</a></strong>.</li>
+<li><code>sysroot</code>: the directory that the libraries were read under. It is <code>/</code> unless
+  <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a> is set.</li>
 <li><code>size</code>: <code>entries</code> (each with <code>path</code>, <code>before</code> and <code>after</code> in bytes), <code>total_before</code>,
   <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. An <code>--add-binary</code> program's libraries are
@@ -1652,10 +1654,12 @@ is <strong><a href="#for-scripts">open to new values</a></strong>. <code>sysroot
   Go version that built it, or <code>none</code>) and <code>verified</code> (<code>["user-sha256"]</code> for <code>github</code>,
   <code>["go-sumdb"]</code> when the Go checksum database checked the module you named, else empty,
   <strong><a href="#for-scripts">open to new values</a></strong>).</li>
+<li><code>timings</code>: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
+  pack in CI, or to turn the phases into the spans of a build trace.</li>
 </ul>
-<p><code>--format json</code> also carries <code>timings</code>: the time that each phase of the pack took, in
-milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
-of a build trace.</p>
+<p>To check a field in a job, use <code>jq</code>. This command fails if the image has another loader:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.interpreter == "/lib64/ld-linux-x86-64.so.2"'</span>
+</code></pre></div>
 <details>
 <summary>
 <h3 id="the-timings-object-the-time-of-each-phase">The <code>timings</code> object: the time of each phase<a class="headerlink" href="#the-timings-object-the-time-of-each-phase" title="Permanent link">&para;</a></h3>
@@ -1751,7 +1755,8 @@ fails, so scratchsmith exits <code>0</code>.</p>
   each round whose report it could not write, and goes on. Under GitHub Actions, it does not print the
   line while it watches. A watch ended by Ctrl-C <a href="#a-run-ended-by-a-signal">ends by that signal</a>.</li>
 <li><strong>A usage error</strong> still exits <code>2</code>.</li>
-<li><strong>clap's own text</strong> (<code>--help</code>, <code>--version</code> and a parse error) is not covered and keeps its own exit code.</li>
+<li><strong>The text of <code>--help</code>, <code>--version</code> and a parse error</strong> is not covered. If it cannot be written, the exit
+  code is still <code>0</code> for <code>--help</code> and <code>--version</code>, and <code>2</code> for a parse error.</li>
 <li><strong>A message to standard error</strong> that scratchsmith cannot write is lost, and the exit code does not
   change, under GitHub Actions or not.</li>
 </ul>

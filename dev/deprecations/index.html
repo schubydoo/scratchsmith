@@ -1580,7 +1580,7 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.7.2</td>
-<td>syft and grype <a href="../security-changes/#scanner-configuration-in-the-working-directory">ignore a configuration file</a> in the directory where <code>pack</code> runs, such as <code>.grype.yaml</code>. <code>pack</code> still applies the <code>fail-on-severity</code> value of a grype file there</td>
+<td>A scan gate can fail on a finding that your project's <code>.grype.yaml</code> ignored. syft and grype <a href="../security-changes/#scanner-configuration-in-the-working-directory">ignore a configuration file</a> in the directory where <code>pack</code> runs. <code>pack</code> still applies the <code>fail-on-severity</code> value of a grype file there</td>
 <td>If you trust the project, set <code>GRYPE_CONFIG=.grype.yaml</code> or <code>SYFT_CONFIG=.syft.yaml</code></td>
 </tr>
 <tr>
@@ -1655,7 +1655,7 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.6.0</td>
-<td>With a stored login, <code>--push</code>, <code>index</code> and <code>verify</code> fail if the token server of your registry <a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code>. For an identity token, this is new in 2.0.3</td>
+<td>With a stored login, <code>--push</code>, <code>index</code> and <code>verify</code> fail if the token server of your registry <a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code></td>
 <td>Give the token server an <code>https</code> address that does not redirect</td>
 </tr>
 <tr>
@@ -1683,6 +1683,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <td><a href="../inspect/#diff-two-builds"><code>diff --exit-code</code></a> also compares modes and empty directories. Two staged trees from builders with different umasks now differ</td>
 <td>Stage both builds on one builder, or <code>unpack</code> both images and compare those trees</td>
 </tr>
+<tr>
+<td>2.0.3</td>
+<td>With a login that is an identity token, <code>--push</code> and <code>index</code> fail if the token server <a href="../security-changes/#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code></td>
+<td>Give the token server an <code>https</code> address that does not redirect</td>
+</tr>
 </tbody>
 </table>
 <p>After the upgrade, run your pack once and read its standard error. A deprecation warning names an
@@ -1696,6 +1701,7 @@ has all of them.</p>
 <li><strong>2.7:</strong> <a href="../pack-go/#fetch-and-pack-a-github-release-file"><code>pack github</code></a> packs a file of a GitHub release.
   <a href="../pack-go/#build-with-cgo"><code>--cgo-confine</code></a> limits what a cgo build can read. The container images are
   also on Docker Hub.</li>
+<li><strong>2.6:</strong> no large new feature. This version has mostly fixes, also for security.</li>
 <li><strong>2.5:</strong> <a href="../pack-go/#fetch-and-pack-a-go-module"><code>pack go</code></a> builds a Go module and packs it, with
   <code>--cgo</code> if it needs cgo. <a href="../ci/#run-your-own-steps-before-and-after-a-pack">Hooks</a> run your commands
   before and after a pack.</li>

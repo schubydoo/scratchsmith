@@ -1897,7 +1897,8 @@ the compiled program.</p>
   For a musl program, the defaults are <code>/lib</code>, <code>/usr/local/lib</code> and <code>/usr/lib</code>.</li>
 <li>
 <p><strong>The program has its own library directory, and a start script sets <code>LD_LIBRARY_PATH</code>.</strong> Write that
-  directory into a copy of the program with <code>patchelf</code>. For the directory <code>lib</code> beside a glibc program:</p>
+  directory into a copy of the program with <code>patchelf</code>, a separate tool. Install it first, for example with
+  <code>apt-get install patchelf</code>. For the directory <code>lib</code> beside a glibc program:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>cp<span class="w"> </span>app<span class="w"> </span>app-packed
 <a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>patchelf<span class="w"> </span>--force-rpath<span class="w"> </span>--set-rpath<span class="w"> </span><span class="s1">'$ORIGIN/lib'</span><span class="w"> </span>app-packed
 <a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>./app-packed
@@ -1950,15 +1951,33 @@ the file that needs the library, with links followed, and not at the current dir
 <li>Check that the token may write. GHCR needs <code>write:packages</code>.</li>
 <li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
    valid JSON. A file that <code>pack</code> cannot read counts as no login, with no warning.</li>
-<li>Test the stored login: run <code>docker login &lt;host&gt;</code> again, with the same <code>DOCKER_CONFIG</code> as the pack. If the
-   login is good, Docker prints <code>Login Succeeded</code> and asks for nothing. If it asks for a user or a
-   password, or in a CI job prints <code>cannot perform an interactive login from a non-TTY device</code>, there is no
-   login for that host, or the registry refused it. A good login does not prove that you may push. For that,
-   see step 2.</li>
-<li>For your own registry, run the push with <code>--verbose</code>. If a line says <code>asks for no login at /v2/, so the
-   stored login for it is not used</code>, configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code>
-   header. For other causes, see <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.
-   Without that line, <code>--verbose</code> does not say whether <code>pack</code> found your login.</li>
+<li>
+<p>In a job with no Docker, list the hosts in the login file. This needs <code>jq</code>. The GitLab example does not
+   install it, so add it to the <code>apt-get install</code> line there:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
+</code></pre></div>
+<p>If the job wrote the login into this file, as in the examples for
+<a href="../ci/#other-ci-systems-gitlab-ci-jenkins">GitLab and Jenkins</a>, the host of your reference must be in
+<code>auths</code>, with its port if it has one. For Docker Hub, the entry is <code>https://index.docker.io/v1/</code>. If
+<code>credsStore</code> or <code>credHelpers</code> is not null, the login can be in that helper and need not be in <code>auths</code>.</p>
+</li>
+<li>
+<p>If you have Docker, test the stored login. Run <code>docker login &lt;host&gt;</code> again, with the same <code>DOCKER_CONFIG</code> as
+   the pack:</p>
+<ul>
+<li>It prints <code>Login Succeeded</code> and asks for nothing: the login is good. That does not prove that you may
+  push. For that, see step 2.</li>
+<li>It asks for a user or a password, or prints <code>cannot perform an interactive login from a non-TTY device</code>:
+  there is no login for that host, or the registry refused it.</li>
+</ul>
+</li>
+<li>For your own registry, run the push with <code>--verbose</code>. Look for a line that says <code>asks for no login at /v2/,
+   so the stored login for it is not used</code>:<ul>
+<li>The line is there: configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header.</li>
+<li>The line is not there: <code>--verbose</code> does not say whether <code>pack</code> found your login. For other causes, see
+  <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.</li>
+</ul>
+</li>
 </ol>
 <p><strong>The scan fails, or finds nothing</strong></p>
 <p>See <a href="../check-image/#security-gates-in-ci">Security gates in CI</a>, which shows how to list the findings, and
@@ -1995,9 +2014,11 @@ succeeded</strong></p>
   <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</li>
 </ul>
 <p><strong><code>Name or service not known</code>, or <code>Temporary failure in name resolution</code></strong></p>
+<p>The image may have no module for DNS, or the container cannot reach a DNS server.</p>
 <ul>
-<li>Check <code>--nss</code> and the <code>nss</code> key. <code>--nss files</code> leaves DNS out. Remove it, or write
-  <code>--nss files,dns</code>. If the program looks up users or groups, keep <code>files</code>.</li>
+<li>Check <code>--nss</code>, and the key <code>nss</code> in <code>scratchsmith.toml</code>. They choose the
+  <a href="../configure-image/#trim-the-nss-modules">modules for name lookups</a>. <code>--nss files</code> leaves DNS out. Remove it,
+  or write <code>--nss files,dns</code>. If the program looks up users or groups, keep <code>files</code>.</li>
 <li>If you did not set <code>--nss</code>, check the host name, and the network and the DNS server of the container. To
   test them without your image, run <code>docker run --rm busybox nslookup example.com</code>, with the same
   <code>--network</code> and <code>--dns</code> options.</li>
@@ -2010,15 +2031,17 @@ signed by unknown authority</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
 <p><strong>The program starts, then stops with its own error</strong></p>
-<p>A plugin, a configuration file or a data file is probably missing. For a glibc program, the loader can show
-which library it looks for in the image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
+<p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file, as
+below. If it names no file and the program uses glibc, the loader can show which library it looks for in the
+image:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>
 <p>Look for the last <code>find library=</code> before the error. If no <code>calling init:</code> line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
-A library that the program opens by a path has no <code>find library=</code> line. musl has no <code>LD_DEBUG</code>.</p>
-<p>To see all files that the program opens on the host, see
-<a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>. Add a library with
+musl has no <code>LD_DEBUG</code>.</p>
+<p>A library that the program opens by a path has no <code>find library=</code> line. To find that one, or another file, list
+what the program opens on the host, as in
+<a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>. Then add what the image lacks. Add a library with
 <a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a>, and any other file with
 <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a>. If the program needs a <code>/tmp</code>, add
 <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a>.</p>
@@ -2029,7 +2052,7 @@ error usually still passes. Run the image and test what you need.</p>
 program may not have run. See <a href="../check-image/#smoke-run-the-image">which results fail it</a>.</p>
 <p><strong>You want to know at pack time whether the image starts</strong></p>
 <p>Add <code>--smoke</code>. It runs the image once, and the pack fails if the program cannot start:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <h2 id="moved-sections">Moved sections<a class="headerlink" href="#moved-sections" title="Permanent link">&para;</a></h2>
 <p>These sections were on this page before.</p>

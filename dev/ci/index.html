@@ -1312,7 +1312,8 @@
 same in each system:</p>
 <ol>
 <li>Pack in the image that built the program, because scratchsmith copies the libraries from there.</li>
-<li>Install a fixed version of scratchsmith.</li>
+<li>Install a fixed version of scratchsmith. The
+   <a href="https://github.com/schubydoo/scratchsmith/releases">releases page</a> lists the tags.</li>
 <li>Write the registry login to a Docker configuration file.</li>
 <li>Run <code>pack --push</code>. It needs no Docker daemon.</li>
 </ol>
@@ -1324,7 +1325,7 @@ the project. It runs for each tag:</p>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">rules</span><span class="p">:</span>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">$CI_COMMIT_TAG</span>
 <a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span><span class="nt">variables</span><span class="p">:</span>
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">SCRATCHSMITH_VERSION</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v&lt;ver&gt;</span><span class="w">              </span><span class="c1"># a release tag, such as v2.2.0</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">SCRATCHSMITH_VERSION</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v&lt;ver&gt;</span><span class="w">              </span><span class="c1"># the newest tag on the releases page</span>
 <a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span><span class="nt">before_script</span><span class="p">:</span>
 <a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apt-get update</span>
 <a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make</span>
@@ -1385,7 +1386,7 @@ identity token that many systems do not give to a job:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nb">set</span><span class="w"> </span>-eu
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nb">set</span><span class="w"> </span>+x<span class="w">    </span><span class="c1"># Jenkins prints each command, and some of them hold the login</span>
 <a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1"># Set these in the job:</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1">#   SCRATCHSMITH_VERSION=v&lt;ver&gt;           a release tag, such as v2.2.0</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1">#   SCRATCHSMITH_VERSION=v&lt;ver&gt;           the newest tag on the releases page</span>
 <a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="c1">#   REGISTRY=registry.example.com</span>
 <a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="c1">#   IMAGE=registry.example.com/you/app    with no tag</span>
 <a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="c1">#   TAG=v1.0.0</span>
@@ -1411,7 +1412,10 @@ identity token that many systems do not give to a job:</p>
 <a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a>crane<span class="w"> </span>tag<span class="w"> </span><span class="s2">"</span><span class="nv">$image</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span>
 </code></pre></div>
 <ul>
-<li>Besides the tools of the GitLab job, the job needs <code>jq</code>, <code>cosign</code> and <code>crane</code>.</li>
+<li>Besides the tools of the GitLab job, the job needs <code>jq</code>, <code>cosign</code> and <code>crane</code>. In <code>debian:trixie</code>, install the
+  first two with <code>apt-get install -y jq cosign</code>. <code>crane</code> adds the tag in the registry. Debian has no package
+  for the program, so take it from the
+  <a href="https://github.com/google/go-containerregistry/releases">releases of go-containerregistry</a>.</li>
 <li>In Jenkins, <code>withCredentials</code> gives the job the user, the password and the key file. Your build then also
   sees them. If it runs code that you do not trust, build in an earlier step, outside <code>withCredentials</code>, and
   remove the <code>make</code> line here.</li>
@@ -1420,7 +1424,7 @@ identity token that many systems do not give to a job:</p>
 <li>Do not name the key variable <code>COSIGN_KEY</code>. cosign reads that variable as its option <code>--key</code>, and the
   signature check in <code>install.sh</code> then fails.</li>
 <li>For Docker Hub, set <code>REGISTRY=https://index.docker.io/v1/</code> and <code>IMAGE=docker.io/you/app</code>. cosign and
-  crane look for the login under that key.</li>
+  crane look for the login under that address.</li>
 <li>To push with no signature, replace the last four lines with
   <code>scratchsmith pack --push "$IMAGE:$TAG" ./app</code>.</li>
 </ul>
@@ -1574,6 +1578,7 @@ the archive, the signature and the smoke run.</p>
   scratchsmith is killed while a <code>post-pack</code> hook runs, the file stays behind.</li>
 <li>With the text report, the <code>packages</code> field of that file is <code>null</code>, unless <code>--packages</code> or the
   <code>packages</code> key names <code>report</code>. The text report leaves <code>report</code> out unless you name it.</li>
+<li>A later minor release can add a variable. Its name starts with <code>SCRATCHSMITH_</code>.</li>
 </ul>
 <h2 id="in-ci">In CI<a class="headerlink" href="#in-ci" title="Permanent link">&para;</a></h2>
 <p>To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
