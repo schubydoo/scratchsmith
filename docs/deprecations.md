@@ -1175,9 +1175,10 @@ Now `unpack` refuses an archive whose `manifest.json` lists any of these, and ex
 The platform comes from each image's config, which `docker load` reads. For the applied image, the
 platform in `index.json` counts too since 2.7.2. The names are read as Docker reads them, so
 `x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386 images on amd64 and
-arm images on arm64, so those count as one platform. A multi-platform archive whose `manifest.json` lists only some of its images still
-unpacks. `docker save` writes both files from one image list, so `unpack` accepts the
-`manifest.json` of an archive that `docker save` wrote from one image.
+arm images on arm64, so those count as one platform. A multi-platform archive whose
+`manifest.json` lists only some of its images still unpacks. `docker save` writes both files from
+one image list, so `unpack` accepts the `manifest.json` of an archive that `docker save` wrote from
+one image.
 
 Through 2.7.1, the config of the applied image could name another platform than `index.json`, or none,
 and `manifest.json` a second image for the platform in `index.json`. `docker load` loaded that one.
@@ -1186,7 +1187,7 @@ Now `unpack` refuses that too. Without such a second image, the applied image st
 Through 2.7.1, `index.json` could also give one name to two images. `docker load` with the containerd
 image store keeps only the last one. Now `unpack` refuses that too. The name is the
 `io.containerd.image.name` annotation, or else `org.opencontainers.image.ref.name`. The writers that
-we checked (`docker save` of Docker 29, BuildKit, skopeo and buildah) give a name to one image only.
+we checked (`docker save` of Docker 29, BuildKit, skopeo and buildah) give each name to one image only.
 One image listed twice under a name still unpacks.
 
 </details>
