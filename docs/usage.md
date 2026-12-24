@@ -338,6 +338,9 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 - If the registry reports a different digest, `--sign` refuses to sign. Without `--sign`, a
   different digest does not fail the push. The report gets a warning that names both digests.
 - If signing fails after the push, the error says that the image was pushed but is not signed.
+- cosign attests a private copy of the SBOM that `pack` made, so a later change to the file at the
+  SBOM path does not change the attestation. The copy is in a
+  [private folder](#temporary-directories) in `$TMPDIR`, which cosign must be able to read.
 
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
 as [Multi-arch images](#multi-arch-images) explains.
@@ -3113,7 +3116,7 @@ fails.
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
-directory and it can), the rpm database for `--packages`, the copy of the package
+directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack

@@ -246,6 +246,13 @@ fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
     copy.set_permissions(file.metadata()?.permissions())
 }
 
+/// `path` as syft reads it: a leading `~` is the home directory.
+pub(super) fn at_home(path: &Path) -> PathBuf {
+    let below = path.strip_prefix("~").ok();
+    let at_home = below.and_then(|below| Some(std::env::home_dir()?.join(below)));
+    at_home.unwrap_or_else(|| path.to_path_buf())
+}
+
 /// As [`supplychain::generate_sbom`], from `view` if there is one. The SBOM still names `dest`.
 pub(super) fn generate_sbom(
     dest: &Path,
@@ -257,10 +264,7 @@ pub(super) fn generate_sbom(
     let Some(view) = view else {
         return supplychain::generate_sbom(dest, format, out, source);
     };
-    // syft reads a leading `~` as the home directory.
-    let below_home = out.strip_prefix("~").ok();
-    let at_home = below_home.and_then(|below| Some(std::env::home_dir()?.join(below)));
-    let out = at_home.as_deref().unwrap_or(out);
+    let out = &*at_home(out);
     let given = dest.to_string_lossy();
     let source = source.or(Some((&given, None)));
     let meta = std::fs::metadata(out).ok();
