@@ -1,35 +1,21 @@
 # Deprecations
 
-Scratchsmith keeps its contract in
-[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
-Only a major version can change it, except for the security exceptions that
-[Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
-a wrong exit `0` that COMPATIBILITY.md's
-[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
-allows. Nothing else on it disappears without notice. This page lists everything on the way out,
-and what you write instead.
+This page says what can break when you upgrade scratchsmith, and what to write instead. The promise
+behind it is in
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md). Only a major
+version can break that promise, with two exceptions: a
+[security exception](#refused-without-a-deprecation-cycle), and the
+[fix of a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
 
-To go from one 2.x release to a newer one, start with [Upgrade within 2.x](#upgrade-within-2x).
+| You have | Read |
+|---|---|
+| An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
+| A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes). [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
+| A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes) for a wrong exit `0` that became `1` |
+| An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
-The rest of this page has four lists, one for each kind of change:
-
-- [Deprecated input shapes](#deprecated-input-shapes): these warn now, and the next major version
-  refuses them or changes their result. When a run prints a deprecation warning, look here.
-- [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is
-  listed now.
-- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
-  patch release refuses, stops using or makes safe under the security exception. When a command
-  fails, or gives another result, after an upgrade within 2.x, and the table in
-  [Upgrade within 2.x](#upgrade-within-2x) does not name the cause, look here. Such
-  a release can also turn a wrong exit `0` into exit `1`. The exit code history in
-  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
-  lists those cases.
-- [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
-  ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
-  result, after the upgrade from 1.x, look here first, and then in the list above.
-
-Most cases have a section that is closed at first. Select its title to open it. The tables stay
-open.
+Some sections are closed at first. Select the title of a section to open it. The full text of each
+security case is on the page [Security changes](security-changes.md).
 
 ## Upgrade within 2.x
 
