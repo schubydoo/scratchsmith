@@ -2,7 +2,7 @@
 
 Scratchsmith keeps its contract in
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
-Only a major version can change it, except for the security refusals that
+Only a major version can change it, except for the security exceptions that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
 a wrong exit `0` that COMPATIBILITY.md's
 [rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
@@ -16,8 +16,8 @@ This page has four lists, one for each kind of change:
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
-  patch release refuses under the security exception. When a command fails, or gives another
-  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  patch release refuses, or makes safe, under the security exception. When a command fails, or
+  gives another result, after an upgrade to a minor or patch release, look here first. Such a release can also
   turn a wrong exit `0` into exit `1`. The exit code history in
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
@@ -288,17 +288,19 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and in two cases a gate passed what it never checked. The
+Some input was the attack itself, in two cases a gate passed what it never checked, and in one
+case the result itself was the hazard. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
+no deprecation cycle. Each case below says what the old versions did, and what scratchsmith does
+now. The cases are in
 seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, JSON keys, tar headers, links, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -426,6 +428,8 @@ release is under each of them, with the part that changed.
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
+- Through 2.7.1:
+    - [A setuid, setgid or sticky file in a `--no-build` rootfs](#setuid-file-in-a-no-build-rootfs)
 
 </details>
 
@@ -785,7 +789,7 @@ The lookup also fails if neither `$TMPDIR` nor
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
 could not unpack or copy, about `--oci-archive` to a stream, and about the `--output` directory of
-`--no-build`.
+`--no-build` and the files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -919,6 +923,28 @@ The pack does not notice a change to the content of a file that it copied, or a 
 looked. It can also miss an entry that your own user, or one that the file system shows as you,
 replaced within about 10 ms, or on a file system that gives no birth time (the time at which a file
 was made). When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
+
+</details>
+
+<details markdown="1" id="setuid-file-in-a-no-build-rootfs">
+<summary markdown="block">
+
+#### A setuid, setgid or sticky file in a `--no-build` rootfs
+
+</summary>
+
+Through 2.7.1, `pack --no-build --output DIR` gave each staged file the full mode of its source. A
+setuid program then became a setuid program that belongs to the user who packs, whoever owned the
+source. Now the staged file gets only the read, write and execute bits. The pack prints a warning for
+each file whose setuid, setgid or sticky bit it cleared, and the exit code is the same. This applies
+to every file that `pack` copies: the program, the loader, the libraries, and the files of flags such
+as `--add-file`. A failed pack that leaves a partial tree clears the bits too. The mode of the `--tmp`
+directory is still `1777`.
+
+An image never had these bits, because the image layer sets its own modes, so no image changes. A
+pack run as root loses the bit too, and `diff` shows another mode for such a file between a tree kept
+from 2.7.1 and a new one. If a program in a deployed tree needs a setuid or setgid bit, set its owner
+and then its mode there, such as with `chown root:root` and `chmod u+s`.
 
 </details>
 
