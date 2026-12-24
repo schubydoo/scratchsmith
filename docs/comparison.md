@@ -53,14 +53,14 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
 
 ### ko or Scratchsmith for Go
 
-For your own Go code without cgo, use ko. It builds from your source tree, pushes the image, and makes
-an SBOM by default.
-
-`pack go` is for a published module: it builds one at an exact version, and gives it the same non-root
-image, and the same optional SBOM and scan, as any other pack. With `--cgo`, it links the program
-against the host's libc and stages its loader and libraries. On a glibc host, that is a dynamic glibc
-program with its NSS modules. On x86_64 Alpine, it is a musl program. An image for static programs
-cannot run such a program.
+- **Your own Go code without cgo:** use ko. It builds from your source tree, pushes the image, and makes an
+  SBOM by default.
+- **Your own Go code with cgo:** run `go build`, and [pack the file](pack-go.md#pack-your-own-go-code) with
+  `pack`. It adds the libc and the other libraries that the program needs. A base image with no libc, such
+  as distroless `static`, cannot run such a program.
+- **A published Go module:** `pack go` builds it at an exact version. The image is non-root and can have an
+  SBOM and a scan, as with any other pack. With `--cgo`, `pack go` links the program against the host's
+  libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.
 
 <sub>*Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.*</sub>
 
