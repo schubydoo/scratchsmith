@@ -288,7 +288,7 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, in three cases a gate passed what it never checked, and in one
+Some input was the attack itself, in four cases a gate passed what it never checked, and in one
 case the result itself was the hazard. The
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
 in COMPATIBILITY.md says when a minor or patch release refuses, or makes safe, such a case with
@@ -300,7 +300,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -453,6 +453,7 @@ release is under each of them, with the part that changed.
       the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
       the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
+    - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
 
 </details>
 
@@ -855,9 +856,9 @@ The lookup also fails if neither `$TMPDIR` nor
 ### Other flags of `pack`
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
-could not unpack, copy or read, about a configuration of syft or grype in the directory where `pack` runs,
-about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output`
-directory of `--no-build` and the files in it.
+could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
+grype in the directory where `pack` runs, about a link at the default SBOM path, about `--oci-archive`
+to a stream, and about the `--output` directory of `--no-build` and the files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -940,6 +941,28 @@ not change.
 
 If `pack` cannot make the file readable, a pack with `--scan-fail-on` exits `1`. Without that gate,
 the report has a warning. Give the owner of the source file read access, or leave the file out.
+
+</details>
+
+<details markdown="1" id="scan-with-a-dot-dot-link">
+<summary markdown="block">
+
+#### `--scan-fail-on` with a kept link that has a `..` in its value
+
+</summary>
+
+With `--symlinks preserve`, `copy-unsafe` or `skip-unsafe`, the image can hold an `--add-file` link as a
+link. If its value has a `..` part after another kept link, such as `/x/l/../dpkg`, syft and grype did
+not read it as the image does. Through 2.7.1, they could miss the files behind it, and
+`--scan-fail-on` passed without a check of them. Now both tools read
+[a second tree](usage.md#links-in-the-sbom-and-the-scan), in which each link leads where it leads in the
+image. The gate can then fail on a finding in such a file.
+
+If `pack` cannot make that tree and the value of a kept link has a `..` part, a pack with
+`--scan-fail-on` exits `1`. Without that gate, the report has a warning. The message names the reason,
+such as a path that is too long or no room for a copy. Give the file or link that did not fit a shorter
+path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs, or use
+a link with no `..` in its value.
 
 </details>
 

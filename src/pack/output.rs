@@ -3,6 +3,7 @@
 //! who can write to DIR could swap an entry there and lead a later write out of it. The copy goes
 //! from descriptor to descriptor, follows no link and replaces nothing.
 
+use super::view::{self, View};
 use super::SbomRequest;
 use crate::display::printable;
 use crate::error::ToolFailed;
@@ -524,11 +525,12 @@ impl<'a> Output<'a> {
         image.file_name().is_some().then_some(image)
     }
 
-    /// Write the SBOM of `rootfs` with the names that it has in the output directory. Returns what
-    /// `generate_sbom` does.
+    /// Write the SBOM of `rootfs`, read from `view` if there is one, with the names that it has in the
+    /// output directory. Returns what `generate_sbom` does.
     pub(super) fn sbom(
         &self,
         rootfs: &Path,
+        view: Option<&View>,
         req: &SbomRequest,
         source: Option<(&str, Option<&str>)>,
     ) -> Result<Option<supplychain::Loss>> {
@@ -540,7 +542,7 @@ impl<'a> Output<'a> {
         let meta = named.and_then(|path| std::fs::metadata(path).ok());
         // `/dev/stdout` is another stream for syft, whose output scratchsmith captures.
         if meta.as_ref().is_some_and(is_own_stream) {
-            return supplychain::generate_sbom(rootfs, req.format, &req.path, source);
+            return view::generate_sbom(rootfs, view, req.format, &req.path, source);
         }
         // What a pipe gets cannot be changed after it.
         let private = image_path.is_some() || meta.is_some_and(|m| !m.is_file());
@@ -549,7 +551,7 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+        let loss = view::generate_sbom(rootfs, view, req.format, &file, source)?;
         let writing = || SbomFile(printable(&req.path));
         let sbom = std::fs::read_to_string(&file).with_context(writing)?;
         let sbom = self.named_in_sbom(sbom, rootfs)?;
@@ -574,22 +576,9 @@ impl<'a> Output<'a> {
         Ok(loss)
     }
 
-    // `sbom` with the file paths in the output directory. The id of its subject, which syft makes
-    // from the path of the private folder, becomes one that each run gives again.
+    // `sbom` with the names that it has in the output directory.
     fn named_in_sbom(&self, sbom: String, rootfs: &Path) -> Result<String> {
-        use sha2::Digest;
-        // The text inside a JSON string.
-        let quoted = |path: &Path| {
-            let json = serde_json::Value::from(path.to_string_lossy()).to_string();
-            json[1..json.len() - 1].to_string()
-        };
-        let mut said = sbom;
-        if let (Ok(from), Ok(to)) = (
-            std::fs::canonicalize(rootfs),
-            std::fs::canonicalize(self.path),
-        ) {
-            said = said.replace(&quoted(&from), &quoted(&to));
-        }
+        let said = renamed(sbom, rootfs, self.path);
         let private = rootfs.parent().and_then(Path::file_name);
         if private.is_some_and(|name| said.contains(&*name.to_string_lossy())) {
             bail!(
@@ -597,25 +586,42 @@ impl<'a> Output<'a> {
                 printable(rootfs)
             );
         }
-        let json: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
-        if let Some(id) = json["metadata"]["component"]["bom-ref"].as_str() {
-            let name = self.path.as_os_str().as_bytes();
-            let stable = crate::image::hex(sha2::Sha256::digest(name));
-            for key in ["\"bom-ref\":", "\"bom-ref\": ", "\"ref\":", "\"ref\": "] {
-                let to = format!("{key}\"{}\"", &stable[..16]);
-                said = said.replace(&format!("{key}\"{id}\""), &to);
-            }
-        }
         Ok(said)
     }
 }
 
-/// Write the SBOM of `rootfs` to the default path, in place of what is there. Returns what
-/// `generate_sbom` does. syft follows a link at the path that it gets, so it writes in a private
-/// directory: the one that holds `rootfs`, or with `in_place`, where `rootfs` is the output
-/// directory, a new one.
+/// `sbom` with the paths of the tree `from` in `to`: the name of its subject and, in `CycloneDX`
+/// from syft 1.51.0 but not 1.57.2, the name of each file. The id of its subject, which syft makes from
+/// the path of `from`, becomes one that each run gives again.
+pub(super) fn renamed(sbom: String, from: &Path, to: &Path) -> String {
+    use sha2::Digest;
+    // The text inside a JSON string.
+    let quoted = |path: &Path| {
+        let json = serde_json::Value::from(path.to_string_lossy()).to_string();
+        json[1..json.len() - 1].to_string()
+    };
+    let mut said = sbom;
+    if let (Ok(from), Ok(to)) = (std::fs::canonicalize(from), std::fs::canonicalize(to)) {
+        said = said.replace(&quoted(&from), &quoted(&to));
+    }
+    let json: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
+    if let Some(id) = json["metadata"]["component"]["bom-ref"].as_str() {
+        let stable = crate::image::hex(sha2::Sha256::digest(to.as_os_str().as_bytes()));
+        for key in ["\"bom-ref\":", "\"bom-ref\": ", "\"ref\":", "\"ref\": "] {
+            let to = format!("{key}\"{}\"", &stable[..16]);
+            said = said.replace(&format!("{key}\"{id}\""), &to);
+        }
+    }
+    said
+}
+
+/// Write the SBOM of `rootfs`, read from `view` if there is one, to the default path, in place of what
+/// is there. Returns what `generate_sbom` does. syft follows a link at the path that it gets, so it
+/// writes in a private directory: the one that holds `rootfs`, or with `in_place`, where `rootfs` is
+/// the output directory, a new one.
 pub(super) fn default_sbom(
     rootfs: &Path,
+    view: Option<&View>,
     req: &SbomRequest,
     source: Option<(&str, Option<&str>)>,
     in_place: bool,
@@ -639,7 +645,7 @@ pub(super) fn default_sbom(
         Some(dir) => dir.path().join("sbom.json"),
         None => rootfs.with_file_name("sbom.json"),
     };
-    let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+    let loss = view::generate_sbom(rootfs, view, req.format, &file, source)?;
     let sbom = std::fs::read(&file).with_context(writing)?;
     replace(&req.path, &file, &sbom).with_context(writing)?;
     Ok(loss)
@@ -691,7 +697,7 @@ fn others_rename_in(dir: &Path, me: u32) -> bool {
 
 // The context of a failed write to the user's SBOM file, which is not in the private directory.
 #[derive(Debug)]
-struct SbomFile(String);
+pub(super) struct SbomFile(pub(super) String);
 
 impl std::fmt::Display for SbomFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1032,7 +1038,7 @@ impl<'a> TreeCopy<'a> {
 }
 
 // Standard output or standard error of this process.
-fn is_own_stream(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_own_stream(meta: &std::fs::Metadata) -> bool {
     let is = |fd: rustix::io::Result<rustix::fs::Stat>| {
         fd.is_ok_and(|stat| inode(&stat) == (meta.dev(), meta.ino()))
     };
@@ -1053,11 +1059,11 @@ pub(super) fn open_dir(
 }
 
 // How long a pipe can take the SBOM, as long as syft may run.
-const SBOM_LIMIT: Duration = Duration::from_mins(15);
+pub(super) const SBOM_LIMIT: Duration = Duration::from_mins(15);
 
 // Write the SBOM `text` to the pipe `path`. One that does not fit in the pipe waits for a reader, so
 // a thread does it, which ends with the process.
-fn write_within(path: PathBuf, text: String, limit: Duration) -> Result<()> {
+pub(super) fn write_within(path: PathBuf, text: String, limit: Duration) -> Result<()> {
     let shown = printable(&path);
     let (done, written) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
