@@ -345,24 +345,27 @@ certificates, so scratchsmith does not use the built-in ones there.
 
 </summary>
 
-A realm is the token server that a registry names for logins. A login stored as an identity
-token (`identitytoken` in the Docker config) is exchanged for an access token at that realm. So
-is a username and password, at a registry that asks for a token, as Docker Hub and GHCR do.
+Read this only if you run your own registry, or if a login fails.
 
-scratchsmith sends either one only to an `https` realm, or to a loopback `http` realm for a local
-registry. A loopback address, such as `localhost`, points back to your own host. scratchsmith
-follows no redirect from the realm. The error names the realm that the registry sent. If it is
-your own registry, configure its token service to advertise an `https` realm. You can also run a
-local test registry at `127.0.0.1`.
+A realm is the token server that a registry names for logins. A login stored as an identity
+token (`identitytoken` in the Docker config) is exchanged for an access token at that realm. A
+username and password are exchanged there too, if the registry asks for a token, as Docker Hub and
+GHCR do.
+
+scratchsmith sends an identity token or a password only to an `https` realm, or to a loopback `http`
+realm for a local registry. A loopback address, such as `localhost`, points back to your own host.
+scratchsmith follows no redirect from the realm. If the realm breaks one of these rules, the error names
+the realm that the registry sent. If the registry is your own, configure its token service to advertise
+an `https` realm. You can also run a local test registry at `127.0.0.1`.
 
 scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
-does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
-repeated realm, the two can find different realms, or only one of them finds a realm. See
+does. If a login fails for a challenge with a hidden or repeated realm, see
 [Security changes](security-changes.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
 
-Before scratchsmith uses a stored login, it asks the registry's `/v2/` address for the challenge,
-without the login. It follows up to 10 redirects there, until an answer holds a challenge. The last
-answer decides what happens to the login, and no later one sends it to another address:
+Before scratchsmith uses a stored login, scratchsmith asks the registry's `/v2/` address for the
+challenge, without the login. scratchsmith follows up to 10 redirects there, until an answer holds a
+challenge. The last answer decides what happens to the login, and no later answer sends the login to
+another address:
 
 - A Bearer challenge: the token exchange, even if the registry offers Basic too. If a redirect led
   through an `http` address, other than a loopback one for a local registry, the command fails with
@@ -378,28 +381,30 @@ An identity token needs a Bearer challenge. Without one, the command fails with 
 A try fails on a 429 or 5xx answer with no challenge, on a redirect to an address that gives no
 answer, and, after the first try, on a registry that gives no answer. scratchsmith then asks again, up
 to three times, with pauses of 3.25 seconds in all, plus the time of each try. If a 429 or 5xx answer
-asks for a longer pause in seconds with a `Retry-After` header, that pause is as long as it asks, up to
-10 seconds. It does not ask again if the certificate is not trusted, or if a redirect leads to an address
-that is not `http` or `https`. If the last try fails with a username and password, it prints a warning
-and goes on without them. Except at Docker Hub, it then asks `/v2/` once more, to see where to get an
-anonymous token.
+asks for a longer pause in seconds with a `Retry-After` header, that pause is as long as the header
+asks, up to 10 seconds. scratchsmith does not ask again if the certificate is not trusted, or if a
+redirect leads to an address that is not `http` or `https`.
+
+If the last try fails with a username and password, scratchsmith prints a warning and goes on without
+them. Except at Docker Hub, scratchsmith then asks `/v2/` once more, to see where to get an anonymous
+token.
 
 A registry can redirect any later request, for example to a blob store. scratchsmith follows up to 10
-redirects and keeps the login, or the token it got for it, only while they stay at the scheme, host
-and port of the registry. The first redirect to another address drops it for the rest of that
-request. See [Security changes](security-changes.md#login-after-a-second-redirect).
+redirects. The login, or the token that scratchsmith got for the login, goes along only while the
+redirects stay at the scheme, host and port of the registry. The first
+redirect to another address drops the login for the rest of that request. See [Security changes](security-changes.md#login-after-a-second-redirect).
 
 Without a login, scratchsmith asks a token server on another host than the registry for an anonymous
-token. If that fails, it prints a warning with the reason and goes on without a token. The command then
-fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
+token. If that request fails, scratchsmith prints a warning with the reason and goes on without a
+token. The command then fails only if the registry needs one. At Docker Hub, or a token server at the registry's own address,
 there is no such warning: a token that the server refuses fails the command.
 
 If the token exchange fails, the command fails with exit code 1. The exception is a username and
 password whose realm scratchsmith found only behind a redirect of `/v2/` or after a failed try. Then
-it prints a warning and goes on without them, unless the realm answered with a redirect.
+scratchsmith prints a warning and goes on without them, unless the realm answered with a redirect.
 
 A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
-error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
+error that quotes a registry's answer, from `--push`, `index` or `verify`, shows the answer the same
 way.
 
 These errors and warnings show a URL without its query, its fragment and its user info. The query of
