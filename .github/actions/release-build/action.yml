@@ -39,7 +39,7 @@ runs:
     - uses: $/.github/actions/install-zig
     # Pinned prebuilt (not `cargo install`): cargo-zigbuild tracks zig's breaking CLI, so a
     # skew would only surface at release time. Renovate bumps the pin.
-    - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+    - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: cargo-zigbuild@0.25.0
     - name: Build (static musl via zig)
