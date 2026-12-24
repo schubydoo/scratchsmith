@@ -1,5 +1,8 @@
 # Reference
 
+This page has the details behind the other pages: the JSON report of `pack`, the exit codes, the
+messages, the tools that scratchsmith runs, the registry connections and the temporary directories.
+
 Some sections are closed at first. Select the title of a section to open it.
 
 ## The `pack` JSON report
@@ -168,6 +171,31 @@ error that puts the value in double quotes also escapes a quote or a backslash i
 the file itself, such as one that cannot be read, escapes its path as in the list above.
 
 </details>
+
+## Tools that some flags need
+
+| For | You need |
+|---|---|
+| Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
+| `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture) |
+| A dynamic glibc program | `ldconfig`, but not for an image of another architecture |
+| A static program, if `--include` or `--add-binary` brings libraries | `ldconfig`, as above |
+| `--sbom` | syft |
+| `--scan`, `--scan-fail-on` | grype |
+| `--sign`, `verify` | cosign |
+| `--strip` | `strip`. For a program of another architecture, its own, such as `aarch64-linux-gnu-strip`, or `llvm-strip` |
+| `--upx` | upx |
+| `--init` | [tini](configure-image.md#add-an-init) |
+| `--locale` | `localedef` and the glibc locale sources, only if the host has no [directory for the locale](configure-image.md#stage-a-locale) |
+| `--packages` | `dpkg-query` or `rpm`. On an rpm host, [the package records](check-image.md#the-package-records-for-the-sbom-and-the-image) also need `rpmdb` |
+| `pack go` | Go |
+| `pack go --cgo` | Also a C compiler: `gcc`, or the one that `CC` names |
+| `pack go --cgo-confine` | Also Linux 6.7 or later with Landlock on |
+
+`lint`, `graph`, `diff`, `unpack`, and `index` without `--sign` need none of these.
+
+`scratchsmith doctor` shows which of these programs your host has. It does not check the emulator,
+Landlock, a `strip` for another architecture or a compiler that `CC` names.
 
 ## The tools that scratchsmith runs
 
