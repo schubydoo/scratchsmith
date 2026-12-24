@@ -683,10 +683,14 @@ jobs:
     # code. cli_surface.rs misses those too, so review them by hand.
     # scripts/check_action_contract.py does the same for the inputs and outputs of action.yml,
     # with tests/action.released.yml as the baseline (TASK-651).
+    # The last step locks COMPATIBILITY.md, the rules of the contract.
     name: usage diff (CLI contract)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # one small download and a diff; 10-minute floor, as for the other jobs
+    permissions:
+      contents: read
+      pull-requests: read # the labels of the PR, for the lock of COMPATIBILITY.md
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -776,6 +780,34 @@ jobs:
             echo "::error::This PR breaks the contract of the GitHub Action (the list above). Restore the old input or output, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md."
           fi
           exit "$rc"
+      # Last, so that the maintainer sees the result of the other checks before the label. It reads
+      # the label live, so a re-run of this job sees one that was set after the PR's last push.
+      - name: Check the lock of COMPATIBILITY.md
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rc=0
+          git diff --quiet HEAD^1 HEAD -- COMPATIBILITY.md || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "COMPATIBILITY.md is unchanged"
+            exit 0
+          elif [ "$rc" -ne 1 ]; then
+            echo "::error::git diff failed with exit $rc, so this job cannot tell whether COMPATIBILITY.md changed."
+            exit 1
+          fi
+          if ! labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then
+            echo "::error::This PR changes COMPATIBILITY.md, and its labels could not be read. Run this job again."
+            exit 1
+          fi
+          if ! grep -qxF contract-change <<< "$labels"; then
+            echo "::error::This PR changes COMPATIBILITY.md, the rules of the contract. The maintainer approves the text and sets the label contract-change. Then run this job again."
+            exit 1
+          fi
+          echo "COMPATIBILITY.md changed, and the label contract-change is set"
 
   semver:
     # INFORMATIONAL ONLY: deliberately NOT in ci-required-checks below, so it never blocks

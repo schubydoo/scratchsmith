@@ -187,10 +187,10 @@ A change that breaks one of these is wrong, even with every test green:
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
   exceptions need no deprecation cycle in a minor or patch: the
   [security exception](COMPATIBILITY.md#the-security-exception) and the
-  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The entry in Deprecations
-  that the security exception asks for has two parts: one line under "All cases" in
-  `docs/deprecations.md`, and the full case in `docs/security-changes.md`. If the case can stop a
-  normal job, the PR also adds a row to the table under "Upgrade within 2.x" in `docs/deprecations.md`.
+  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The security
+  exception asks for the full case in `docs/security-changes.md` and one line under "All cases" in
+  `docs/deprecations.md`. If the case can stop a normal job, the PR also adds a row to the table
+  under "Upgrade within 2.x" in `docs/deprecations.md`.
 
 ## Making a change
 
@@ -305,6 +305,91 @@ in two cases:
      into it.
   4. Run `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there.
   5. Copy its `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`.
+
+### What guards the contract
+
+[COMPATIBILITY.md](COMPATIBILITY.md) has the rules. Tests and CI jobs guard each surface, so most breaking
+changes fail a check. That failure is the cue to either fix the regression or make it a deliberate,
+reviewed major change. Each check has gaps, and the maintainer reviews those by hand:
+
+- **CLI surface**: a golden snapshot of the whole flag tree, `tests/cli_surface.rs` →
+  `tests/cli_surface.txt`. Any surface change fails until the golden is regenerated
+  (`BLESS=1 cargo test --test cli_surface`). The golden records clap defaults only. A default
+  that the code sets, such as the `--packages` default, does not change the golden, so review
+  such a change by hand. It also does not record clap's `requires` and `conflicts_with` rules or
+  a flag's `global` setting. The usage spec in the next item records a conflict and `global`, so its
+  CI job catches a new conflict or a lost `global`. A new `requires` rule changes neither file. It
+  tightens validation, so review it by hand. The golden also lists the ecosystem words of `pack`,
+  and `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
+  that each word reads the same in all three places.
+- **CLI surface against the last release**: `tests/usage_spec.rs` keeps the
+  [usage](https://usage.jdx.dev) spec of the CLI in `tests/scratchsmith.usage.kdl`
+  (`BLESS=1 cargo test --test usage_spec` after a reviewed change). The spec leaves help text
+  out, because help is not part of the contract, so a help edit needs no regen. The required
+  `usage diff (CLI contract)` CI job runs `usage diff --breaking` from
+  `tests/scratchsmith.released.usage.kdl`, the spec of the last release, to that file. It fails
+  when a PR removes a flag, a spelling, a short, a choice or a subcommand. It also fails on a
+  changed clap default, a newly required flag, a new conflict, or a flag that is no longer
+  global. Each release PR copies the current spec over the released one. The spec does not
+  record clap's `requires` rules or a default that the code sets, so review those by hand.
+  A planned removal at a major (the end of a deprecation cycle) and a security-exception
+  refusal are the two breaks that land on purpose. Such a PR re-baselines the released spec:
+  it copies `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`, and
+  the maintainer reviews that change. On any PR but the release PR, the job prints a warning
+  when the released spec changes, and that warning marks the re-baseline for review.
+- **Config keys**: `parses_a_full_config` exercises every top-level key,
+  `a_fetch_table_parses_and_a_profile_replaces_it_whole` and
+  `a_hooks_table_parses_and_a_profile_layers_each_key` cover the `[fetch]` and `[hooks]` tables,
+  `a_profile_layers_over_the_base` and its siblings cover the `[profile.<name>]` tables, and
+  `#[serde(deny_unknown_fields)]` rejects a renamed/removed key. `config_schema_golden_matches`
+  compares the JSON Schema of the whole file (each key and its type) with
+  `tests/config.schema.json`. It pins a serde default only where schemars can write it: for
+  `nss`, `packages`, `hooks` and `profile` it pins only that the key is optional.
+- **`--format json`**: `json_report_schema_is_stable`, `index_report_schema_is_stable`,
+  `verify_report_schema_is_stable`, `dep_graph_json_schema_is_stable`,
+  `diff_report_schema_is_stable`, `unpack_report_schema_is_stable`, and
+  `lint_report_schema_is_stable` pin the exact key sets. `report_schema_goldens_match`
+  compares the JSON Schema of each report (each field and its type) with
+  `tests/<name>_report.schema.json`. After a reviewed change, regenerate the schema goldens
+  with `BLESS=1 cargo test --lib schema_golden`. In the schema, a package's `type` and
+  `verify`'s `attestation` are plain strings, and `source.verified` is a list of strings. So a
+  change of their values does not change the golden. Review such a change by hand.
+- **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
+  `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
+  holds.
+- **GitHub Action**: the `usage diff (CLI contract)` CI job also runs
+  `scripts/check_action_contract.py`. It compares `action.yml` with `tests/action.released.yml`,
+  the `action.yml` of the last release. It fails on a removed or renamed input or output, a changed
+  default, or a newly required input. Each release PR copies `action.yml` over the released file.
+  A break that lands on purpose does the same, under the rule for the released spec above. The
+  check reads only the `default:` in the file. It does not see a default that the action's script
+  sets, such as the release that an empty `version` means. It also does not see which values an
+  input accepts, or what an input means or an output holds. Review those by hand.
+- **Exit codes**: the exit-code tests in `tests/cli.rs` pin `0` / `2` / `1`.
+  `post_parse_usage_refusals_exit_2` covers the refusals made after the parse, and the musl
+  refusals and the `verify` refusals have their own tests in `tests/fixtures.rs` and
+  `tests/verify.rs`. The `pack go` refusals are pinned by
+  `a_source_that_is_not_exact_exits_2_on_the_command_line_and_in_the_config` and
+  `other_refusals_exit_2_before_any_build` in `tests/pack_go.rs`, the `pack github` refusals by
+  `refusals_exit_2_before_any_request` in `tests/pack_github.rs`, and the `[hooks]` refusals by
+  `bad_values_and_conflicts_exit_2_before_anything_runs` in `tests/hooks.rs`. The failed writes to
+  standard output under Actions are pinned by `doctor_exits_1_on_a_full_stdout_under_actions`,
+  `doctor_exits_1_under_actions_when_stdout_and_stderr_are_full` and
+  `doctor_exits_1_on_a_closed_stdout_pipe_under_actions` in `tests/cli.rs`, and by
+  `a_failed_stdout_write_exits_1_and_a_usage_error_keeps_2` in `src/actions.rs`. Outside Actions,
+  they are pinned by `doctor_exits_1_on_a_full_stdout`,
+  `doctor_exits_1_on_a_closed_stdout_pipe`, `completions_and_a_report_exit_1_on_a_full_stdout` and
+  `a_report_to_a_read_only_stdout_exits_1_and_to_a_closed_one_exits_0` in `tests/cli.rs`.
+- **Library API**: a non-blocking `cargo-semver-checks` CI job runs only on the release PR. It
+  surfaces `pub`-API changes as a heads-up, and the maintainer's release preflight reads its
+  log. It is not a gate, because the library is out of contract.
+- **The rules themselves**: a PR that changes `COMPATIBILITY.md` fails the `usage diff (CLI contract)` CI
+  job until it has the label `contract-change`. Only the maintainer sets that label, after approving
+  the exact text, and then runs the job again. The label stays after a later push, so before the merge
+  the maintainer checks that the file still has the approved text. GitHub lets everyone with triage
+  rights set a label, so the check cannot prove who set it. A PR can also change the check itself, so review a change of that
+  job by hand. The check does not see the special cases of the exit codes in `docs/reference.md`, which
+  are part of the contract too, so review an edit there with the same care.
 
 ## Conventional PR titles
 

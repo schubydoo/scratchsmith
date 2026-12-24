@@ -39,7 +39,7 @@ under its payload sizes (`size.entries` in `--format json`).
 |---|---|
 | `root` | The binary's real path |
 | `interpreter` | The loader. Null if the binary has none, or if it did not resolve |
-| `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null |
+| `libc` | `"glibc"` or `"musl"`. Null when `interpreter` is null. **[open to new values](reference.md#for-scripts)** |
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |

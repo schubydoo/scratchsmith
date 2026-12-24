@@ -11,7 +11,7 @@ version can break that promise, with two exceptions: a
 |---|---|
 | An upgrade from one 2.x release to a newer one | [Upgrade within 2.x](#upgrade-within-2x) |
 | A deprecation warning | [Deprecated input shapes](#deprecated-input-shapes). [Tolerances](#tolerances-ending-in-20) would be here too, but there are none now |
-| A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes) for a wrong exit `0` that became `1` |
+| A command that fails or gives another result since an upgrade within 2.x, and the upgrade table does not name the cause | [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle), and the [history of the exit codes](reference.md#history-of-the-exit-codes) for a wrong exit `0` that became `1` |
 | An upgrade from 1.x | [Removed in 2.0.0](#removed-in-200), then the upgrade table |
 
 Some sections are closed at first. Select the title of a section to open it. The full text of each
@@ -382,7 +382,7 @@ row of the library that cannot be parsed.
 | `--env NAME` with no `=` | 1.5.0 | A usage error, exit code 2 | `--env NAME=value`, or `--env NAME=` for an empty value |
 | A `label` or `env` entry with no `=` in `scratchsmith.toml` | 1.5.0 | A usage error, exit code 2 | `"NAME=value"`, or `"NAME="` for an empty value |
 | A nested `[profile.a.profile.b]` table | 1.5.0 | An error. `pack` exits `1` | A top-level `[profile.b]` table, with the keys it relied on repeated |
-| `--packages` (the `packages` key) with no value | 1.9.0 | The default is `report,sbom`, so `--sbom` and `--scan` see the packages and a `--scan-fail-on` gate can find more | `--packages report` (or `packages = ["report"]`) for the 1.x result |
+| `--packages` (the `packages` key) with no value | 1.9.0, only when `--sbom` or `--scan` ran on a host with a dpkg or rpm database | The default is `report,sbom`, so `--sbom` and `--scan` see the packages and a `--scan-fail-on` gate can find more | `--packages report` (or `packages = ["report"]`) for the 1.x result |
 | [A command line refused after the parse](#a-command-line-refused-after-the-parse-exits-2), such as `--watch --format json` | Not warned | A usage error, exit code 2. 1.x exited 1 | Fix the command line. A script that tests for exactly `1` must also accept `2` |
 | `pack --no-build --output DIR` into a `DIR` that is not empty | 1.6.0 | An error before any file is staged. `pack` exits `1` | A new or empty directory, or `rm -rf DIR` first |
 | `pack --no-build --output DIR` into [a `DIR` that cannot be listed](#an-output-directory-that-cannot-be-listed) | Not warned | An error. `pack` exits `1` | A directory that you can read, or a new one |
@@ -390,10 +390,10 @@ row of the library that cannot be parsed.
 | A program interpreter (`PT_INTERP`) that starts like an ELF and cannot be parsed | 1.8.0 | An error. `pack` and `graph` exit `1` and name the file | Replace the damaged loader with an intact copy |
 | [A library found only through an inherited `RPATH`](#a-library-found-only-through-an-inherited-rpath), by an object that has `RUNPATH` | 1.6.0 | Reported as missing, and `pack` and `graph` fail | Give that object the directory in its own `RUNPATH` |
 | [`$PLATFORM` in a search path](#platform-with-no-value), on an architecture with no value for it | 1.6.0 | An error. `pack` and `graph` exit `1` and name the file that holds the search path | Write the directory name in the path |
-| A `DT_NEEDED` library only in a directory whose name holds `:`, which `ldconfig` does not cache | Not warned | Missing. `pack` and `graph` exit `1`, and a `note:` line names the directory. 1.x exited 0, and the image exited 127 at start. An `--include` file there still stages | Move the library to a directory with no `:` in its name |
-| The program or an `--include` library at a package record path on the host. This applies to an explicit `image` in `--packages`, or an explicit `sbom` with `--sbom` or `--scan` | Not warned | An error. `pack` exits `1` and names the path. 1.x exited 0, and the record replaced the file | Remove `sbom` and `image` from `--packages`, or move the file on the host |
+| A `DT_NEEDED` library only in a directory whose name holds `:`, which [`ldconfig` does not cache](#a-needed-library-in-a-directory-whose-name-holds-a-colon) | Not warned | Missing. `pack` and `graph` exit `1`, and a `note:` line names the directory. 1.x exited 0, and the image exited 127 at start. An `--include` file there still stages | Move the library to a directory with no `:` in its name |
+| The program or an `--include` library at a package record path on the host. This applies to an explicit `image` in `--packages`, or an explicit `sbom` with `--sbom` or `--scan` | Not warned | An error. `pack` exits `1` and names the path. 1.x exited 0, and the record replaced the file. With `sbom`, the pack then also deleted it | Remove `sbom` and `image` from `--packages`, or move the file on the host |
 
-Four rows have a section below with more detail.
+Five rows have a section below with more detail.
 
 <details markdown="1">
 <summary markdown="block">
@@ -468,6 +468,22 @@ directory name in the search path and do not use the token:
 ```console
 $ cc -Wl,-rpath,/opt/app/lib/riscv64 -o myapp main.c
 ```
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A needed library in a directory whose name holds a colon
+
+</summary>
+
+A library that the program or a library needs (`DT_NEEDED`) can sit only in a directory whose name
+holds `:`, such as `x:y` from `RUNPATH` `$ORIGIN/x:y`. If `ldconfig` does not cache it under the needed
+name, it is missing.
+
+`ldconfig` caches a name that starts with `lib` or `ld-` and holds `.so`. It also caches a name that
+starts with `ld.so.` or `ld64.so.`. The library's soname must be that name, or absent.
 
 </details>
 
