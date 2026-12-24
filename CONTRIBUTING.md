@@ -40,6 +40,7 @@ and `cargo test` still passes:
 - `tini`: the `--init` tests. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
 - `jq`: the test of the documented comparison of two `unpack` reports
+- `grype`, with its database: the tests of a real scan in `src/pack/view.rs` and `src/pack/readable.rs`
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests, and with a
   pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` ones also need `cc`, and the
@@ -78,7 +79,7 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host locale
+`tini`, `grype`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host locale
 sources and the host's `os-release` stay optional everywhere. So do the other host libraries that
 some tests borrow, such as `libz.so.1` and `libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test
 skips on other architectures. `skopeo` is optional in the PR suite, but the ignored distro-image
@@ -91,8 +92,8 @@ does not turn the gate off. The gate lives in `src/test_support.rs`, which the u
 
 The `--sbom` test is a special case. It runs with `syft` and without it. With `syft` present,
 the test asserts success. With `syft` absent, it asserts a clean "missing syft must fail"
-error. On your own machine the suite is green either way. The `--packages` tests that write a real
-SBOM need `syft`, so in CI a missing `syft` fails them.
+error. On your own machine the suite is green either way. The other tests that write a real
+SBOM, such as those of `--packages` and of kept links, need `syft`, so in CI a missing `syft` fails them.
 
 `tests/differential.rs` uses the real glibc loader as the reference. It compiles random library
 layouts with `cc`, packs each one, and runs the packed rootfs in a chroot. If `pack` exits 0, the

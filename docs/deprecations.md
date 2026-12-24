@@ -589,8 +589,9 @@ such a soname, but it did not see each one that `ldconfig` of glibc 2.31 or late
 crafted file.
 
 Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before
-that, `pack` reads the soname of every ELF in the image as each version of `ldconfig` does, refuses
-one with a `..` part, and exits `1`. The loader matches a soname against the names that other files need,
+that, `pack` reads the soname of every ELF staged so far as each version of `ldconfig` does, refuses
+one with a `..` part, and exits `1`. A file from `--add-file` comes later, so it gets no check, no link
+and no entry in the loader's cache. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
@@ -996,7 +997,8 @@ with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With su
 your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can make the pack exit `1`:
 
 - A relative path inside a configuration file in your home directory or an XDG directory starts at the
-  private folder. Write an absolute path there, or name that file in the variable.
+  private folder. If the tool can still write there, the pack exits `0`, but a file such as a log is
+  gone after the run, with no message. Write an absolute path there, or name that file in the variable.
 - A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
   the variable, or put the real program first in `PATH`.
 - Another script in place of syft or grype starts there too, so it

@@ -771,7 +771,7 @@ Other sections hold the related rules:
 - [Sign the pushed image](#sign-the-pushed-image) shows how to sign the image and attach the SBOM
   as a signed attestation.
 - [The tools that scratchsmith runs](#the-tools-that-scratchsmith-runs) has the time limits of
-  syft, grype and cosign, what a signal does to a running tool, and how an error quotes their
+  syft, grype, cosign and `ldconfig`, what a signal does to a running tool, and how an error quotes their
   messages.
 - [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   has the escapes in errors and warnings.
@@ -2164,7 +2164,7 @@ names what it refused. Two of them can hit honest input:
 - an archive that somebody compressed. Decompress it first.
 - [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
-  `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in a layer below.
+  `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2265,7 +2265,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | All layers together, once decompressed | 16 GiB |
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
-| The path of one entry, before or after its symlinks resolve | 64 KiB |
+| The path of one entry or PAX global header, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
@@ -3107,7 +3107,7 @@ fails.
 ### Temporary directories
 
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
-rootfs, the archive it hands the engine, the rpm database for `--packages`, the copy of the package
+rootfs, the archive it hands the engine, the default `sbom.json` until it is whole, the rpm database for `--packages`, the copy of the package
 database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack
