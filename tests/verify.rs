@@ -65,10 +65,12 @@ fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 }
 
 // A cosign that logs each call to `$ASKED` and exits with `$VERIFY_EXIT` for `verify` and
-// `$ATTEST_EXIT` for `verify-attestation`, as cosign does on a mismatch.
+// `$ATTEST_EXIT` for `verify-attestation`, as cosign does on a mismatch. A passing `verify` prints
+// one entry whose type is `$VERIFY_TYPE`, by default a signature as cosign 3 reports it.
 const FAKE_COSIGN: &str = r#"echo "$*" >> "$ASKED"
 case "$1" in
-verify) [ "${VERIFY_EXIT:-0}" = 0 ] || { echo 'Error: no matching signatures' >&2; exit "$VERIFY_EXIT"; } ;;
+verify) [ "${VERIFY_EXIT:-0}" = 0 ] || { echo 'Error: no matching signatures' >&2; exit "$VERIFY_EXIT"; }
+  printf '\n[{"critical":{"identity":{"docker-reference":"%s"},"type":"%s"},"optional":{}}]\n' "$2" "${VERIFY_TYPE:-https://sigstore.dev/cosign/sign/v1}" ;;
 verify-attestation) [ "${ATTEST_EXIT:-0}" = 0 ] || { echo 'Error: none of the attestations matched' >&2; exit "$ATTEST_EXIT"; } ;;
 esac"#;
 
@@ -120,7 +122,7 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
     assert_eq!(
         asked(tmp.path()),
         format!(
-            "version\nverify {by_digest} --certificate-identity-regexp {PATTERN} \
+            "version\nverify {by_digest} --certificate-identity-regexp ^(?:{PATTERN}) \
              --certificate-oidc-issuer {ISSUER}\n"
         ),
         "cosign gets the digest, never the tag"
@@ -191,8 +193,9 @@ fn sbom_checks_the_attestation_of_the_chosen_type() {
         let out = verify(tmp.path(), &args, &[]);
         let (stdout, stderr) = text(&out);
         assert_eq!(out.status.code(), Some(0), "{stderr}");
-        let ids =
-            format!("--certificate-identity-regexp {PATTERN} --certificate-oidc-issuer {ISSUER}");
+        let ids = format!(
+            "--certificate-identity-regexp ^(?:{PATTERN}) --certificate-oidc-issuer {ISSUER}"
+        );
         assert_eq!(
             asked(tmp.path()),
             format!(
@@ -293,12 +296,39 @@ fn a_failed_check_exits_1_and_names_the_check() {
         let (stdout, stderr) = text(&out);
         assert_eq!(out.status.code(), Some(1), "{stderr}");
         assert!(
-            stderr.starts_with(&format!("error: {check} check failed for {by_digest}"))
-                && stderr.contains(cosign_said),
+            stderr.starts_with(&format!(
+                "error: {check} check failed for {by_digest} with the pattern {PATTERN}: "
+            )) && stderr.contains(cosign_said),
             "{stderr}"
         );
         assert_eq!(stdout, "", "a failure prints no report");
     }
+}
+
+// cosign 3 before 3.1.6 exits 0 for an image that has an attestation and no signature.
+#[test]
+fn an_attestation_without_a_signature_exits_1() {
+    let (_rt, server) = mock_registry();
+    let by_digest = format!("{}/app@{}", server.address(), digest_of(IMAGE_MANIFEST));
+    let tmp = tempfile::tempdir().unwrap();
+    let args = [
+        by_digest.as_str(),
+        "--certificate-identity-regexp",
+        PATTERN,
+        "--certificate-oidc-issuer",
+        ISSUER,
+        "--sbom",
+    ];
+    let env = ("VERIFY_TYPE", "https://cyclonedx.org/bom");
+    let out = verify(tmp.path(), &args, &[env]);
+    let (stdout, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("error: signature check failed for {by_digest}"))
+            && stderr.contains("cosign found no signature"),
+        "{stderr}"
+    );
+    assert_eq!(stdout, "", "a failure prints no report");
 }
 
 #[test]
