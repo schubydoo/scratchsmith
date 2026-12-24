@@ -263,6 +263,8 @@ fn build_rootfs(
         started: Instant::now(),
         timings: Timings::default(),
     };
+    // What an earlier pack of this process left, as each image does.
+    drop(stager::take_cleared(dest));
     let (real, named) = locate_binary(binary, opts)?;
     // What a message calls it.
     let binary = if opts.sysroot.is_host() {
@@ -1504,7 +1506,25 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     Ok((Delivered::Rootfs { staged_dir }, common))
 }
 
+// Only this sink names the cleared bits: an image layer sets its own modes.
 fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
+    let mut staged = stage_tree(binary, goes, dest, opts);
+    let cleared = stager::take_cleared(dest);
+    match &mut staged {
+        Ok(common) => common.warnings.extend(cleared),
+        // The pack stages again in the output directory, and that run names them.
+        Err(e) if matches!(goes, Goes::To(_)) && output::helps_in_place(e) => {}
+        // The partial tree stays, and there is no report.
+        Err(_) => {
+            for warning in cleared {
+                crate::stderr::line(format_args!("warning: {warning}"));
+            }
+        }
+    }
+    staged
+}
+
+fn stage_tree(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,

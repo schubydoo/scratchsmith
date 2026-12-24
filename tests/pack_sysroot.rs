@@ -117,6 +117,132 @@ fn libc_dir(resolution: &scratchsmith::resolver::Resolution) -> std::path::PathB
     libc.unwrap().path.parent().unwrap().to_path_buf()
 }
 
+fn mode(at: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(at).unwrap().permissions().mode() & 0o7777
+}
+
+fn chmod(at: &Path, to: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(to)).unwrap();
+    // A chmod can drop a setgid bit without an error.
+    assert_eq!(mode(at), to, "{}", at.display());
+}
+
+// A root in `base` with `app/prog`, a locale and the libraries of `bin`, and three files beside
+// the root to add. Returns each file with a special bit: its image path, its mode and the bits.
+fn root_with_setuid_files(bin: &Path, base: &Path) -> Vec<(String, u32, &'static str)> {
+    let root = base.join("root");
+    let resolution = mirror_libraries(bin, &root);
+    let real = |path: &Path| {
+        let real = std::fs::canonicalize(path).unwrap();
+        real.strip_prefix("/").unwrap().display().to_string()
+    };
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::copy(bin, root.join("app/prog")).unwrap();
+    let locale = "usr/lib/locale/xx_XX.UTF-8/LC_MESSAGES/SYS_LC_MESSAGES";
+    std::fs::create_dir_all(root.join(locale).parent().unwrap()).unwrap();
+    std::fs::write(root.join(locale), "m").unwrap();
+    for (name, mode) in [("data", 0o1640), ("tool", 0o2711), ("plain", 0o751)] {
+        std::fs::copy(bin, base.join(name)).unwrap();
+        chmod(&base.join(name), mode);
+    }
+    let libc = libc_dir(&resolution);
+    let mut files = vec![
+        ("app/prog".to_string(), 0o6755, "setuid and setgid bits"),
+        (real(&libc.join("libc.so.6")), 0o4755, "setuid bit"),
+        (real(&libc.join("libnss_files.so.2")), 0o2644, "setgid bit"),
+        (locale.to_string(), 0o1644, "sticky bit"),
+    ];
+    for (at, to, _) in &files {
+        chmod(&root.join(at), *to);
+    }
+    // The loader is staged at the name in the program, which can be a link.
+    let loader = &resolution.interpreter.as_ref().unwrap().image_path;
+    chmod(&root.join(real(loader)), 0o4755);
+    let loader = loader.strip_prefix("/").unwrap().display().to_string();
+    files.push((loader, 0o4755, "setuid bit"));
+    files.push(("opt/data".into(), 0o1640, "sticky bit"));
+    files.push(("opt/tool".into(), 0o2711, "setgid bit"));
+    files
+}
+
+// TASK-830: a staged file belongs to the user who packs, so a setuid bit of its source would give
+// that user's identity to whoever runs it. A root holds such files, as a distro's `su`.
+#[test]
+fn a_rootfs_holds_no_setuid_setgid_or_sticky_file() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no dynamic glibc id binary to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let want = root_with_setuid_files(Path::new(bin), &base);
+
+    let pack = |args: &[&str], missing_tmpdir: bool| {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.current_dir(&base)
+            .args(["pack", "--sysroot", "root", "--packages", "none", "--tmp"])
+            .args(["--locale", "xx_XX.UTF-8", "--add-file"])
+            .arg(format!("{}:/opt/data", base.join("data").display()))
+            .arg("--add-file")
+            .arg(format!("{}:/opt/plain", base.join("plain").display()))
+            .arg("--add-binary")
+            .arg(format!("{}:/opt/tool", base.join("tool").display()))
+            .args(args)
+            .arg("root/app/prog");
+        if missing_tmpdir {
+            pack.env("TMPDIR", base.join("missing"));
+        }
+        pack.output().unwrap()
+    };
+    let json = ["--format", "json"];
+    let too_big = ["--max-size", "1"];
+    for (name, args, missing_tmpdir, code) in [
+        ("copied", &json, false, 0),
+        ("in-place", &json, true, 0),
+        ("failed", &too_big, false, 1),
+        ("failed-in-place", &too_big, true, 1),
+    ] {
+        let run = pack(&[&["-n", "-o", name], &args[..]].concat(), missing_tmpdir);
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(code), "{name}: {err}");
+        assert_eq!(
+            err.contains("the pack stages it in"),
+            missing_tmpdir,
+            "{name}: {err}"
+        );
+        let said: Vec<String> = if code == 0 {
+            let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            let warnings = report["warnings"].as_array().unwrap().iter();
+            warnings.map(|w| w.as_str().unwrap().to_string()).collect()
+        } else {
+            err.lines().map(String::from).collect()
+        };
+        let staged = base.join(name);
+        for (at, was, bits) in &want {
+            assert_eq!(mode(&staged.join(at)), was & 0o777, "{name}: {at}");
+            let line = format!("cleared the {bits} of /{at} (its source has mode {was:04o})");
+            let count = said.iter().filter(|w| w.contains(&line)).count();
+            assert_eq!(count, 1, "{name}: {line}: {said:#?}");
+        }
+        let all = said.iter().filter(|w| w.contains("cleared the")).count();
+        assert_eq!(all, want.len(), "{name}: {said:#?}");
+        assert_eq!(mode(&staged.join("opt/plain")), 0o751, "{name}");
+        assert_eq!(mode(&staged.join("tmp")), 0o1777, "{name}");
+        for (at, what) in tree(&staged) {
+            if what.contains("bytes") {
+                assert_eq!(mode(&staged.join(&at)) & 0o7000, 0, "{name}: {at}");
+            }
+        }
+    }
+
+    // An image layer sets its own modes, so there is nothing to say.
+    let run = pack(&["--oci-archive", "app.tar"], false);
+    let said = text(&run);
+    assert!(run.status.success(), "{said}");
+    assert!(!said.contains("cleared the"), "{said}");
+}
+
 // An absolute link under `--sysroot` whose target the root lacks is missing, even when the
 // host has a file there: the host's copy would ship without a word, and for an NSS module it
 // would not match the staged libc.

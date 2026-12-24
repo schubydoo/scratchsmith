@@ -519,8 +519,9 @@ path cannot. The image path must be absolute and must not contain `..`. A bad en
 An added file does not keep its host permission bits. In an image it lands owned by uid 0, with
 mode `0644`. The mode is `0755` for an executable source. The layer writer canonicalizes modes so
 that the layer stays reproducible. A source at mode `0600` is therefore world-readable inside
-the image. Do not add a secret this way. Only a `--no-build --output` rootfs keeps the source
-bits.
+the image. Do not add a secret this way. Only a `--no-build --output` rootfs keeps the source's
+read, write and execute bits. It
+[never keeps a setuid, setgid or sticky bit](#file-modes-in-a-staged-tree-and-in-the-image-layer).
 
 With the default `--symlinks copy-all`, the flag takes regular files only. If the source is
 missing or is a directory, the pack fails and names the path. One `DST` given in two entries is
@@ -1951,11 +1952,14 @@ escaped too.
 
 </summary>
 
-A staged rootfs keeps the modes from the host: a directory gets its mode from the umask, and a
-file keeps the mode of its source. The image layer rewrites them, to `0755` for a directory and
-`0755` or `0644` for a file by its exec bit. So two staged trees from builders with different
-umasks, or with a binary at `0775` on one and `0755` on the other, differ in mode although their
-images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` in the layer.
+In a staged rootfs, a directory gets its mode from the umask, and a file keeps the read, write and
+execute bits of its source. The staged file belongs to the user who packs, so `pack` clears a
+setuid, setgid or sticky bit that the source has, and warns once for each such file. If a file needs
+such a bit where you deploy the tree, set its owner and its mode there.
+
+The image layer rewrites the modes, to `0755` for a directory and `0755` or `0644` for a file by its
+exec bit. So two staged trees from builders with different umasks, or with a binary at `0775` on one
+and `0755` on the other, differ in mode although their images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` in the layer.
 Stage both builds on one builder, or compare the modes that ship: `unpack` both images and diff
 those trees, which carry the layer's modes without the setuid and setgid bits.
 

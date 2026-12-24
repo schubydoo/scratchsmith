@@ -932,7 +932,9 @@ impl<'a> TreeCopy<'a> {
                 self.copied.made.insert(at.to_path_buf(), id);
                 self.copied.owner.get_or_insert(id.owner);
                 std::io::copy(&mut &from, &mut new)?;
-                rustix::fs::fchmod(&new, mode)?;
+                // The stager keeps no other bits. A tool that ran on the tree could have set one.
+                let rwx = Mode::RWXU | Mode::RWXG | Mode::RWXO;
+                rustix::fs::fchmod(&new, mode & rwx)?;
                 if let Some(staged) = first {
                     let first = (at.to_path_buf(), id);
                     self.copied.linked.insert(staged, first);
@@ -1370,6 +1372,24 @@ mod tests {
         for file in [file, out.join("k")] {
             let meta = std::fs::metadata(&file).unwrap();
             assert_eq!((meta.len(), meta.mode() & 0o7777), (1, 0o044), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_copied_file_gets_only_the_rwx_bits() {
+        let (_tmp, out, work) = base();
+        let rootfs = work.join("rootfs");
+        std::fs::create_dir(&rootfs).unwrap();
+        for (name, mode) in [("u", 0o4755), ("g", 0o2711), ("t", 0o1640)] {
+            let file = rootfs.join(name);
+            std::fs::write(&file, "x").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o7777, mode);
+        }
+        Output::open(&out).unwrap().fill(&rootfs, false).unwrap();
+        for (name, mode) in [("u", 0o755), ("g", 0o711), ("t", 0o640)] {
+            let meta = std::fs::metadata(out.join(name)).unwrap();
+            assert_eq!(meta.mode() & 0o7777, mode, "{name}");
         }
     }
 

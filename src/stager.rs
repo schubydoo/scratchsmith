@@ -9,6 +9,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1076,8 +1077,9 @@ fn copy_dir_from(
             let copying = || format!("copying {} -> {}", printable(&from), printable(&to));
             let mut out = std::fs::File::create(&to).with_context(copying)?;
             std::io::copy(&mut &file, &mut out).with_context(copying)?;
-            out.set_permissions(meta.permissions())
+            out.set_permissions(staged_mode(meta.mode()))
                 .with_context(copying)?;
+            note_cleared(&to, meta.mode());
         } else {
             return Err(neither(&from));
         }
@@ -2476,7 +2478,7 @@ fn copy_pinned(
     copy_from_handle(src, &file, None, root, abs_target)
 }
 
-// The copy of an open file: to a sibling, renamed over the name, with the bytes and the mode
+// The copy of an open file: to a sibling, renamed over the name, with the bytes and the rwx bits
 // read from the file. A file already at the name is replaced, never written into: a read-only
 // copy (a 0444 CA bundle) would refuse the write for anyone but root, and a hard link or a
 // symlink would carry it elsewhere. With `read`, the resolver's read of a held file, a copy
@@ -2491,6 +2493,7 @@ fn copy_from_handle(
     use std::io::Seek;
     let target = staged_path(root, abs_target, true)?;
     let copying = || format!("copying {} -> {}", printable(src), printable(&target));
+    let mut mode = 0;
     persist_sibling(&target, |tmp| {
         // The resolver read the file to its end, and another copy may share the offset.
         let mut from = file;
@@ -2517,11 +2520,56 @@ fn copy_from_handle(
                 );
             }
         }
+        mode = meta.mode();
         tmp.as_file()
-            .set_permissions(meta.permissions())
+            .set_permissions(staged_mode(mode))
             .with_context(copying)
     })?;
+    note_cleared(&target, mode);
     Ok(target)
+}
+
+// The rwx bits of the source and no others: the staged file belongs to the user who packs, so a
+// kept setuid or setgid bit would lend that user's identity to whoever can run it.
+fn staged_mode(source: u32) -> std::fs::Permissions {
+    std::fs::Permissions::from_mode(source & 0o777)
+}
+
+// Each staged file whose source had a setuid, setgid or sticky bit, by its host path, with the
+// source's mode. Kept per thread, not returned by each copy, so that a pack that fails half-way
+// can still name the files it left. By path, so a file staged twice is named once.
+std::thread_local!(static CLEARED: std::cell::RefCell<std::collections::BTreeMap<PathBuf, u32>> =
+    const { std::cell::RefCell::new(std::collections::BTreeMap::new()) });
+
+fn note_cleared(staged: &Path, source: u32) {
+    let mode = source & 0o7777;
+    CLEARED.with_borrow_mut(|cleared| {
+        if mode & 0o7000 == 0 {
+            cleared.remove(staged);
+        } else {
+            cleared.insert(staged.to_path_buf(), mode);
+        }
+    });
+}
+
+/// One warning for each file staged in `dest` since the last call whose source had a setuid,
+/// setgid or sticky bit. Also forgets the files of any other tree.
+pub(crate) fn take_cleared(dest: &Path) -> Vec<String> {
+    let cleared = CLEARED.take();
+    let warnings = cleared.iter().filter_map(|(staged, mode)| {
+        let image = Path::new("/").join(staged.strip_prefix(dest).ok()?);
+        let bits = [(0o4000, "setuid"), (0o2000, "setgid"), (0o1000, "sticky")];
+        let bits = bits.iter().filter(|(bit, _)| mode & bit != 0);
+        let bits: Vec<_> = bits.map(|(_, name)| *name).collect();
+        Some(format!(
+            "cleared the {} {} of {} (its source has mode {mode:04o}). If the deployed file \
+             needs that, set its owner and mode there",
+            bits.join(" and "),
+            if bits.len() == 1 { "bit" } else { "bits" },
+            printable(&image)
+        ))
+    });
+    warnings.collect()
 }
 
 // A file the resolver read past MAX_PINS is opened again for its copy, inside the root under
