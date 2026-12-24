@@ -208,8 +208,10 @@ only. With no such `libc.so.6`, the old value is the only one.
 - **No loader cache.** A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
   an `--add-binary` library that brings libraries of its own.
-- **Soname check.** `ldconfig` names a link after each library's soname. So before it runs,
-  Scratchsmith checks every ELF in the tree. It refuses one whose soname has
+- **Soname links.** For a glibc image, Scratchsmith makes a link named for each library's soname
+  next to the library, as `ldconfig` would. The host's `ldconfig` runs with `-X`, so it makes no link.
+- **Soname check.** Before `ldconfig` runs, Scratchsmith also checks every ELF in the tree. It
+  refuses one whose soname has
   [a `..` part](deprecations.md#soname-with-a-dot-dot-part), or that has
   [more than 65536 `DT_SONAME` entries to check](deprecations.md#an-elf-with-more-than-65536-dt_soname-entries-to-check).
 

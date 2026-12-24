@@ -426,6 +426,9 @@ release is under each of them, with the part that changed.
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
+- Through 2.7.1:
+    - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
+      a soname that only `ldconfig` of glibc 2.31 or later reads
 
 </details>
 
@@ -551,14 +554,17 @@ as for a glibc binary.
 
 </summary>
 
-`ldconfig`, which builds the image's loader cache for a binary of the host's architecture, makes
-a link named for each library's soname (`DT_SONAME`) next to the library. The soname comes from
-the file. Through 2.5.0, a soname with a `..` part, such as `../../../bin/sh`, had `ldconfig`
-make that link elsewhere in the image, or replace a link staged there. An older `ldconfig` may
-make it outside the staging directory, on the host.
+`ldconfig` builds the image's loader cache for a binary of the host's architecture. Through 2.7.1,
+it also made a link named for each library's soname (`DT_SONAME`) next to the library. The soname
+comes from the file. Through 2.5.0, a soname with a `..` part, such as `../../../bin/sh`, had
+`ldconfig` make that link elsewhere in the image or, in a pack without root, outside the staging
+directory, on the host. It could also replace a file there. From 2.6.0 through 2.7.1, `pack` refused
+such a soname, but it did not see each one that `ldconfig` of glibc 2.31 or later reads from a
+crafted file.
 
-Now `pack` reads the soname of every ELF in the image before `ldconfig` runs, refuses one with a
-`..` part, and exits `1`. The loader matches a soname against the names that other files need,
+Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before
+that, `pack` reads the soname of every ELF in the image as each version of `ldconfig` does, refuses
+one with a `..` part, and exits `1`. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain

@@ -2,7 +2,8 @@
 //! of another architecture and writes an empty cache, so a foreign-arch pack builds it here.
 //! It scans the staged directories the way `ldconfig -r` does (glibc 2.39 `elf/ldconfig.c`
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
-//! pack keeps the host's `ldconfig`.
+//! pack keeps the cache of the host's `ldconfig`, but makes the soname links here
+//! (`link_sonames`).
 
 use crate::display::printable;
 use crate::resolver::{canonical_in, is_dso};
@@ -60,9 +61,49 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
     encode(&scan(root, conf_dirs, machine)?)
 }
 
+/// Make the soname links that `ldconfig -r root` would make for the same directories, each in the
+/// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X`
+/// and makes no link. A name too long for a file gets no link, as with `ldconfig`.
+///
+/// # Errors
+///
+/// Fails if a link cannot be made for another reason, or a wrong one not removed.
+pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<()> {
+    if target(machine).is_none() {
+        // No supported host: `scan` does not know its libraries.
+        return Ok(());
+    }
+    scan_with(
+        root,
+        conf_dirs,
+        machine,
+        |root, dir, name, soname| match link_soname(root, dir, name, soname) {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidFilename) =>
+            {
+                Ok(())
+            }
+            made => made,
+        },
+    )
+    .map(drop)
+}
+
 /// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
 /// replaces a wrong one.
 pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<Entry>> {
+    scan_with(root, conf_dirs, machine, link_soname)
+}
+
+// `link` makes the link of a soname, from the root, the directory, the library's name and the
+// soname.
+fn scan_with(
+    root: &Path,
+    conf_dirs: &[PathBuf],
+    machine: u16,
+    link: impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
+) -> Result<Vec<Entry>> {
     let (flags, triplet, signed) = target(machine).with_context(|| {
         format!(
             "no loader cache format for {}",
@@ -102,7 +143,7 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
         if !seen.insert((meta.dev(), meta.ino())) {
             continue;
         }
-        for soname in search_dir(root, &host, machine, signed)? {
+        for soname in search_dir(root, &host, machine, signed, &link)? {
             let mut path = shown.to_vec();
             path.push(b'/');
             path.extend_from_slice(&soname);
@@ -126,7 +167,13 @@ struct Dlib {
 }
 
 // The sonames that ldconfig caches for one directory, creating the soname links it would.
-fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec<Vec<u8>>> {
+fn search_dir(
+    root: &Path,
+    dir: &Path,
+    machine: u16,
+    signed: bool,
+    link: &impl Fn(&Path, &Path, &[u8], &[u8]) -> Result<()>,
+) -> Result<Vec<Vec<u8>>> {
     let Ok(listing) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
@@ -197,7 +244,7 @@ fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec
 
     for d in &dlibs {
         if !d.is_link && d.name != d.soname {
-            link_soname(dir, &d.name, &d.soname)?;
+            link(root, dir, &d.name, &d.soname)?;
         }
     }
     Ok(dlibs.into_iter().map(|d| d.soname).collect())
@@ -205,12 +252,17 @@ fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec
 
 // `create_links`: point the soname at the library unless a file already holds that name or
 // a link to it already resolves to the same file.
-fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
+fn link_soname(root: &Path, dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
     let name = Path::new(std::ffi::OsStr::from_bytes(name));
     let at = dir.join(std::ffi::OsStr::from_bytes(soname));
+    let file = |path: &Path| {
+        let meta = std::fs::metadata(canonical_in(root, path)?).ok()?;
+        Some((meta.dev(), meta.ino()))
+    };
     match std::fs::symlink_metadata(&at) {
         Ok(m) if !m.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(&at).is_ok_and(|t| t == name) => return Ok(()),
+        Ok(_) if file(&at).is_some_and(|f| Some(f) == file(&dir.join(name))) => return Ok(()),
         Ok(_) => {
             std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?;
         }
@@ -221,7 +273,9 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 
 /// Every DT_SONAME name an ELF holds, read as glibc's ldconfig (`process_elf_file`) reads it:
 /// the dynamic entries at the last PT_DYNAMIC, walked to DT_NULL, and the string table at the
-/// first DT_STRTAB less the first PT_LOAD's `p_vaddr - p_offset`. Each name runs to its NUL or
+/// first DT_STRTAB less a load address. Up to glibc 2.30, that is the first PT_LOAD's
+/// `p_vaddr - p_offset`. From 2.31 on, it is that of the first PT_LOAD whose bytes hold the
+/// table, or 0 when none does. The names are read both ways. Each name runs to its NUL or
 /// to the end of the file, since ldconfig maps the file and the rest of the page reads as zeros.
 /// ldconfig reads the fields in the host's byte order, so the names are read in that order and
 /// in the file's. The bytes are untrusted. The list errs wide: a caller refuses a name, and a
@@ -614,27 +668,41 @@ fn soname_starts<B: SonameBytes + ?Sized>(
     // ELF32 value is 32 bits wide and cannot wrap the pointer, so there it goes below the file.
     // ldconfig's `check_ptr` refuses a table outside the file, but a name's offset can wrap back
     // in, so the table is not bounded here: only each name is, which errs wide.
-    let Some(strings) = entries().find(|e| e.0 == DT_STRTAB).and_then(|e| {
-        if wide {
-            Some(e.1.wrapping_sub(loadaddr))
-        } else {
-            e.1.checked_sub(loadaddr)
-        }
-    }) else {
+    let Some((_, table)) = entries().find(|e| e.0 == DT_STRTAB) else {
         return ControlFlow::Continue(());
     };
-    for (tag, val) in entries() {
-        if tag != DT_SONAME {
-            continue;
+    let first = if wide {
+        Some(table.wrapping_sub(loadaddr))
+    } else {
+        table.checked_sub(loadaddr)
+    };
+    // The rule of glibc 2.31 and later.
+    let holding = (0..phnum)
+        .map_while(|i| phoff.checked_add(i.checked_mul(phsize)?))
+        .filter(|&ph| field(ph, 4) == u64::from(PT_LOAD))
+        .find_map(|ph| {
+            let vaddr = field(ph + vaddr_at, addr);
+            let held = table.checked_sub(vaddr)? < field(ph + filesz_at, addr);
+            held.then(|| vaddr.wrapping_sub(field(ph + off_at, addr)))
+        });
+    let holding = Some(table.wrapping_sub(holding.unwrap_or(0)) & mask);
+    for strings in [first, holding.filter(|_| holding != first)]
+        .into_iter()
+        .flatten()
+    {
+        for (tag, val) in entries() {
+            if tag != DT_SONAME {
+                continue;
+            }
+            // `dynamic_strings + d_val` wraps too. ldconfig skips a library with a name outside
+            // the file; the names inside it are still read here, to err wide.
+            // `check_ptr` accepts a pointer at the end of the file, where the name reads as empty.
+            let start = strings.wrapping_add(val);
+            if start > len {
+                continue;
+            }
+            found(start)?;
         }
-        // `dynamic_strings + d_val` wraps too. ldconfig skips a library with a name outside the
-        // file; the names inside it are still read here, to err wide.
-        // `check_ptr` accepts a pointer at the end of the file, where the name reads as empty.
-        let start = strings.wrapping_add(val);
-        if start > len {
-            continue;
-        }
-        found(start)?;
     }
     ControlFlow::Continue(())
 }
@@ -941,6 +1009,17 @@ pub(crate) mod tests {
         );
     }
 
+    fn host_ldconfig() -> Option<&'static str> {
+        ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"]
+            .into_iter()
+            .find(|p| {
+                std::process::Command::new(p)
+                    .arg("--version")
+                    .output()
+                    .is_ok()
+            })
+    }
+
     // R4's oracle: the host's own ldconfig on the same tree gives the same entries, in the
     // same order, and makes the same links.
     #[test]
@@ -949,15 +1028,7 @@ pub(crate) mod tests {
             crate::test_support::skip_optional("the tree is laid out for an x86_64 host");
             return;
         }
-        let ldconfig = ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"]
-            .into_iter()
-            .find(|p| {
-                std::process::Command::new(p)
-                    .arg("--version")
-                    .output()
-                    .is_ok()
-            });
-        let ldconfig = required!(ldconfig, "ldconfig is not installed");
+        let ldconfig = required!(host_ldconfig(), "ldconfig is not installed");
         let theirs = tempfile::tempdir().unwrap();
         let ours = tempfile::tempdir().unwrap();
         tree(theirs.path(), EM_X86_64);
@@ -982,6 +1053,49 @@ pub(crate) mod tests {
         let entries = scan(ours.path(), &conf(), EM_X86_64).unwrap();
         assert_eq!(shown(&entries), shown(&host));
         assert_eq!(links(ours.path()), links(theirs.path()));
+    }
+
+    // A pack makes the soname links itself, then runs `ldconfig -X`. That gives the links and the
+    // cache of a plain `ldconfig` run, with a link that leads to its library over another link.
+    #[test]
+    fn link_sonames_and_ldconfig_x_match_a_plain_ldconfig_run() {
+        if crate::resolver::host_machine() != EM_X86_64 {
+            crate::test_support::skip_optional("the tree is laid out for an x86_64 host");
+            return;
+        }
+        let ldconfig = required!(host_ldconfig(), "ldconfig is not installed");
+        let theirs = tempfile::tempdir().unwrap();
+        let ours = tempfile::tempdir().unwrap();
+        for root in [theirs.path(), ours.path()] {
+            tree(root, EM_X86_64);
+            let dso = tiny_dso(EM_X86_64, Some("libchain.so.1"));
+            put(root, "/opt/app/lib/libchain.so.1.2.3", &dso);
+            link(root, "/opt/app/lib/libchain.so.1.2", "libchain.so.1.2.3");
+            link(root, "/opt/app/lib/libchain.so.1", "libchain.so.1.2");
+            // Too long for a file name: no link, and no error.
+            let long = format!("lib{}.so.1", "x".repeat(300));
+            put(
+                root,
+                "/opt/app/lib/liblong.so.1",
+                &tiny_dso(EM_X86_64, Some(&long)),
+            );
+            put(root, "/etc/ld.so.conf", (CONF.join("\n") + "\n").as_bytes());
+        }
+        let before = links(ours.path());
+        link_sonames(ours.path(), &conf(), EM_X86_64).unwrap();
+        assert_ne!(links(ours.path()), before);
+        for (root, flags) in [(theirs.path(), &[][..]), (ours.path(), &["-X"][..])] {
+            let out = std::process::Command::new(ldconfig)
+                .arg("-r")
+                .arg(root)
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        assert_eq!(links(ours.path()), links(theirs.path()));
+        let cache = |root: &Path| parse(&fs::read(root.join("etc/ld.so.cache")).unwrap()).unwrap();
+        assert_eq!(shown(&cache(ours.path())), shown(&cache(theirs.path())));
     }
 
     #[test]
@@ -1476,21 +1590,34 @@ pub(crate) mod tests {
         }
     }
 
+    // glibc up to 2.30 takes the load address from the first PT_LOAD, and later versions from the
+    // one that holds the string table, or 0 when none does. Each rule finds another name here.
     #[test]
-    fn raw_sonames_takes_the_load_address_from_the_first_pt_load_only() {
-        // The first PT_LOAD has an offset and an address that differ from each other, and
-        // the second a different difference, which would move the string table elsewhere.
+    fn raw_sonames_takes_the_load_address_as_each_glibc_does() {
         for wide in [false, true] {
             let class = if wide { 2 } else { 1 };
-            let l = Layout {
-                loads: &[(0x40, 0x1_0040 + 0x40), (0x80, 0x9_0000)],
-                ..plain(wide, 0x100, b"libfirst.so")
-            };
-            assert_eq!(
-                raw_sonames(&elf(class, 1, &[l])),
-                vec![b"libfirst.so".to_vec()],
-                "wide {wide}"
-            );
+            for held in [true, false] {
+                let l = Layout {
+                    loads: &[(0, 0x1000), (0x600, 0x1000)],
+                    ..plain(wide, 0x100, b"libfirst.so")
+                };
+                let mut file = elf(class, 1, &[l]);
+                let (phsize, filesz_at, word) = if wide { (56, 32, 8) } else { (32, 16, 4) };
+                // After three program headers and three dynamic entries, at offset 1.
+                let name = 0x100 + 3 * phsize + 3 * 2 * word + 1;
+                assert!(file[name..].starts_with(b"libfirst.so"));
+                if held {
+                    let filesz = 0x100 + phsize + filesz_at;
+                    put_word(&mut file, filesz, word, true, 0x1000);
+                }
+                let second = name + if held { 0x600 } else { 0x1000 };
+                file.resize(second, 0);
+                file.extend(b"../x.so\0");
+                let case = format!("wide {wide}, held {held}");
+                let want = [b"libfirst.so".to_vec(), b"../x.so".to_vec()];
+                assert_eq!(raw_sonames(&file), want, "{case}");
+                assert_eq!(climbing_soname(&file), Some(b"../x.so".to_vec()), "{case}");
+            }
         }
     }
 
@@ -1696,19 +1823,19 @@ pub(crate) mod tests {
         };
         symlink("libr.so.1.0", dir.join("libr.so.1")).unwrap();
         age("libr.so.1");
-        link_soname(dir, b"libr.so.1.0", b"libr.so.1").unwrap();
+        link_soname(dir, dir, b"libr.so.1.0", b"libr.so.1").unwrap();
         let kept = fs::symlink_metadata(dir.join("libr.so.1")).unwrap();
         assert_eq!(kept.mtime(), 1000, "a right link is kept as it is");
 
         symlink("libother.so", dir.join("libw.so.1")).unwrap();
-        link_soname(dir, b"libw.so.1.0", b"libw.so.1").unwrap();
+        link_soname(dir, dir, b"libw.so.1.0", b"libw.so.1").unwrap();
         assert_eq!(
             fs::read_link(dir.join("libw.so.1")).unwrap(),
             Path::new("libw.so.1.0")
         );
 
         fs::write(dir.join("libf.so.1"), b"file").unwrap();
-        link_soname(dir, b"libf.so.1.0", b"libf.so.1").unwrap();
+        link_soname(dir, dir, b"libf.so.1.0", b"libf.so.1").unwrap();
         assert_eq!(fs::read(dir.join("libf.so.1")).unwrap(), b"file");
     }
 
@@ -1718,7 +1845,7 @@ pub(crate) mod tests {
     fn a_failed_soname_link_escapes_its_path() {
         let tmp = tempfile::tempdir().unwrap();
         let soname = [&b"lib\x1b[2J"[..], &[b'x'; 300]].concat();
-        let err = link_soname(tmp.path(), b"libx.so.1.0", &soname).unwrap_err();
+        let err = link_soname(tmp.path(), tmp.path(), b"libx.so.1.0", &soname).unwrap_err();
         let err = format!("{err:#}");
         assert!(err.contains("linking"), "{err}");
         assert!(!err.contains('\x1b'), "{err}");

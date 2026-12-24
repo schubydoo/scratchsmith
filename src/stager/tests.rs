@@ -3233,9 +3233,8 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-// F4: the host's ldconfig makes a link named for a library's DT_SONAME. With `..` in it,
-// glibc 2.39's ldconfig put that link at the root of the image (and an older one may walk
-// out of it). The soname is refused before ldconfig runs, so no link is made.
+// F4: a link named for a library's DT_SONAME with `..` in it would leave the library's
+// directory. The soname is refused before any link is made and before ldconfig runs.
 #[test]
 fn a_soname_with_a_dotdot_part_is_refused_before_ldconfig_runs() {
     use crate::ldcache::tests::tiny_dso_bytes;
@@ -3290,6 +3289,70 @@ fn a_soname_with_a_dotdot_part_is_refused_before_ldconfig_runs() {
             &tiny_dso_bytes(62, Some(soname)),
         );
         refuse_climbing_sonames(&dest).unwrap();
+    }
+}
+
+// A library whose DT_SONAME reads as `soname` by the rule of glibc 2.31 and later, and as a plain
+// name by the older one: its only PT_LOAD holds no bytes, and its offset moves the string table.
+fn two_soname_dso(soname: &[u8]) -> Vec<u8> {
+    let mut bytes =
+        crate::ldcache::tests::tiny_dso_bytes(crate::resolver::host_machine(), Some(soname));
+    let moved = bytes.len() - (soname.len() + 2);
+    let at = bytes.len() - (soname.len() + 1);
+    bytes.extend(b"libplain.so.1\0");
+    let plain = bytes.len() - b"libplain.so.1\0".len();
+    assert_eq!(bytes[moved], 0, "the string table starts there");
+    let p_offset = (plain - at) as u64;
+    bytes[64 + 8..64 + 16].copy_from_slice(&p_offset.to_le_bytes());
+    bytes[64 + 32..64 + 40].copy_from_slice(&0u64.to_le_bytes()); // p_filesz
+    bytes
+}
+
+// `ldconfig -X` makes no link, so the cache step does: a library whose file name is not its soname.
+#[test]
+fn the_cache_step_makes_the_soname_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let lib = "/usr/lib/libfoo.so.1.0";
+    let res = Resolution {
+        libs: vec![ResolvedLib {
+            soname: "libfoo.so.1.0".into(),
+            path: PathBuf::from(lib),
+        }],
+        ..Default::default()
+    };
+    let machine = crate::resolver::host_machine();
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libfoo.so.1"));
+    make_file(&under(&dest, Path::new(lib)), &bytes);
+    generate_ld_cache(&dest, &res).unwrap();
+    let link = fs::read_link(dest.join("usr/lib/libfoo.so.1")).unwrap();
+    assert_eq!(link, Path::new("libfoo.so.1.0"));
+}
+
+// The soname of such a library is refused, and ldconfig makes no link even for a name that the
+// check does not see: nothing beside the staging root is made, replaced or removed.
+#[test]
+fn ldconfig_changes_nothing_outside_the_staging_root() {
+    let machine = crate::resolver::host_machine();
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let kept = make_file(&tmp.path().join("kept"), b"KEPT");
+    for name in ["kept", "made"] {
+        let _ = fs::remove_dir_all(&dest);
+        let soname = format!("../../../{name}");
+        let lib = under(&dest, Path::new("/usr/lib/libfoo.so.1.0"));
+        make_file(&lib, &two_soname_dso(soname.as_bytes()));
+        make_file(&dest.join("etc/ld.so.conf"), b"/usr/lib\n");
+        let err = refuse_climbing_sonames(&dest).unwrap_err().to_string();
+        assert!(err.contains(&format!("has the soname {soname},")), "{err}");
+
+        crate::ldcache::link_sonames(&dest, &["/usr/lib".into()], machine).unwrap();
+        run_ldconfig(&dest).unwrap();
+        assert!(dest.join("etc/ld.so.cache").exists());
+        assert!(!kept.is_symlink(), "{name}");
+        assert_eq!(fs::read(&kept).unwrap(), b"KEPT", "{name}");
+        let beside = fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(beside, 2, "{name}: only dest and kept");
     }
 }
 

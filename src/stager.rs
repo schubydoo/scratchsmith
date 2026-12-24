@@ -2275,8 +2275,8 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
 }
 
 // Regenerate /etc/ld.so.cache inside the staged root. A fresh root has no
-// ld.so.conf, so write one listing every dir we staged into, then let ldconfig
-// (which knows the glibc cache format) build the cache against that root. The host's
+// ld.so.conf, so write one listing every dir we staged into, make the soname links, then let
+// ldconfig (which knows the glibc cache format) build the cache against that root. The host's
 // ldconfig skips libraries of another architecture, so for a loader of another
 // architecture the cache is built in Rust instead (`ldcache`).
 fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
@@ -2299,12 +2299,13 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
     }
     write_into(dest, Path::new("/etc/ld.so.conf"), body.as_bytes())?;
 
+    let dirs: Vec<PathBuf> = dirs.into_iter().collect();
     if let Some(machine) = foreign_loader(resolution) {
-        let dirs: Vec<PathBuf> = dirs.iter().cloned().collect();
         let cache = crate::ldcache::build(dest, &dirs, machine)?;
         write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
     } else {
         refuse_climbing_sonames(dest)?;
+        crate::ldcache::link_sonames(dest, &dirs, crate::resolver::host_machine())?;
         run_ldconfig(dest)?;
     }
 
@@ -2632,15 +2633,14 @@ fn soname_context(soname: &str) -> String {
 // copies.
 const SONAME_SHOWN_MAX: usize = crate::ldcache::NAME_KEPT_MAX;
 
-// The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
-// does not check that the name stays in that directory (F4). glibc 2.39 keeps the link inside
-// the root, but a `..` in the name still puts it anywhere in the image, over a link staged
-// there, and an older ldconfig may walk out of the root. DT_SONAME comes from the file, so a
-// name with a `..` part is refused. No library needs one: the loader matches DT_SONAME against
+// ldconfig would make a link named for each library's DT_SONAME next to the library, and does
+// not check that the name stays in that directory (F4): run without root, it follows a `..` in
+// the name out of the staging root too. So `ldcache` makes the links, none for a name with `/`,
+// and ldconfig runs with `-X`. This check is the second guard: DT_SONAME comes from the file, so
+// a name with a `..` part is refused. No library needs one: the loader matches DT_SONAME against
 // DT_NEEDED names, and a name with `..` is one no build tool writes. ldconfig scans more than
 // the listed directories (its own system and hwcaps directories), and a library link can
-// lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
-// (`ldcache`) makes no link for a name with `/`.
+// lead to a file of any name, so every ELF in the tree is checked.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig
 // touches (TASK-554), with at most a few blocks, 65536 name starts (all readings together)
 // and the first 256 bytes of a refused name held at a time (TASK-584, TASK-605), and in time
@@ -2692,8 +2692,8 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
                 n => format!("…(+{n} bytes)"),
             };
             bail!(
-                "{} has the soname {}{cut}, and its `..` would have ldconfig make a link outside \
-                 the library's directory. Refusing it, because the name comes from the file. \
+                "{} has the soname {}{cut}, and its `..` names a file outside the library's \
+                 directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
                 printable(&image),
                 crate::display::escape_for_display(&String::from_utf8_lossy(kept))
@@ -2703,11 +2703,12 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     Ok(())
 }
 
-// Run ldconfig against `root`. ldconfig lives in a system sbin that is not always
-// on PATH, so try the usual locations; a genuine failure is reported, not skipped.
+// Run ldconfig against `root`. It makes no soname link (`-X`): see `refuse_climbing_sonames`.
+// ldconfig lives in a system sbin that is not always on PATH, so try the usual locations; a
+// genuine failure is reported, not skipped.
 fn run_ldconfig(root: &Path) -> Result<()> {
     for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
-        match Command::new(prog).arg("-r").arg(root).output() {
+        match Command::new(prog).arg("-r").arg(root).arg("-X").output() {
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => {
                 let said = crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES);
