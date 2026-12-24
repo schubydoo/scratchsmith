@@ -758,7 +758,7 @@ scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the st
 ```
 
 Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where you run `pack`, in
-place of an old one or a link. A path that you name is written through a link or into a pipe.
+place of an old one or a link.
 
 Other sections hold the related rules:
 
@@ -816,23 +816,24 @@ The pack cannot see a loss in these cases:
 #### The configuration of syft and grype
 
 syft and grype start in a private folder in `$TMPDIR` (or in `/`, if there can be none), so they do not
-read a `.grype.yaml`, a `.syft/config.yaml` or a similar file in the directory where you run `pack`. A
-warning names such a file. To use it, for a project that you trust, set the variable of the tool:
+read a `.grype.yaml`, a `.syft/config.yaml` or a similar file in the directory where you run `pack`. In
+your home directory, a `.grype.yaml` or `.syft.yaml` still applies, but a `.syft/config.yaml` does not.
+A warning names a file that is left out. To use it, for a project that you trust, set the variable of
+the tool:
 
 ```sh
 GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
 The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`. Without the variable, it reads
-the ones in your home directory and in an XDG configuration directory.
+`~/.grype.yaml` or `~/.syft.yaml`, and the ones in an XDG configuration directory.
 
 A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
 that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work, and if
 it has a comma, one in `GRYPE_CONFIG`, `SYFT_CONFIG` or `GRYPE_VEX_DOCUMENTS` needs a writable
 `$TMPDIR`. A relative path inside a configuration file, such as `log.file`, starts at the private
-folder, which is gone after the run, so write an absolute path there. If you turn on syft's
-search for licenses in `vendor` and name no directory, it still reads the one where you run `pack`, but
-not if syft starts in `/`.
+folder, which is gone after the run, so write an absolute path there. If syft starts in `/`, its search
+for licenses does not find the `vendor` directory where you run `pack`.
 
 ### Compress with UPX
 
@@ -3002,7 +3003,7 @@ so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
 If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
-that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` directory beside the
+that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
 default `sbom.json`. Remove the output directory before you pack again. The directory of the program
 is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. The copy of a package
 database is `scratchsmith-db-*`, and it can also be in

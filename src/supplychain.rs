@@ -572,11 +572,7 @@ fn unread_configuration(tool: &str) -> Vec<String> {
     let names = kinds.into_iter().flatten().flat_map(|kind| {
         ["json", "toml", "yaml", "yml", "dotenv", "env"].map(|ext| format!("{kind}.{ext}"))
     });
-    let there = |name: &String| {
-        Path::new(name)
-            .symlink_metadata()
-            .is_ok_and(|m| !m.is_dir())
-    };
+    let there = |name: &String| std::fs::metadata(name).is_ok_and(|m| !m.is_dir());
     names.filter(there).collect()
 }
 
@@ -648,7 +644,10 @@ fn run_traced(
     }
     // syft looks for `vendor` in its working directory if the user turned the search for licenses
     // there on and named no directory.
-    if let Some(own) = own.as_ref().filter(|_| Path::new("vendor").is_dir()) {
+    if let Some(own) = own
+        .as_ref()
+        .filter(|_| tool == "syft" && Path::new("vendor").is_dir())
+    {
         let _ =
             std::os::unix::fs::symlink(absolute(Path::new("vendor")), own.path().join("vendor"));
     }

@@ -5181,7 +5181,8 @@ case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
             } else {
                 let private = format!("{tool} in {at}/t/.tmp");
                 assert!(start.starts_with(&private), "{name}: {asked}");
-                assert!(start.ends_with(" with [vendor module]"), "{name}: {asked}");
+                let holds = [" with [vendor module]", " with [ ]"][line / 2];
+                assert!(start.ends_with(holds), "{name}: {asked}");
             }
             let settings = format!("{} {at}/db {at}/home", own[line / 2]);
             assert_eq!(lines[line + 1], settings, "{name}: {asked}");
@@ -5202,9 +5203,15 @@ fn a_configuration_beside_the_project_that_is_not_read_warns() {
     let grype = r#"echo '{"matches":[]}'"#;
     std::fs::create_dir_all(base.join(".syft")).unwrap();
     let tools = fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
-    // Never opened, and with `.ini` the tool failed.
-    std::os::unix::fs::symlink("nowhere", base.join(".syft.yaml")).unwrap();
-    for name in [".syft/config.json", ".syft.ini", ".grype.toml"] {
+    // The tools never read a dangling link, and they failed with `.ini`.
+    std::os::unix::fs::symlink("nowhere", base.join(".syft.json")).unwrap();
+    std::os::unix::fs::symlink("../own.yaml", base.join(".syft.yaml")).unwrap();
+    for name in [
+        "../own.yaml",
+        ".syft/config.json",
+        ".syft.ini",
+        ".grype.toml",
+    ] {
         std::fs::write(base.join(name), "").unwrap();
     }
     let here = base.to_str().unwrap();

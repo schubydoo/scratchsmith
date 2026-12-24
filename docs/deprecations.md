@@ -863,19 +863,19 @@ more room.
 
 </summary>
 
-syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`, from the
-directory where they start. Through 2.7.1, that was the directory where you run `pack`, so a project
-could change what `--scan-fail-on` and `--sbom` report on it, and where the tools write their files.
-Now the tools start in another directory, and such a file has no effect unless you run `pack` in
-your home directory. The gate can then fail on a finding that the file left out. A warning names the
-file.
+Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
+from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
+report on it, and where the tools write their files. Now the tools start in another directory, and such
+a file has no effect. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
+gate can then fail on a finding that the file left out. A warning names the file.
 
-To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`.
+To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. With a
+relative path from a directory whose path has a comma, the pack exits `1` if `$TMPDIR` is not writable.
 [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
 applies, and where a relative path starts now.
 
-A script in place of syft or grype starts in the other directory too. If it passes its working
-directory on, such as with `docker run -v "$PWD:$PWD"`, name the directories by their paths instead.
+A script in place of syft or grype starts in the other directory too, so it
+[must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
 
 </details>
 
