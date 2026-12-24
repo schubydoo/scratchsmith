@@ -180,7 +180,7 @@ the SBOM is complete.
 
 ### With cosign directly
 
-Use cosign 3.1.6 or later here: older versions of cosign 3 also exit `0` for an image that has only an
+If you use cosign 3, use 3.1.6 or later: older versions of it also exit `0` for an image that has only an
 attestation.
 
 ```sh

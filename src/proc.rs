@@ -713,7 +713,8 @@ pub struct LiveQuote {
 
 /// The most bytes in a line of [`LiveQuote`]. The filter of GitHub Actions ends a line longer than
 /// `LONGEST_LINE`, and the rest would show without a bar. It counts after its own rewrite, which
-/// makes 8 bytes of the 3 in `##[`. Public for the fuzz target.
+/// makes 8 bytes of the 3 in `##[`. A `::` grows more, but only at the start of a line, where the
+/// bar is. Public for the fuzz target.
 #[doc(hidden)]
 pub const LIVE_LINE_MAX: usize = crate::actions::LONGEST_LINE / 3;
 
@@ -889,7 +890,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_live_quote_shows_each_part_at_once_and_never_breaks_a_line() {
+    fn a_live_quote_shows_each_part_at_once_and_breaks_no_short_line() {
         let quote = |parts: &[&[u8]]| {
             let mut quote = LiveQuote::default();
             let mut shown: Vec<String> = parts.iter().map(|part| quote.feed(part)).collect();
