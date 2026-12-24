@@ -105,7 +105,7 @@ fn run_within(
             layers.len()
         );
     }
-    let diff_ids = diff_ids(&blobs, &manifest, layers.len())?;
+    let diff_ids = diff_ids(&blobs, manifest, layers.len())?;
 
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     let mut files = 0usize;
