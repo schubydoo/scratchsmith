@@ -625,6 +625,26 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
     }
 }
 
+// Part of the one warning of a `--platform` run that applied `pick`, if it must give one. It never
+// warns of the images that it passes over in the index.
+fn pick_warning(spec: &Spec, expect: &Expect, pick: &Pick) -> Option<&'static str> {
+    match pick {
+        Pick::First => expect
+            .unnamed
+            .then_some("names no layers in rootfs.diff_ids"),
+        // manifest.json then lists the first image, whose config names no platform.
+        Pick::Image(i) if spec.docker_manifest % 32 == 11 => {
+            assert!(
+                spec.images[*i].by_config,
+                "unpack applied an image whose config names no platform either, so docker load could \
+                 run the one in manifest.json"
+            );
+            Some("in place of it, manifest.json names config")
+        }
+        _ => None,
+    }
+}
+
 // Whether `read_archive` and the manifest.json check have nothing to refuse, so that the pick
 // alone decides the outcome.
 fn sound_layout(spec: &Spec) -> bool {
@@ -932,11 +952,15 @@ fuzz_target!(|spec: Spec| {
                 ),
                 _ => panic!("{wanted}: {expected:?} expected, not an unpacked image"),
             }
-            // A pick applies one image and names it, so it warns only of a config that names no layers.
-            assert_eq!(
-                report.warnings.is_empty(),
-                !(expect.unnamed && matches!(expected, Pick::First)),
-                "{:?}",
+            let want = pick_warning(&spec, &expect, &expected);
+            assert!(
+                report.warnings.len() == usize::from(want.is_some())
+                    && report
+                        .warnings
+                        .iter()
+                        .zip(want)
+                        .all(|(w, want)| w.contains(want)),
+                "{expected:?}: {want:?} expected, not {:?}",
                 report.warnings
             );
         }
