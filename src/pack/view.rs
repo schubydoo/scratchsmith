@@ -1,14 +1,14 @@
-//! What syft and grype read when the staged tree holds a link that `--symlinks` kept (TASK-812). Its
-//! value counts from the root of the image, but both tools can follow it to files of the host, as when
-//! it goes through a second link, and then list what is not in the image. So they get a second tree of
-//! the same files, in which each link leads where the image's own leads.
+//! What syft and grype read when the staged tree holds a link that `--symlinks` kept (TASK-812). It
+//! leads to a place in the image, but syft and grype could follow it to files of the host, and then
+//! list what is not in the image. So they get a second tree of the same files, in which each link leads
+//! where the image's own leads.
 
 use super::output::{self, SbomFile};
 use super::{staged_meta, Goes, PackOptions};
 use crate::display::printable;
 use crate::stager::{self, AddFile, SymlinkMode};
 use crate::supplychain::{self, Loss, SbomFormat};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -19,18 +19,21 @@ fn keeps_links(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> bool {
     mode != SymlinkMode::CopyAll && files.iter().any(is_link)
 }
 
-/// The second tree. A drop removes it.
+/// The second tree, with each file and link of the image. A drop removes it.
 pub(super) struct View {
     dir: tempfile::TempDir,
     root: PathBuf,
-    /// The staged files that it does not hold, by their path in the image, with the reason.
-    left_out: Vec<(PathBuf, std::io::Error)>,
 }
 
-const ROOM: &str = "Set TMPDIR to a writable directory with room for a copy of the rootfs";
+// The entries that a view cannot hold, by their path in the image, with the reason.
+type LeftOut = Vec<(PathBuf, std::io::Error)>;
 
-// Where a view can go, the first choice first: on the file system of the staged files, and where the
-// paths are no longer than theirs.
+// Two copies, as the stage is there too, also for a pack that now stages in its output directory.
+const ROOM: &str = "Set TMPDIR to a writable directory with room for two copies of the rootfs";
+
+// Where a view can go, the first choice first. The first place is on the file system of the staged
+// files, but its paths are longer than theirs. Those in the directory that holds a private stage are
+// as long as theirs.
 fn places(dest: &Path, goes: Goes) -> Vec<PathBuf> {
     let (own, output) = match goes {
         Goes::Stays {
@@ -52,9 +55,9 @@ fn places(dest: &Path, goes: Goes) -> Vec<PathBuf> {
 }
 
 impl View {
-    /// The view of the staged tree at `dest`, if syft or grype runs and the tree keeps a link. With
-    /// it, or in place of it, what the tools then miss or see too much of, for a warning or the error
-    /// of a gate.
+    /// The view of the staged tree at `dest`, if syft or grype runs and the tree keeps a link. If no
+    /// place can hold it, there is a warning in its place, and the tools read `dest` itself. A gate
+    /// goes on then: grype misses no file there.
     pub(super) fn for_tools(
         dest: &Path,
         opts: &PackOptions,
@@ -70,54 +73,57 @@ impl View {
             return (None, None);
         }
         match Self::make(dest, &places(dest, goes)) {
-            Ok(view) => {
-                let warning = view.warning(tools, results);
-                (Some(view), warning)
-            }
+            Ok(view) => (Some(view), None),
             Err(why) => {
                 let warning = format!(
                     "cannot make a tree for {tools} in which each link leads where it leads in the \
-                     image ({why:#}), so {results} can list files that the image does not hold. {ROOM}"
+                     image, so {results} can list files that the image does not hold: {why}"
                 );
                 (None, Some(warning))
             }
         }
     }
 
-    // In the first of `places` that can hold each file, or else in the one that leaves out the fewest.
-    fn make(dest: &Path, places: &[PathBuf]) -> Result<Self> {
-        let mut best: Option<Self> = None;
+    // In the first of `places` that can hold each entry. The error is about the place that leaves out
+    // the fewest, with what to do.
+    fn make(dest: &Path, places: &[PathBuf]) -> std::result::Result<Self, String> {
+        let mut fewest: Option<(&Path, LeftOut)> = None;
         let mut failed = None;
         for place in places {
             let made = crate::tempdir::private_tempdir_in(place, ".tmp")
-                .and_then(|dir| Self::fill(dest, dir, best.as_ref()));
+                .and_then(|dir| Self::fill(dest, dir));
             match made {
-                Ok(view) if view.left_out.is_empty() => return Ok(view),
-                Ok(view) => {
-                    let fewest = best.as_ref().map(|best| best.left_out.len());
-                    if fewest.is_none_or(|fewest| view.left_out.len() < fewest) {
-                        best = Some(view);
+                Ok((view, left_out)) if left_out.is_empty() => return Ok(view),
+                Ok((_, left_out)) => {
+                    if fewest
+                        .as_ref()
+                        .is_none_or(|(_, f)| left_out.len() < f.len())
+                    {
+                        fewest = Some((place, left_out));
                     }
                 }
                 Err(e) => {
-                    failed.get_or_insert(anyhow!("{}: {e}", printable(place)));
+                    failed.get_or_insert(format!("{}: {e}", printable(place)));
                 }
             }
         }
-        best.ok_or_else(|| failed.unwrap_or_else(|| anyhow!("no other user may change its place")))
+        if let Some((place, left_out)) = fewest {
+            return Err(cannot_hold(place, &left_out));
+        }
+        let why = failed.unwrap_or_else(|| "no directory that other users cannot change".into());
+        Err(format!("{why}. {ROOM}"))
     }
 
     // The walk goes by path. In an output directory that another user can write to, that user can swap
     // an entry meanwhile, as before there was a view.
-    fn fill(dest: &Path, dir: tempfile::TempDir, other: Option<&Self>) -> std::io::Result<Self> {
+    fn fill(dest: &Path, dir: tempfile::TempDir) -> std::io::Result<(Self, LeftOut)> {
         let root = dir.path().join("rootfs");
         std::fs::create_dir(&root)?;
-        // In the output directory itself, a view is below `dest`.
-        let views = [Some(dir.path()), other.map(|view| view.dir.path())];
-        let views = views.map(|path| path.and_then(Path::file_name));
         let mut left_out = Vec::new();
+        // In the output directory itself, a view is below `dest`, which can be another path to there.
+        let own = dir.path().file_name().map(ToOwned::to_owned);
         let walk = crate::walk(dest).min_depth(1).into_iter();
-        for entry in walk.filter_entry(|e| e.depth() != 1 || !views.contains(&Some(e.file_name())))
+        for entry in walk.filter_entry(|e| e.depth() != 1 || own.as_deref() != Some(e.file_name()))
         {
             let in_image =
                 |path: &Path| Path::new("/").join(path.strip_prefix(dest).unwrap_or(path));
@@ -146,51 +152,44 @@ impl View {
                     left_out.push((image, e));
                 }
             } else if kind.is_symlink() {
-                // A link that the view cannot hold, such as one more than 1,300 directories deep, whose
-                // `../` parts are too long, is no loss of a file: the view has it at its real path.
-                // Only a tool that looks for the name of the link, as for `var/lib/dpkg/status`,
-                // misses it.
+                // One that leads to no place in the image has no value.
                 if let Some(value) = stager::link_value_inside(dest, &image) {
-                    let _ = std::os::unix::fs::symlink(value, &at);
+                    if let Err(e) = std::os::unix::fs::symlink(value, &at) {
+                        left_out.push((image, e));
+                    }
                 }
             }
         }
-        Ok(Self {
-            dir,
-            root,
-            left_out,
-        })
-    }
-
-    fn warning(&self, tools: &str, results: &str) -> Option<String> {
-        let (first, why) = self.left_out.first()?;
-        let more = match self.left_out.len() {
-            1 => String::new(),
-            n => format!(" and {} more", n - 1),
-        };
-        let fix = if why.kind() == ErrorKind::InvalidFilename {
-            "Give the file a shorter path in the image"
-        } else {
-            ROOM
-        };
-        Some(format!(
-            "cannot link or copy {}{more} into {} for {tools} ({why}), so {results} can miss files of \
-             the image. {fix}",
-            printable(first),
-            printable(self.dir.path().parent().unwrap_or(self.dir.path())),
-        ))
+        Ok((Self { dir, root }, left_out))
     }
 
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Remove the view, and say if that fails: it can be in the output directory.
-    pub(super) fn close(self) -> Result<()> {
+    /// Remove the view. If that fails, there is a warning, as it can be in the output directory.
+    pub(super) fn close(self) -> Option<String> {
         let shown = printable(self.dir.path());
-        let closed = self.dir.close();
-        closed.with_context(|| format!("removing the temporary directory {shown}"))
+        let e = self.dir.close().err()?;
+        Some(format!(
+            "cannot remove the temporary directory {shown}: {e}. Remove it"
+        ))
     }
+}
+
+fn cannot_hold(place: &Path, left_out: &LeftOut) -> String {
+    let (first, why) = &left_out[0];
+    let more = match left_out.len() {
+        1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    let fix = if why.kind() == ErrorKind::InvalidFilename {
+        "Give it a shorter path in the image"
+    } else {
+        ROOM
+    };
+    let (first, place) = (printable(first), printable(place));
+    format!("cannot put {first}{more} into {place} ({why}). {fix}")
 }
 
 // Whether `Readable` named the entry of this error, or it is gone.
@@ -208,13 +207,8 @@ fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
         file => file?,
     };
     let mut copy = std::fs::File::create_new(to)?;
-    let copied = std::io::copy(&mut file, &mut copy)
-        .and_then(|_| copy.set_permissions(file.metadata()?.permissions()));
-    if copied.is_err() {
-        // The tools must not read a part of it as the file.
-        let _ = std::fs::remove_file(to);
-    }
-    copied
+    std::io::copy(&mut file, &mut copy)?;
+    copy.set_permissions(file.metadata()?.permissions())
 }
 
 /// As [`supplychain::generate_sbom`], from `view` if there is one. The SBOM still names `dest`.
@@ -240,9 +234,11 @@ pub(super) fn generate_sbom(
         return supplychain::generate_sbom(&view.root, format, out, source);
     }
     // What a pipe gets cannot be changed after it.
-    let pipe = meta.is_some_and(|m| !m.is_file());
+    let pipe = meta.as_ref().is_some_and(|m| !m.is_file());
+    // syft can write a file that this user cannot read back.
+    let unread = !pipe && meta.is_some() && std::fs::File::open(out).is_err();
     let private = view.dir.path().join("sbom.json");
-    let file = if pipe { &private } else { out };
+    let file = if pipe || unread { &private } else { out };
     let loss = supplychain::generate_sbom(&view.root, format, file, source)?;
     let writing = || SbomFile(printable(out));
     let sbom = std::fs::read_to_string(file).with_context(writing)?;
@@ -405,7 +401,7 @@ mod tests {
         let file = "usr/lib/file";
         assert_eq!(ino(view.root().join(file)), ino(tree.join(file)));
         assert_eq!(listing(&tree), before);
-        view.close().unwrap();
+        assert_eq!(view.close(), None);
         // The other way is a panic or an early return, which only drops it.
         drop(View::make(&tree, std::slice::from_ref(&base)).unwrap());
         let mut left: Vec<_> = std::fs::read_dir(&base).unwrap().collect();
@@ -416,6 +412,13 @@ mod tests {
         });
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(listing(&tree), before);
+        let view = View::make(&tree, std::slice::from_ref(&base)).unwrap();
+        std::fs::remove_dir_all(view.dir.path()).unwrap();
+        let said = view.close().unwrap();
+        assert!(
+            said.starts_with("cannot remove the temporary directory "),
+            "{said}"
+        );
     }
 
     #[test]
@@ -434,7 +437,7 @@ mod tests {
         let mut names: Vec<_> = listing(view.root()).into_iter().map(|e| e.0).collect();
         names.remove(0);
         assert_eq!(names, ["usr", "usr/file"].map(|at| view.root().join(at)));
-        view.close().unwrap();
+        assert_eq!(view.close(), None);
         assert_eq!(listing(&out).len(), 3);
     }
 
@@ -453,7 +456,7 @@ mod tests {
         let tree = tree(&base);
         std::fs::set_permissions(tree.join("usr/lib/file"), Permissions::from_mode(0o751)).unwrap();
         let dir = optional!(other_file_system(&base), "no second file system");
-        let view = View::fill(&tree, dir, None).unwrap();
+        let view = View::fill(&tree, dir).unwrap().0;
         for file in ["usr/lib/file", "p/inner/file"] {
             let read = |root: &Path| std::fs::read(root.join(file)).unwrap();
             assert_eq!(read(view.root()), read(&tree));
@@ -493,34 +496,46 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_a_place_cannot_hold_sends_the_view_to_the_next_one() {
+    fn an_entry_that_a_place_cannot_hold_sends_the_view_to_the_next_one() {
         let (_tmp, base) = base();
         let tree = tree(&base);
         let (long, wide) = (long_dir(&base, 4070), base.join("wide"));
         std::fs::create_dir_all(&long).unwrap();
         std::fs::create_dir(&wide).unwrap();
-        let view = View::make(&tree, std::slice::from_ref(&long)).unwrap();
-        let mut left: Vec<_> = view.left_out.iter().map(|(at, _)| at.clone()).collect();
-        left.sort();
-        assert_eq!(left, ["/p/inner/file", "/usr/lib/file"].map(PathBuf::from));
-        let said = view.warning("syft", "the SBOM").unwrap();
-        assert!(said.contains(" and 1 more into "), "{said}");
+        // Two files, and four links whose own paths are too long.
+        let said = View::make(&tree, std::slice::from_ref(&long))
+            .err()
+            .unwrap();
+        assert!(said.contains(" and 5 more into "), "{said}");
         assert!(
-            said.ends_with("Give the file a shorter path in the image"),
+            said.ends_with("Give it a shorter path in the image"),
             "{said}"
         );
+        assert_eq!(listing(&long).len(), 1);
         for places in [[&long, &wide], [&wide, &long]] {
             let view = View::make(&tree, &places.map(PathBuf::clone)).unwrap();
             assert!(view.root().starts_with(&wide), "{:?}", view.root());
-            assert!(view.warning("syft", "the SBOM").is_none());
         }
+        // The value of the one link is too long in each place.
+        let deep = base.join("deep");
+        std::fs::create_dir_all(deep.join("d/".repeat(1400))).unwrap();
+        put(&deep.join("file"), "x");
+        symlink("/file", deep.join("d/".repeat(1400)).join("link")).unwrap();
+        let said = View::make(&deep, &[long, wide]).err().unwrap();
+        assert!(said.contains("/d/link into "), "{said}");
         let err = View::make(&tree, &[base.join("none")]).err().unwrap();
-        assert!(err.to_string().contains("/none: No such file"), "{err}");
+        assert!(err.contains("/none: No such file"), "{err}");
+        assert!(err.ends_with(ROOM), "{err}");
+        let err = View::make(&tree, &[]).err().unwrap();
+        assert!(
+            err.starts_with("no directory that other users cannot change. "),
+            "{err}"
+        );
     }
 
     // The copy stops at the largest size of a file, as on a file system with no room.
     #[test]
-    fn a_failed_copy_leaves_no_part_and_sends_the_view_to_the_next_place() {
+    fn a_failed_copy_sends_the_view_to_the_next_place() {
         const CHILD: &str = "SCRATCHSMITH_TEST_VIEW_COPY";
         if let Some(base) = std::env::var_os(CHILD) {
             let base = Path::new(&base);
@@ -532,16 +547,14 @@ mod tests {
             most.current = Some(4096);
             rustix::process::setrlimit(limit, most).unwrap();
             let other = std::fs::read_link(base.join("other")).unwrap();
-            let view = View::make(&tree, std::slice::from_ref(&other)).unwrap();
-            let left: Vec<_> = view.left_out.iter().map(|(at, _)| at.as_path()).collect();
-            assert_eq!(left, [Path::new("/large")]);
-            assert!(!view.root().join("large").exists());
-            assert!(view.root().join("small").exists());
-            let said = view.warning("grype", "the scan").unwrap();
-            assert!(said.contains("cannot link or copy /large into "), "{said}");
+            let said = View::make(&tree, std::slice::from_ref(&other))
+                .err()
+                .unwrap();
+            assert!(said.starts_with("cannot put /large into "), "{said}");
             assert!(said.ends_with(ROOM), "{said}");
+            assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
             let view = View::make(&tree, &[other, base.to_path_buf()]).unwrap();
-            assert!(view.left_out.is_empty() && view.root().starts_with(base));
+            assert!(view.root().starts_with(base) && view.root().join("large").exists());
             return;
         }
         let (_tmp, base) = base();
@@ -550,16 +563,15 @@ mod tests {
         let other = optional!(other_file_system(&base), "no second file system");
         symlink(other.path(), base.join("other")).unwrap();
         rerun(
-            "pack::view::tests::a_failed_copy_leaves_no_part_and_sends_the_view_to_the_next_place",
+            "pack::view::tests::a_failed_copy_sends_the_view_to_the_next_place",
             [(CHILD, base)],
         )
         .unwrap();
     }
 
-    // 1,400 directories take 4,200 bytes of `../`, and a link holds 4,095. The view of a private stage
-    // is no deeper than the stage, so it holds the longest path of a file too.
+    // The view of a private stage can be as deep as the stage, so it holds the longest path of a file.
     #[test]
-    fn a_deep_link_and_a_long_destination_pack_with_no_warning() {
+    fn a_long_destination_packs_with_no_warning() {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
@@ -569,7 +581,7 @@ mod tests {
         let long = long_dir(Path::new("/"), 4095 - stage.as_os_str().len());
         let mut opts = options(vec![
             added(&base.join("plain"), "/etc/plain"),
-            added(&base.join("link"), &format!("{}/link", "/d".repeat(1400))),
+            added(&base.join("link"), "/etc/link"),
             added(&base.join("plain"), long.to_str().unwrap()),
         ]);
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
@@ -578,8 +590,38 @@ mod tests {
         assert!(!said.contains("cannot"), "{said}");
     }
 
+    const STATUS: &str = "/var/lib/dpkg/status";
+    const NO_VIEW: &str = "cannot make a tree for syft in which each link leads where it leads in the \
+                           image, so the SBOM can list files that the image does not hold: cannot put ";
+
+    // The record, and the link through which syft finds it, at `link`.
+    fn record_behind(base: &Path, link: &str) -> Vec<AddFile> {
+        put(&base.join("status"), &record("in-the-image"));
+        // syft looks for no record at this path itself.
+        symlink("/data/records", base.join("link")).unwrap();
+        vec![
+            added(&base.join("status"), "/data/records"),
+            added(&base.join("link"), link),
+        ]
+    }
+
+    // 1,400 directories take 4,200 bytes of `../`, and a link holds 4,095.
     #[test]
-    fn a_file_in_no_view_fails_the_gate_and_else_warns() {
+    fn a_link_too_deep_for_a_view_warns_and_the_sbom_has_its_record() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        required!(runs("syft"), "no syft");
+        let (_tmp, base) = base();
+        let link = format!("{}{STATUS}", "/d".repeat(1400));
+        let mut opts = options(record_behind(&base, &link));
+        opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
+        let report = pack(id, &opts, Sink::OciArchive(base.join("image.tar"))).unwrap();
+        let said = report.warnings.join("\n");
+        assert!(said.contains(&format!("{NO_VIEW}{link} into ")), "{said}");
+        assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
+    }
+
+    #[test]
+    fn a_link_too_long_for_a_view_in_place_warns_and_the_gate_follows_the_findings() {
         const CHILD: &str = "SCRATCHSMITH_TEST_VIEW_LEFT_OUT";
         let id = required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
@@ -587,40 +629,58 @@ mod tests {
             let base = Path::new(&base);
             let out = |name: &str| base.join(name);
             // The longest path in the output directory, whose own is shorter than that of each view.
-            let long = long_dir(Path::new("/"), 4095 - out("a").as_os_str().len());
-            let mut opts = options(vec![
-                added(&base.join("plain"), "/etc/plain"),
-                added(&base.join("link"), "/etc/link"),
-                added(&base.join("plain"), long.to_str().unwrap()),
-            ]);
+            let long = 4095 - out("a").as_os_str().len() - STATUS.len();
+            let link = format!("{}{STATUS}", long_dir(Path::new("/"), long).display());
+            let mut opts = options(record_behind(base, &link));
             opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
             let report = pack(id, &opts, Sink::Rootfs(out("a"))).unwrap();
             let said = report.warnings.join("\n");
-            let named = format!("cannot link or copy {} into ", long.display());
-            assert!(said.contains(&named), "{said}");
-            assert!(
-                said.contains("so the SBOM can miss files of the image"),
-                "{said}"
-            );
+            assert!(said.contains(&format!("{NO_VIEW}{link} into ")), "{said}");
+            assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
+
+            optional!(runs("grype"), "no grype");
             opts.scan = Some(ScanRequest {
-                fail_on: Some(crate::supplychain::Severity::Critical),
+                fail_on: Some(crate::supplychain::Severity::Low),
             });
-            let err = pack(id, &opts, Sink::Rootfs(out("b")))
-                .unwrap_err()
-                .to_string();
-            let gate = format!("--scan-fail-on cannot pass this pack: {named}");
-            assert!(err.starts_with(&gate), "{err}");
+            let report = pack(id, &opts, Sink::Rootfs(out("b"))).unwrap();
+            let said = report.warnings.join("\n");
+            assert!(said.contains("so the SBOM and the scan can list"), "{said}");
+            put(&base.join("lock"), LODASH);
+            opts.add_files
+                .push(added(&base.join("lock"), "/app/package-lock.json"));
+            let err = pack(id, &opts, Sink::Rootfs(out("c"))).unwrap_err();
+            assert!(
+                !format!("{err:#}").contains("cannot make a tree"),
+                "{err:#}"
+            );
             return;
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
-        let base = tmp.path().to_path_buf();
-        put(&base.join("plain"), "x");
-        symlink("/etc/plain", base.join("link")).unwrap();
+        only_ours(tmp.path());
         rerun(
-            "pack::view::tests::a_file_in_no_view_fails_the_gate_and_else_warns",
-            [(CHILD, base), ("TMPDIR", "/no/such/directory".into())],
+            "pack::view::tests::a_link_too_long_for_a_view_in_place_warns_and_the_gate_follows_the_findings",
+            [
+                (CHILD, tmp.path().to_path_buf()),
+                ("TMPDIR", "/no/such/directory".into()),
+            ],
         )
         .unwrap();
+    }
+
+    // syft opens the file only to write.
+    #[test]
+    fn an_sbom_file_that_its_owner_cannot_read_gets_the_sbom() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        required!(runs("syft"), "no syft");
+        let (_tmp, base) = base();
+        let mut opts = options(record_behind(&base, STATUS));
+        let file = base.join("sbom.json");
+        put(&file, "");
+        std::fs::set_permissions(&file, Permissions::from_mode(0o200)).unwrap();
+        opts.sbom = Some(sbom_at(file.clone(), SbomFormat::CyclonedxJson));
+        pack(id, &opts, Sink::OciArchive(base.join("image.tar"))).unwrap();
+        std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(packages(&file), ["in-the-image"]);
     }
 
     // `--add-file` entries that lead from the image to the package database below `outside`, through
@@ -657,6 +717,9 @@ mod tests {
             format,
         }
     }
+
+    const LODASH: &str = r#"{"name":"app","version":"1.0.0","lockfileVersion":3,"packages":{
+        "node_modules/lodash":{"version":"4.17.4"}}}"#;
 
     // No package record but the ones of the test.
     fn options(add_files: Vec<AddFile>) -> PackOptions {
@@ -717,13 +780,7 @@ mod tests {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
-        put(&base.join("status"), &record("in-the-image"));
-        // syft looks for no record at this path itself.
-        symlink("/data/records", base.join("link")).unwrap();
-        let mut opts = options(vec![
-            added(&base.join("status"), "/data/records"),
-            added(&base.join("link"), "/var/lib/dpkg/status"),
-        ]);
+        let mut opts = options(record_behind(&base, STATUS));
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
         pack(id, &opts, Sink::Rootfs(base.join("out"))).unwrap();
         assert_eq!(packages(&base.join("sbom.json")), ["in-the-image"]);
@@ -735,11 +792,7 @@ mod tests {
         optional!(runs("grype"), "no grype");
         let (_tmp, base) = base();
         put(&base.join("os"), "ID=debian\nVERSION_ID=\"12\"\n");
-        put(
-            &base.join("lock"),
-            r#"{"name":"app","version":"1.0.0","lockfileVersion":3,"packages":{
-            "node_modules/lodash":{"version":"4.17.4"}}}"#,
-        );
+        put(&base.join("lock"), LODASH);
         let links = links_to(&base.join("outside"), &base.join("src"));
         let scan = |links: &[AddFile], name: &str| {
             let mut files = vec![

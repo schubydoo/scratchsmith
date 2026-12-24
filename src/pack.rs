@@ -1188,10 +1188,16 @@ fn finish_staging(
     let unread = readable
         .as_ref()
         .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
-    warn_unless_gated(unread, opts, warnings)?;
+    if let Some(why) = unread {
+        // As in `maybe_scan`: a gate must not pass what grype did not see.
+        if opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
+            bail!("--scan-fail-on cannot pass this pack: {why}");
+        }
+        warnings.push(why);
+    }
     // Last, so it has the records and files that can be read.
-    let (view, unseen) = View::for_tools(dest, opts, goes);
-    warn_unless_gated(unseen, opts, warnings)?;
+    let (view, no_view) = View::for_tools(dest, opts, goes);
+    warnings.extend(no_view);
     let seen = view.as_ref();
     let ((sbom, loss), ms) =
         timed(|| maybe_sbom(dest, seen, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
@@ -1201,7 +1207,7 @@ fn finish_staging(
         timed(|| maybe_scan(seen.map_or(dest, View::root), opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(warning);
-    view.map_or(Ok(()), View::close)?;
+    warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {
         extras,
@@ -1210,21 +1216,6 @@ fn finish_staging(
         sbom: sbom.map(|p| p.display().to_string()),
         scan,
     })
-}
-
-// As in `maybe_scan`: a gate must not pass what grype did not see, so `why` fails it.
-fn warn_unless_gated(
-    why: Option<String>,
-    opts: &PackOptions,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    if let Some(why) = why {
-        if opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
-            bail!("--scan-fail-on cannot pass this pack: {why}");
-        }
-        warnings.push(why);
-    }
-    Ok(())
 }
 
 // Stage what the flags ask for beyond the binary: the runtime extras, the added files and the
