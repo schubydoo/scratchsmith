@@ -303,7 +303,7 @@ eight groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The checks of `verify`](#the-checks-of-verify) | `verify` | An image with an attestation and no signature |
+| [The checks of `verify`](#the-checks-of-verify) | `verify` | An image with an attestation and no signature, an identity pattern with an alternative that is not anchored |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
@@ -458,6 +458,7 @@ release is under each of them, with the part that changed.
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
 - Through 2.7.2:
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
+    - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
 
 </details>
 
@@ -1266,6 +1267,34 @@ or in the older form. Without one, or when it cannot read cosign's output, it ex
 and later refuse such an image themselves. Every version of cosign still works, and an image that
 `pack --push --sign` or `index --sign` signed still passes. If `verify` now fails for your image, sign
 it: `cosign sign` with the image's digest adds the signature.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An identity pattern with an alternative that is not anchored
+
+</summary>
+
+A pattern for `--certificate-identity-regexp` must start with `^`, because cosign matches it
+anywhere in the signer identity. But in `^a|b` the `^` belongs to the first alternative only. Through
+2.7.2, `verify` passed the pattern to cosign as it was, so an identity with `b` anywhere in it passed
+too, and `verify` exited `0`.
+
+Now `verify` gives cosign the pattern as `^(?:^a|b)`, so each alternative matches only from the start
+of the identity, for the signature and for the `--sbom` attestation. If no alternative does, `verify`
+exits `1`. The report still shows the pattern that you gave. These patterns match as before:
+
+- a pattern with no `|` outside a group, such as `^https://github\.com/you/app/` or `^(a|b)`
+- one whose alternatives all start with `^`, such as `^a|^b`
+
+The rare exception is a pattern that repeats its `^`, such as `^*b`, which also had no anchor. The end
+of the pattern stays open, as before: end it with `$` to close it.
+
+If you want an alternative to match further in, say so in the pattern. For example, write
+`^https://github\.com/you/|^.*@example\.com$` in place of
+`^https://github\.com/you/|@example\.com$`.
 
 </details>
 

@@ -150,6 +150,10 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **Identity:** give exactly one of `--certificate-identity` (an exact value) and
   `--certificate-identity-regexp`. A pattern must start with `^`. cosign matches a pattern
   anywhere in the identity, so without the anchor a longer identity that contains it passes too.
+  verify anchors the whole pattern, so in `^a|b` the `b` also matches only
+  [at the start of the identity](deprecations.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
+  The end stays open unless the pattern ends in `$`. To match text further in on purpose, write
+  what can come before it, as in `^.*@example\.com$`.
 - **`--sbom`:** also checks the SBOM attestation, of the type that `--sbom-format` names
   (`cyclonedx-json` by default, the same values as `pack`). Leave it out for an image signed
   with no SBOM, or for an index.

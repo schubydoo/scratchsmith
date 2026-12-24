@@ -122,7 +122,7 @@ fn a_tag_is_checked_by_the_digest_it_points_to() {
     assert_eq!(
         asked(tmp.path()),
         format!(
-            "version\nverify {by_digest} --certificate-identity-regexp {PATTERN} \
+            "version\nverify {by_digest} --certificate-identity-regexp ^(?:{PATTERN}) \
              --certificate-oidc-issuer {ISSUER}\n"
         ),
         "cosign gets the digest, never the tag"
@@ -193,8 +193,9 @@ fn sbom_checks_the_attestation_of_the_chosen_type() {
         let out = verify(tmp.path(), &args, &[]);
         let (stdout, stderr) = text(&out);
         assert_eq!(out.status.code(), Some(0), "{stderr}");
-        let ids =
-            format!("--certificate-identity-regexp {PATTERN} --certificate-oidc-issuer {ISSUER}");
+        let ids = format!(
+            "--certificate-identity-regexp ^(?:{PATTERN}) --certificate-oidc-issuer {ISSUER}"
+        );
         assert_eq!(
             asked(tmp.path()),
             format!(
@@ -295,8 +296,9 @@ fn a_failed_check_exits_1_and_names_the_check() {
         let (stdout, stderr) = text(&out);
         assert_eq!(out.status.code(), Some(1), "{stderr}");
         assert!(
-            stderr.starts_with(&format!("error: {check} check failed for {by_digest}"))
-                && stderr.contains(cosign_said),
+            stderr.starts_with(&format!(
+                "error: {check} check failed for {by_digest} with the pattern {PATTERN}: "
+            )) && stderr.contains(cosign_said),
             "{stderr}"
         );
         assert_eq!(stdout, "", "a failure prints no report");
