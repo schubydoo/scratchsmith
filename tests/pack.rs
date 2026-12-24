@@ -2434,7 +2434,7 @@ fn index_signs_by_digest_and_reports_it(port: u16, target: &str, child: &str) {
         String::from_utf8_lossy(&signed.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&signed.stdout).unwrap();
-    // docs/usage.md lists these fields, so pin the set against this real push.
+    // docs/reference.md lists these fields, so pin the set against this real push.
     let keys = |v: &serde_json::Value| {
         let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
         k.sort();
@@ -2600,7 +2600,7 @@ fn scratchsmith_ok(args: &[&std::ffi::OsStr]) {
     );
 }
 
-// The recipes in docs/usage.md ("A root from a distro image") against a real distro image.
+// The recipes in docs/platforms.md ("A root from a distro image") against a real distro image.
 // tests/pack_sysroot.rs has the one for the host's own architecture without the network. These
 // need skopeo and the network, so they run in distro-image.yml (weekly, and on a PR that changes
 // this file), or by hand with

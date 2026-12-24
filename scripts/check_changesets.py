@@ -15,7 +15,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-ENTRY = re.compile(r"/deprecations/#[\w-]+")
+ENTRY = re.compile(r"/(?:deprecations|security-changes)/#[\w-]+")
 REFUSAL = re.compile(r"\A[^\n]*\brefuses?\b|security\s+exception|deprecation\s+cycle", re.I)
 NOTE = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "NOTE "
 

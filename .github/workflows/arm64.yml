@@ -56,7 +56,7 @@ jobs:
           out=$(docker run --rm scratchsmith/id:packed)
           echo "$out"
           [[ $out == "uid=65532(nonroot) "* ]] || { echo "::error::unexpected output from id"; exit 1; }
-      # The example module of docs/usage.md.
+      # The example module of docs/pack-go.md.
       # arbitre ignore=unpinned-images
       - name: Pack a Go program with pack go and run the image
         env:
@@ -71,7 +71,7 @@ jobs:
           out=$(docker run --rm scratchsmith/hello:packed)
           echo "$out"
           [ "$out" = "Hello, world!" ] || { echo "::error::unexpected output from hello"; exit 1; }
-      # docs/usage.md ("Build with cgo"): refused before the build, with exit code 1. The text is
+      # docs/pack-go.md ("Build with cgo"): refused before the build, with exit code 1. The text is
       # check_go_host's in src/fetch.rs. Renovate moves the image pin in ci.yml, so read it there.
       - name: pack go --cgo is refused on arm64 Alpine
         env:

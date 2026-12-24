@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # The :toolbox image — a FUNCTIONAL scratchsmith image. Unlike the FROM scratch release image
-# (which runs no subcommand that needs a tool — see docs/usage.md), this bundles the full `pack`
+# (which runs no subcommand that needs a tool — see docs/ci.md), this bundles the full `pack`
 # toolchain on a Wolfi base, so `scratchsmith pack` runs inside a container:
 #
 #   docker run --rm -v "$PWD:/w" -w /w ghcr.io/schubydoo/scratchsmith:toolbox \
@@ -14,7 +14,7 @@
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ...:toolbox pack ./app
 #
 # A dynamic program built on the host usually needs host libraries this image lacks: mount the
-# host root and pass `--sysroot /host` (docs/usage.md, the :toolbox section).
+# host root and pass `--sysroot /host` (docs/ci.md, the :toolbox section).
 #
 # Runs as root by design: it's an ephemeral build tool (`docker run --rm`) that needs the docker
 # socket for the default sink — not a long-running service. (Non-root-by-default is a property of

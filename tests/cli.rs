@@ -1674,11 +1674,11 @@ fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
 
 #[test]
 fn the_documented_comparison_shows_each_setuid_change() {
-    // TASK-392. Runs the commands of docs/usage.md and compares the output with its example.
+    // TASK-392. Runs the commands of docs/inspect.md and compares the output with its example.
     if Command::new("jq").arg("--version").output().is_err() {
         return skip_required("no jq");
     }
-    let docs = include_str!("../docs/usage.md");
+    let docs = include_str!("../docs/inspect.md");
     let (before, after) = docs.split_once("privileged_paths[]' old.json").unwrap();
     let start = before.rfind("```sh\n").unwrap() + "```sh\n".len();
     let len = docs[start..].find("```").unwrap();

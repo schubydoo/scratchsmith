@@ -133,7 +133,7 @@ jobs:
           want 2 v "$PUSH_REF" \
             --certificate-identity-regexp 'github\.com/.+/\.github/workflows/push-auth-smoke\.yml@' \
             --certificate-oidc-issuer "$issuer"
-      # The recipe of docs/usage.md ("Check the child images before you sign the index"), with one
+      # The recipe of docs/platforms.md ("Check the child images before you sign the index"), with one
       # child: the digest pack signed. First it must stop, with exit 1, on a tag and on a child with
       # no signature. The label gives that child its own digest, because the same image again would
       # be the signed one. It has no tag. The index and it are in the same package, which the
@@ -194,7 +194,7 @@ jobs:
             exit 1
           fi
       # The same round trip for a program that `pack go` builds, with the example module of
-      # docs/usage.md. Last, Go's install included, so a Go or module proxy outage does not hide
+      # docs/pack-go.md. Last, Go's install included, so a Go or module proxy outage does not hide
       # the results above.
       - name: Install Go (for pack go)
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
