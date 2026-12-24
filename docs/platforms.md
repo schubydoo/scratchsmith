@@ -1,5 +1,8 @@
 # Other programs and platforms
 
+This page shows how to pack a musl program, how to take the libraries from another root than `/`, how to
+pack for another architecture, and how to publish one image for several architectures.
+
 Some sections are closed at first. Select the title of a section to open it.
 
 ## Pack a musl binary

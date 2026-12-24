@@ -1,8 +1,8 @@
 # Configure the image
 
-Some sections are closed at first. Select the title of a section to open it.
-
 These sections set what the image runs, and which files it holds.
+
+Some sections are closed at first. Select the title of a section to open it.
 
 ## Image metadata and entrypoint
 
@@ -30,6 +30,15 @@ runtime that reads only the OCI image config ignores the healthcheck.
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
 `65532`, or leave `user` out. See [Deprecations](deprecations.md#user-empty-uid).
+
+`--workdir` sets the directory in which the program starts. `pack` only writes the path into the
+image. It does not make the directory, so a `--no-build` tree does not have it. If the directory is
+missing, Docker makes it when the container starts. root then owns it, so the default user cannot
+write there. If the program writes to its working directory, mount one that the user can write to:
+
+```sh
+docker run --rm --tmpfs /data:mode=1777 scratchsmith/app:packed   # empty, and gone after the run
+```
 
 Each `--env` and `--label` entry needs an `=`. An entry with no `=` is an error with exit code 2.
 To set an empty value, end the entry with `=`, as in `--label build=`. The image always sets
@@ -78,11 +87,42 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 ## Add CA certificates or the time zone
 
-`--ca-certs` and `--tz` each add a fixed file. `--ca-certs` reads the host's
-`/etc/ssl/certs/ca-certificates.crt`. If the host has no file there, it reads the paths of the RHEL
-family, `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/certs/ca-bundle.crt`, and last
-openSUSE's `/etc/ssl/ca-bundle.pem`. In the image, the bundle is always at the Debian path. These
-paths link to it, whatever the host is, because the TLS clients of other distributions look there:
+Does your program use HTTPS or other TLS connections? Add `--ca-certs`. Most programs check a server
+against the CA certificates of the system, and a scratch image has none. Without them, the connection
+fails with an error like `certificate signed by unknown authority`.
+
+Does your program show local time? Add `--tz`. It adds the time zone of the host.
+
+```sh
+scratchsmith pack --ca-certs ./app
+scratchsmith pack --ca-certs --tz ./app
+```
+
+The CA bundle is at `/etc/ssl/certs/ca-certificates.crt` in the image, and links lead to it from the
+paths where the TLS clients of other distributions look. An OpenSSL program that looks at yet another
+path needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+
+If the host has no CA bundle or no time zone file, the pack fails with exit `1`. With `--sysroot`,
+each flag looks in the root first. To add any other host file, use `--add-file`, as
+[Add a host file](#add-a-host-file) shows.
+
+<details markdown="1">
+<summary markdown="block">
+
+### Where the CA bundle and the time zone come from, and the links in the image
+
+</summary>
+
+`--tz` reads the host's `/etc/localtime`.
+
+`--ca-certs` takes the first of these files that the host has:
+
+1. `/etc/ssl/certs/ca-certificates.crt`
+2. `/etc/pki/tls/certs/ca-bundle.crt` (the RHEL family)
+3. `/etc/ssl/certs/ca-bundle.crt` (the RHEL family)
+4. `/etc/ssl/ca-bundle.pem` (openSUSE)
+
+In the image, the bundle is always at the first path. These paths link to it, whatever the host is:
 
 - `/etc/ssl/cert.pem` (Alpine)
 - `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/pki/tls/cert.pem` and
@@ -93,14 +133,11 @@ If `--add-file` or `--add-binary` put something at such a path, or a file above 
 makes no link there and warns. The other links still lead to the `--ca-certs` bundle, not to a
 bundle of your own.
 
-An OpenSSL program that looks at yet another path needs
-`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`. A program that takes its certificates from
-p11-kit, as Fedora's GnuTLS does, reads neither the links nor that variable. Give it the bundle with
-an option of its own, such as `--x509cafile` of `gnutls-cli`.
+A program that takes its certificates from p11-kit, as Fedora's GnuTLS does, reads neither the links
+nor `SSL_CERT_FILE`. Give it the bundle with an option of its own, such as `--x509cafile` of
+`gnutls-cli`.
 
-`--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
-pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
-host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
+</details>
 
 ## Add a writable /tmp
 
@@ -233,61 +270,108 @@ it. To check the library, run the image on a path that loads it.
 
 ## Add a library loaded with dlopen
 
-A program can open a library at run time with `dlopen`, for example a plugin. scratchsmith sees
-that the binary references `dlopen`, but not which library it opens. So `pack` still succeeds, and
-its report warns:
+Some programs open a library while they run, for example a plugin. The call for that is `dlopen`.
+`pack` sees that the binary references `dlopen`, but not which library it opens. So `pack` still
+succeeds, and its report warns:
 
 ```text
 warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
 ```
 
-Only the packed binary is checked, not a library or an `--add-binary` program. If the image lacks
-the library that a program opens, the program fails at that point. glibc's error is like
-`libplugin.so.1: cannot open shared object file`, and musl's is like
-`Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
-with `graph` first, then pack:
+If your program loads no plugin, you can ignore the warning. It also stays after you add a library,
+because `pack` cannot tell whether the list is complete. `pack` checks only the packed binary for this,
+not a library or an `--add-binary` program.
+
+### Find what the program opens
+
+1. Run the program on the host under `strace`, and use the features that load plugins:
+
+    ```sh
+    strace -f -e trace=%file ./app 2>&1 | grep -v ENOENT
+    ```
+
+    The output shows each file that the program opens or looks at. For a glibc program,
+    `LD_DEBUG=libs ./app` also shows each library that the loader opens.
+
+2. Note each `.so` file that `scratchsmith graph ./app` does not show. Leave out `libnss_files` and
+   `libnss_dns`, which `pack` adds by default.
+3. Note each configuration file and data file that the program needs.
+
+### Add what you found
+
+Name each library by its path with `--include`, and each other file with `--add-file`:
 
 ```sh
-scratchsmith graph --include libplugin.so.1 ./app
-scratchsmith pack --include libplugin.so.1 ./app
+scratchsmith graph --include /opt/app/plugins/liba.so ./app   # check the libraries first
+scratchsmith pack \
+  --include /opt/app/plugins/liba.so \
+  --include /opt/app/plugins/libb.so \
+  --add-file /etc/app.conf \
+  ./app
 ```
 
-`--include` takes a soname or a path, and repeats:
-
-- A value with no `/` is a soname, the name that a library records for itself. It is found by the
-  binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
-  `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
-- A relative path is read from the directory of the binary's real file, not from the current
-  directory. For `pack github`, it is read from `/usr/local/bin`. For `pack go`, it is read from the
-  temporary directory of the build, which is [deprecated](deprecations.md#go-relative-include), so
-  write an absolute path there. The image has the library at the same path. So a program that opens it
-  by a relative path also needs `--workdir` set to that directory. For a glibc program, a path can
-  also start with `$ORIGIN/`, which here always names the directory of the binary (`/usr/local/bin`
-  for `pack go` and `pack github`). Put it in single quotes in a shell.
-- The libraries that the added library needs are staged too.
+- Name each library on its own. `--include` does not take a directory. In `scratchsmith.toml`, the key
+  `include` holds the list.
+- The image has the library at the same path as the host. The libraries that it needs come too.
+- If the program opens the library by a relative path, also set `--workdir` to the directory where that
+  path starts.
+- If the library must have another path in the image, use
+  [`--add-binary`](#add-a-program-with-its-libraries). The pack fails if the library uses `$ORIGIN` and
+  you give it another directory.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
-- The warning stays after you add the library, because scratchsmith cannot tell whether the list
-  is complete.
-- In `scratchsmith.toml`, the key is `include`.
 
-<a id="library-only-an-include-finds"></a>
+Then run the image and use the feature that loads the library. `--smoke` does not replace this test: it
+runs the program once, with its default arguments. If a library is missing, the error is like
+`libplugin.so.1: cannot open shared object file` (glibc) or
+`Error loading shared library libplugin.so.1` (musl).
 
-A program loads all that it needs before it opens an `--include` library, so the loader does not
-search the `RPATH` of that library for the program. If `pack` finds a library only there, it still
-stages it, and `pack` and `graph` warn. If the program needs the library at its start, and nothing
-else, such as `LD_LIBRARY_PATH`, supplies it:
+<details markdown="1">
+<summary markdown="block">
+
+### Names, relative paths and `$ORIGIN` in `--include`
+
+</summary>
+
+- A value with no `/`, such as `--include libplugin.so.1`, is a soname, the name that a library records
+  for itself. It is found by the binary's own search rules. If `graph` marks it `(missing)`, give a path
+  instead.
+- A relative path, such as `--include plugins/libplugin.so.1`, is read from the directory of the binary's
+  real file, not from the current directory. For `pack github`, it is read from `/usr/local/bin`. For
+  `pack go`, it is read from the temporary directory of the build, which is
+  [deprecated](deprecations.md#go-relative-include), so write an absolute path there.
+- For a glibc program, a path can also start with `$ORIGIN/`, which here always names the directory of
+  the binary (`/usr/local/bin` for `pack go` and `pack github`). Put it in single quotes in a shell.
+
+</details>
+
+<details markdown="1" id="library-only-an-include-finds">
+<summary markdown="block">
+
+### A library that only an `--include` library finds
+
+</summary>
+
+An example: you add `liba.so` with `--include`. It needs `libb.so`, and only the `RPATH` of `liba.so`
+leads to `libb.so`. `pack` still stages `libb.so`, and `pack` and `graph` warn.
+
+The warning matters if the program needs `libb.so` too. A program loads all that it needs before it
+opens an `--include` library, so the loader does not search the `RPATH` of `liba.so` for the program. If
+the program needs `libb.so` at its start, and nothing else, such as `LD_LIBRARY_PATH`, supplies it:
 
 - On musl, the program exits `127` at its start.
 - On glibc, the loader can find the copy through the image's `/etc/ld.so.cache`, so the program can
   start in the image and still fail on the host. If `ldconfig` does not cache the library under the
   needed name, such as `x.so`, the program exits `127` in the image too.
 
-If only another `--include` library needs it, and neither that cache nor anything else supplies it, the
-program must first open one that finds it. In either case, if the loader first finds a file that
-Scratchsmith refuses, such as a text file, the warning names that file. The image can also
-hold another copy of a library than the loader's search leads to, and the warning does not always say
-so.
+If only another `--include` library needs `libb.so`, and neither that cache nor anything else supplies
+it, the program must first open a library that finds it.
+
+In either case, if the loader first finds a file that scratchsmith refuses, such as a text file, the
+warning names that file. The image can also hold another copy of a library than the loader's search leads
+to, and the warning does not always say so.
+
+</details>
 
 ## Keep a symlink as a symlink
 
@@ -353,10 +437,10 @@ name, a name that holds `/`, the names `.` and `..`, and a name given more than 
 
 ## Trim the NSS modules
 
-glibc loads name-service (NSS) modules at runtime to resolve names: hostnames to IP addresses,
-and user or group IDs to names. Scratchsmith stages a default set (local files plus DNS). If your
-program does fewer lookups, drop the modules it does not need with `--nss`. Fewer modules mean a
-smaller image and less code that can carry a CVE.
+A glibc program looks up host names, users and groups through name-service (NSS) modules, which glibc
+loads while the program runs. By default, the image gets the modules for local files and for DNS. If
+your program needs fewer lookups, `--nss` leaves modules out. The image is then a little smaller and
+holds less code that can carry a CVE.
 
 ```sh
 scratchsmith pack ./app                 # default: local files + DNS
@@ -364,13 +448,26 @@ scratchsmith pack --nss files ./app     # local-file lookups only, no DNS
 scratchsmith pack --nss none ./app      # no NSS modules, for a program that resolves no names
 ```
 
-`dns` covers hostname resolution only, not the network itself. A program that connects to a raw IP
-address needs no NSS module. A program that reaches a host by name over TLS also needs CA
-certificates, which you add separately with `--ca-certs`. `--nss none` also skips the generated
-`/etc/nsswitch.conf`, and `--nss files` writes one that lists local files alone. A mode without
-`files` also drops `/etc/passwd` and `/etc/group`. Because glibc reads them through the `files`
-module, user and group lookups do not work there. musl has no NSS, so `--nss` is refused for a
-musl binary (see [Pack a musl binary](platforms.md#pack-a-musl-binary)).
+The table shows which lookups work in the image:
+
+| `--nss` | Host names from DNS | Host names from `/etc/hosts` | Users and groups |
+|---|---|---|---|
+| `files,dns` (the default) | yes | yes | yes |
+| `files` | no | yes | yes |
+| `dns` | yes | no | no |
+| `none` | depends on glibc | depends on glibc | no |
+
+- **`none`.** The image then has no `/etc/nsswitch.conf`, and glibc uses its own default. In our tests,
+  host names did not resolve with glibc 2.17, 2.27 and 2.31, and they did with 2.34, 2.41 and 2.43. So
+  use `none` only for a program that looks up no names, and do not use it to turn DNS off.
+- **Users and groups.** `dns` and `none` also leave out `/etc/passwd` and `/etc/group`, because glibc
+  reads them through the `files` module.
+- **Go programs.** Go's own resolver reads `/etc/nsswitch.conf` too, so `--nss files` also turns DNS off
+  for a Go program, also for a static one.
+- **What DNS does not cover.** A program that connects to an IP address needs no NSS module. A program
+  that reaches a host over TLS also needs [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
+- **musl.** musl has no NSS, so `--nss` exits `2` for a musl binary (see
+  [Pack a musl binary](platforms.md#pack-a-musl-binary)).
 
 The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A
 module that is missing there is a warning. A module that is there must be a shared object of
@@ -379,7 +476,41 @@ link to a host file that is not a library, refuses the pack with exit `1`. To pa
 that module out with `--nss`. For the reason, see
 [Refused without a deprecation cycle](security-changes.md#the-binary-its-libraries-and-the-nss-modules).
 
-## Compress with UPX
+## Make the image smaller
+
+Try these in order, and test the image after each step:
+
+1. **Build a static program**, if you can. The image then has no libraries.
+    - Go: `CGO_ENABLED=0 go build`
+    - Rust: `cargo build --release --target x86_64-unknown-linux-musl`, after
+      `rustup target add x86_64-unknown-linux-musl`
+
+    A static program that uses TLS can still need [`--ca-certs`](#add-ca-certificates-or-the-time-zone).
+
+2. **`--strip`** removes symbols from the program and its libraries. Debuggers and some stack traces then
+   show less.
+3. **`--nss`** leaves out [modules for name lookups](#trim-the-nss-modules). `--nss files` leaves out DNS.
+   Use it if the program looks up no host names. `--nss none` also leaves out the user files. Use it
+   only if the program looks up no users either.
+4. **`--upx`** compresses the program, but not its libraries. The program starts more slowly and can
+   break, so check the image with `--smoke`. A scan cannot see all that is in the compressed program, so
+   [some flags do not go with it](#compress-with-upx).
+
+Four small programs, as the bytes that `pack` reports. Each column adds one flag to the ones before it:
+
+| Program | No flag | `--strip` | `--nss files` | `--nss none` | `--upx` |
+|---|---|---|---|---|---|
+| Rust, dynamic | 2,938,600 | 2,829,720 | 2,755,544 | 2,741,208 | 2,567,988 |
+| Rust, static (musl) | 549,800 | 439,048 | | | 206,308 |
+| Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 7,884,216 | 7,869,880 | 4,506,468 |
+| The same Go program, static | 8,266,220 | 5,597,976 | | | 2,266,088 |
+
+These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. A static program has no NSS
+modules, so `--nss` saves nothing there. In the small dynamic Rust program, most of what is left is glibc.
+
+To stop an image from growing, [limit its size](#limit-the-size-of-the-image).
+
+### Compress with UPX
 
 Every pack with `--upx` adds a warning to the report. It says that UPX can break a program that
 loads a library by path with `dlopen`, or a program that changes its own code. If `--smoke` is
@@ -408,7 +539,13 @@ Deprecated: `--upx` with `--sbom` or `--scan`, for every program, and `--upx` wi
 
 ## Limit the size of the image
 
-If the packed image exceeds the `--max-size` limit, the pack fails:
+With `--max-size`, the pack fails if the image is too large, before it delivers the image:
+
+```sh
+scratchsmith pack --max-size 5M ./app
+```
+
+The error is like `packed image is 22.9 MB, over the --max-size limit of 5.0 MB`.
 
 - The limit counts every file in the image, before the layer is compressed: the program, its
   libraries, the NSS modules, the files that other flags add, and the `--packages image` records.
