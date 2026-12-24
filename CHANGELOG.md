@@ -5,6 +5,68 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.2 (2026-12-24)
+
+### Fixes
+
+#### `unpack` names each device and FIFO ([#1130](https://github.com/schubydoo/scratchsmith/pull/1130))
+
+`unpack` writes an empty file in place of a device or a FIFO. Now it prints a warning with the path and type of each one in the final image. The exit code and the JSON report stay the same.
+
+### Security
+
+#### `--sbom` no longer writes its default `sbom.json` through a link ([#1128](https://github.com/schubydoo/scratchsmith/pull/1128))
+
+Up to 2.7.1, `pack --sbom` without `--sbom-file` followed a link named `sbom.json` in the directory where it runs, and overwrote or created the file that the link leads to. Now, as a security exception, the SBOM takes the place of the link as a new file, and a warning says so. If the directory of the link takes no new file, the pack exits `1`. A mount, a hard link, a pipe or a device at that path still gets the SBOM in place. To write through the link as before, pass `--sbom-file sbom.json`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#link-at-the-default-sbom-path).
+
+#### A line break in a directory name adds no line to the image's `ld.so.conf` ([#1126](https://github.com/schubydoo/scratchsmith/pull/1126))
+
+Through 2.7.1, `pack` wrote the name of each library directory to `/etc/ld.so.conf` as it was. A name with a line break added lines that the host's `ldconfig` followed: the pack could stop responding or, with glibc 2.36 or older, show text from a file of the host in its error. Now `pack` leaves such a directory out of that file and of musl's search path file, and warns if the loader may miss a library there. So a pack that failed in `ldconfig` on such a name can now succeed, and an `ldconfig` run of more than 5 minutes now fails the pack with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#library-directory-with-a-line-break).
+
+#### `lint` refuses a binary that loads by another layout than it declares ([#1127](https://github.com/schubydoo/scratchsmith/pull/1127))
+
+The first bytes of an ELF declare its class (32-bit or 64-bit) and byte order, but a kernel can ignore them. Through 2.7.1, `lint` read a crafted binary only as declared, so `--fail-on` could pass for a program without that hardening. Now `lint` refuses such a binary with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-binary-that-loads-by-another-layout-than-it-declares).
+
+#### `pack --no-build` clears the setuid, setgid and sticky bits of the files it stages ([#1122](https://github.com/schubydoo/scratchsmith/pull/1122))
+
+Through 2.7.1, a file in the `--output` directory kept these bits of its source, but belonged to the user who ran `pack`. As a security exception, each staged file now gets only the read, write and execute bits, also when root packs, and `pack` warns once for each file whose bits it cleared. The exit code is the same, images do not change, and `--tmp` still makes `/tmp` with mode `1777`. If a file of a deployed tree needs such a bit, set its owner and mode there. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#setuid-file-in-a-no-build-rootfs).
+
+#### The SBOM and the scan cover a file that its owner cannot read ([#1131](https://github.com/schubydoo/scratchsmith/pull/1131))
+
+A staged file keeps the read, write and execute bits of its source. Through 2.7.1, syft and grype left out a file whose mode gives the owner no read access, such as `0055`, and `--scan-fail-on` passed without a check of it. Now `pack` makes such a file readable while the two tools run, and then sets its mode back, so a gate can fail on a finding in it. If `pack` cannot do that, as a security exception, a pack with `--scan-fail-on` exits `1`, and a pack with `--sbom` or `--scan` alone warns. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#scan-file-without-owner-read).
+
+#### The SBOM and the scan read a kept link as the image does ([#1134](https://github.com/schubydoo/scratchsmith/pull/1134))
+
+With `--symlinks preserve`, `copy-unsafe` or `skip-unsafe`, the image can hold an `--add-file` link as a link. Through 2.7.1, syft and grype could follow such a link to files of the host, so the SBOM and the scan could list packages that are not in the image. Now both read each link as the image does, in a second tree of the staged files. If `pack` cannot make that tree, both read the staged files as before, and the report has a warning. But if a kept link then has a `..` part in its value, grype can miss files of the image, so a pack with `--scan-fail-on` exits `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#scan-with-a-dot-dot-link).
+
+#### syft and grype read no configuration from the directory where `pack` runs ([#1128](https://github.com/schubydoo/scratchsmith/pull/1128))
+
+Up to 2.7.1, a `.grype.yaml`, `.syft.yaml` or similar file in the directory where `pack` runs could change the result of `--scan-fail-on`, the SBOM, and where the tools write their files. Now, as a security exception, the tools read such a file only if `GRYPE_CONFIG` or `SYFT_CONFIG` names it or if it is the `.grype.yaml` or `.syft.yaml` of your home directory, and a warning names a file that is left out. Its `fail-on-severity` still counts like `--scan-fail-on`: the pack exits `1` on a finding that the file left out, on a file of the image that grype could not read, or if it cannot read that value. With an entry there whose name starts with `.syft` or `.grype`, the tools start in a private folder, so the pack can also exit `1` for a version manager's shim of a tool, or for a relative path inside a configuration in your home or XDG directory: see [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#scanner-configuration-in-the-working-directory).
+
+#### `pack` makes the soname links itself, only inside the image ([#1126](https://github.com/schubydoo/scratchsmith/pull/1126))
+
+Through 2.7.1, the host's `ldconfig` made a link named for each library's soname. With glibc 2.31 or later, a crafted library could pass the soname check, and a pack without root then made a link, or replaced a file, outside the staging directory. Now `pack` makes these links next to each library, `ldconfig` makes none, and `pack` refuses such a library with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#soname-with-a-dot-dot-part).
+
+#### `unpack` refuses two more archives that `docker load` reads as another image ([#1123](https://github.com/schubydoo/scratchsmith/pull/1123))
+
+Through 2.7.1, a crafted OCI archive could still show `unpack` one image and load another. Now `unpack` exits `1` when `index.json` gives one name to two images. It also does so when `manifest.json` names a second image for the platform that `index.json` gives the applied one. It also refuses the key `annotations` in another case, such as `Annotations`, because Docker reads the name from it. When `manifest.json` names an image for another platform, as `docker save` of a multi-platform image writes, `unpack` now prints a warning with its config digest. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-oci-archive-whose-manifestjson-names-another-image).
+
+#### `unpack` refuses an archive whose first bytes are compressed data ([#1125](https://github.com/schubydoo/scratchsmith/pull/1125))
+
+`docker load` decompresses an archive whose first bytes are gzip, zstd, bzip2 or xz data. Through 2.7.1, `unpack` read such a file as a plain tar, so the two could read different images from it. Now `unpack` refuses such an archive, with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-archive-whose-first-bytes-are-compressed-data).
+
+#### `unpack` refuses a character device with the number 0:0 ([#1130](https://github.com/schubydoo/scratchsmith/pull/1130))
+
+Overlay storage reads such a device as a deleted file, so Docker hides the lower file at that path. Up to 2.7.1, `unpack` wrote an empty file there and said nothing. Now it [refuses the layer](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-character-device-with-the-number-00) and exits `1`.
+
+#### `unpack` refuses a PAX global header or an AUFS hard link that a runtime reads another way ([#1130](https://github.com/schubydoo/scratchsmith/pull/1130))
+
+Up to 2.7.1, `unpack` ignored the name of a PAX global header in a layer, but containerd acts on it, so the tree could differ from the running container. Now `unpack` exits `1` if [that name changes the image](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on), if the header is malformed or over 1 MiB, or if such names pass the limits on paths. A header at the start of a layer, as `git archive` and GNU tar write it, is not compared with that layer's own files, and an absent directory above the name only gets a warning. `unpack` also refuses [a hard link that differs from its AUFS file](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-hard-link-that-differs-from-its-aufs-file), and counts device, FIFO and AUFS file paths in its 64 MiB limit on records.
+
+#### `unpack` refuses a layer that the image config does not name ([#1125](https://github.com/schubydoo/scratchsmith/pull/1125))
+
+Through 2.7.1, `unpack` did not compare the layers of the archive with the digests in the image config, so it could show another layer than the one that Docker already stores and runs. Now it exits `1` if that list does not match the layers or is not a list of strings, or if the manifest names no config or one that the archive lacks. It also exits `1` if the config is over 4 MiB, starts with `{` but is not valid JSON, or has a key twice or in another case. A config that names no layers, as that of a Helm chart, [only gets a warning](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-layer-that-the-image-config-does-not-name).
+
 ## 2.7.1 (2026-12-23)
 
 ### Fixes
