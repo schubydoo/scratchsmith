@@ -235,7 +235,11 @@ library that `pack go --cgo` finds through the temporary directory of its build,
 holds for a flag combination whose gate passes what it never checked, such as `--upx` with
 `--scan-fail-on` on a Go program: no working gate depends on it. It also holds for a
 `--scan-fail-on` gate when grype's own log shows that it could not unpack an archive, or copy
-another file of the image, in `$TMPDIR`: the gate never checked that file.
+another file of the image, in `$TMPDIR`: the gate never checked that file. The same rule lets a
+minor or patch make a result safe in place of a refusal, with a warning and the same exit code,
+where the result itself is the hazard: `pack --no-build` clears the setuid, setgid and sticky bits
+of the files it stages, because each staged file belongs to the user who packs. A deployed tree that
+needs such a bit must set it again.
 
 ## How this is enforced
 
