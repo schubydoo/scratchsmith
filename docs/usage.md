@@ -858,8 +858,10 @@ or use a link with no `..` in its value.
 
 syft and grype start in the directory where you run `pack`, but they do not read a `.grype.yaml`, a
 `.syft/config.yaml` or a similar file there. If that directory has an entry whose name starts with
-`.syft` or `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it, they start
-in a private folder in `$TMPDIR` (or in `/`, if there can be none). In your home directory, a `.grype.yaml` or `.syft.yaml` still applies, but a `.syft/config.yaml` does not.
+`.syft` or `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it, they
+start in a private folder in `$TMPDIR` (or in `/`, if there can be none). That includes your home
+directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
+`.syft/config.yaml` does not.
 A warning names a file that is left out. To use it, for a project that you trust, set the variable of
 the tool:
 
@@ -887,12 +889,16 @@ tools start in the private folder, some other things change:
   of your project, and the pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real
   programs first in `PATH`.
 - A relative path inside a configuration file that you did not name, such as `log.file` in
-  `~/.grype.yaml`, starts at the private folder, which is gone after the run. Write an absolute path
-  there, or name the file in the variable.
+  `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
+  `1`. Write an absolute path there, or name the file in the variable.
 - If the path of the directory where you run `pack` has a `:`, a relative entry in `PATH`, `GOPATH` or
   `SSL_CERT_DIR` does not work. If it has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`.
 - If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run
   `pack`.
+
+When the tools start in the directory where you run `pack`, a shim of a version manager starts the
+program that the files of the project choose, as for any command there. For a project that you do not
+trust, put the real programs first in `PATH`.
 
 ### Compress with UPX
 

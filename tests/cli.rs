@@ -5243,10 +5243,11 @@ echo '{"matches":[]}'"#;
     }
 }
 
-// TASK-857: syft and grype read a configuration from the directory where they start, so that is not
-// the one of the project. Each relative path that the user gave still starts at the project.
+// TASK-857: syft and grype read a configuration from the directory where they start, so with one in
+// the project they start in a private directory. Each relative path that the user gave still starts
+// at the project.
 #[test]
-fn syft_and_grype_start_in_a_private_directory() {
+fn with_a_project_configuration_syft_and_grype_start_in_a_private_directory() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -5375,6 +5376,34 @@ fn a_shim_of_syft_or_grype_starts_in_the_directory_of_the_pack() {
                 assert!(said.contains("put the real syft first in PATH"), "{said}");
             }
         }
+    }
+}
+
+// The start directory does not explain a gate of grype itself, which prints its report and exits 2.
+#[test]
+fn a_gate_of_grype_itself_does_not_blame_the_start_directory() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    for (report, hint) in [(r#"echo '{"matches":[]}'; "#, false), ("", true)] {
+        let grype = format!("{report}echo discovered >&2; exit 2");
+        let tools = fake_tools(&base, &[("grype", &grype)]);
+        std::fs::write(base.join(".grype.yaml"), "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--scan"])
+            .args(["--oci-archive", "a.tar", bin])
+            .current_dir(&base)
+            .env("PATH", &tools)
+            .env_remove("GRYPE_CONFIG")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("discovered"), "{said}");
+        assert_eq!(said.contains("grype did not start in"), hint, "{said}");
     }
 }
 
@@ -6074,7 +6103,7 @@ echo '{"matches":[]}'"#;
 }
 
 /// Logs a call of a fake tool in `calls`, as `syft private` or `syft out` for the tree that it got.
-/// syft and grype start in another directory.
+/// syft and grype can start in another directory.
 const LOGGED: &str = r#"cd "${0%/*}/.."
 case "$*" in */private/*) at=private;; *) at=out;; esac
 echo "${0##*/} $at" >> calls

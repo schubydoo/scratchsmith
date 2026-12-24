@@ -976,8 +976,9 @@ a link with no `..` in its value.
 
 Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
 from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
-report on it, and where the tools write their files. Now the tools do not read such a file. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
-gate can then fail on a finding that the file left out. A warning names the file.
+report on it, and where the tools write their files. Now the tools do not read such a file. Only a
+`.grype.yaml` or `.syft.yaml` in your home directory still applies. The gate can then fail on a finding
+that the file left out. A warning names the file.
 
 One value still counts: `pack` applies the `fail-on-severity` of a grype file as if you passed it to
 `--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file of the image that
@@ -991,7 +992,8 @@ too, in the project, also when you set the variable for every project.
 
 The tools start in the directory where you run `pack`, as before, if it has no entry whose name starts
 with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With such an entry, or if
-`pack` cannot list the directory, they start in a private folder. Then these can make the pack exit `1`:
+`pack` cannot list the directory, they start in a private folder. That includes a pack that you run in
+your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can make the pack exit `1`:
 
 - A relative path inside a configuration file in your home directory or an XDG directory starts at the
   private folder. Write an absolute path there, or name that file in the variable.

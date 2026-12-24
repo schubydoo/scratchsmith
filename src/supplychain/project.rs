@@ -31,15 +31,15 @@ pub(super) fn names_configuration(tool: &str) -> bool {
     !entries.is_empty()
 }
 
-// The configuration files in the working directory that `tool` read when it started there, in its
-// order. With the other names that it looks for, it failed.
-fn unread_configuration(tool: &str) -> Vec<String> {
+// The configuration files in `dir`, the working directory, that `tool` read when it started there, in
+// its order. With the other names that it looks for, it failed.
+fn unread_configuration(tool: &str, dir: &Path) -> Vec<String> {
     if names_configuration(tool) {
         return Vec::new();
     }
     let real = |dir: PathBuf| std::fs::canonicalize(dir).ok();
     let home = std::env::home_dir().and_then(real);
-    let at_home = home.is_some() && home == real(".".into());
+    let at_home = home.is_some() && home == real(dir.to_path_buf());
     // In the home directory, the tools still find the first kind.
     let kinds = [
         (!at_home).then(|| format!(".{tool}")),
@@ -48,7 +48,7 @@ fn unread_configuration(tool: &str) -> Vec<String> {
     let names = kinds.into_iter().flatten().flat_map(|kind| {
         ["json", "toml", "yaml", "yml", "dotenv", "env"].map(|ext| format!("{kind}.{ext}"))
     });
-    let there = |name: &String| std::fs::metadata(name).is_ok_and(|m| !m.is_dir());
+    let there = |name: &String| std::fs::metadata(dir.join(name)).is_ok_and(|m| !m.is_dir());
     names.filter(there).collect()
 }
 
@@ -78,7 +78,7 @@ pub(super) fn keeps_out(tool: &str, tree: &OsStr, dir: &Path) -> Option<String> 
     };
     let found = names.into_iter().filter(counts).min();
     // Some file systems find a file by more spellings than the ones above.
-    let found = found.or_else(|| Some(unread_configuration(tool).into_iter().next()?.into()));
+    let found = found.or_else(|| Some(unread_configuration(tool, dir).into_iter().next()?.into()));
     found.map(|name| format!("it holds {}", printable(Path::new(&name))))
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn project_configuration(
     let tools = [(syft, Tool::Syft), (grype, Tool::Grype)];
     for (_, tool) in tools.into_iter().filter(|(runs, _)| *runs) {
         let name = tool.name();
-        let unread = unread_configuration(name);
+        let unread = unread_configuration(name, Path::new("."));
         if unread.is_empty() {
             continue;
         }

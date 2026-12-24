@@ -631,7 +631,8 @@ fn run_traced(
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
     let ran = run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp));
     ran.map_err(|e| match (kept_out, e.downcast::<ToolFailed>()) {
-        (Some(why), Ok(failed)) => {
+        // A gate of the tool's own and a time limit have no `retry`, and another start does not help.
+        (Some(why), Ok(failed)) if failed.retry.is_some() => {
             let here = crate::display::printable(&absolute(Path::new(".")));
             let var = tool.to_ascii_uppercase();
             let said = anyhow!(
