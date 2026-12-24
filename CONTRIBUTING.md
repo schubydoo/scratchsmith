@@ -215,7 +215,7 @@ CI runs all the checks of step 2, and also these:
 - `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
   map in `AGENTS.md`
 - `scripts/check_markdown_links.py`: checks the links in the Markdown files that lead to a file or
-  heading of this repository
+  heading of this repository, and that no old anchor in `scripts/docs_anchors.txt` is lost
 - `scripts/check_changesets.py`: checks the changesets
 
 Where one of the scripts cannot be sure, it only warns. Any other fault fails the `lint` job.

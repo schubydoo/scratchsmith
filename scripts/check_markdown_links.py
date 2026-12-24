@@ -4,7 +4,9 @@
 The file, and an ``#anchor`` in a Markdown file, must exist, for relative links and for addresses
 of GitHub's ``main`` and of the docs site under ``latest`` or ``dev``. A relative link in ``docs/``
 needs an anchor that GitHub and the site both make. A heading must not end in ``{ #id }``, which
-GitHub shows as text. It skips code, HTML comments and CHANGELOG.md, and fetches nothing.
+GitHub shows as text. It skips code and HTML comments, and fetches nothing. In CHANGELOG.md, it
+checks only the addresses of the docs site, also those with no version.
+Each anchor in ``docs_anchors.txt`` must stay on its page, because old links lead to it.
 Exit codes: ``0`` no fault; ``1`` a fault, and each one is printed.
 """
 
@@ -115,7 +117,9 @@ def resolve(page: str, target: str) -> tuple[str, str, str] | None:
         anchor = ""
     if target.startswith(SITE):
         version, _, rest = path[len(SITE) :].partition("/")
-        if version not in ("latest", "dev") or "." in rest:
+        if page == "CHANGELOG.md" and version[:1].isalpha() and version not in ("latest", "dev"):
+            rest = version  # The site redirects an address with no version to `latest`.
+        elif version not in ("latest", "dev") or "." in rest:
             return None
         return f"docs/{rest.strip('/') or 'index'}.md", anchor, "site"
     if main := re.match(re.escape(GITHUB) + r"(?:blob|tree)/main/(.+)", path):
@@ -130,11 +134,15 @@ def resolve(page: str, target: str) -> tuple[str, str, str] | None:
     return (joined if path else page), anchor, "relative"
 
 
-def check(pages: dict[str, str], files: set[str]) -> list[str]:
+def check(pages: dict[str, str], files: set[str], old: list[str]) -> list[str]:
     folders = {parent.as_posix() for name in files for parent in Path(name).parents}
     pages = {name: without_code(text) for name, text in pages.items()}
     anchors = {name: slugs(text) for name, text in pages.items()}
     faults = []
+    for link in old:
+        name, _, anchor = link.partition("#")
+        if not any(anchor in found for found in anchors.get(name, ())):
+            faults.append(f'{link}: old links lead here: put <a id="{anchor}"></a> on the page')
     for page, prose in pages.items():
         for heading in HEADING.finditer(prose):
             if re.search(r"\{:? *[#.][^}]*\}$", heading[1] or heading[2]):
@@ -150,6 +158,8 @@ def check(pages: dict[str, str], files: set[str]) -> list[str]:
             if found is None:
                 continue
             name, anchor, kind = found
+            if page == "CHANGELOG.md" and kind != "site":
+                continue
             line = prose.count("\n", 0, link.start(link.lastindex or 0)) + 1
             where = f"{page}:{line}: {target}"
             if name not in files and name not in folders:
@@ -168,8 +178,9 @@ def main() -> int:
     listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE)
     # A file deleted but not yet committed is still listed.
     files = {f for f in listed.stdout.decode().split("\0") if f and (ROOT / f).exists()}
-    names = sorted(f for f in files if f.endswith(".md") and f != "CHANGELOG.md")
-    faults = check({name: (ROOT / name).read_text("utf-8") for name in names}, files)
+    names = sorted(f for f in files if f.endswith(".md"))
+    old = (ROOT / "scripts/docs_anchors.txt").read_text("utf-8").split()
+    faults = check({name: (ROOT / name).read_text("utf-8") for name in names}, files, old)
     if not names:
         faults.append("no tracked Markdown files")
     for fault in faults:
