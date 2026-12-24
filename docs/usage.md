@@ -368,16 +368,37 @@ the compiled program.
 **`cannot pack: unresolved dependencies:`**
 
 `pack` did not find a library that the program needs. The program can still run on your host, because
-`pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`. Do one of these:
+`pack` does not read `LD_LIBRARY_PATH` or the host's `/etc/ld.so.cache`.
 
-- Install the library in a default library directory: `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`, or
-  the multiarch directory below `/lib` or `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a
-  glibc program, `/usr/local/lib` does not count. For a musl program, the defaults are `/lib`,
-  `/usr/local/lib` and `/usr/lib`.
-- Link the program again with a search path. For a library beside the program, use
-  `-Wl,-rpath,'$ORIGIN'`.
-- Pack a glibc program against a root that has the library, with
+If you did not build the program:
+
+- **A package has the library.** Install that package on the host. The library must be in a default
+  directory: `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`, or the multiarch directory below `/lib` or
+  `/usr/lib`, such as `/usr/lib/x86_64-linux-gnu`. For a glibc program, `/usr/local/lib` does not count.
+  For a musl program, the defaults are `/lib`, `/usr/local/lib` and `/usr/lib`.
+- **The program has its own library directory, and a start script sets `LD_LIBRARY_PATH`.** Write that
+  directory into a copy of the program with `patchelf`. For the directory `lib` beside a glibc program:
+
+    ```sh
+    cp app app-packed
+    patchelf --force-rpath --set-rpath '$ORIGIN/lib' app-packed
+    scratchsmith pack ./app-packed
+    ```
+
+    Keep `--force-rpath`. Without it, the loader does not use the directory for a library that another
+    library needs. `--set-rpath` replaces a search path that the program already has. The start script is
+    not in the image, so set its other variables with `--env`. A program that checks its own file can
+    refuse the changed copy.
+
+- **You have a root directory with the library.** Pack a glibc program against it, with
   [`--sysroot`](platforms.md#pack-against-a-sysroot).
+
+If you build the program yourself, you can also link it again with a search path. For a library beside the
+program:
+
+```sh
+gcc -o app main.o -L. -lfoo -Wl,-rpath,'$ORIGIN'
+```
 
 `--include` does not help here. It is for a library that the program opens later.
 
