@@ -5,9 +5,9 @@
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     from_build, is_bare, is_host, keep_new, leads_with_origin, load_interpreter, loaded_at_start,
-    locate, named_path, names_token, open_in, push_unique, refuse_unless_library,
-    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
-    OnceSource, Order, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
+    locate, misses, named_path, names_token, open_in, or_as_before, push_unique,
+    refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
+    Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -139,10 +139,13 @@ struct MuslDir {
 struct MuslDirs {
     // What musl reads.
     read: Vec<MuslDir>,
-    // What releases to 2.7.3 read and musl does not. Searched after the system dirs, with a warning,
-    // so that a program that packed before still packs (COMPATIBILITY.md).
-    kept: Vec<MuslDir>,
+    // What releases to 2.7.3 read, in their order. A library that only these have is taken, with a
+    // warning, so that a program that packed before still packs until 3.0 (TASK-948).
+    old: Vec<MuslDir>,
 }
+
+// The end of the `--verbose` line of the walk with `MuslStart::old_origin`.
+pub(super) const OLD_ORIGIN: &str = "with musl's `$ORIGIN`, so read `$ORIGIN` as 2.7.3 did too";
 
 // One object's search path, as musl builds it (`fixup_rpath`): RUNPATH when the object has one,
 // else RPATH, the last tag of that kind. `$ORIGIN` and `${ORIGIN}` are expanded with `origin`
@@ -188,8 +191,8 @@ fn musl_object_dirs(
     };
     let Ok(rel) = found_dir.strip_prefix(root) else {
         return MuslDirs {
-            read: as_host,
-            kept: Vec::new(),
+            read: as_host.clone(),
+            old: as_host,
         };
     };
     let literal = parse_musl_path_file(raw.as_bytes());
@@ -207,13 +210,15 @@ fn musl_object_dirs(
         entries.iter().map(entry).collect()
     };
     let read = as_image(origin);
-    let mut kept = Vec::new();
-    if !is_host(root) && !origin.as_os_str().is_empty() {
-        kept = as_image(&Path::new("/").join(rel));
+    let mut old = Vec::new();
+    if !is_host(root) {
+        let normal = Path::new("/").join(rel);
+        let empty = origin.as_os_str().is_empty();
+        old = as_image(if empty { origin } else { &normal });
+        old.retain(|dir| !dir.from_cwd);
     }
-    kept.extend(as_host);
-    kept.retain(|dir| !read.iter().any(|r| r.path == dir.path));
-    MuslDirs { read, kept }
+    old.extend(as_host);
+    MuslDirs { read, old }
 }
 
 // `reroot`, with the text of `dir` as it is: `Path::join` drops a last `/` or `/.`.
@@ -406,6 +411,29 @@ fn walk_musl_library(
             escape_for_display(interp)
         );
     }
+    let program = (&*program_path, &program_info);
+    // The library loads through the program's loader, which also names the path file.
+    library_info
+        .interpreter
+        .clone_from(&program_info.interpreter);
+    let library = (&*library_path, &library_info);
+    let walk = |old_origin| walk_beside(library, program, sysroot, source, old_origin);
+    let missed = |(library, program): &(Resolution, Option<String>)| {
+        misses(library).or_else(|| program.clone())
+    };
+    or_as_before(walk(None), missed, OLD_ORIGIN, |_, why| walk(Some(why)))
+        .map(|(library, _)| library)
+}
+
+// The walk of the library, and the `misses` of the program's walk, both with `old_origin` as in
+// `MuslStart`. The library carries the program's `PT_INTERP`.
+fn walk_beside(
+    (library_path, library_info): (&Path, &ElfInfo),
+    (program_path, program_info): (&Path, &ElfInfo),
+    sysroot: &Sysroot,
+    source: &dyn LinkInfoSource,
+    old_origin: Option<String>,
+) -> Result<(Resolution, Option<String>)> {
     // By the time the program dlopen's the library, everything it loads at start is loaded, and
     // musl answers a name it already loaded with no search. The program walk's own output is
     // the program's resolution to report, not this one's.
@@ -413,43 +441,40 @@ fn walk_musl_library(
     // A cache of its own, so the program walk's pins close before the library walk: the
     // program's own resolution holds the ones that ship. The cost: each walk reads the loader,
     // one more read per `--add-binary` library on musl.
-    let (_, loaded) = resolve_musl(
-        &program_path,
-        &program_info,
+    let start = MuslStart::program(Vec::new(), Order::default(), old_origin.clone());
+    let (program, loaded) = resolve_musl(
+        program_path,
+        program_info,
         declared,
-        MuslStart::default(),
+        start,
         sysroot,
         &OnceSource::new(source),
     )?;
+    // The program's pins close before the library's walk.
+    let missed = misses(&program);
+    drop(program);
     // The program's own path notes are the program walk's to print.
     let inherited = musl_object_dirs(
-        &program_info,
-        &program_path,
+        program_info,
+        program_path,
         program_path.parent().unwrap_or(Path::new("/")),
-        &start_origin(sysroot.root.path(), &program_path),
+        &start_origin(sysroot.root.path(), program_path),
         sysroot.root.path(),
         &mut Vec::new(),
     );
-    // The library loads through the program's loader, which also names the path file.
-    library_info.interpreter = program_info.interpreter;
     let declared = library_info.needed.len();
     let start = MuslStart {
         inherited,
         loaded,
         dlopened: true,
+        old_origin,
         ..MuslStart::default()
     };
     let once = OnceSource::new(source);
-    let (mut resolution, _) = resolve_musl(
-        &library_path,
-        &library_info,
-        declared,
-        start,
-        sysroot,
-        &once,
-    )?;
+    let (mut resolution, _) =
+        resolve_musl(library_path, library_info, declared, start, sysroot, &once)?;
     once.keep_objects(&mut resolution);
-    Ok(resolution)
+    Ok((resolution, missed))
 }
 
 // The objects musl has loaded, by the names they answer to (the last path part a search found
@@ -471,13 +496,21 @@ pub(super) struct MuslStart {
     dlopened: bool,
     build_includes: Vec<(String, PathBuf)>,
     order: Order,
+    // Search `MuslDirs::old` alone before the system dirs, because the search as musl does it fails,
+    // which this text explains.
+    old_origin: Option<String>,
 }
 
 impl MuslStart {
-    pub(super) fn program(build_includes: Vec<(String, PathBuf)>, order: Order) -> Self {
+    pub(super) fn program(
+        build_includes: Vec<(String, PathBuf)>,
+        order: Order,
+        old_origin: Option<String>,
+    ) -> Self {
         Self {
             build_includes,
             order,
+            old_origin,
             ..Self::default()
         }
     }
@@ -501,6 +534,7 @@ pub(super) fn resolve_musl(
         dlopened,
         build_includes,
         order,
+        old_origin,
     } = start;
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
@@ -556,6 +590,7 @@ pub(super) fn resolve_musl(
         unsearched: Vec::new(),
         dlopened,
         order,
+        old_origin,
         queue: VecDeque::new(),
     };
     walk.program(WalkItem {
@@ -600,11 +635,12 @@ struct MuslWalk<'a> {
     libc_copies: HashSet<PathBuf>,
     // In the order the walk first took them.
     misfits: Vec<Misfit>,
-    // A warning for each name found through `MuslDir::from_cwd` or `MuslDirs::kept`.
+    // A warning for each name found through `MuslDir::from_cwd` or `MuslDirs::old`.
     unsearched: Vec<String>,
     // As in `MuslStart`.
     dlopened: bool,
     order: Order,
+    old_origin: Option<String>,
     // Each with its `musl_origin`.
     queue: VecDeque<(WalkItem<MuslDirs>, PathBuf)>,
 }
@@ -753,7 +789,7 @@ impl<'a> MuslWalk<'a> {
         let notes = &mut self.resolution.notes;
         let mut own = musl_object_dirs(&obj, &obj_path, found_dir, origin, root, notes);
         own.read.extend(inherited.read);
-        own.kept.extend(inherited.kept);
+        own.old.extend(inherited.old);
         let object = MuslObject {
             obj_path,
             declared,
@@ -890,13 +926,33 @@ impl<'a> MuslWalk<'a> {
                 system_dir: Some(image.clone()),
             })
         };
-        let (found, dir) = match object.own.read.iter().find_map(in_dir) {
-            Some((found, dir)) if !dir.from_cwd => return Some(found),
-            Some(from_cwd) => from_cwd,
-            None => match self.system.iter().find_map(in_system) {
-                Some(found) => return Some(found),
-                None => object.own.kept.iter().find_map(in_dir)?,
+        let old = || object.own.old.iter().find_map(in_dir);
+        let system = || self.system.iter().find_map(in_system);
+        let (found, unsearched) = match object.own.read.iter().find_map(in_dir) {
+            Some((found, dir)) => (found, dir.from_cwd.then_some(dir)),
+            None => match system() {
+                Some(found) => (found, None),
+                None => old().map(|(found, dir)| (found, Some(dir)))?,
             },
+        };
+        if let Some(why) = &self.old_origin {
+            let taken = old().map(|(found, _)| found).or_else(system)?;
+            if canonical_in(root, &taken.path) != canonical_in(root, &found.path) {
+                let warning = format!(
+                    "{} needs `{}`. Where the program was found, musl's loader takes {}, and then \
+                     its search fails: {why}. So Scratchsmith takes {}, and the program can fail to \
+                     start, or to open the library. Repair or remove the copy that the loader takes",
+                    printable(&object.obj_path),
+                    escape_for_display(name),
+                    printable(&found.path),
+                    printable(&taken.path),
+                );
+                push_unique(&mut self.unsearched, warning);
+                return Some(taken);
+            }
+        }
+        let Some(dir) = unsearched else {
+            return Some(found);
         };
         let looks = if dir.from_cwd {
             "looks only if the working directory is /"

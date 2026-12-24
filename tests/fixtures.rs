@@ -2295,12 +2295,15 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     for musl in [true, false] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
+        // Not at the top of the root, where musl's `$ORIGIN` is empty.
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
         let app = if musl {
-            build_musl_app(&dir)
+            build_musl_app(&bin)
         } else {
-            build_fixture(&dir, "app", "-Wl,--enable-new-dtags")
+            build_fixture(&bin, "app", "-Wl,--enable-new-dtags")
         };
-        let lib = dir.join("libfoo.so.1");
+        let lib = bin.join("libfoo.so.1");
         let mut bytes = std::fs::read(&lib).unwrap();
         // e_machine is the little-endian u16 at offset 18 of the ELF header.
         bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
