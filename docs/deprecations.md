@@ -434,7 +434,10 @@ release is under each of them, with the part that changed.
       an applied image whose config names another platform than `index.json` does, and one name for
       two images in `index.json`
     - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice):
-      the `annotations` key
+      the `annotations` key, and an image config, which `unpack` read only for `--platform` or beside
+      a `manifest.json`
+    - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib):
+      an image config, in the same way
     - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
     - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
     - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
@@ -446,6 +449,9 @@ release is under each of them, with the part that changed.
     - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
     - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
     - [A character device with the number 0:0](#a-character-device-with-the-number-00)
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
+      the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
 
 </details>
@@ -1525,16 +1531,28 @@ Now `unpack` compares each layer with the list, and exits `1` for these:
 
 - a layer whose diff ID differs from the one in the list. `unpack` refuses it before it applies any
   of it, and the layers before it are already applied
-- a list that is missing or has another length than the list of layers in the manifest. An image with
-  no layers needs no list
+- a list that is not empty and has another length than the list of layers in the manifest
+- a `diff_ids` that is not a list of strings
 - a manifest that names no config, or a config that is not in the archive
+- a config that starts with `{`, after any whitespace, and is not valid JSON
 - `rootfs` or `diff_ids` in another case, or given twice
 
 `unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
-JSON keys apply to it without `--platform` too. On a host that does not store the layer,
-`docker load` already fails when a diff ID is wrong, so no working image depends on the old reading.
-Image tools write the list from the layers themselves. An OCI artifact that is not a container image,
-such as a Helm chart, has no such list, so `unpack` refuses it too.
+JSON keys apply to it without `--platform` too. If the list is wrong, or the config is missing or is not
+valid JSON, Docker cannot run the image on a host that does not store the layer. So no image that runs
+there depends on the old reading in these cases. Docker does run an image with a key in another case or
+given twice, or with a larger config. But image tools write each key once, in its spec case, and such a
+config is far below 4 MiB.
+
+If the list is missing or empty and the image has layers, `unpack` still exits `0`, with a warning. An
+OCI artifact that is not a container image, such as a Helm chart, has a config without the list. Docker
+runs no image without the list. podman refuses an artifact such as a Helm chart, and runs an image
+without the list with the layers of the archive. `unpack` gives the same warning for a config whose
+first character, after any whitespace, is not `{`, such as plain text.
+
+It still exits `1`, as before, if it cannot read the platform from such a config when it needs it. That
+is with `--platform` when the index gives no platform. Beside a `manifest.json`, it exits `1` if the
+config is not valid JSON.
 
 </details>
 
@@ -1707,6 +1725,10 @@ use in the image, or cannot be looked up there. It does the same if the name lie
 - that this layer adds as a file or link
 - that is absent and is the name of another such header
 
+A header before every entry and whiteout of its layer is not compared with the files, directories and
+links that the same layer adds, because a runtime acts on it before it writes any of them. It is still
+compared with the layers below, the whiteouts of its layer and the other headers.
+
 It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through a link
 of the same layer is found after the layer's first writes.
 
@@ -1714,9 +1736,10 @@ If the directory is only absent, `unpack` still exits `0`. It prints a warning t
 and the directory, because some container runtimes make that directory and `unpack` does not. It
 prints none if the final tree has the directory, or something else in its place.
 
-The header of `git archive` passes. GNU tar with `--pax-option=KEY=VALUE` names its header
-`$TMPDIR/GlobalHead.1`, in `/tmp` by default. So an image that `docker import` made from such a tar
-gets that warning if it has no `/tmp`, and is refused if its `/tmp` is a symlink. Add
+`git archive` writes its header first, with the name `pax_global_header`. It passes unless a layer below
+has a file, directory or link of that name. GNU tar with `--pax-option=KEY=VALUE` writes its header
+first too, and names it `$TMPDIR/GlobalHead.1`, in `/tmp` by default. So a layer from such a tar gets
+that warning if the image has no `/tmp`, and is refused if `/tmp` is a symlink in a layer below. Add
 `globexthdr.name=pax_global_header` to the options to avoid both.
 
 </details>
@@ -1874,6 +1897,9 @@ Through 2.7.0, nothing bounded the paths of one layer in all, and `unpack` holds
 an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now `unpack` refuses a layer
 whose paths, whiteouts and PAX global header names included, take more than 256 MiB in all, in the
 same way. A layer of 2.6 million files with paths of 100 bytes stays under that limit.
+
+Through 2.7.1, the limits on paths did not count the names of PAX global headers, and the 64 MiB did
+not count device, FIFO and AUFS file paths.
 
 </details>
 
