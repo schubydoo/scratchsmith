@@ -9,7 +9,9 @@ a wrong exit `0` that COMPATIBILITY.md's
 allows. Nothing else on it disappears without notice. This page lists everything on the way out,
 and what you write instead.
 
-This page has four lists, one for each kind of change:
+To go from one 2.x release to a newer one, start with [Upgrade within 2.x](#upgrade-within-2x).
+
+The rest of this page has four lists, one for each kind of change:
 
 - [Deprecated input shapes](#deprecated-input-shapes): these warn now, and the next major version
   refuses them or changes their result. When a run prints a deprecation warning, look here.
@@ -17,7 +19,8 @@ This page has four lists, one for each kind of change:
   listed now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
   patch release refuses, stops using or makes safe under the security exception. When a command
-  fails, or gives another result, after an upgrade to a minor or patch release, look here first. Such
+  fails, or gives another result, after an upgrade within 2.x, and the table in
+  [Upgrade within 2.x](#upgrade-within-2x) does not name the cause, look here. Such
   a release can also turn a wrong exit `0` into exit `1`. The exit code history in
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
@@ -27,6 +30,37 @@ This page has four lists, one for each kind of change:
 
 Most cases have a section that is closed at first. Select its title to open it. The tables stay
 open.
+
+## Upgrade within 2.x
+
+This table lists the changes that are most likely to stop a job or to change its result. **Read each
+row whose version is newer than the one you use now.** From 2.6.3, for example, start at the rows for
+2.6.4 and read up. Rarer cases, such as crafted files, are in [Security changes](security-changes.md).
+
+| New in | What changed | What to do |
+|---|---|---|
+| 2.7.2 | syft and grype [no longer read their configuration](security-changes.md#scanner-configuration-in-the-working-directory) from the directory where `pack` runs, such as a `.grype.yaml` there. Only its `fail-on-severity` still counts. In such a project, a mise or asdf shim of syft or grype can also fail | If you trust the project, set `GRYPE_CONFIG=.grype.yaml` or `SYFT_CONFIG=.syft.yaml` |
+| 2.7.2 | `--scan-fail-on` fails if `pack` [cannot make a file readable](security-changes.md#scan-file-without-owner-read) for the scan | Give the owner read access to the source file |
+| 2.7.2 | A link at the default `sbom.json` is [replaced by a file](security-changes.md#link-at-the-default-sbom-path) | To write through the link, pass `--sbom-file sbom.json` |
+| 2.7.2 | A file in a `--no-build` directory has [no setuid, setgid or sticky bit](security-changes.md#setuid-file-in-a-no-build-rootfs) | Set the owner and the mode where you deploy the files |
+| 2.7.0 | `--scan-fail-on` fails if grype [could not unpack or copy a file](security-changes.md#scan-fail-on-file-not-checked) of the image | Set `TMPDIR` to a writable directory with more room |
+| 2.7.0 | `--no-build` fails if another user [has an entry in the output directory](security-changes.md#output-directory-that-changes-while-pack-runs), or can change the directory and changes the files during the pack | Use a new directory that only you can change |
+| 2.7.0 | Each [`--ca-certs`](configure-image.md#add-ca-certificates-or-the-time-zone) image has a new digest | Update a digest that you pinned |
+| 2.7.0 | [`--smoke`](check-image.md#smoke-run-the-image) with `--runtime nerdctl` fails if the container never started | Fix what the engine's message names |
+| 2.6.5 | Outside GitHub Actions, a [failed write to standard output](reference.md#when-output-cannot-be-written) exits `1`. Before, it exited `134`, or `0` for an output that was open only for reading | Do not close the pipe early, as a pipe into `head` does |
+| 2.6.4 | In GitHub Actions, a [failed write to standard output](reference.md#when-output-cannot-be-written) exits `1`. With `pipefail`, a step that pipes scratchsmith into `head` can fail | Write the output to a file first |
+| 2.6.0 | `--upx` with `--scan-fail-on` [exits `2` for a Go program](security-changes.md#upx-with-scan-fail-on-on-a-go-program) | Drop `--upx`, or scan a second pack without it |
+| 2.6.0 | `--deny` and `--require` match [every name of a library](security-changes.md#denied-library-under-another-name), also of one that `--add-binary` adds | If a pack fails now, the image held a library that you deny. Remove it, or change the list |
+| 2.6.0 | `--smoke` fails if the loader [refuses a library version](security-changes.md#smoke-run-whose-loader-refused-a-library-version) | Pack on a host that has the version in the message |
+| 2.6.0 | With a stored login, `--push`, `index` and `verify` fail if the token server of your registry [has only `http`, or redirects](security-changes.md#a-registry-password-sent-to-an-http-realm-or-across-a-redirect). A server on `localhost` can use `http`. For an identity token, this is new in 2.0.3 | Give the token server an `https` address that does not redirect |
+| 2.6.0 | In GitHub Actions, [workflow commands](ci.md#in-ci) in the output of a hook do nothing, except `::add-mask::` | Write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` or `$GITHUB_STEP_SUMMARY`, or print the command in a step of its own |
+| 2.6.0 | The text output of [`graph`](inspect.md#inspect-the-dependency-graph) starts with `binary: ` | Read `graph --format json` |
+
+After the upgrade, run your pack once and read its standard error. A deprecation warning names an
+input that 3.0 refuses or reads in another way. [Deprecated input shapes](#deprecated-input-shapes)
+says what to write instead.
+
+To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 
 ## Deprecated input shapes
 
