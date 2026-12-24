@@ -296,7 +296,7 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack or copy, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
@@ -426,6 +426,8 @@ release is under each of them, with the part that changed.
     - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
       a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
       than 4 GiB, and a copy for which no private place is usable
+- Through 2.7.1:
+    - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
 
 </details>
 
@@ -676,6 +678,25 @@ Now `lint` reports NX only when the binary has a `PT_GNU_STACK` entry and none o
 stack executable. Such a binary reports `nx: false` in `--format json` and fails
 `--fail-on no-nx` with exit `1`. Linkers write a single `PT_GNU_STACK` entry, so no working gate
 depends on the old reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### A binary that loads by another layout than it declares
+
+</summary>
+
+The first bytes of an ELF declare its layout: 32-bit or 64-bit, and the byte order. `lint` reads the
+file by them, but a kernel can ignore them and use its own layout. Through 2.7.1, `lint` did not check
+that the two agree. So for a crafted binary it could report hardening that the running program does
+not have, and `--fail-on` passed.
+
+Now `lint` refuses a binary that a kernel can load by a layout other than the declared one. It prints
+no report and exits `1`, with or without `--fail-on`. Linkers write a header that loads by one layout
+only, so no working gate depends on the old reading. An x32 program, which is a 32-bit file for
+x86_64, gets its report as before.
 
 </details>
 

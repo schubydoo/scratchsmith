@@ -1114,6 +1114,10 @@ flag. The report prints in full before a failing gate exits `1`. The six gates a
 `canary` and `fortify` mean the binary imports the guard or a `*_chk` wrapper, so a static binary
 reads `false`.
 
+`lint` refuses a binary that a kernel can load by [another layout than the binary
+declares](deprecations.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
+report and exits `1`.
+
 The report also carries `libc` (`"glibc"`, `"musl"`, or null for a binary with no loader) and
 `fortify_detectable`. musl's `fortify-headers` check in inline code and leave no `*_chk` symbol,
 so for a musl binary the text report shows `Fortify: unknown (musl's fortify-headers leave no

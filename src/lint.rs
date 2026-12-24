@@ -63,7 +63,8 @@ pub struct Hardening {
 ///
 /// # Errors
 ///
-/// Fails if the file cannot be read or is not an ELF.
+/// Fails if the file cannot be read, is not an ELF, or loads by another layout than its
+/// identification bytes declare.
 pub fn analyze(path: &Path) -> Result<Hardening> {
     analyze_read(path, &read(path)?)
 }
@@ -76,14 +77,53 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
     let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
+    if loads_by_another_layout(&elf, bytes) {
+        bail!(
+            "cannot judge the hardening of {}: its first bytes declare a {}-bit {}-endian ELF, but \
+             a kernel can load it by another layout",
+            crate::display::printable(path),
+            if elf.is_64 { 64 } else { 32 },
+            if elf.little_endian { "little" } else { "big" },
+        );
+    }
     Ok(analyze_elf(&elf))
 }
 
-/// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF.
-/// A byte-level entry point for fuzzing.
+/// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF, or
+/// load by another layout than they declare. A byte-level entry point for fuzzing.
 #[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
-    Elf::parse(bytes).ok().map(|elf| analyze_elf(&elf))
+    let elf = Elf::parse(bytes).ok()?;
+    (!loads_by_another_layout(&elf, bytes)).then(|| analyze_elf(&elf))
+}
+
+/// Whether a kernel could load the file by a layout (class and byte order) other than the one
+/// goblin read. goblin takes the layout from `EI_CLASS` and `EI_DATA`. A kernel need not read
+/// those bytes, and on x86 and arm64 it does not: it applies its own layout, and goes on if
+/// `e_type`, `e_phentsize` and `e_phnum` hold up there. The machine cannot decide the class,
+/// because an x32 program is a true 32-bit `EM_X86_64` file. No linker's output passes in two
+/// layouts: the other class reads its two fields from the first program header or from the
+/// section table's offset.
+fn loads_by_another_layout(elf: &Elf, bytes: &[u8]) -> bool {
+    let layouts = [(true, true), (true, false), (false, true), (false, false)];
+    layouts
+        .into_iter()
+        .filter(|&layout| layout != (elf.is_64, elf.little_endian))
+        .any(|(is_64, little_endian)| {
+            let half = |at: usize| {
+                let raw = [*bytes.get(at)?, *bytes.get(at + 1)?];
+                Some(if little_endian {
+                    u16::from_le_bytes(raw)
+                } else {
+                    u16::from_be_bytes(raw)
+                })
+            };
+            // e_phnum follows e_phentsize in both classes.
+            let (phentsize_at, phentsize) = if is_64 { (54, 56) } else { (42, 32) };
+            matches!(half(16), Some(header::ET_EXEC | header::ET_DYN))
+                && half(phentsize_at) == Some(phentsize)
+                && half(phentsize_at + 2).is_some_and(|phnum| phnum > 0)
+        })
 }
 
 fn analyze_elf(elf: &Elf) -> Hardening {
@@ -206,7 +246,7 @@ fn write_rows(
 ///
 /// # Errors
 ///
-/// Fails if the binary cannot be read or is not an ELF. A failing gate is not an error here.
+/// Fails if [`analyze`] would. A failing gate is not an error here.
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;

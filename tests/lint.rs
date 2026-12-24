@@ -211,3 +211,149 @@ fn an_elf_the_resolver_refuses_keeps_the_glibc_report() {
     assert_eq!(over["libc"], serde_json::Value::Null);
     assert_eq!(over["fortify_detectable"], true);
 }
+
+// An x86_64 program that the kernel loads by its 64-bit little-endian header, with an executable
+// stack and nothing else. Its ident bytes declare a 32-bit file of the given byte order, and the
+// headers of that layout describe a fully hardened program.
+fn two_layouts(little: bool) -> Vec<u8> {
+    let half = |v: u16| {
+        if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
+    let word = |v: u32| {
+        if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
+    // Each offset is read in both orders, as a file offset and as part of an address.
+    let (decoy, phoff) = if little {
+        (0x1000u32, 0x2000u32)
+    } else {
+        (0x1_0000, 0x2_0000)
+    };
+    let mut b = vec![0u8; 0x2_1000];
+    let put = |b: &mut Vec<u8>, at: usize, bytes: &[u8]| {
+        b[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+
+    // The 64-bit header. The high half of e_entry is e_phoff in the 32-bit layout.
+    let base = u64::from(u32::from_le_bytes(word(decoy))) << 32;
+    put(&mut b, 0, b"\x7fELF\x01");
+    b[5] = if little { 1 } else { 2 };
+    b[6] = 1;
+    put(&mut b, 16, &2u16.to_le_bytes()); // ET_EXEC
+    put(&mut b, 18, &62u16.to_le_bytes()); // EM_X86_64
+    put(&mut b, 20, &1u32.to_le_bytes());
+    put(&mut b, 24, &(base + 0x800).to_le_bytes()); // e_entry
+    put(&mut b, 32, &u64::from(phoff).to_le_bytes());
+    put(&mut b, 54, &56u16.to_le_bytes()); // e_phentsize
+    put(&mut b, 56, &3u16.to_le_bytes()); // e_phnum
+    put(&mut b, 0x800, b"\xb8\x3c\0\0\0\x31\xff\x0f\x05"); // exit(0)
+    for (i, (p_type, p_flags, words)) in [
+        (0u32, 0u32, [0u64; 6]), // PT_NULL, an empty section header to the 32-bit layout
+        (1, 5, [0, base, base, 0x1000, 0x1000, 0x1000]), // PT_LOAD
+        (0x6474_e551, 7, [0, 0, 0, 0, 0, 16]), // PT_GNU_STACK, executable
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = phoff as usize + i * 56;
+        put(&mut b, at, &p_type.to_le_bytes());
+        put(&mut b, at + 4, &p_flags.to_le_bytes());
+        for (j, w) in words.into_iter().enumerate() {
+            put(&mut b, at + 8 + j * 8, &w.to_le_bytes());
+        }
+    }
+
+    // The 32-bit layout: the end of its header lies in the 64-bit e_shoff and e_flags.
+    for (i, v) in [52u16, 32, 4, 40, 1, 0].into_iter().enumerate() {
+        put(&mut b, 40 + i * 2, &half(v));
+    }
+    let (dynamic, strings, symbols) = (decoy + 0x100, decoy + 0x200, decoy + 0x300);
+    let names = b"\0__stack_chk_fail\0__printf_chk\0";
+    let table = [
+        [5, strings],               // DT_STRTAB
+        [10, 32],                   // DT_STRSZ
+        [6, symbols],               // DT_SYMTAB
+        [11, 16],                   // DT_SYMENT
+        [4, decoy + 0x380],         // DT_HASH
+        [30, 8],                    // DT_FLAGS: DF_BIND_NOW
+        [0x6fff_fffb, 0x0800_0001], // DT_FLAGS_1: DF_1_NOW, DF_1_PIE
+        [0, 0],
+    ];
+    let headers = [
+        [1, 0, 0, 0, 0x2_1000, 0x2_1000, 4, 4],       // PT_LOAD
+        [2, dynamic, dynamic, dynamic, 64, 64, 6, 4], // PT_DYNAMIC
+        [0x6474_e551, 0, 0, 0, 0, 0, 6, 4],           // PT_GNU_STACK
+        [0x6474_e552, dynamic, dynamic, dynamic, 64, 64, 4, 4], // PT_GNU_RELRO
+    ];
+    let words = |b: &mut Vec<u8>, at: u32, values: &[u32]| {
+        for (i, v) in values.iter().enumerate() {
+            put(b, at as usize + i * 4, &word(*v));
+        }
+    };
+    words(&mut b, decoy, headers.as_flattened());
+    words(&mut b, dynamic, table.as_flattened());
+    put(&mut b, strings as usize, names);
+    // Symbol 0 is empty; st_name 1 and 18 are the two names.
+    words(&mut b, symbols + 16, &[1]);
+    words(&mut b, symbols + 32, &[18]);
+    words(&mut b, decoy + 0x380, &[1, 3, 1, 0, 2, 0]); // DT_HASH: three symbols
+    b
+}
+
+#[test]
+fn a_file_that_loads_by_another_layout_fails_each_gate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("app");
+    let lint = |bytes: &[u8], gate: &str| {
+        std::fs::write(&path, bytes).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["lint", "--fail-on", gate])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stderr)
+    };
+    for (little, order) in [(true, "little"), (false, "big")] {
+        let both = two_layouts(little);
+        // The control: with no 64-bit e_phentsize, only the declared layout loads.
+        let mut declared_only = both.clone();
+        declared_only[54..56].fill(0);
+        for gate in [
+            "no-nx",
+            "no-relro",
+            "partial-relro",
+            "no-canary",
+            "no-fortify",
+        ] {
+            let (code, stderr) = lint(&both, gate);
+            assert_eq!(code, Some(1), "{order} {gate}: {stderr}");
+            let want = format!("declare a 32-bit {order}-endian ELF");
+            assert!(stderr.contains(&want), "want {want:?} in {stderr}");
+            let (code, stderr) = lint(&declared_only, gate);
+            assert_eq!(code, Some(0), "{order} {gate}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn an_x32_program_keeps_its_report() {
+    // x32 is a 32-bit EM_X86_64 file. Linkers put its program headers at byte 52, where the
+    // 64-bit layout has e_ehsize and e_phentsize.
+    let mut x32 = two_layouts(true);
+    x32.copy_within(0x1000..0x1000 + 4 * 32, 52);
+    x32[28..32].copy_from_slice(&52u32.to_le_bytes());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("x32");
+    std::fs::write(&path, x32).unwrap();
+    let h = analyze(&path).unwrap();
+    assert_eq!(h.relro, Relro::Full);
+    assert!(h.nx && h.canary && h.fortify, "{h:?}");
+}
