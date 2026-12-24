@@ -403,7 +403,8 @@ struct Extraction<'a> {
     fast: bool,
     // The files in the AUFS link directory, by the last part of their name.
     kept: HashMap<OsString, Kept>,
-    // The names of the layer's PAX global headers. None lies beneath another: pass 1 refused that.
+    // The names of the layer's PAX global headers that come after an entry or whiteout. None lies
+    // beneath another: pass 1 refused that.
     globals: BTreeSet<PathBuf>,
 }
 
