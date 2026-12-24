@@ -3,6 +3,7 @@
 //! who can write to DIR could swap an entry there and lead a later write out of it. The copy goes
 //! from descriptor to descriptor, follows no link and replaces nothing.
 
+use super::view::{self, View};
 use super::SbomRequest;
 use crate::display::printable;
 use crate::error::ToolFailed;
@@ -18,7 +19,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -29,7 +30,13 @@ pub(super) struct Output<'a> {
     copied: RefCell<Copied>,
     /// The SBOM for a pipe, and its path. The scan can still send the pack to a stage in place,
     /// which writes one more, and what a pipe got cannot be taken back.
-    pending: RefCell<Option<(PathBuf, String)>>,
+    pending: RefCell<Option<Pending>>,
+}
+
+struct Pending {
+    path: PathBuf,
+    sbom: String,
+    follow: bool,
 }
 
 /// What the pack made in the output directory so far.
@@ -248,7 +255,9 @@ impl<'a> Output<'a> {
     /// Write the SBOM for a pipe. It can wait for a reader or fail, so it comes last.
     pub(super) fn write_pending(&self) -> Result<()> {
         let pending = self.pending.take();
-        pending.map_or(Ok(()), |(path, sbom)| write_within(path, sbom, SBOM_LIMIT))
+        pending.map_or(Ok(()), |to| {
+            write_within(to.path, to.sbom.into(), to.follow, SBOM_LIMIT)
+        })
     }
 
     /// Copy what is not yet there of the staged tree at `rootfs`, and look at the directory. An
@@ -524,23 +533,28 @@ impl<'a> Output<'a> {
         image.file_name().is_some().then_some(image)
     }
 
-    /// Write the SBOM of `rootfs` with the names that it has in the output directory. Returns what
-    /// `generate_sbom` does.
+    /// Write the SBOM of `rootfs`, read from `view` if there is one, with the names that it has in the
+    /// output directory. Returns what `generate_sbom` does.
     pub(super) fn sbom(
         &self,
         rootfs: &Path,
+        view: Option<&View>,
         req: &SbomRequest,
         source: Option<(&str, Option<&str>)>,
     ) -> Result<Option<supplychain::Loss>> {
         let name = self.path.to_string_lossy();
         let source = source.or(Some((&name, None)));
         let image_path = self.image_path(&req.path);
-        // What the default path leads to does not count, as the SBOM replaces it.
-        let named = (!req.default_path).then_some(&req.path);
-        let meta = named.and_then(|path| std::fs::metadata(path).ok());
+        let meta = if req.default_path {
+            // What a link leads to does not count, as the SBOM replaces the link.
+            let meta = std::fs::symlink_metadata(&req.path).ok();
+            meta.filter(|meta| !meta.is_symlink())
+        } else {
+            std::fs::metadata(&req.path).ok()
+        };
         // `/dev/stdout` is another stream for syft, whose output scratchsmith captures.
-        if meta.as_ref().is_some_and(is_own_stream) {
-            return supplychain::generate_sbom(rootfs, req.format, &req.path, source);
+        if !req.default_path && meta.as_ref().is_some_and(is_own_stream) {
+            return view::generate_sbom(rootfs, view, req.format, &req.path, source);
         }
         // What a pipe gets cannot be changed after it.
         let private = image_path.is_some() || meta.is_some_and(|m| !m.is_file());
@@ -549,17 +563,21 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+        let loss = view::generate_sbom(rootfs, view, req.format, &file, source)?;
         let writing = || SbomFile(printable(&req.path));
         let sbom = std::fs::read_to_string(&file).with_context(writing)?;
         let sbom = self.named_in_sbom(sbom, rootfs)?;
         let Some(image) = image_path else {
             if private {
-                self.pending.replace(Some((req.path.clone(), sbom)));
+                self.pending.replace(Some(Pending {
+                    path: req.path.clone(),
+                    sbom,
+                    follow: !req.default_path,
+                }));
                 return Ok(loss);
             }
             if req.default_path {
-                replace(&req.path, &file, sbom.as_bytes()).with_context(writing)?;
+                write_default(&req.path, sbom.into())?;
                 return Ok(loss);
             }
             std::fs::write(&req.path, sbom).with_context(writing)?;
@@ -574,22 +592,9 @@ impl<'a> Output<'a> {
         Ok(loss)
     }
 
-    // `sbom` with the file paths in the output directory. The id of its subject, which syft makes
-    // from the path of the private folder, becomes one that each run gives again.
+    // `sbom` with the names that it has in the output directory.
     fn named_in_sbom(&self, sbom: String, rootfs: &Path) -> Result<String> {
-        use sha2::Digest;
-        // The text inside a JSON string.
-        let quoted = |path: &Path| {
-            let json = serde_json::Value::from(path.to_string_lossy()).to_string();
-            json[1..json.len() - 1].to_string()
-        };
-        let mut said = sbom;
-        if let (Ok(from), Ok(to)) = (
-            std::fs::canonicalize(rootfs),
-            std::fs::canonicalize(self.path),
-        ) {
-            said = said.replace(&quoted(&from), &quoted(&to));
-        }
+        let said = renamed(sbom, rootfs, self.path);
         let private = rootfs.parent().and_then(Path::file_name);
         if private.is_some_and(|name| said.contains(&*name.to_string_lossy())) {
             bail!(
@@ -597,61 +602,134 @@ impl<'a> Output<'a> {
                 printable(rootfs)
             );
         }
-        let json: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
-        if let Some(id) = json["metadata"]["component"]["bom-ref"].as_str() {
-            let name = self.path.as_os_str().as_bytes();
-            let stable = crate::image::hex(sha2::Sha256::digest(name));
-            for key in ["\"bom-ref\":", "\"bom-ref\": ", "\"ref\":", "\"ref\": "] {
-                let to = format!("{key}\"{}\"", &stable[..16]);
-                said = said.replace(&format!("{key}\"{id}\""), &to);
-            }
-        }
         Ok(said)
     }
 }
 
-/// Write the SBOM of `rootfs` to the default path, in place of what is there. Returns what
+/// `sbom` with the paths of the tree `from` in `to`: the name of its subject and, in `CycloneDX`
+/// from syft 1.51.0 but not 1.57.2, the name of each file. The id of its subject, which syft makes from
+/// the path of `from`, becomes one that each run gives again.
+pub(super) fn renamed(sbom: String, from: &Path, to: &Path) -> String {
+    use sha2::Digest;
+    // The text inside a JSON string.
+    let quoted = |path: &Path| {
+        let json = serde_json::Value::from(path.to_string_lossy()).to_string();
+        json[1..json.len() - 1].to_string()
+    };
+    let mut said = sbom;
+    if let (Ok(from), Ok(to)) = (std::fs::canonicalize(from), std::fs::canonicalize(to)) {
+        said = said.replace(&quoted(&from), &quoted(&to));
+    }
+    let json: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
+    if let Some(id) = json["metadata"]["component"]["bom-ref"].as_str() {
+        let stable = crate::image::hex(sha2::Sha256::digest(to.as_os_str().as_bytes()));
+        for key in ["\"bom-ref\":", "\"bom-ref\": ", "\"ref\":", "\"ref\": "] {
+            let to = format!("{key}\"{}\"", &stable[..16]);
+            said = said.replace(&format!("{key}\"{id}\""), &to);
+        }
+    }
+    said
+}
+
+/// Write the SBOM of `rootfs`, read from `view` if there is one, to the default path. Returns what
 /// `generate_sbom` does. syft follows a link at the path that it gets, so it writes in a private
-/// directory: the one that holds `rootfs`, or with `in_place`, where `rootfs` is the output
-/// directory, a new one.
+/// directory: the one that holds `rootfs`, or with `in_place`, where `rootfs` is the output directory,
+/// a new one. If none can be made, it writes to a file in memory.
 pub(super) fn default_sbom(
     rootfs: &Path,
+    view: Option<&View>,
     req: &SbomRequest,
     source: Option<(&str, Option<&str>)>,
     in_place: bool,
 ) -> Result<Option<supplychain::Loss>> {
     let writing = || SbomFile(printable(&req.path));
-    // Beside the SBOM, as `$TMPDIR` may be why the pack is in place. Not where another user could
-    // put a directory of their own in its place.
-    let new = in_place.then(|| {
-        let me = rustix::process::geteuid().as_raw();
-        let beside = std::fs::canonicalize(folder(&req.path))?;
-        if beside.ancestors().any(|dir| others_rename_in(dir, me)) {
-            let temp = crate::tempdir::private_tempdir(".tmp");
-            return spare_dirs(None).iter().fold(temp, |made, dir| {
-                made.or_else(|_| crate::tempdir::private_tempdir_in(dir, ".tmp"))
-            });
+    let (new, memory);
+    let file = if in_place {
+        new = private_near(&req.path);
+        if let Ok(dir) = &new {
+            dir.path().join("sbom.json")
+        } else {
+            memory = rustix::fs::memfd_create("sbom.json", rustix::fs::MemfdFlags::CLOEXEC)
+                .map_err(std::io::Error::from)
+                .with_context(writing)?;
+            let fd = memory.as_raw_fd();
+            PathBuf::from(format!("/proc/{}/fd/{fd}", std::process::id()))
         }
-        crate::tempdir::private_tempdir_in(&beside, ".tmp")
-    });
-    let new = new.transpose().with_context(writing)?;
-    let file = match &new {
-        Some(dir) => dir.path().join("sbom.json"),
-        None => rootfs.with_file_name("sbom.json"),
+    } else {
+        rootfs.with_file_name("sbom.json")
     };
-    let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+    let loss = view::generate_sbom(rootfs, view, req.format, &file, source)?;
     let sbom = std::fs::read(&file).with_context(writing)?;
-    replace(&req.path, &file, &sbom).with_context(writing)?;
+    write_default(&req.path, sbom)?;
     Ok(loss)
 }
 
+// A private directory beside `path`, as `$TMPDIR` may be why the pack is in place, or else in a
+// temporary directory. Not where another user could put a directory of their own in its place.
+fn private_near(path: &Path) -> std::io::Result<tempfile::TempDir> {
+    let me = rustix::process::geteuid().as_raw();
+    let beside = std::fs::canonicalize(folder(path))?;
+    let made = if beside.ancestors().any(|dir| others_rename_in(dir, me)) {
+        crate::tempdir::private_tempdir(".tmp")
+    } else {
+        crate::tempdir::private_tempdir_in(&beside, ".tmp")
+            .or_else(|_| crate::tempdir::private_tempdir(".tmp"))
+    };
+    spare_dirs(None).iter().fold(made, |made, dir| {
+        made.or_else(|_| crate::tempdir::private_tempdir_in(dir, ".tmp"))
+    })
+}
+
+// Write `sbom` to the default path. The user did not name it, so the SBOM takes the place of a link
+// there. Anything else stays and gets the SBOM, as when syft wrote it. The open follows no link, so
+// one that comes later leads nowhere else.
+fn write_default(path: &Path, sbom: Vec<u8>) -> Result<()> {
+    let writing = || SbomFile(printable(path));
+    let put = |mut file: File| {
+        file.set_len(0)?;
+        file.write_all(&sbom)
+    };
+    match open_sbom(path, false) {
+        Ok(file) if file.metadata().is_ok_and(|meta| meta.is_file()) => {
+            put(file).with_context(writing)
+        }
+        Ok(_) => write_within(path.to_path_buf(), sbom, false, SBOM_LIMIT),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            let shown = printable(path);
+            replace(path, &sbom).with_context(|| {
+                SbomFile(format!(
+                    "{shown} in place of the link there (to write through it, pass --sbom-file {shown})"
+                ))
+            })
+        }
+        Err(e) => Err(e).with_context(writing),
+    }
+}
+
+// As syft opens it, but without `follow` it follows no link and leaves the old text. The `create`
+// matters for an entry that is there too: with it, the kernel refuses the file or pipe of another
+// user in a shared directory (`fs.protected_regular`, `fs.protected_fifos`). To write only, the open
+// of a pipe would wait for a reader.
+fn open_sbom(path: &Path, follow: bool) -> std::io::Result<File> {
+    let mut open = File::options();
+    open.read(true).write(true).create(true).mode(0o644);
+    if follow {
+        open.truncate(true);
+    } else {
+        open.truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY);
+    }
+    open.open(path)
+}
+
 // Put a new file with `text` at `path`, in place of what is there. A rename follows no link. The
-// file gets the mode of `like`, which syft made with the umask.
-fn replace(path: &Path, like: &Path, text: &[u8]) -> std::io::Result<()> {
-    let mut new = tempfile::NamedTempFile::new_in(folder(path))?;
+// umask applies to its mode, as for a file that syft makes.
+fn replace(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    let mode = std::fs::Permissions::from_mode(0o644);
+    let mut new = tempfile::Builder::new()
+        .permissions(mode)
+        .tempfile_in(folder(path))?;
     new.write_all(text)?;
-    new.as_file()
-        .set_permissions(std::fs::metadata(like)?.permissions())?;
     new.persist(path)?;
     Ok(())
 }
@@ -691,7 +769,7 @@ fn others_rename_in(dir: &Path, me: u32) -> bool {
 
 // The context of a failed write to the user's SBOM file, which is not in the private directory.
 #[derive(Debug)]
-struct SbomFile(String);
+pub(super) struct SbomFile(pub(super) String);
 
 impl std::fmt::Display for SbomFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1032,7 +1110,7 @@ impl<'a> TreeCopy<'a> {
 }
 
 // Standard output or standard error of this process.
-fn is_own_stream(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_own_stream(meta: &std::fs::Metadata) -> bool {
     let is = |fd: rustix::io::Result<rustix::fs::Stat>| {
         fd.is_ok_and(|stat| inode(&stat) == (meta.dev(), meta.ino()))
     };
@@ -1053,23 +1131,21 @@ pub(super) fn open_dir(
 }
 
 // How long a pipe can take the SBOM, as long as syft may run.
-const SBOM_LIMIT: Duration = Duration::from_mins(15);
+pub(super) const SBOM_LIMIT: Duration = Duration::from_mins(15);
 
 // Write the SBOM `text` to the pipe `path`. One that does not fit in the pipe waits for a reader, so
 // a thread does it, which ends with the process.
-fn write_within(path: PathBuf, text: String, limit: Duration) -> Result<()> {
+pub(super) fn write_within(
+    path: PathBuf,
+    text: Vec<u8>,
+    follow: bool,
+    limit: Duration,
+) -> Result<()> {
     let shown = printable(&path);
     let (done, written) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // As syft opens it. To write only, the open itself would wait for a reader.
-        let mut open = File::options();
-        let file = open
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path);
-        done.send(file.and_then(|mut file| file.write_all(text.as_bytes())))
+        let file = open_sbom(&path, follow);
+        done.send(file.and_then(|mut file| file.write_all(&text)))
     });
     match written.recv_timeout(limit) {
         Ok(written) => written.context(SbomFile(shown)),
@@ -1374,8 +1450,9 @@ mod tests {
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
         let large = "x".repeat(1 << 20);
-        let write =
-            |text: &str, secs| write_within(pipe.clone(), text.into(), Duration::from_secs(secs));
+        let write = |text: &str, secs| {
+            write_within(pipe.clone(), text.into(), true, Duration::from_secs(secs))
+        };
         // A small one fits in the pipe, as through 2.6.5.
         write("x", 60).unwrap();
         let err = write(&large, 1).unwrap_err().to_string();
@@ -1385,7 +1462,13 @@ mod tests {
             format!("nothing read the whole SBOM from the pipe {shown} within 1 second")
         );
         let file = tmp.path().join("file");
-        write_within(file.clone(), large.clone(), Duration::from_mins(1)).unwrap();
+        write_within(
+            file.clone(),
+            large.clone().into(),
+            true,
+            Duration::from_mins(1),
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), large);
     }
 

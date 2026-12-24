@@ -819,8 +819,31 @@ fn relative_link_value(from_dir: &Path, target: &Path) -> PathBuf {
     out
 }
 
+/// The value that leads from the staged link at `image`, in a directory reached through no link, to
+/// the place where the image's own value leads. It is relative and goes through no other link on the
+/// way, so the host reads it as the image does. `None` if the directory of that place is not in the
+/// image.
+pub(crate) fn link_value_inside(dest: &Path, image: &Path) -> Option<PathBuf> {
+    let dir = image.parent()?;
+    let value = std::fs::read_link(under(dest, image)).ok()?;
+    let target = staged_path(dest, &dir.join(value), false).ok()?;
+    if target != dest && !target.parent()?.is_dir() {
+        return None;
+    }
+    let target = Path::new("/").join(target.strip_prefix(dest).ok()?);
+    let value = relative_link_value(dir, &target);
+    // A link has no empty value.
+    Some(if value.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        value
+    })
+}
+
 // Create a symlink at an image path, carrying the value verbatim so a relative link stays
-// relative (an absolute one would break the moment the image root moves).
+// relative (an absolute one would break the moment the image root moves). A value that
+// `relative_link_value` did not make can lead a tool on the host out of the tree. So a new call with
+// one must count in `kept_links` of `src/pack/view.rs`, or syft and grype can read files of the host.
 fn place_symlink(dest: &Path, image_path: &Path, value: &Path) -> Result<()> {
     let link = staged_path(dest, image_path, true)?;
     std::os::unix::fs::symlink(value, &link)
@@ -2344,7 +2367,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<Vec<String>
     } else {
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
-        warnings.extend(crate::ldcache::link_sonames(dest, &listed, host)?);
+        crate::ldcache::link_sonames(dest, &listed, host)?;
         run_ldconfig(dest, LDCONFIG_LIMIT)?;
         listed
     };

@@ -140,7 +140,7 @@ staged. Remove the directory before you run the pack again.
 Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set `TMPDIR` to one of them, or the pack runs twice. Name such a folder by its path,
-not by `$PWD`: they [start in another directory](#the-configuration-of-syft-and-grype).
+not by `$PWD`: they [can start in another directory](#the-configuration-of-syft-and-grype).
 
 If something else changes the output directory while the pack runs, the pack
 [can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
@@ -758,8 +758,13 @@ scratchsmith pack --scan --scan-fail-on high ./app    # grype vuln scan; fail th
 scratchsmith pack --strip --max-size 8MB ./app        # fail the build if the staged image exceeds 8 MB
 ```
 
-Without `--sbom-file`, the SBOM is a new file `sbom.json` in the directory where you run `pack`, in
-place of an old one or a link.
+Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you run `pack`. If that is a
+link, a new file takes its place, with a warning. Anything else there gets the SBOM in place.
+
+For the SBOM and the scan, a link that [`--symlinks` keeps](#keep-a-symlink-as-a-symlink) is read as
+the image reads it, so it does not lead to a file of the host. If `pack` cannot arrange that, the
+report has a warning, or a pack with `--scan-fail-on` can fail. See
+[Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 Other sections hold the related rules:
 
@@ -830,11 +835,33 @@ counts the others.
 An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.
 
+#### Links in the SBOM and the scan
+
+If `--symlinks` keeps an `--add-file` link, syft and grype read a second tree of the staged files. Its
+files are hard links, or copies where a hard link is not possible, such as on another file system, and
+each of its links leads where the image's own link leads. The delivered image and `--output` tree do
+not hold it. [Temporary directories](#temporary-directories) says where it is.
+
+If no place can hold each file and link, because a path is too long or there is no room for a copy, the
+tools read the staged files as they are. The report then warns that the SBOM and the scan can list
+files that the image does not hold. It names the first file or link that did not fit, or the directory
+that `pack` could not use, if there is one. A pack with `--scan-fail-on` goes on too, and its gate can
+count findings of the host.
+
+If the value of a kept link has a `..` part, the tools can also miss files of the image, such as one
+behind `/x/l/../dpkg` where `/x/l` is another kept link. So a pack with `--scan-fail-on` then fails with
+exit code 1, and without that gate the warning says it. Give the file or link that did not fit a
+shorter path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs,
+or use a link with no `..` in its value.
+
 #### The configuration of syft and grype
 
-syft and grype start in a private folder in `$TMPDIR` (or in `/`, if there can be none), so they do not
-read a `.grype.yaml`, a `.syft/config.yaml` or a similar file in the directory where you run `pack`. In
-your home directory, a `.grype.yaml` or `.syft.yaml` still applies, but a `.syft/config.yaml` does not.
+syft and grype start in the directory where you run `pack`, but they do not read a `.grype.yaml`, a
+`.syft/config.yaml` or a similar file there. If that directory has an entry whose name starts with
+`.syft` or `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it, they
+start in a private folder in `$TMPDIR` (or in `/`, if there can be none). That includes your home
+directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
+`.syft/config.yaml` does not.
 A warning names a file that is left out. To use it, for a project that you trust, set the variable of
 the tool:
 
@@ -842,15 +869,36 @@ the tool:
 GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
-The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`. Without the variable, it reads
-`~/.grype.yaml` or `~/.syft.yaml`, and the ones in an XDG configuration directory.
+The tool then reads only the files in `GRYPE_CONFIG` or `SYFT_CONFIG`, and it starts in the directory
+where you run `pack`. So a relative path inside such a file starts there, in the project, also when you
+set the variable for every project. Without the variable, it reads `~/.grype.yaml` or `~/.syft.yaml`,
+and the ones in an XDG configuration directory.
 
-A relative path in a variable of the tools starts at the directory where you run `pack`. If the path of
-that directory has a `:`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` does not work, and if
-it has a comma, one in `GRYPE_CONFIG`, `SYFT_CONFIG` or `GRYPE_VEX_DOCUMENTS` needs a writable
-`$TMPDIR`. A relative path inside a configuration file, such as `log.file`, starts at the private
-folder, which is gone after the run, so write an absolute path there. If syft starts in `/`, its search
-for licenses does not find the `vendor` directory where you run `pack`.
+One value of a grype file that is left out still counts. `pack` applies its `fail-on-severity` as if
+you passed it to `--scan-fail-on`, and the stricter of the two wins. If `GRYPE_FAIL_ON_SEVERITY` is set,
+it counts instead. In YAML, write the key once, on a line of its own at the top level, such as
+`fail-on-severity: high`. If `pack` finds the key in another form, or cannot read the file, it exits `1`.
+It does not see a key written with escapes. Like `--scan-fail-on`, this value also fails the pack on a
+file of the image that grype could not read, or could miss
+[behind a kept link](#links-in-the-sbom-and-the-scan).
+
+A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
+tools start in the private folder, some other things change:
+
+- A shim of a version manager, such as mise or asdf, does not find the `.tool-versions` or similar file
+  of your project, and the pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real
+  programs first in `PATH`.
+- A relative path inside a configuration file that you did not name, such as `log.file` in
+  `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
+  `1`. Write an absolute path there, or name the file in the variable.
+- If the path of the directory where you run `pack` has a `:`, a relative entry in `PATH`, `GOPATH` or
+  `SSL_CERT_DIR` does not work. If it has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`.
+- If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run
+  `pack`.
+
+When the tools start in the directory where you run `pack`, a shim of a version manager starts the
+program that the files of the project choose, as for any command there. For a project that you do not
+trust, put the real programs first in `PATH`.
 
 ### Compress with UPX
 
@@ -860,7 +908,9 @@ off, the warning also tells you to check the packed image with `--smoke`.
 
 Some flags do not go with `--upx`.
 
-Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`.
+Refused: `--upx` with `--scan-fail-on` for a Go program exits `2`. A `fail-on-severity` in the grype file
+of a project does not count here: with `--upx --scan`, it still gates what grype finds, with the warning
+below.
 
 - UPX compresses the program, and syft and grype cannot read the Go modules inside it. So the gate
   can pass vulnerabilities that it never counted.
@@ -2103,16 +2153,18 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
 [a PAX global header](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
-container runtimes make a directory that the unpacked tree lacks.
+container runtimes make a directory that the unpacked tree lacks, and about
+[an image config that names no layers](deprecations.md#a-layer-that-the-image-config-does-not-name), as
+that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. Three of them can hit honest input:
+names what it refused. Two of them can hit honest input:
 
 - an archive that somebody compressed. Decompress it first.
-- an OCI artifact that is not a container image, such as a Helm chart. `unpack` cannot read it.
-- [a header that GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on) with
-  `--pax-option`, if `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in the image.
+- [a header that `git archive` or GNU tar writes](deprecations.md#a-pax-global-header-whose-name-a-runtime-acts-on),
+  the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
+  `/tmp` (or the `$TMPDIR` of the tar run) is a symlink in a layer below.
 
 Docker, BuildKit, skopeo and `pack --oci-archive` write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -2175,9 +2227,10 @@ It refuses these too:
 
 - a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes
-- an image whose config does not name each layer by its digest once decompressed, in order, in
-  `rootfs.diff_ids`, because Docker can take a layer that it already stores by that digest, on the same
-  lower layers
+- an image whose config names other layers in `rootfs.diff_ids`, by their digests once decompressed,
+  than the manifest lists, because Docker can take a layer that it already stores by that digest, on
+  the same lower layers
+- an image whose manifest names no config, or whose config the archive lacks
 - image JSON that gives a key that `unpack` reads in another case, or any key twice, because
   Go-based tools match keys in any case
 
@@ -3063,6 +3116,14 @@ cannot take the copy of the package database, that copy goes to
 [another place](#packages-from-the-database-of-the-root). The program of
 `pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
 there, or the pack exits `1`.
+
+With a kept link, [the tree that syft and grype read](#links-in-the-sbom-and-the-scan) is a `.tmp*`
+directory in the private folder of the stage. If the pack stages in the output directory itself, it is
+`DIR/.tmp*`, or in `/var/tmp` or `/tmp` if other users can write to `DIR`. If a place cannot hold each
+file and link, `pack` tries the next one. For a private stage, the next places are `$TMPDIR`, `/var/tmp`
+and `/tmp`. For a stage in `DIR`, they are `/var/tmp` and `/tmp`. The tree is gone when the two tools
+end, but it can stay behind if a signal ends scratchsmith while one of them runs, or if `pack` cannot
+remove it, which is a warning. You can remove it.
 
 `pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
 so both must fit at once.

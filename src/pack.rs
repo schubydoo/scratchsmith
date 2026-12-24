@@ -9,6 +9,7 @@ mod package_lookup;
 mod readable;
 mod tag;
 mod target;
+mod view;
 
 use self::add_binary::{add_binary_libs, loadable_dsts};
 use self::glibc::symbol_version_warnings;
@@ -18,6 +19,7 @@ use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, repor
 use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
+use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
@@ -36,9 +38,10 @@ const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
 // write. A rootfs that goes to `output` has an SBOM that names that directory, not the private
-// folder.
+// folder. syft reads `view` if there is one.
 fn maybe_sbom(
     rootfs: &Path,
+    view: Option<&View>,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
     goes: Goes,
@@ -48,11 +51,11 @@ fn maybe_sbom(
     };
     let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
     let loss = match goes {
-        Goes::To(output) => output.sbom(rootfs, req, named)?,
+        Goes::To(output) => output.sbom(rootfs, view, req, named)?,
         Goes::Stays { within, .. } if req.default_path => {
-            output::default_sbom(rootfs, req, named, within.is_some())?
+            output::default_sbom(rootfs, view, req, named, within.is_some())?
         }
-        Goes::Stays { .. } => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
+        Goes::Stays { .. } => view::generate_sbom(rootfs, view, req.format, &req.path, named)?,
     };
     Ok((Some(req.path.clone()), loss))
 }
@@ -71,7 +74,7 @@ fn maybe_scan(
         return Ok((None, None));
     };
     let (summary, loss) = supplychain::run_grype(rootfs)?;
-    if let Some(threshold) = req.fail_on {
+    if let Some(threshold) = req.gate() {
         let n = summary.at_or_above(threshold);
         if n > 0 {
             bail!(
@@ -85,7 +88,7 @@ fn maybe_scan(
             );
         }
     }
-    let gated = req.fail_on.is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
+    let gated = req.gate().is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
     let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
     if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
@@ -694,8 +697,8 @@ pub(crate) const GO_UPX_SCAN_GATE: &str = "--upx (or `upx = true`) cannot go wit
 fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
     (opts.upx && (opts.sbom.is_some() || opts.scan.is_some())).then_some(
         "--upx with --sbom or --scan is deprecated, and 3.0 will refuse it: syft and grype read \
-         the compressed program, and may not list what it was built from. Write the SBOM and \
-         scan without --upx",
+         the compressed program, and may not list what it was built from, so a severity \
+         limit can miss it. Write the SBOM and scan without --upx",
     )
 }
 
@@ -793,6 +796,9 @@ pub struct PackOptions {
     pub sbom: Option<SbomRequest>,
     /// Vulnerability-scan the packed rootfs with grype; a `fail_on` gate aborts the pack.
     pub scan: Option<ScanRequest>,
+    /// Why the scan gate of a project's grype configuration cannot be read. `pack` always sets
+    /// it itself, and fails with it after the checks of the options.
+    pub project_error: Option<String>,
     pub extras: RuntimeExtras,
     /// Host files to copy into the image (`--add-file SRC[:DST]`), beyond the fixed paths
     /// `--ca-certs` / `--tz` stage.
@@ -951,20 +957,46 @@ impl Sink {
 /// Fails with a usage error when `sink` cannot honour an option in `opts`. Also fails when the
 /// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, when
 /// the SBOM or the scan that `opts` asks for cannot be made, and when the delivery does not succeed.
+/// With a scan, it also fails when it cannot read `fail-on-severity` in a grype configuration in the
+/// working directory.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
     }
+    let mut opts = opts.clone();
+    let (mut warnings, gate) =
+        supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some());
+    opts.project_error = gate.as_ref().err().map(ToString::to_string);
+    if let Some(scan) = &mut opts.scan {
+        scan.project_fail_on = gate.unwrap_or(None);
+    }
+    let opts = &opts;
+    let default = opts.sbom.as_ref().filter(|req| req.default_path);
+    let link = default.filter(|req| req.path.is_symlink());
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
     let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
-    let (delivered, common) = match sink {
+    let packed = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
         Sink::EngineLoad => to_engine(binary, opts),
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
-    }?;
+    };
+    if let Some(req) = link.filter(|req| !req.path.is_symlink()) {
+        let path = display::printable(&req.path);
+        warnings.push(format!(
+            "{path} was a link, and the SBOM took its place. To write through a link, name the path: \
+             --sbom-file {path}"
+        ));
+    }
+    let (delivered, mut common) = packed.inspect_err(|_| {
+        // No report holds them then, and the next pack finds no link.
+        for warning in &warnings {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+    })?;
+    common.warnings.append(&mut warnings);
     Ok(report(
         delivered,
         common,
@@ -1112,6 +1144,10 @@ fn finish_staging(
     };
     let (extras, said) = stage_requested_files(dest, opts, &added, from)?;
     warnings.extend(said);
+    // Each refusal of the command line comes before this, and syft and grype have not run yet.
+    if let Some(why) = &opts.project_error {
+        bail!("{why}");
+    }
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
     let bundled = owned_files(dest, opts, &extras, &added.binaries, bundled);
@@ -1187,18 +1223,23 @@ fn finish_staging(
         .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
     if let Some(why) = unread {
         // As in `maybe_scan`: a gate must not pass what grype did not see.
-        if opts.scan.is_some_and(|scan| scan.fail_on.is_some()) {
+        if opts.scan.is_some_and(|scan| scan.gate().is_some()) {
             bail!("--scan-fail-on cannot pass this pack: {why}");
         }
         warnings.push(why);
     }
+    // Last, so it has the records and files that can be read.
+    let view = View::for_tools(dest, opts, goes, warnings)?;
+    let seen = view.as_ref();
     let ((sbom, loss), ms) =
-        timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
+        timed(|| maybe_sbom(dest, seen, opts.sbom.as_ref(), opts.source.as_ref(), goes))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let ((scan, warning), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
+    let ((scan, warning), ms) =
+        timed(|| maybe_scan(seen.map_or(dest, View::root), opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(warning);
+    warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {
         extras,
@@ -2575,6 +2616,7 @@ mod tests {
         let go = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
         let gate = Some(crate::supplychain::ScanRequest {
             fail_on: Some(crate::supplychain::Severity::High),
+            project_fail_on: None,
         });
         let upx_only = PackOptions {
             upx: true,
@@ -2591,6 +2633,17 @@ mod tests {
         };
         refuse_upx_scan_gate_on_go(&go, &upx_only).unwrap();
         refuse_upx_scan_gate_on_go(&go, &gate_only).unwrap();
+        // The gate of a project's grype configuration packed with --upx through 2.7.1.
+        let project = PackOptions {
+            upx: true,
+            scan: Some(crate::supplychain::ScanRequest {
+                fail_on: None,
+                project_fail_on: Some(crate::supplychain::Severity::Low),
+            }),
+            ..PackOptions::default()
+        };
+        refuse_upx_scan_gate_on_go(&go, &project).unwrap();
+        assert!(upx_supplychain_deprecation(&project).is_some());
         let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
         assert!(err.to_string().contains("for a Go program"), "{err}");
     }
@@ -3395,7 +3448,7 @@ mod tests {
                 format: crate::supplychain::SbomFormat::CyclonedxJson,
             })
         };
-        let scan = || Some(crate::supplychain::ScanRequest { fail_on: None });
+        let scan = || Some(crate::supplychain::ScanRequest::default());
         for (upx, sbom, scan, warned) in [
             (true, sbom(), None, true),
             (true, None, scan(), true),
@@ -3415,7 +3468,7 @@ mod tests {
     }
 
     // Copy the host's loader and libraries for `bin` to the same paths in `root`.
-    fn mirror_libraries(bin: &Path, root: &Path) {
+    pub(super) fn mirror_libraries(bin: &Path, root: &Path) {
         let mirror = |path: &Path| {
             let at = root.join(path.strip_prefix("/").unwrap());
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();

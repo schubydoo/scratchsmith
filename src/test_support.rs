@@ -4,7 +4,7 @@
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
-//! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder,
+//! the check that a stopped process is gone, `dso_bytes` and `dso32_bytes`, the ELF builders,
 //! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
 //! `blessing`, which every golden check asks before it rewrites its golden, and `rerun`, which
 //! runs one test again in a process of its own.
@@ -81,7 +81,7 @@ pub fn skip_required(reason: &str) {
 
 /// Report that a test cannot run, for a thing CI does not guarantee. Skips everywhere.
 ///
-/// Three shapes:
+/// Four shapes:
 ///
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
@@ -92,6 +92,8 @@ pub fn skip_required(reason: &str) {
 ///   there is an outage, not a broken runner.
 /// - **The inverse gate.** `init_without_tini_fails_clearly` skips because tini IS present. The
 ///   test proves the failure path, so it runs only where the tool is missing.
+/// - **Not proven for the runner.** `unshare --map-auto`, which gives a test a second user, needs
+///   `newuidmap` and a range in `/etc/subuid`.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {
@@ -212,6 +214,40 @@ pub fn dso_bytes(
         b.extend(val.to_le_bytes());
     }
     b.extend(strtab);
+    b
+}
+
+/// The same as a 32-bit library: an ELF32 `ET_DYN` for `machine` with `soname`.
+pub fn dso32_bytes(machine: u16, soname: &str) -> Vec<u8> {
+    let dyn_off = 52 + 2 * 32;
+    let str_off = dyn_off + 4 * 8;
+    let str_len = u32::try_from(soname.len()).unwrap() + 2;
+    let total = str_off + str_len;
+    let mut b = b"\x7fELF\x01\x01\x01".to_vec();
+    b.resize(16, 0);
+    for half in [3, machine] {
+        b.extend(half.to_le_bytes()); // ET_DYN
+    }
+    // e_version, e_entry, e_phoff, e_shoff, e_flags
+    for word in [1u32, 0, 52, 0, 0] {
+        b.extend(word.to_le_bytes());
+    }
+    for half in [52u16, 32, 2, 40, 0, 0] {
+        b.extend(half.to_le_bytes());
+    }
+    for word in [
+        [1, 0, 0, 0, total, total, 5, 0x1000],        // PT_LOAD
+        [2, dyn_off, dyn_off, dyn_off, 32, 32, 6, 4], // PT_DYNAMIC
+        // DT_STRTAB, DT_STRSZ, DT_SONAME, DT_NULL
+        [5, str_off, 10, str_len, 14, 1, 0, 0],
+    ]
+    .concat()
+    {
+        b.extend(word.to_le_bytes());
+    }
+    b.push(0);
+    b.extend(soname.as_bytes());
+    b.push(0);
     b
 }
 

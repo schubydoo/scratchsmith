@@ -62,8 +62,11 @@ pub(super) fn clean_marker_path(path: &Path) -> Result<PathBuf> {
 pub(super) struct LayerScan {
     pub(super) markers: Vec<PathBuf>,
     pub(super) entries: HashMap<PathBuf, LayerEntry>,
-    // The names of its PAX global headers, as `global_name` cleans them.
+    // The names of its PAX global headers after an entry or whiteout, as `global_name` cleans them.
     pub(super) globals: BTreeSet<PathBuf>,
+    // The names of those before every entry and whiteout. A runtime acts on them before it writes
+    // anything of this layer, so what the layer adds does not count.
+    pub(super) leading: BTreeSet<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,12 +175,15 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut path_bytes = 0;
     let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
     let mut globals = BTreeSet::new();
+    let mut leading = BTreeSet::new();
     for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
             for name in global_header_names(&mut e, "a layer")? {
                 charge_path(&name, &mut path_bytes)?;
-                globals.insert(global_name(&name)?);
+                let first = entries.is_empty() && whiteouts.is_empty();
+                let names = if first { &mut leading } else { &mut globals };
+                names.insert(global_name(&name)?);
             }
             continue;
         }
@@ -243,6 +249,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         markers: whiteouts,
         entries,
         globals,
+        leading,
     })
 }
 
@@ -343,19 +350,27 @@ pub(super) fn still_absent<'a>(
 // - a symlink in a layer below, or a file there that this layer does not replace with a directory,
 // - a file or link of this layer, or
 // - absent, and the name of another such header, which some runtimes delete again.
+// For a `leading` header, a file, directory or link that this layer adds refuses nothing, since a
+// runtime writes it later, over what it made for the header.
 // Any other absent directory only gets a warning, since all that differs is that directory. Each
 // such name comes back with the first directory that is absent. An entry beneath a directory makes
-// it in the same way, so it is then not absent. The order of the tar does not matter here.
+// it in the same way, so it is then not absent. Where a header that is not `leading` stands in the tar
+// does not matter.
 fn global_names_two_ways<'a>(
-    entries: &HashMap<PathBuf, LayerEntry>,
-    globals: &'a BTreeSet<PathBuf>,
+    LayerScan {
+        entries,
+        globals,
+        leading,
+        ..
+    }: &'a LayerScan,
     markers: &[PathBuf],
     held: impl Fn(&Path) -> bool,
     lower: &mut LowerAbove<'a>,
 ) -> Result<Vec<HeaderDir<'a>>> {
     let mut made = Vec::new();
     let marked: HashSet<&Path> = markers.iter().map(PathBuf::as_path).collect();
-    for name in globals {
+    let names = globals.iter().map(|name| (name, false));
+    for (name, leads) in names.chain(leading.iter().map(|name| (name, true))) {
         // Whether a whiteout of this layer deletes what the layers below hold here.
         let mut deleted = false;
         let mut absent = None;
@@ -378,11 +393,12 @@ fn global_names_two_ways<'a>(
             if let Lower::Failed(e) = below {
                 return failed(e, part);
             }
+            let is_header = globals.contains(part) || leading.contains(part);
             let passes = match entries.get(part) {
-                Some(entry) => entry.dir && below != Lower::Link,
-                None if deleted || below == Lower::Link => false,
-                None if below == Lower::Dir || held(part) => true,
-                None => below == Lower::Absent && !globals.contains(part),
+                _ if below == Lower::Link || (below == Lower::Absent && is_header) => false,
+                Some(entry) if entry.dir => true,
+                Some(_) => leads && !deleted && below != Lower::Other,
+                None => !deleted && (below != Lower::Other || held(part)),
             };
             if !passes {
                 bail!(
@@ -400,7 +416,7 @@ fn global_names_two_ways<'a>(
         }
         match lower.at(depth_of_name, name) {
             Lower::Failed(e) => return failed(e, name),
-            Lower::Absent if !held(name) => {}
+            Lower::Absent if leads || !held(name) => {}
             _ => return Err(global_in_use(name)),
         }
         made.extend(absent.map(|dir| HeaderDir { name, dir }));
@@ -424,11 +440,10 @@ fn global_names_two_ways<'a>(
 //   that only get a warning.
 pub(super) fn read_paths_two_ways<'a>(
     dest: &'a Path,
-    LayerScan {
-        entries, globals, ..
-    }: &'a LayerScan,
+    scan: &'a LayerScan,
     markers: &'a [PathBuf],
 ) -> Result<Vec<HeaderDir<'a>>> {
+    let entries = &scan.entries;
     // Sorted by component, so what lies beneath a path comes right after it.
     let mut sorted: Vec<&Path> = entries.keys().map(PathBuf::as_path).collect();
     sorted.sort_unstable();
@@ -441,10 +456,10 @@ pub(super) fn read_paths_two_ways<'a>(
         dest,
         chain: Vec::new(),
     };
-    let made = if globals.is_empty() {
+    let made = if scan.globals.is_empty() && scan.leading.is_empty() {
         Vec::new()
     } else {
-        global_names_two_ways(entries, globals, markers, held, &mut lower)?
+        global_names_two_ways(scan, markers, held, &mut lower)?
     };
     for marker in markers {
         let shown_marker = || shown(marker.display(), SHOWN_MAX);

@@ -160,7 +160,8 @@ program, and they may not find what it was built from inside it: a Go program's 
 the crate list that `cargo auditable` writes into a Rust program. The SBOM can then leave those
 out, and the scan never counts their vulnerabilities. For a Go program the gate pair is already
 refused (see
-[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)). For a
+[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)), except for a
+`fail-on-severity` in the grype file of a project, which only warns until 3.0. For a
 Rust program built with `cargo auditable`, the gate still runs until 3.0, and it may miss crates.
 Drop `--upx` for such a program now.
 
@@ -298,9 +299,9 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a binary whose first bytes declare another layout than the one it loads by |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
@@ -434,18 +435,26 @@ release is under each of them, with the part that changed.
       an applied image whose config names another platform than `index.json` does, and one name for
       two images in `index.json`
     - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice):
-      the `annotations` key
+      the `annotations` key, and an image config, which `unpack` read only for `--platform` or beside
+      a `manifest.json`
+    - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib):
+      an image config, in the same way
     - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
     - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
     - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
       a soname that only `ldconfig` of glibc 2.31 or later reads
+    - [A library directory whose name holds a line break](#library-directory-with-a-line-break)
     - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
     - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
     - [A link at the default SBOM path](#link-at-the-default-sbom-path)
     - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
     - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
     - [A character device with the number 0:0](#a-character-device-with-the-number-00)
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
+      the 64 MiB of records
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
+    - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
 
 </details>
 
@@ -586,6 +595,26 @@ and no build tool writes `..` into one, so no working image depends on it. A son
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.
+
+</details>
+
+<details markdown="1" id="library-directory-with-a-line-break">
+<summary markdown="block">
+
+#### A library directory whose name holds a line break
+
+</summary>
+
+`pack` lists the library directories in the image's `/etc/ld.so.conf`, one per line, for the host's
+`ldconfig`. For a musl image, it lists them in musl's search path file. Through 2.7.1, it wrote each
+name as it was, so a name with a line break added lines of its own. `ldconfig` followed such a line:
+it could run with no end, or fail the pack and, with glibc 2.36 or older, show text from a file of the
+host in the error.
+
+Now `pack` leaves such a directory out of both files, and warns if the loader may then miss a library
+there. So a pack that failed in `ldconfig` on such a name can now succeed, with that warning.
+`ldconfig` also has a limit of 5 minutes, and a run past it fails the pack with exit `1`. Rename the
+directory.
 
 </details>
 
@@ -828,9 +857,9 @@ The lookup also fails if neither `$TMPDIR` nor
 ### Other flags of `pack`
 
 These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with a file that grype
-could not unpack, copy or read, about a configuration of syft or grype in the directory where `pack` runs,
-about a link at the default SBOM path, about `--oci-archive` to a stream, and about the `--output`
-directory of `--no-build` and the files in it.
+could not unpack, copy or read, or could miss behind a kept link, about a configuration of syft or
+grype in the directory where `pack` runs, about a link at the default SBOM path, about `--oci-archive`
+to a stream, and about the `--output` directory of `--no-build` and the files in it.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -916,6 +945,28 @@ the report has a warning. Give the owner of the source file read access, or leav
 
 </details>
 
+<details markdown="1" id="scan-with-a-dot-dot-link">
+<summary markdown="block">
+
+#### `--scan-fail-on` with a kept link that has a `..` in its value
+
+</summary>
+
+With `--symlinks preserve`, `copy-unsafe` or `skip-unsafe`, the image can hold an `--add-file` link as a
+link. If its value has a `..` part after another kept link, such as `/x/l/../dpkg`, syft and grype did
+not read it as the image does. Through 2.7.1, they could miss the files behind it, and
+`--scan-fail-on` passed without a check of them. Now both tools read
+[a second tree](usage.md#links-in-the-sbom-and-the-scan), in which each link leads where it leads in the
+image. The gate can then fail on a finding in such a file.
+
+If `pack` cannot make that tree and the value of a kept link has a `..` part, a pack with
+`--scan-fail-on` exits `1`. Without that gate, the report has a warning. The message names the reason,
+such as a path that is too long or no room for a copy. Give the file or link that did not fit a shorter
+path in the image, set `TMPDIR` to a writable directory with room for two copies of the rootfs, or use
+a link with no `..` in its value.
+
+</details>
+
 <details markdown="1" id="scanner-configuration-in-the-working-directory">
 <summary markdown="block">
 
@@ -925,17 +976,34 @@ the report has a warning. Give the owner of the source file read access, or leav
 
 Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
 from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
-report on it, and where the tools write their files. Now the tools start in another directory, and such
-a file has no effect. Only a `.grype.yaml` or `.syft.yaml` in your home directory still applies. The
-gate can then fail on a finding that the file left out. A warning names the file.
+report on it, and where the tools write their files. Now the tools do not read such a file. Only a
+`.grype.yaml` or `.syft.yaml` in your home directory still applies. The gate can then fail on a finding
+that the file left out. A warning names the file.
 
-To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. With a
-relative path from a directory whose path has a comma, the pack exits `1` if `$TMPDIR` is not writable.
+One value still counts: `pack` applies the `fail-on-severity` of a grype file as if you passed it to
+`--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file of the image that
+grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key in a form that it
+does not read, or cannot read the configuration file, it exits `1` too. It does not see a key written
+with escapes.
+
+To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. The tool then
+starts in the directory where you run `pack`, as before. A relative path inside that file starts there
+too, in the project, also when you set the variable for every project.
+
+The tools start in the directory where you run `pack`, as before, if it has no entry whose name starts
+with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With such an entry, or if
+`pack` cannot list the directory, they start in a private folder. That includes a pack that you run in
+your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can make the pack exit `1`:
+
+- A relative path inside a configuration file in your home directory or an XDG directory starts at the
+  private folder. Write an absolute path there, or name that file in the variable.
+- A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
+  the variable, or put the real program first in `PATH`.
+- Another script in place of syft or grype starts there too, so it
+  [must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+
 [The configuration of syft and grype](usage.md#the-configuration-of-syft-and-grype) says what still
-applies, and where a relative path starts now.
-
-A script in place of syft or grype starts in the other directory too, so it
-[must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
+applies.
 
 </details>
 
@@ -948,12 +1016,16 @@ A script in place of syft or grype starts in the other directory too, so it
 
 `--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
 followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
-takes the place of the link, or of a hard link, a pipe or a device.
+takes the place of the link, and a warning says so. The pack exits `1` if it cannot replace the link,
+because the directory takes no new file.
 
-If you placed it yourself, name it: `--sbom-file sbom.json` writes through it as before. Do the same
-if the pack fails with exit `1` because it cannot create files in that directory, because
-`sbom.json` is a mount of its own, or because a `--no-build` pack in place finds no private directory
-for the new file.
+Anything else at that path gets the SBOM in place, as before:
+
+- A file, also one that is a mount, keeps its mode and its place.
+- A hard link stays one, so each other name of the file shows the SBOM too.
+- A pipe or a device gets the text of the SBOM.
+
+If you placed the link yourself, name it: `--sbom-file sbom.json` writes through it as before.
 
 </details>
 
@@ -1504,16 +1576,28 @@ Now `unpack` compares each layer with the list, and exits `1` for these:
 
 - a layer whose diff ID differs from the one in the list. `unpack` refuses it before it applies any
   of it, and the layers before it are already applied
-- a list that is missing or has another length than the list of layers in the manifest. An image with
-  no layers needs no list
+- a list that is not empty and has another length than the list of layers in the manifest
+- a `diff_ids` that is not a list of strings
 - a manifest that names no config, or a config that is not in the archive
+- a config that starts with `{`, after any whitespace, and is not valid JSON
 - `rootfs` or `diff_ids` in another case, or given twice
 
 `unpack` now reads the config of every image that it applies, so the 4 MiB limit and the check of the
-JSON keys apply to it without `--platform` too. On a host that does not store the layer,
-`docker load` already fails when a diff ID is wrong, so no working image depends on the old reading.
-Image tools write the list from the layers themselves. An OCI artifact that is not a container image,
-such as a Helm chart, has no such list, so `unpack` refuses it too.
+JSON keys apply to it without `--platform` too. If the list is wrong, or the config is missing or is not
+valid JSON, Docker cannot run the image on a host that does not store the layer. So no image that runs
+there depends on the old reading in these cases. Docker does run an image with a key in another case or
+given twice, or with a larger config. But image tools write each key once, in its spec case, and such a
+config is far below 4 MiB.
+
+If the list is missing or empty and the image has layers, `unpack` still exits `0`, with a warning. An
+OCI artifact that is not a container image, such as a Helm chart, has a config without the list. Docker
+runs no image without the list. podman refuses an artifact such as a Helm chart, and runs an image
+without the list with the layers of the archive. `unpack` gives the same warning for a config whose
+first character, after any whitespace, is not `{`, such as plain text.
+
+It still exits `1`, as before, if it cannot read the platform from such a config when it needs it. That
+is with `--platform` when the index gives no platform. Beside a `manifest.json`, it exits `1` if the
+config is not valid JSON.
 
 </details>
 
@@ -1686,6 +1770,10 @@ use in the image, or cannot be looked up there. It does the same if the name lie
 - that this layer adds as a file or link
 - that is absent and is the name of another such header
 
+A header before every entry and whiteout of its layer is not compared with the files, directories and
+links that the same layer adds, because a runtime acts on it before it writes any of them. It is still
+compared with the layers below, the whiteouts of its layer and the other headers.
+
 It also refuses a malformed header or one over 1 MiB, as Go does. Only a name in use through a link
 of the same layer is found after the layer's first writes.
 
@@ -1693,9 +1781,10 @@ If the directory is only absent, `unpack` still exits `0`. It prints a warning t
 and the directory, because some container runtimes make that directory and `unpack` does not. It
 prints none if the final tree has the directory, or something else in its place.
 
-The header of `git archive` passes. GNU tar with `--pax-option=KEY=VALUE` names its header
-`$TMPDIR/GlobalHead.1`, in `/tmp` by default. So an image that `docker import` made from such a tar
-gets that warning if it has no `/tmp`, and is refused if its `/tmp` is a symlink. Add
+`git archive` writes its header first, with the name `pax_global_header`. It passes unless a layer below
+has a file, directory or link of that name. GNU tar with `--pax-option=KEY=VALUE` writes its header
+first too, and names it `$TMPDIR/GlobalHead.1`, in `/tmp` by default. So a layer from such a tar gets
+that warning if the image has no `/tmp`, and is refused if `/tmp` is a symlink in a layer below. Add
 `globexthdr.name=pax_global_header` to the options to avoid both.
 
 </details>
@@ -1853,6 +1942,9 @@ Through 2.7.0, nothing bounded the paths of one layer in all, and `unpack` holds
 an archive of 2.3 MiB with 16,000 paths of 64 KiB took more than 1 GiB. Now `unpack` refuses a layer
 whose paths, whiteouts and PAX global header names included, take more than 256 MiB in all, in the
 same way. A layer of 2.6 million files with paths of 100 bytes stays under that limit.
+
+Through 2.7.1, the limits on paths did not count the names of PAX global headers, and the 64 MiB did
+not count device, FIFO and AUFS file paths.
 
 </details>
 

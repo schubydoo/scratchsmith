@@ -1147,6 +1147,7 @@ fn merge_pack_options(
             args.scan || file_scan,
             args.scan_fail_on.or(file_scan_fail_on),
         ),
+        project_error: None,
         extras: crate::stager::RuntimeExtras {
             ca_certs: args.ca_certs || file_ca_certs,
             tz: args.tz || file_tz,
@@ -1212,7 +1213,10 @@ fn scan_request(
     on: bool,
     fail_on: Option<crate::supplychain::Severity>,
 ) -> Option<crate::supplychain::ScanRequest> {
-    (on || fail_on.is_some()).then_some(crate::supplychain::ScanRequest { fail_on })
+    (on || fail_on.is_some()).then_some(crate::supplychain::ScanRequest {
+        fail_on,
+        project_fail_on: None,
+    })
 }
 
 // The `--add-file` or `--add-binary` specs, parsed. A bad one is a usage refusal.

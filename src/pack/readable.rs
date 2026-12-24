@@ -398,7 +398,16 @@ mod tests {
             "SCRATCHSMITH_TEST_UNREAD_SCAN",
             |base| {
                 let scan = |name, hidden, fail_on| {
-                    packed(base, name, hidden, false, Some(ScanRequest { fail_on }))
+                    packed(
+                        base,
+                        name,
+                        hidden,
+                        false,
+                        Some(ScanRequest {
+                            fail_on,
+                            ..ScanRequest::default()
+                        }),
+                    )
                 };
                 let open = scan("open", false, None).unwrap().scan.unwrap();
                 assert!(open.high > 0, "{open:?}");
@@ -459,7 +468,16 @@ mod tests {
             let left_out = format!("{LEFT_OUT} syft ({why}), {so}");
             assert!(said.contains(&left_out), "{said}");
             let fail_on = Some(Severity::Critical);
-            let err = packed(base, "gate", true, false, Some(ScanRequest { fail_on }));
+            let err = packed(
+                base,
+                "gate",
+                true,
+                false,
+                Some(ScanRequest {
+                    fail_on,
+                    ..ScanRequest::default()
+                }),
+            );
             let err = err.unwrap_err().to_string();
             let gate = "--scan-fail-on cannot pass this pack: ";
             assert!(err.starts_with(&format!("{gate}{LEFT_OUT} grype")), "{err}");
