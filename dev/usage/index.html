@@ -5008,15 +5008,17 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 <p><code>unpack</code> writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
 <a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a PAX global header</a> for which some
-container runtimes make a directory that the unpacked tree lacks.</p>
+container runtimes make a directory that the unpacked tree lacks, and about
+<a href="../deprecations/#a-layer-that-the-image-config-does-not-name">an image config that names no layers</a>, as
+that of an OCI artifact such as a Helm chart.</p>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
-names what it refused. Three of them can hit honest input:</p>
+names what it refused. Two of them can hit honest input:</p>
 <ul>
 <li>an archive that somebody compressed. Decompress it first.</li>
-<li>an OCI artifact that is not a container image, such as a Helm chart. <code>unpack</code> cannot read it.</li>
-<li><a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that GNU tar writes</a> with
-  <code>--pax-option</code>, if <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run) is a symlink in the image.</li>
+<li><a href="../deprecations/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that <code>git archive</code> or GNU tar writes</a>,
+  the latter with <code>--pax-option</code>, if a layer below has a file, directory or link of its name, or if
+  <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run) is a symlink in a layer below.</li>
 </ul>
 <p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write none of the others in an image. So treat any
 other refused image as crafted, and do not run it until you know who built it. If a tool you trust
@@ -5074,9 +5076,10 @@ deletes any file:</p>
 <ul>
 <li>a layer whose first bytes are a compression format that its media type does not name, because
   runtimes decompress by those bytes</li>
-<li>an image whose config does not name each layer by its digest once decompressed, in order, in
-  <code>rootfs.diff_ids</code>, because Docker can take a layer that it already stores by that digest, on the same
-  lower layers</li>
+<li>an image whose config names other layers in <code>rootfs.diff_ids</code>, by their digests once decompressed,
+  than the manifest lists, because Docker can take a layer that it already stores by that digest, on
+  the same lower layers</li>
+<li>an image whose manifest names no config, or whose config the archive lacks</li>
 <li>image JSON that gives a key that <code>unpack</code> reads in another case, or any key twice, because
   Go-based tools match keys in any case</li>
 </ul>
