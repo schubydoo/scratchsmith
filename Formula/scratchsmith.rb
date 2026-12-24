@@ -9,17 +9,17 @@
 class Scratchsmith < Formula
   desc "Pack a dynamic glibc or musl Linux binary into a minimal non-root scratch container"
   homepage "https://github.com/schubydoo/scratchsmith"
-  version "2.7.2"
+  version "2.7.3"
   license "MIT"
 
   on_linux do
     on_intel do
-      url "https://github.com/schubydoo/scratchsmith/releases/download/v2.7.2/scratchsmith-v2.7.2-linux-amd64.tar.gz"
-      sha256 "a2926df873b1fff729863a9d6ae54eefe5774e2d94d627048e1e7729211669bd"
+      url "https://github.com/schubydoo/scratchsmith/releases/download/v2.7.3/scratchsmith-v2.7.3-linux-amd64.tar.gz"
+      sha256 "90107b64a1a7c2b2be0af58fa280aaa70b567dc9caa923ab81b63b12f335388d"
     end
     on_arm do
-      url "https://github.com/schubydoo/scratchsmith/releases/download/v2.7.2/scratchsmith-v2.7.2-linux-arm64.tar.gz"
-      sha256 "9d19e9e7f9260aba370e3691814130cd7ff56e0240a607efe13361d844c608c1"
+      url "https://github.com/schubydoo/scratchsmith/releases/download/v2.7.3/scratchsmith-v2.7.3-linux-arm64.tar.gz"
+      sha256 "30183c74ecf5aab7f79aadf2e2d142b3d0749796982c86311a364e8f0d400318"
     end
   end
 
