@@ -2,8 +2,7 @@
 //! root. The resolver searches the root, and a search entry can lead elsewhere in the image: the
 //! root's prefix in it is no directory there, and `$ORIGIN` follows the place of an added file.
 
-use super::{shell_pair, PackOptions};
-use crate::display::{escape_for_display, printable};
+use super::{prose, shell_pair, PackOptions};
 use crate::ldcache;
 use crate::resolver::{self, search_entries, DepEdge, ElfInfo, StartFile};
 use crate::stager;
@@ -156,7 +155,7 @@ impl Loads {
             info.is_some_and(|info| info.interpreter.is_some())
         });
         for (real, at) in includes.chain(libraries.into_iter().cloned()) {
-            let effect = format!("a program cannot open {}", printable(&at));
+            let effect = format!("a program cannot open {}", prose(&at));
             let rpath = rpath.clone();
             search.walk(Opened { real, at, rpath }, &mut main.clone(), &effect);
         }
@@ -211,7 +210,7 @@ impl<'a> Search<'a> {
             files: HashSet::new(),
             library_path: library_path.into(),
         };
-        let effect = format!("{} cannot start", printable(&at));
+        let effect = format!("{} cannot start", prose(&at));
         let rpath = info.map_or(Vec::new(), |info| self.rpath(info, &at)).into();
         let program = Opened {
             real: real.clone(),
@@ -353,26 +352,26 @@ impl<'a> Search<'a> {
                 first.clone(),
                 format!(
                     ". The loader opens it as {}, so the image also needs each folder before a `..`",
-                    printable(&first)
+                    prose(&first)
                 ),
             ),
         };
         // Both paths can hold text from a crafted file, and the option is there to be pasted.
         let fix = match shell_pair(&to, &dst) {
-            Some(pair) => format!("--add-file {pair}{folders}"),
+            Some(pair) => format!("`--add-file {pair}`{folders}"),
             None => format!(
                 "add {} with --add-file SRC:DST, where DST is {}{folders}. A path holds characters \
                  that cannot be pasted safely, so no command is given",
-                printable(&to),
-                printable(&dst),
+                prose(&to),
+                prose(&dst),
             ),
         };
         let warning = format!(
             "{} needs `{}`. The image has it at {}, where the loader does not look for it, so \
              {effect}. Put it where the loader looks: {fix}",
-            printable(&object.at),
-            escape_for_display(name),
-            printable(staged),
+            prose(&object.at),
+            prose(Path::new(name)),
+            prose(staged),
         );
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);

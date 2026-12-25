@@ -2181,9 +2181,9 @@ fn shell_word(path: &Path) -> Option<String> {
 
 // `SRC:DST` as one shell word, under the rule of `shell_word` for each path.
 fn shell_pair(src: &Path, dst: &Path) -> Option<String> {
-    let words = [shell_word(src)?, shell_word(dst)?];
+    let (src_word, dst_word) = (shell_word(src)?, shell_word(dst)?);
+    let quoted = src_word.starts_with('\'') || dst_word.starts_with('\'');
     let pair = format!("{}:{}", src.to_str()?, dst.to_str()?);
-    let quoted = words.iter().any(|word| word.starts_with('\''));
     Some(if quoted { format!("'{pair}'") } else { pair })
 }
 

@@ -1284,7 +1284,7 @@ fn unfound(base: &Path, args: &[String], at: &str) -> (Vec<String>, Option<i32>)
 fn unfound_warning(from: &str, name: &str, lib: &str, effect: &str, add: &str) -> String {
     format!(
         "{from} needs `{name}`. The image has it at {lib}, where the loader does not look for it, so \
-         {effect}. Put it where the loader looks: --add-file {add}"
+         {effect}. Put it where the loader looks: `--add-file {add}`"
     )
 }
 
@@ -1349,7 +1349,8 @@ fn a_sysroot_pack_warns_of_a_library_that_the_images_loader_does_not_find() {
 }
 
 // The search path and the names under the root can come from a crafted file. The warning gives an
-// option to paste only for a path that no shell reads as more than text.
+// option to paste only for a path that `shell_word` in src/pack.rs allows, and a backtick in a path
+// does not look like the start of one.
 #[test]
 fn a_warning_of_a_library_gives_no_command_for_a_path_that_a_shell_would_run() {
     let Some((bin, _)) = glibc_fixture() else {
@@ -1375,30 +1376,39 @@ fn a_warning_of_a_library_gives_no_command_for_a_path_that_a_shell_would_run() {
     .into_iter()
     .enumerate()
     {
-        let lib = format!("/opt/{n}/{dir}/f.so");
-        let (host, host_lib) = (format!("{r}/opt/{n}/prog"), format!("{r}{lib}"));
+        let name = if dir == "`id`" { "f`.so" } else { "f.so" };
+        let (at, lib) = (
+            format!("/opt/{n}/{dir}/prog"),
+            format!("/opt/{n}/{dir}/{name}"),
+        );
+        let (host, host_lib) = (format!("{r}{at}"), format!("{r}{lib}"));
         // This entry holds the root's prefix, so the loader does not find it in the image.
         let own = format!("{r}/opt/{n}/{dir}");
         let (search, dst) = match first {
-            "" => (own.clone(), format!("{own}/f.so")),
-            first => (format!("{first}:{own}"), format!("{first}/f.so")),
+            "" => (own.clone(), format!("{own}/{name}")),
+            first => (format!("{first}:{own}"), format!("{first}/{name}")),
         };
         let link = format!("-Wl,--enable-new-dtags,-rpath,{search}");
-        link_with(Path::new(&host), Path::new(&host_lib), "f.so", &link);
-        let at = format!("/opt/{n}/prog");
+        link_with(Path::new(&host), Path::new(&host_lib), name, &link);
         let (warnings, ran) = unfound(&base, &[host], &at);
         assert_eq!(ran, Some(127), "{warnings:?}");
+        let shown = |path: &str| path.replace('`', r"\u{60}");
         let fix = if dir == "a b" {
-            format!("--add-file '{host_lib}:{dst}'")
+            format!("`--add-file '{host_lib}:{dst}'`")
         } else {
             format!(
-                "add {host_lib} with --add-file SRC:DST, where DST is {dst}. A path holds \
-                 characters that cannot be pasted safely, so no command is given"
+                "add {} with --add-file SRC:DST, where DST is {}. A path holds characters that \
+                 cannot be pasted safely, so no command is given",
+                shown(&host_lib),
+                shown(&dst)
             )
         };
         let want = format!(
-            "{at} needs `f.so`. The image has it at {lib}, where the loader does not look for it, \
-             so {at} cannot start. Put it where the loader looks: {fix}"
+            "{at} needs `{}`. The image has it at {}, where the loader does not look for it, so {at} \
+             cannot start. Put it where the loader looks: {fix}",
+            shown(name),
+            shown(&lib),
+            at = shown(&at)
         );
         assert_eq!(warnings, [want]);
     }
@@ -1528,19 +1538,15 @@ fn a_sysroot_pack_reads_the_names_of_a_library_as_the_images_loader_does() {
     // A soname with a `..` is refused.
     build(Path::new(&f), "f.so", f_c, &[]);
     let at = "/opt/up/prog";
-    let add = format!(
-        "{f}:{f}. The loader opens it as {name}, so the image also needs each folder before a `..`"
-    );
+    let add = format!("{f}:{f}");
     let want = unfound_warning(at, &name, "/opt/up/f.so", "/opt/up/prog cannot start", &add);
+    let folders = "so the image also needs each folder before a `..`";
+    let want = format!("{want}. The loader opens it as {name}, {folders}");
     assert_eq!(
         unfound(&base, std::slice::from_ref(&prog), at),
         (vec![want], Some(127))
     );
-    let args = [
-        keep(&sub),
-        vec!["--add-file".into(), format!("{f}:{f}"), prog],
-    ]
-    .concat();
+    let args = [keep(&sub), vec!["--add-file".into(), add, prog]].concat();
     assert_eq!(unfound(&base, &args, at), (vec![], Some(7)));
 }
 
