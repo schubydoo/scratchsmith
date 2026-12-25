@@ -721,9 +721,9 @@ log shows it for each file except a Nix database. This applies when `$TMPDIR` ha
 when it is missing or read-only with `--no-build`, or when another error stops the write, such as a
 file size limit. Set `TMPDIR` to a writable directory with more room.
 
-Through 2.7.3, the gate also passed in these two cases, and now the pack exits `1`. grype failed on its
-own folder in `$TMPDIR` for a file of the image whose path starts with `/gomodule-`: `pack` only
-warned. grype could not copy an archive with a name of about 245 bytes or more: `pack` said nothing.
+Through 2.7.3, the gate could also pass in these two cases, and now the pack exits `1`. grype failed on
+its own folder in `$TMPDIR` for a file of the image whose path starts with `/gomodule-`: after some
+errors, `pack` only warned. grype could not copy an archive with a name of about 245 bytes or more: `pack` said nothing.
 Give such an archive a shorter name.
 
 </details>
