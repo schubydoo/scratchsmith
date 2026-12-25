@@ -161,7 +161,7 @@ impl<'a> Elf<'a> {
 
     /// Why a loader could read other dynamic entries than this reader, or other names or symbols, if
     /// one could. A loader finds each table by its address, and takes the entries up to the first
-    /// `DT_NULL` and a name up to its NUL. It reads neither `p_filesz` nor `DT_STRSZ`.
+    /// `DT_NULL` and a name up to its NUL. Neither `p_filesz` nor `DT_STRSZ` ends them.
     pub(crate) fn tables_differ(&self, bytes: &[u8]) -> Option<String> {
         let dynamic = self.dynamic.as_ref()?;
         let is_dynamic = |ph: &&ProgramHeader| ph.p_type == program_header::PT_DYNAMIC;
@@ -281,18 +281,17 @@ impl<'a> Elf<'a> {
                 Some(dynamic_entry(&raw[..size], dynamic.ctx))
             };
             let is_end = |entry: &Dyn| entry.d_tag == dynamic::DT_NULL;
-            // Only these change what this reader says of the file.
-            let counts = |entry: Dyn| {
-                use dynamic::{DT_BIND_NOW, DT_FLAGS, DT_FLAGS_1};
-                is_name(&entry) || matches!(entry.d_tag, DT_BIND_NOW | DT_FLAGS | DT_FLAGS_1)
-            };
             let run = || (0..).map_while(entry).take_while(|entry| !is_end(entry));
             let count = run().count();
-            // Another segment, or the file that musl leaves mapped between two, can follow.
-            let follows = || !zeroes && loads.iter().any(|ph| end(ph, ph.p_memsz) > stop);
             let to = ((count + 1) * size) as u64;
-            entry(count).is_none() && follows()
-                || run().skip(read).any(counts) && self.has_places(bytes, run)
+            // Another segment, or the file that musl leaves mapped between two, can follow. Zeros of
+            // the holder's own follow if it has them and no other segment is there.
+            let follows = |ph: &&ProgramHeader| {
+                let at_stop = ph.p_vaddr / page * page <= stop && !std::ptr::eq(*ph, *holder);
+                end(ph, ph.p_memsz) > stop && (!zeroes || at_stop)
+            };
+            end(table, to) > stop && loads.iter().any(follows)
+                || count > read && run().any(|entry| counts(&entry)) && self.has_places(bytes, run)
                 || self.is_elsewhere(
                     table.p_vaddr,
                     table.p_offset,
@@ -324,7 +323,10 @@ impl<'a> Elf<'a> {
             .filter(is(dynamic::DT_NEEDED))
             .map(|entry| start.wrapping_add(entry.d_val) & word);
         if table.is_some() {
-            return places.contains(&start) && names.all(|name| places.contains(&name));
+            // Its own address need not lie there, and a stray DT_SONAME is no sign of a real table.
+            let used = |entry: Dyn| counts(&entry) && entry.d_tag != dynamic::DT_SONAME;
+            return names.all(|name| places.contains(&name))
+                && (places.contains(&start) || entries().any(used));
         }
         let is_text = |name: u64| {
             let holds = |ph: &&&ProgramHeader| ph.p_vaddr <= name && name < end(ph, ph.p_filesz);
@@ -545,6 +547,12 @@ impl<'a> Dynamic<'a> {
 fn is_name(entry: &Dyn) -> bool {
     use dynamic::{DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME};
     matches!(entry.d_tag, DT_NEEDED | DT_RPATH | DT_RUNPATH | DT_SONAME)
+}
+
+// Whether the entry changes what this reader says of the file.
+fn counts(entry: &Dyn) -> bool {
+    use dynamic::{DT_BIND_NOW, DT_FLAGS, DT_FLAGS_1};
+    is_name(entry) || matches!(entry.d_tag, DT_BIND_NOW | DT_FLAGS | DT_FLAGS_1)
 }
 
 fn dynamic_entry(raw: &[u8], ctx: Ctx) -> Dyn {
@@ -1128,6 +1136,23 @@ mod tests {
         // Hidden entries of any bytes, as in a separate debug file.
         let junk = [[0x7123_4567, 3], [1, 0x4444_0000], [5, 0x5555_0000], [0, 0]];
         assert!(!told(&[HEAD, NAMES, DATA, sized(16)], &junk));
+        // A second DT_STRTAB alone, a string table whose address is outside the segments, and flags.
+        let out = 0x1_0000;
+        let mut second = ENTRIES.to_vec();
+        second.insert(5, [5, 0x1000]);
+        assert!(told(&[HEAD, NAMES, DATA, sized(80)], &second));
+        let base = [5, 0x1ffc_u64.wrapping_sub(out)];
+        for (entry, said) in [([1, out + 1], true), ([30, 8], true), ([14, 1], false)] {
+            let entries = [[0x7123_4567, 3], base, entry, [0, 0]];
+            assert_eq!(
+                told(&[HEAD, NAMES, DATA, sized(16)], &entries),
+                said,
+                "{entry:?}"
+            );
+        }
+        // Without an entry that counts, it can be a separate debug file.
+        let entries = [[0x7123_4567, 3], [5, 0x1ffc], [12, 0x1000], [0, 0]];
+        assert!(!told(&[HEAD, NAMES, DATA, sized(16)], &entries));
         // musl reads a name without DT_STRTAB from the start of the file.
         for (place, said) in [(0x300, true), (0, false)] {
             let entries = [[0x7123_4567, 3], [1, place], [0, 0]];
@@ -1137,6 +1162,7 @@ mod tests {
         let junk = [[0x7123_4567, 3]; 0xf0];
         for (memory, next, said) in [
             (0x1200, 0x7000, false),
+            (0x1200, 0x5000, true),
             (0x1000, 0x5000, true),
             (0x1000, 0x2000, false),
         ] {

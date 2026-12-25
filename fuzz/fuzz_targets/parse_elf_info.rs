@@ -181,7 +181,7 @@ fn one_reading(data: &[u8], needed: usize) {
     let places = lowest.unwrap_or(0)..highest.unwrap_or(0);
     let wanted = || run.iter().filter(|(tag, _)| *tag == DT_NEEDED);
     let lies_inside = |(_, at): &(u64, u64)| places.contains(&strtab.wrapping_add(*at));
-    if places.contains(strtab) && wanted().all(lies_inside) {
+    if wanted().all(lies_inside) {
         assert!(needed >= wanted().count(), "{needed} of {run:?}");
     }
 }
