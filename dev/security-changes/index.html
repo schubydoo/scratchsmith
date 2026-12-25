@@ -1013,6 +1013,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-project-entry-that-grype-reads-in-place-of-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A project entry that grype reads in place of the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-link-at-the-default-sbom-path" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2027,6 +2038,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-project-entry-that-grype-reads-in-place-of-the-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A project entry that grype reads in place of the image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-link-at-the-default-sbom-path" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2763,6 +2785,9 @@ more than one release is under each of them, with the part that changed.</p>
 <li>Changed in 2.7.5:<ul>
 <li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
   a relative <code>--include</code>, or a library beside a program outside the root</li>
+<li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a>:
+  a warning about a relative path in your own configuration</li>
+<li><a href="#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
 </ul>
 </li>
 </ul>
@@ -3242,7 +3267,8 @@ your home directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml<
 <ul>
 <li>A relative path inside a configuration file in your home directory or an XDG directory starts at the
   private folder. If the tool can still write there, the pack exits <code>0</code>, but a file such as a log is
-  gone after the run, with no message. Write an absolute path there, or name that file in the variable.</li>
+  gone after the run. From 2.7.5, a warning says so if no other warning names a file that the tool does
+  not read. Write an absolute path there, or name that file in the variable.</li>
 <li>A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
   the variable, or put the real program first in <code>PATH</code>.</li>
 <li>Another script in place of syft or grype starts there too, so it
@@ -3250,6 +3276,21 @@ your home directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml<
 </ul>
 <p><a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a> says what still
 applies.</p>
+</details>
+<details>
+<summary>
+<h3 id="a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image<a class="headerlink" href="#a-project-entry-that-grype-reads-in-place-of-the-image" title="Permanent link">&para;</a></h3>
+</summary>
+<p>If you name a configuration in <code>GRYPE_CONFIG</code>, grype starts in the directory where you run <code>pack</code>. Through
+2.7.4, if a <code>--no-build</code> pack also
+<a href="../usage/#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself">staged in the output directory itself</a>,
+as with an unusable <code>$TMPDIR</code>, grype could read an entry of the project in place of the files of the
+image. So <code>--scan-fail-on</code> could pass without a check of them. Now such a pack with <code>--scan</code> or
+<code>--scan-fail-on</code> exits <code>1</code> before grype starts if the directory where you run <code>pack</code> holds an entry of any
+type at <code>dir:</code> plus the path of the output directory. For the output directory <code>/work/out</code>, that is
+<code>dir:/work/out</code>: a folder named <code>dir:</code>, with <code>work/out</code> in it. The message names the entry.</p>
+<p>No tool is known to make such an entry. If it is yours, rename the folder <code>dir:</code>, set <code>TMPDIR</code> to a
+writable directory with enough room, or run <code>pack</code> in another directory.</p>
 </details>
 <details id="link-at-the-default-sbom-path">
 <summary>

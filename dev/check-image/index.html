@@ -1703,7 +1703,8 @@ instead (or in <code>/</code>, if there can be none) if that directory has an en
 <code>.grype</code>, in upper or lower case, or one named <code>dir:</code>, or if <code>pack</code> cannot list it. That includes your home
 directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml</code>. Such a file there still applies, but a
 <code>.syft/config.yaml</code> does not. If you set the variable of a tool, that tool starts in the directory where
-you run <code>pack</code>.</p>
+you run <code>pack</code>. If grype could then read an entry of that directory in place of the image, a pack with a scan
+<a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">exits <code>1</code></a>.</p>
 <p>A relative path in a variable of the tools always starts at the directory where you run <code>pack</code>. When the
 tools start in the private folder, some other things change:</p>
 <ul>
@@ -1711,7 +1712,8 @@ tools start in the private folder, some other things change:</p>
   pack can exit <code>1</code>. Set <code>SYFT_CONFIG</code> and <code>GRYPE_CONFIG</code>, or put the real programs first in <code>PATH</code>.</li>
 <li>A relative path inside a configuration file that you did not name, such as <code>log.file</code> in
   <code>~/.grype.yaml</code>, starts at the private folder, which is gone after the run, and the pack can exit
-  <code>1</code>. Write an absolute path there, or name the file in the variable.</li>
+  <code>1</code>. Write an absolute path there, or name the file in the variable. A warning says so if no other
+  warning names a file that is left out.</li>
 <li>If the path of the directory where you run <code>pack</code> has a <code>:</code>, a relative entry in <code>PATH</code>, <code>GOPATH</code> or
   <code>SSL_CERT_DIR</code> does not work. If it has a comma, one in <code>GRYPE_VEX_DOCUMENTS</code> needs a mounted <code>/proc</code>.</li>
 <li>If syft starts in <code>/</code>, its search for licenses does not find the <code>vendor</code> directory where you run
