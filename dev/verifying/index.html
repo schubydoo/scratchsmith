@@ -1223,7 +1223,9 @@ To check an image that you made, see
 <a href="#verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code></a>.</p>
 <p>You need <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a>, and <code>gh</code> 2.68.0 or
 newer, signed in (<code>gh auth login</code>). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
-an image that has an attestation and no signature.</p>
+an image that has an attestation and no signature. Unset the <code>COSIGN_*</code> variables that you
+do not need: cosign reads them as options, and <code>COSIGN_KEY</code>, for example, can replace the check of the
+identity.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># The archive (or linux-arm64), the checksums and their signature</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v&lt;ver&gt;<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--pattern<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span><span class="se">\</span>
@@ -1345,8 +1347,8 @@ yourself, follow <a href="https://github.com/schubydoo/scratchsmith/blob/main/RE
 <code>--sbom --sign</code> attaches the SBOM as a signed attestation. Both work only with <code>--push</code>, because cosign signs
 an image in a registry. See <a href="../usage/#sign-the-pushed-image">Sign the pushed image</a>. For a program from
 <code>pack go</code> or <code>pack github</code>, see also <a href="#a-program-from-pack-go-or-pack-github">what the signature does not say</a>.</p>
-<p>Scratchsmith runs <code>cosign sign</code> and <code>cosign attest</code> with no key, so the signature carries the
-OIDC identity of whoever ran <code>--sign</code>. Verify with the identity and issuer of that signer:</p>
+<p>Unless a variable such as <code>COSIGN_KEY</code> names a key, <code>cosign sign</code> and <code>cosign attest</code> run with no key, so
+the signature carries the OIDC identity of whoever ran <code>--sign</code>. Verify with the identity and issuer of that signer:</p>
 <table>
 <thead>
 <tr>
@@ -1410,6 +1412,8 @@ cosign's names for the identity and issuer flags:</p>
   digests the index lists, so sign an index from sources given by digest, as
   <a href="../platforms/#multi-arch-images">Multi-arch images</a> explains. To check the images before you sign, see
   <a href="../platforms/#check-the-child-images-before-you-sign-the-index">Check the child images</a>.</li>
+<li><strong><code>COSIGN_*</code> variables:</strong> cosign gets yours, for example for a private Sigstore, except those that
+  <a href="../security-changes/#cosign-variable-in-verify">replace what <code>verify</code> checks</a>.</li>
 <li><strong>A private image:</strong> <code>verify</code> reads the registry login from your Docker config, as <code>--push</code>
   does, under the same rules (see <a href="../reference/#registry-connections">Reference</a>).</li>
 </ul>
@@ -1462,7 +1466,7 @@ the SBOM is complete.</p>
 </tbody>
 </table>
 <h3 id="with-cosign-directly">With cosign directly<a class="headerlink" href="#with-cosign-directly" title="Permanent link">&para;</a></h3>
-<p>If you use cosign 3, use 3.1.6 or later, as for <a href="#verifying-releases">a release</a>.</p>
+<p>What <a href="#verifying-releases">Verifying releases</a> says about cosign applies here too.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nv">IMAGE</span><span class="o">=</span>ghcr.io/you/app:latest<span class="w">   </span><span class="c1"># or the @sha256:... reference that the pack printed</span>
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># The signature that --sign made</span>

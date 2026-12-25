@@ -1156,6 +1156,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-cosign-variable-that-replaces-what-verify-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A cosign variable that replaces what verify checks
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2137,6 +2148,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-cosign-variable-that-replaces-what-verify-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A cosign variable that replaces what verify checks
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2681,6 +2703,10 @@ more than one release is under each of them, with the part that changed.</p>
 <li><a href="#sign-with-another-digest-in-the-header"><code>--sign</code> when the registry's header names another digest</a></li>
 <li><a href="#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
 <li><a href="#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
+</ul>
+</li>
+<li>Changed in 2.7.4:<ul>
+<li><a href="#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
 </ul>
 </li>
 </ul>
@@ -3399,6 +3425,25 @@ end stays open, as before. To close it, give each alternative its own <code>$</c
 <p>If you want an alternative to match further in, say so in the pattern. For example, write
 <code>^https://github\.com/you/|^.*@example\.com$</code> in place of
 <code>^https://github\.com/you/|@example\.com$</code>.</p>
+</details>
+<details id="cosign-variable-in-verify">
+<summary>
+<h3 id="a-cosign-variable-that-replaces-what-verify-checks">A cosign variable that replaces what <code>verify</code> checks<a class="headerlink" href="#a-cosign-variable-that-replaces-what-verify-checks" title="Permanent link">&para;</a></h3>
+</summary>
+<p>cosign reads an option that is not on its command line from an environment variable, such as
+<code>COSIGN_KEY</code> for <code>--key</code>. Through 2.7.3, <code>verify</code> passed all these variables on. Some replace the
+identity, the issuer or the image to check, so <code>verify</code> could exit <code>0</code> for a signer or an image that
+cosign had not checked.</p>
+<p>Now <code>verify</code> runs cosign without these variables, for the signature and for the <code>--sbom</code> attestation:</p>
+<ul>
+<li><code>COSIGN_KEY</code> and <code>COSIGN_SK</code></li>
+<li><code>COSIGN_CERTIFICATE_IDENTITY</code>, <code>COSIGN_CERTIFICATE_IDENTITY_REGEXP</code> and
+  <code>COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP</code></li>
+<li><code>COSIGN_CHECK_CLAIMS</code>, <code>COSIGN_LOCAL_IMAGE</code> and <code>COSIGN_ATTACHMENT</code></li>
+</ul>
+<p>If the signer that you name did not sign the image, <code>verify</code> exits <code>1</code>. To check a signature by a key,
+which has no identity, run <code>cosign verify --key</code>. All other variables still reach cosign, such as
+<code>COSIGN_TRUSTED_ROOT</code> and <code>SIGSTORE_ROOT_FILE</code> for a private Sigstore.</p>
 </details>
 <h2 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h2>
 <p>These cases are about the archive itself: the image that its <code>index.json</code> and <code>manifest.json</code>

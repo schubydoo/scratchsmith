@@ -1564,6 +1564,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </thead>
 <tbody>
 <tr>
+<td>2.7.4</td>
+<td><code>verify</code> ignores <a href="../security-changes/#cosign-variable-in-verify">cosign variables that replace what it checks</a>, such as <code>COSIGN_KEY</code>. A job that set it to check a signature by a key now fails</td>
+<td>Run <code>cosign verify --key</code> for that image</td>
+</tr>
+<tr>
 <td>2.7.3</td>
 <td><code>pack --sbom --sign</code> fails after the push if cosign <a href="../security-changes/#sign-with-a-private-sbom">cannot read a private folder</a> in <code>$TMPDIR</code>. This can happen if your <code>cosign</code> is a script that starts a container</td>
 <td>Mount <code>$TMPDIR</code> in that container at the same path</td>
@@ -2011,7 +2016,7 @@ around the refusal if there is one. The cases are in eight groups, by what the c
 <tr>
 <td><a href="../security-changes/#the-checks-of-verify">The checks of <code>verify</code></a></td>
 <td><code>verify</code></td>
-<td>An image with an attestation and no signature, an identity pattern with an alternative that is not anchored</td>
+<td>An image with an attestation and no signature, an identity pattern with an alternative that is not anchored, a cosign variable that replaces what <code>verify</code> checks</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
@@ -2254,6 +2259,7 @@ starts with <code>ld.so.</code> or <code>ld64.so.</code>. The library's soname m
 <li><a id="the-checks-of-verify"></a><a href="../security-changes/#the-checks-of-verify">The checks of <code>verify</code></a><ul>
 <li><a id="an-image-with-an-attestation-and-no-signature"></a><a href="../security-changes/#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
 <li><a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a><a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
+<li><a id="cosign-variable-in-verify"></a><a href="../security-changes/#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
 </ul>
 </li>
 <li><a id="the-archive-that-unpack-reads"></a><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a><ul>
