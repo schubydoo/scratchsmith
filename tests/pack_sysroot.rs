@@ -1537,10 +1537,12 @@ fn a_sysroot_pack_reads_ld_library_path_as_the_images_loader_does() {
     let (key, value) = env.split_once('=').unwrap();
     assert_eq!(ran.env(key, value).status().unwrap().code(), Some(7));
 
-    // An empty LD_LIBRARY_PATH is none, and not the working directory.
+    // The last LD_LIBRARY_PATH counts. An empty one is none, and not the working directory.
     let args = [
         "--add-file",
         &format!("{lib}:/e.so"),
+        "--env",
+        env,
         "--env",
         "LD_LIBRARY_PATH=",
         &prog,
