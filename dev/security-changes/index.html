@@ -2706,6 +2706,9 @@ more than one release is under each of them, with the part that changed.</p>
 </ul>
 </li>
 <li>Changed in 2.7.4:<ul>
+<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
+  a file whose path starts with <code>/gomodule-</code>, and an archive with a name of about 245
+  bytes or more</li>
 <li><a href="#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
 </ul>
 </li>
@@ -3079,10 +3082,14 @@ from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> f
 <a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">in <code>$TMPDIR</code></a>, or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, <code>--scan-fail-on</code> then passed an image with a vulnerable library in it, in a file that the
-gate never checked. Now the pack exits <code>1</code> if grype's log shows that. The log shows it for each file except a Nix database. This applies
-when <code>$TMPDIR</code> has too little room, when it is missing or read-only with <code>--no-build</code>, or when
-another error stops the write, such as a file size limit. Set <code>TMPDIR</code> to a writable directory with
-more room.</p>
+gate never checked. Now the pack exits <code>1</code> if grype's log shows a write error that <code>pack</code> knows. The
+log shows it for each file except a Nix database. This applies when <code>$TMPDIR</code> has too little room,
+when it is missing or read-only with <code>--no-build</code>, or when another error stops the write, such as a
+file size limit. Set <code>TMPDIR</code> to a writable directory with more room.</p>
+<p>Through 2.7.3, the gate also passed in these two cases, and now the pack exits <code>1</code>. grype failed on its
+own folder in <code>$TMPDIR</code> for a file of the image whose path starts with <code>/gomodule-</code>: <code>pack</code> only
+warned. grype could not copy an archive with a name of about 245 bytes or more: <code>pack</code> said nothing.
+Give such an archive a shorter name.</p>
 </details>
 <details id="scan-file-without-owner-read">
 <summary>
