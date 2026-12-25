@@ -434,9 +434,14 @@ impl<'a> Output<'a> {
                 ),
                 None => ("Set".into(), ""),
             };
+            // `run_traced` puts its note at the start of a line, where no quoted output can be.
+            let said = failed.map(ToString::to_string).unwrap_or_default();
+            let start = tool.map(|tool| format!("{tool} did not start in "));
+            let start = start.and_then(|start| said.lines().find(|line| line.starts_with(&start)));
+            let start = start.map(|note| format!("{note}. ")).unwrap_or_default();
             format!(
                 "cannot stage the rootfs in a private directory in {temp} ({reason}), so the pack \
-                 stages it in {shown} itself. {set} TMPDIR to {other} writable directory{seen} \
+                 stages it in {shown} itself. {start}{set} TMPDIR to {other} writable directory{seen} \
                  with room for {need}"
             )
         };
@@ -1530,6 +1535,24 @@ mod tests {
                 !warning.contains(crate::display::breaks_a_line),
                 "{warning}"
             );
+        }
+    }
+
+    // TASK-924: the second run can work, and then no error says it.
+    #[test]
+    fn the_warning_says_that_a_tool_started_in_another_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = Output::open(tmp.path()).unwrap();
+        let note = "syft did not start in /proj, because it holds .syft.yaml. Set SYFT_CONFIG";
+        // A quoted line is no note of the pack.
+        for (said, want) in [
+            (format!("syft failed: no version\n{note}"), true),
+            (format!("syft failed:\n  | {note}\n  | b"), false),
+        ] {
+            let err = crate::error::tool_failed(Some("syft"), anyhow::Error::msg(said));
+            let warning = output.in_place_warning(&err, true, None);
+            let noted = warning.contains(&format!("itself. {note}. If syft cannot read "));
+            assert_eq!(noted, want, "{warning}");
         }
     }
 
