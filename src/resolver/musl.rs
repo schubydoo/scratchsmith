@@ -141,7 +141,7 @@ struct MuslDirs {
     // What musl reads.
     read: Vec<MuslDir>,
     // What releases to 2.7.3 read, in their order. A library that only these have is taken, with a
-    // warning, so that a program that packed before still packs until 3.0 (TASK-948).
+    // warning, so that a program that packed before still packs in 2.x (TASK-948).
     old: Vec<MuslDir>,
 }
 
@@ -684,18 +684,23 @@ impl MuslObject {
         self.search.lists().flat_map(|dirs| &dirs.old)
     }
 
-    fn log_search(&self) {
+    // `old` is true in the walk with `MuslStart::old_origin`.
+    fn log_search(&self, old: bool) {
         if self.obj.needed.is_empty() {
             return;
         }
         crate::verbose::line(|| {
+            let dirs: Vec<_> = if old {
+                self.old().map(|d| d.path.clone()).collect()
+            } else {
+                self.read().map(|d| d.path.clone()).collect()
+            };
             format!(
                 "{} searches {} before the system dirs",
                 self.obj_path.display(),
-                if self.read().next().is_none() {
+                if dirs.is_empty() {
                     "nothing".to_owned()
                 } else {
-                    let dirs: Vec<_> = self.read().map(|d| d.path.clone()).collect();
                     dirs_for_display(&dirs)
                 }
             )
@@ -814,7 +819,7 @@ impl<'a> MuslWalk<'a> {
             obj,
             search,
         };
-        object.log_search();
+        object.log_search(self.old_origin.is_some());
         object
     }
 
@@ -945,7 +950,7 @@ impl<'a> MuslWalk<'a> {
         };
         let old = || object.old().find_map(in_dir);
         let system = || self.system.iter().find_map(in_system);
-        let (found, unsearched) = match object.read().find_map(in_dir) {
+        let (mut found, unsearched) = match object.read().find_map(in_dir) {
             Some((found, dir)) => (found, dir.from_cwd.then_some(dir)),
             None => match system() {
                 Some(found) => (found, None),
@@ -954,11 +959,12 @@ impl<'a> MuslWalk<'a> {
         };
         if let Some(why) = &self.old_origin {
             let taken = old().map(|(found, _)| found).or_else(system)?;
-            if canonical_in(root, &taken.path) != canonical_in(root, &found.path) {
+            // By the path: with a link to the same file, `$ORIGIN` is another directory.
+            if taken.path != found.path {
                 let warning = format!(
                     "{} needs `{}`. Where the program was found, musl's loader takes {}, and then \
                      its search fails: {why}. So Scratchsmith takes {}, and the program can fail to \
-                     start, or to open the library. Repair or remove the copy that the loader takes",
+                     start, or to open the library. Repair the copy that the loader takes",
                     printable(&object.obj_path),
                     escape_for_display(name),
                     printable(&found.path),
@@ -967,6 +973,7 @@ impl<'a> MuslWalk<'a> {
                 push_unique(&mut self.unsearched, warning);
                 return Some(taken);
             }
+            found = taken;
         }
         let Some(dir) = unsearched else {
             return Some(found);

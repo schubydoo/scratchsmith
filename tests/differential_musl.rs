@@ -95,7 +95,9 @@ const SHADOW: &str = "shadow";
 const LIB_DIRS: &[&str] = &["lib", "lib/sub", "x:y", "deps/a", "opt/lib64"];
 // `$ORIGIN-x` for a library that musl opened as `lib/NAME`, and as `lib//NAME`.
 const GLUED: &[&str] = &["lib-x", "lib/-x"];
+// The warnings for a program that musl does not start.
 const UNSEARCHED: &str = "where musl's loader never looks.";
+const FALLBACK: &str = "Where the program was found, musl's loader takes";
 const DIR_LINK: &str = "ln";
 const DIR_LINK_TARGET: &str = "lib/sub";
 
@@ -606,7 +608,11 @@ fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
     let rootfs = tmp.path().join("rootfs");
 
     let host = run(Command::new(&app).current_dir("/"));
-    let list = run(Command::new(LOADER).arg("--list").arg(&app));
+    // From `/` too: pack only warns if a directory is right only there.
+    let list = run(Command::new(LOADER)
+        .arg("--list")
+        .arg(&app)
+        .current_dir("/"));
     let graph = run(Command::new(bin)
         .args(["graph", "--format", "json"])
         .arg(&app));
@@ -637,10 +643,11 @@ fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
     {
         return Err(report("graph and pack disagree", &pack));
     }
-    if pack.status.success() && String::from_utf8_lossy(&pack.stderr).contains(UNSEARCHED) {
+    let said = String::from_utf8_lossy(&pack.stderr);
+    if pack.status.success() && [UNSEARCHED, FALLBACK].iter().any(|w| said.contains(w)) {
         if host.status.success() {
             return Err(report(
-                "pack warns about a directory, but musl runs it",
+                "pack warns that musl cannot start it, but musl runs it",
                 &pack,
             ));
         }

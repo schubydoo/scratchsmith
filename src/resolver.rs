@@ -2201,7 +2201,7 @@ enum Order {
 
 // `walked` by the loader's rules. If a library is then missing (`misses` names it), or a file
 // is refused, and `old`, the rules of an earlier release, finds every library, exactly what `old`
-// found, with its warnings: a file that packed before must pack until 3.0 (COMPATIBILITY.md). `old`
+// found, with its warnings: a file that packed before must pack in 2.x (TASK-948). `old`
 // gets the walk and why it failed. `how` ends the `--verbose` line.
 fn or_as_before<T>(
     walked: Result<T>,
@@ -2263,6 +2263,9 @@ fn walk_in_order(
                program too";
     or_as_before(resolution, misses, how, |resolution, _| {
         let mut merged = walk(Order::Merged)?;
+        if !merged.missing.is_empty() {
+            return Ok(merged);
+        }
         let warnings = match resolution {
             Err(e) => vec![refused_in_order(e)],
             Ok(r) if opens_only_files_of(r, &merged) => {

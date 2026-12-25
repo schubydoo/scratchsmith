@@ -307,7 +307,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    is dropped whole for that object, and `pack` prints a note. In a needed name no token expands,
    `$ORIGIN` included. The value of `$ORIGIN` is the text before the last `/` of the path that musl
    opened: empty for `/app`, and `/d/` for a library that the entry `/d/` finds. So `$ORIGIN-x`
-   in `/app` is `-x`, relative to the working directory. `pack` and `graph` read it from `/` and warn.
+   in `/app` is `-x`, relative to the working directory. `pack` and `graph` read it from `/`,
+   and warn for a library found there.
    They also warn if only the file's directory, as `$ORIGIN`, leads to a library, or to a copy that loads.
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
    the `--sysroot` root), split on `:` and on newlines. The prefix is the `PT_INTERP` path less its

@@ -40,14 +40,7 @@ pub struct DepGraphReport {
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
     pub missing: Vec<String>,
-    /// A line for each library of another ELF class or machine than the binary. Only if one search
-    /// for the program and all `--include` libraries together is needed to find every library, also
-    /// one for each object and each library it needs that the loader can fail to find, or one for the
-    /// file that is refused. For a glibc program, also one for each object and each name with a `$`
-    /// token that it needs, if the library was found at the name as written. For a musl program, also
-    /// one for each object and each library it needs that was found where the loader never looks, or
-    /// looks only from the working directory `/`, or that was taken in place of the loader's copy,
-    /// with which the loader's search fails.
+    /// [`Resolution::arch_warnings`](crate::resolver::Resolution::arch_warnings).
     pub warnings: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]

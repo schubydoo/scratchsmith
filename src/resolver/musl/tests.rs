@@ -990,6 +990,45 @@ fn an_added_library_reads_the_origin_as_the_programs_walk_does() {
     assert_eq!(edge.to.as_ref(), Some(&olds));
 }
 
+// TASK-851. The two copies can be links to one file. `$ORIGIN` in it is then the directory of the
+// link that 2.7.3 took.
+#[test]
+fn a_second_link_to_the_same_file_keeps_the_origin_that_2_7_3_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    setup(root);
+    let [top, plug, real, libb] =
+        ["exe", "plug.so", "real/liba.so", "sub/libb.so"].map(|file| root.join(file));
+    for file in [&top, &plug, &real, &libb] {
+        touch(file);
+    }
+    let [musls, olds] = ["usr/lib/liba.so", "liba.so"].map(|link| root.join(link));
+    fs::create_dir_all(musls.parent().unwrap()).unwrap();
+    for link in [&musls, &olds] {
+        std::os::unix::fs::symlink("/real/liba.so", link).unwrap();
+    }
+    let source = |needed: &[&str]| {
+        let infos = HashMap::from([
+            (top.clone(), bin(needed, &[], &["$ORIGIN"])),
+            (plug.clone(), elf(&["liba.so"], &[], &[], None)),
+            (real.clone(), elf(&["libb.so"], &[], &["$ORIGIN/sub"], None)),
+        ]);
+        with_leaves(root, infos)
+    };
+    let sysroot = Sysroot::new(root);
+    let program = resolve_with(&top, &sysroot, &[], &source(&["liba.so"])).unwrap();
+    let added = resolve_musl_library_with(&plug, &top, &sysroot, &source(&[])).unwrap();
+    for (res, name) in [(&program, "exe"), (&added, "plug.so")] {
+        assert!(res.missing.is_empty(), "{name}: {:?}", res.missing);
+        let [warning] = &res.arch_warnings[..] else {
+            panic!("{name}: {:?}", res.arch_warnings);
+        };
+        let takes = format!("So Scratchsmith takes {},", olds.display());
+        assert!(warning.contains(&takes), "{warning}");
+        assert_eq!(path_of(res, "libb.so"), libb);
+    }
+}
+
 fn paths_of(dirs: &[MuslDir]) -> Vec<PathBuf> {
     dirs.iter().map(|dir| dir.path.clone()).collect()
 }
