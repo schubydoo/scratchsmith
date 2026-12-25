@@ -7,7 +7,7 @@ use crate::resolver::{self, search_entries, StartFile, Sysroot};
 use crate::stager::{self, lexical_image_path, AddFile};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 // `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
 // a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
@@ -81,9 +81,14 @@ pub(super) fn add_binary_libs(
         let place = if needs_host_dir { &real } else { &image_place };
         origin_fits(info, add, &real, place, &shown, hint)?;
         added_libs_fit(binary, main, &start, &theirs, &shown)?;
+        let keeps_place = add.dst.parent() == image_place.parent();
         for edge in &mut theirs.edges {
+            edge.program.clone_from(&add.dst);
             if edge.as_written && edge.from == real {
                 edge.placed = Some(add.dst.clone());
+            }
+            if let Some(at) = edge.searched.as_mut().filter(|_| keeps_place) {
+                *at = without_climb(at, &real, root);
             }
         }
         resolution.merge(theirs);
@@ -106,6 +111,23 @@ pub(super) fn add_binary_libs(
         files_read.push(start);
     }
     Ok((names, files_read))
+}
+
+// `at` with no `..` right after the directory of `real`, such as from an RPATH `$ORIGIN/../lib`. The
+// stager looks for `at` in the image before that directory is there. `real` holds no link, so the
+// text gives the same place.
+fn without_climb(at: &Path, real: &Path, root: &Path) -> PathBuf {
+    let mut dir = real.parent().unwrap_or(root).to_path_buf();
+    let Ok(rest) = at.strip_prefix(&dir) else {
+        return at.to_path_buf();
+    };
+    let mut rest = rest.components().peekable();
+    while rest.next_if_eq(&Component::ParentDir).is_some() {
+        if dir != root {
+            dir.pop();
+        }
+    }
+    dir.join(rest.collect::<PathBuf>())
 }
 
 // Whether the `$ORIGIN` check takes an added file only in its host directory, a `--sysroot` prefix
@@ -484,6 +506,105 @@ mod tests {
             ..plain.clone()
         };
         assert!(origin_fits(&rpath, &moved, &src, &src, "t", "").is_err());
+    }
+
+    // The packed program finds its copy over a link in RUNPATH that the image lacks, so through the
+    // cache. An added program with a RUNPATH that works in the image has no other copy to be warned of.
+    #[test]
+    fn only_an_added_program_that_takes_its_library_from_the_cache_is_warned_of() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let cc = |args: &[&str], out: &Path, src: &Path| {
+            let mut cc = std::process::Command::new("cc");
+            cc.args(args).arg("-o").arg(out).arg(src).status()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let src = base.join("x.c");
+        std::fs::write(&src, "int two(void) { return 2; }\n").unwrap();
+        for dir in ["app/bin", "app/lib", "zz"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        for (link, to) in [("cur", "zz"), ("over", "app/lib"), ("given", "app/lib")] {
+            std::os::unix::fs::symlink(to, base.join(link)).unwrap();
+        }
+        for dir in ["app/lib", "zz"] {
+            let out = base.join(dir).join("libtwo.so");
+            let made = cc(&["-shared", "-fPIC", "-Wl,-soname,libtwo.so"], &out, &src);
+            assert!(required!(made.ok(), "no cc").success());
+        }
+        std::fs::write(&src, "int two(void); int main(void) { return two(); }\n").unwrap();
+        let program = |name: &str, runpath: &str| {
+            let out = base.join(name);
+            let lib = format!("-L{}", base.join("zz").display());
+            let runpath = format!("-Wl,--enable-new-dtags,-rpath,{runpath}");
+            // `-l` before the source needs `--no-as-needed`.
+            let args = [&lib[..], &runpath, "-Wl,--no-as-needed", "-ltwo"];
+            assert!(cc(&args, &out, &src).unwrap().success());
+            out
+        };
+        let at = |dir: &str| base.join(dir).display().to_string();
+        let main = program("main", &at("cur"));
+        let own = program("app/bin/own", "$ORIGIN/../lib");
+        let other = program("app/bin/other", &at("over"));
+        // `--add-file` puts the library at the path of the link.
+        let given = program("app/bin/given", &at("given"));
+        let file = format!("{0}/app/lib/libtwo.so:{0}/given/libtwo.so", base.display());
+        let moved = PathBuf::from(format!("{}:/moved", other.display()));
+        let warnings = |packed: &Path, added: &[&PathBuf], env: &[&str], workdir: Option<&str>| {
+            let added = added.iter().map(|path| path.to_str().unwrap());
+            let opts = crate::pack::PackOptions {
+                add_files: vec![AddFile::parse(&file).unwrap()],
+                add_binaries: added.map(|path| AddFile::parse(path).unwrap()).collect(),
+                image: crate::image::ImageConfig {
+                    env: env.iter().map(ToString::to_string).collect(),
+                    workdir: workdir.map(ToOwned::to_owned),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // Only an image has a working directory.
+            let mut warnings = if workdir.is_some() {
+                crate::pack::stage_for_image(packed, &opts)
+                    .unwrap()
+                    .warnings
+            } else {
+                let out = tempfile::tempdir_in(&base).unwrap();
+                let report = crate::pack::stage_only(packed, &out.path().join("out"), &opts);
+                report.unwrap().warnings
+            };
+            warnings.retain(|w| w.contains("one loader cache"));
+            warnings
+        };
+        // `own` comes first, but asks nothing of the cache.
+        assert_eq!(warnings(id, &[&own, &main], &[], None), [] as [String; 0]);
+        // The loader reads the image's LD_LIBRARY_PATH before the cache.
+        let good = format!("LD_LIBRARY_PATH=/no:{}", at("app/lib"));
+        assert_eq!(
+            warnings(&main, &[&moved], &[&good], None),
+            [] as [String; 0]
+        );
+        let no = "LD_LIBRARY_PATH=/no";
+        let (top, lib) = (base.to_str(), at("app/lib"));
+        for (env, workdir, warned) in [
+            (&["LD_LIBRARY_PATH=$ORIGIN/../lib"][..], None, 0),
+            (&["LD_LIBRARY_PATH=app/lib"], top, 0),
+            (&["LD_LIBRARY_PATH=app/lib"], None, 1),
+            (&["LD_LIBRARY_PATH=/no:"], Some(&lib), 0),
+            (&["LD_LIBRARY_PATH="], Some(&lib), 1),
+            (&[no, &good], None, 0),
+            (&[&good, no], None, 1),
+        ] {
+            let warnings = warnings(&main, &[&other], env, workdir);
+            assert_eq!(warnings.len(), warned, "{env:?} {workdir:?}: {warnings:?}");
+        }
+        let warnings = warnings(&main, &[&own, &given, &moved], &[], None);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let start = format!(
+            "in the image, /moved loads {}/libtwo.so for `libtwo.so`, not {}/libtwo.so, ",
+            at("zz"),
+            at("app/lib")
+        );
+        assert!(warnings[0].starts_with(&start), "{warnings:?}");
     }
 
     #[test]
