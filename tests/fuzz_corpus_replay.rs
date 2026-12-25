@@ -80,6 +80,16 @@ fn replay_registry_text() {
 
 #[test]
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_trace_log() {
+    for b in corpus("trace_log") {
+        // The first four bytes are the target's chunk sizes.
+        let log = b.get(4..).unwrap_or_default();
+        let _ = scratchsmith::supplychain::read_trace_log(log, Path::new("/t/.tmpAb"));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_rpm_headers() {
     for b in corpus("rpm_headers") {
         let _ = scratchsmith::rpm::header_names(&b);

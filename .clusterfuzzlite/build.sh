@@ -179,6 +179,12 @@ text_seed="$(mktemp -d)"
 printf '{"see":\000https://s3.example/b/k?X-Amz-Date=1&a=b,c\000,"code":403}' > "$text_seed/json.bin"
 printf 'error for url (\000http://u:p@127.0.0.1:5000/v2/#top\000): refused?' > "$text_seed/reqwest.bin"
 
+# Text seeds for trace_log: four bytes for the chunk sizes, then a log with a lost file of the image, and
+# one with a failed update of grype's database and a crash.
+trace_seed="$(mktemp -d)"
+printf '\007\001\100\377[0000] DEBUG config:\n  key: x\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: no space left on device location=/app/a.jar\n' > "$trace_seed/image-file.bin"
+printf '\100\100\100\100[0000]  WARN error=write /t/.tmpAb/getter1/archive: no space left on device\npanic: x\n' > "$trace_seed/database.bin"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -194,6 +200,7 @@ seed_dir_for() {
   github_spec) printf '%s' "$github_spec_seed" ;;
   github_release) printf '%s' "$release_seed" ;;
   registry_text) printf '%s' "$text_seed" ;;
+  trace_log) printf '%s' "$trace_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -205,4 +212,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$text_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$text_seed" "$trace_seed"
