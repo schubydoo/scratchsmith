@@ -522,6 +522,12 @@ fn a_file_that_can_load_in_another_way_is_refused() {
         &raw,
         Some("`/lib/ld\\n\u{fffd}.so` is not UTF-8"),
     );
+    // Only as much of a long one as a kernel takes.
+    let mut long = with_interp(&good, PT_INTERP, &format!("/{}", "a".repeat(9000)));
+    let end = long.len() - 5;
+    long[end] = 0xff;
+    let shown = format!("`/{}` is not UTF-8", "a".repeat(4095));
+    check("long-interp", &long, Some(&shown));
 
     // Bytes that are no path, as a separate debug file can have there.
     raw[at - "/lib/ld\n".len()] = 0;

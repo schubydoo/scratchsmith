@@ -323,8 +323,7 @@ This shipped as a fix under the wrong-exit-`0` rule.
 </summary>
 
 In 2.7.1 to 2.7.3, `graph` warned and exited `0` when a FIFO named with `--include` gave more than
-256 MiB or a damaged ELF. With a named FIFO, `graph` and `pack` could wait forever. From 2.7.4 both
-exit `1`, as in 2.0.0 to 2.7.0.
+256 MiB or a damaged ELF. From 2.7.4 it exits `1`, as in 2.0.0 to 2.7.0.
 
 </details>
 
