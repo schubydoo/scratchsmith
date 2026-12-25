@@ -97,6 +97,7 @@ fuzz_target!(|data: &[u8]| {
 // A file that `parse_elf_info` accepts names one interpreter and one dynamic table, whichever of
 // several entries the kernel or a loader takes, and `lint` accepts it too.
 fn one_reading(data: &[u8]) {
+    const PT_LOAD: u32 = 1;
     const PT_DYNAMIC: u32 = 2;
     const PT_INTERP: u32 = 3;
     assert!(scratchsmith::lint::hardening_from_bytes(data).is_some());
@@ -112,4 +113,24 @@ fn one_reading(data: &[u8]) {
         .map(|ph| (ph.p_offset, ph.p_vaddr, ph.p_filesz))
         .collect();
     assert!(tables.windows(2).all(|w| w[0] == w[1]), "{tables:?}");
+    let mut kept = paths
+        .iter()
+        .flatten()
+        .filter_map(|path| path.strip_suffix(b"\0"));
+    assert!(
+        kept.all(|path| !path.starts_with(b"/") || std::str::from_utf8(path).is_ok()),
+        "{paths:?}"
+    );
+    // A segment maps the table from its own offset.
+    let (offset, address, size) = tables.first().copied().unwrap_or_default();
+    let shift = address.wrapping_sub(offset);
+    let held = of(PT_LOAD).any(|ph| {
+        ph.p_vaddr.wrapping_sub(ph.p_offset) == shift
+            && ph.p_vaddr <= address
+            && address.saturating_add(size) <= ph.p_vaddr.saturating_add(ph.p_filesz)
+    });
+    assert!(
+        size == 0 || held || of(PT_LOAD).next().is_none(),
+        "{tables:?}"
+    );
 }

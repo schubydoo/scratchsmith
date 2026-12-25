@@ -148,6 +148,53 @@ impl<'a> Elf<'a> {
         }
     }
 
+    /// An absolute `PT_INTERP` path that the kernel takes and that is not UTF-8, so `interpreter`
+    /// leaves it out. Only one with a NUL at its end and a `/` at its start counts: in a separate
+    /// debug file, the entry can lead to any bytes.
+    pub(crate) fn unreadable_interpreter(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        self.program_headers
+            .iter()
+            .filter(|ph| ph.p_type == program_header::PT_INTERP)
+            .filter_map(|ph| part(bytes, ph.p_offset, ph.p_filesz)?.strip_suffix(b"\0"))
+            .find(|path| path.starts_with(b"/") && std::str::from_utf8(path).is_err())
+    }
+
+    /// Whether the address of `PT_DYNAMIC`, where a loader reads the table, can hold other bytes
+    /// than its offset. Segments are mapped by whole pages, a later one over an earlier one, and
+    /// the end of the last page is zeroed if the segment is larger in memory. Between segments,
+    /// musl leaves a library's file mapped. A file with no `PT_LOAD` does not load.
+    pub(crate) fn dynamic_is_elsewhere(&self) -> bool {
+        let of = |kind| {
+            self.program_headers
+                .iter()
+                .filter(move |ph| ph.p_type == kind)
+        };
+        let loads = || of(program_header::PT_LOAD);
+        let Some(table) = of(program_header::PT_DYNAMIC).find(|ph| ph.p_filesz != 0) else {
+            return false;
+        };
+        let shift = |ph: &ProgramHeader| ph.p_vaddr.wrapping_sub(ph.p_offset);
+        let end = |ph: &ProgramHeader, size: u64| ph.p_vaddr.saturating_add(size);
+        let (from, to) = (table.p_vaddr, end(table, table.p_filesz));
+        let same = |ph: &ProgramHeader| shift(ph) == shift(table);
+        let holds = |ph: &ProgramHeader| ph.p_vaddr <= from && to <= end(ph, ph.p_filesz);
+        if loads().next().is_some() && !loads().any(|ph| same(ph) && holds(ph)) {
+            return true;
+        }
+        // The page sizes of the kernels. A file loads only where its segments fit the pages.
+        [0x1000, 0x4000, 0x1_0000].into_iter().any(|page| {
+            let shares_a_page = |ph: &ProgramHeader| {
+                let last = end(ph, ph.p_memsz.max(ph.p_filesz)).saturating_add(page - 1);
+                ph.p_vaddr / page * page < to && from < last / page * page
+            };
+            let harmless = |ph: &ProgramHeader| {
+                same(ph) && (to <= end(ph, ph.p_filesz) || ph.p_memsz <= ph.p_filesz)
+            };
+            loads().all(|ph| shift(ph) % page == 0)
+                && loads().any(|ph| shares_a_page(ph) && !harmless(ph))
+        })
+    }
+
     /// The strings that the dynamic entries of type `tag` name, such as `DT_NEEDED`, in order. An
     /// entry that names no string of the table is left out.
     pub fn dynamic_strings(&self, tag: u64) -> impl Iterator<Item = &'a str> + '_ {

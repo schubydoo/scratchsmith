@@ -97,10 +97,20 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
             if elf.little_endian { "little" } else { "big" },
         ));
     }
-    let entry = elf.ambiguous_entry(bytes)?;
-    Some(format!(
-        "it has more than one {entry} program header, and they differ"
-    ))
+    if let Some(entry) = elf.ambiguous_entry(bytes) {
+        return Some(format!(
+            "it has more than one {entry} program header, and they differ"
+        ));
+    }
+    if let Some(path) = elf.unreadable_interpreter(bytes) {
+        let path = crate::display::escape_for_display(&String::from_utf8_lossy(path));
+        return Some(format!("its loader path (PT_INTERP) `{path}` is not UTF-8"));
+    }
+    elf.dynamic_is_elsewhere().then(|| {
+        "the address and the file offset of its PT_DYNAMIC program header can lead to different \
+         bytes"
+            .into()
+    })
 }
 
 /// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF, or

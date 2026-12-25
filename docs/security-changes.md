@@ -480,10 +480,13 @@ Now both exit `1` for a packed program, an `--add-binary` file, a loader or a li
 
 - loads by [another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares),
   which `lint` refuses since 2.7.2
-- has more than one `PT_INTERP` or `PT_DYNAMIC` entry, and they differ. `lint` refuses this file too
+- has more than one `PT_INTERP` or `PT_DYNAMIC` entry, and they differ
+- has a `PT_DYNAMIC` entry whose address can lead to other bytes than its file offset
+- has an absolute `PT_INTERP` path that is not UTF-8
 
-Linkers write one entry of each type. As `lint` does, `pack` and `graph` can also refuse a genuine
-64-bit file of about 12 GiB or more. If it has debug info or symbols to remove, strip it first.
+`lint` refuses these files too. Linkers do not write them, unless you give them such a loader path:
+link with another. As `lint` does, `pack` and `graph` can also refuse a genuine 64-bit file of about
+12 GiB or more. If it has debug info or symbols to remove, strip it first.
 
 </details>
 

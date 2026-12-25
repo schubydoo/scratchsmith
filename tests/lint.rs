@@ -418,6 +418,41 @@ const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
 const PT_GNU_STACK: u32 = 0x6474_e551;
 
+fn run(args: &[&str], path: &Path) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(args)
+        .arg(path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), stderr)
+}
+
+// Each command refuses `bytes`, alone and as a file added to `app`, and says `why`. With no `why`,
+// each accepts it.
+fn check(app: &Path, name: &str, bytes: &[u8], why: Option<&str>) {
+    let dir = app.parent().unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let output = dir.join("out");
+    let pack = ["pack", "--no-build", "--output", output.to_str().unwrap()];
+    let add = format!("--add-binary={}", path.display());
+    let added = [&pack[..], &[&add]].concat();
+    for (args, path) in [
+        (&["lint"][..], &*path),
+        (&["graph"], &path),
+        (&pack, &path),
+        (&added, app),
+    ] {
+        let _ = std::fs::remove_dir_all(&output);
+        let (code, stderr) = run(args, path);
+        let want = Some(i32::from(why.is_some()));
+        assert_eq!(code, want, "{name} {args:?}: {stderr}");
+        let said = stderr.contains(why.unwrap_or(""));
+        assert!(said, "{name} {args:?}: {stderr}");
+    }
+}
+
 #[test]
 fn a_file_that_can_load_in_another_way_is_refused() {
     if !cc_available() {
@@ -432,41 +467,9 @@ fn a_file_that_can_load_in_another_way_is_refused() {
         .unwrap()
         .interpreter
         .unwrap();
-    let run = |args: &[&str], path: &Path| {
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(args)
-            .arg(path)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        (out.status.code(), stderr)
-    };
+    let check = |name: &str, bytes: &[u8], why: Option<&str>| check(&app, name, bytes, why);
     let output = dir.join("out");
     let pack = ["pack", "--no-build", "--output", output.to_str().unwrap()];
-    let check = |name: &str, bytes: &[u8], why: Option<&str>| {
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        let add = format!("--add-binary={}", path.display());
-        let added = [&pack[..], &[&add]].concat();
-        for (args, path) in [
-            (&["lint"][..], &path),
-            (&["graph"], &path),
-            (&pack, &path),
-            (&added, &app),
-        ] {
-            let _ = std::fs::remove_dir_all(&output);
-            let (code, stderr) = run(args, path);
-            assert_eq!(
-                code,
-                Some(i32::from(why.is_some())),
-                "{name} {args:?}: {stderr}"
-            );
-            assert!(
-                stderr.contains(why.unwrap_or("")),
-                "{name} {args:?}: {stderr}"
-            );
-        }
-    };
 
     // The class of the file is not the one that the kernel loads it by.
     let other_class = |bytes: &[u8]| {
@@ -509,4 +512,51 @@ fn a_file_that_can_load_in_another_way_is_refused() {
     check("same-dynamic", &dynamic, None);
     dynamic[second + 16] ^= 16; // p_vaddr
     check("two-dynamic", &dynamic, Some(&two("PT_DYNAMIC")));
+
+    // A path that is not UTF-8 is shown escaped.
+    let mut raw = with_interp(&good, PT_INTERP, "/lib/ld\n?.so");
+    let at = raw.len() - 5;
+    raw[at] = 0xff;
+    check(
+        "raw-interp",
+        &raw,
+        Some("`/lib/ld\\n\u{fffd}.so` is not UTF-8"),
+    );
+
+    // Bytes that are no path, as a separate debug file can have there.
+    raw[at - "/lib/ld\n".len()] = 0;
+    check("no-path-interp", &raw, None);
+}
+
+#[test]
+fn a_dynamic_table_that_can_load_from_another_place_is_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &[]);
+    let good = std::fs::read(&app).unwrap();
+    let check = |name: &str, bytes: &[u8], why: Option<&str>| check(&app, name, bytes, why);
+    let (first, second) = (entry(&good, PT_DYNAMIC), entry(&good, PT_GNU_STACK));
+    // One entry whose address leads elsewhere, and one with another segment on its page.
+    let elsewhere = Some("PT_DYNAMIC program header can lead to different bytes");
+    let mut moved = good.clone();
+    moved[first + 16] ^= 16; // p_vaddr
+    check("moved-dynamic", &moved, elsewhere);
+    moved[first + 16..][..8].copy_from_slice(&0x4000_0000u64.to_le_bytes()); // in no segment
+    check("unmapped-dynamic", &moved, elsewhere);
+    let mut covered = good.clone();
+    let field = |i: usize| u64::from_le_bytes(good[first + i..][..8].try_into().unwrap());
+    let page = field(16) & !0xffff;
+    put_entry(&mut covered, second, 1, page + 0x1_0000, 0x1_0000);
+    covered[second + 16..][..8].copy_from_slice(&page.to_le_bytes());
+    check("covered-dynamic", &covered, elsewhere);
+    // One that ends before the table and zeroes the rest of the page.
+    let mut zeroed = good.clone();
+    let start = field(16) & !0xfff;
+    put_entry(&mut zeroed, second, 1, start - (field(16) - field(8)), 0);
+    zeroed[second + 16..][..8].copy_from_slice(&start.to_le_bytes());
+    zeroed[second + 40..][..8].copy_from_slice(&1u64.to_le_bytes()); // p_memsz
+    check("zeroed-dynamic", &zeroed, elsewhere);
 }
