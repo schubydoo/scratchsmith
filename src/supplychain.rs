@@ -544,7 +544,7 @@ const WRITE_ERRORS: [(&str, &str); 7] = [
     ("too many open files", ""),
     ("input/output error", ""),
     // Of a copy, whose name is longer than that of the file in the image.
-    ("file name too long", ""),
+    ("file name too long", ". Give the archive a shorter name"),
 ];
 // The errors that count only for `$TMPDIR` itself, the tool's folder in it and grype's database.
 // Deeper, a damaged archive can cause them too.
@@ -810,8 +810,8 @@ impl<R> TraceLog<R> {
 }
 
 /// What scratchsmith finds in the trace log of syft or grype whose `$TMPDIR` was `temp`: a file that
-/// the tool could not write, and the text that scratchsmith quotes in an error. The log holds names from the
-/// image, so it is untrusted. Public for the `trace_log` fuzz target.
+/// the tool could not write, and the text that scratchsmith quotes in an error. The log holds names
+/// from the image, so it is untrusted. Public for the `trace_log` fuzz target.
 pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
     let mut log = TraceLog::new(log, temp);
     let (mut buf, mut passed) = (vec![0; 1 << 16], Vec::new());
@@ -1490,10 +1490,15 @@ mod tests {
                 "error=write /t/.tmpAb/syft-1/a: file too large: no space left on device",
                 "file too large",
             ),
-            // `archive-` and a name of 248 bytes or more.
+            // `archive-` and a name of 248 bytes or more, or for an archive in an archive, a name of
+            // about 245 bytes or more and a random number.
             (
                 "error=unable to process java archive: unable to create archive: open \
                  /t/.tmpAb/syft-1/archive-contents-2/archive-a.jar: file name too long from=syft",
+                "file name too long",
+            ),
+            (
+                "open /t/.tmpAb/syft-1/a.jar-1038607288: file name too long location=/outer.jar",
                 "file name too long",
             ),
         ] {
