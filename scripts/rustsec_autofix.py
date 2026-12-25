@@ -7,7 +7,7 @@ For the workspace lockfile (Cargo.lock, which fuzz/ shares) it runs `cargo audit
 `cargo update -p <crate>@<locked version> --recursive` for every vulnerable, unsound or
 yanked crate, then audits again. Renovate cannot do this: its OSV alerts cover direct deps only,
 and a crate pinned only in a lockfile waits for the weekly lockFileMaintenance. A yank
-matters because deny.toml sets `yanked = "deny"`, so one turns every PR red.
+matters because deny.toml sets `yanked = "deny"`, so one turns every PR with code red.
 
 `--recursive` is required: without it, a fixed version that needs a newer locked dependency
 is silently not selected, and cargo still exits 0 (url 2.5.9 and form_urlencoded 1.2.3).
