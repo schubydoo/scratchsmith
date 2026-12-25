@@ -98,6 +98,7 @@ impl Facts {
             is_64: self.is_64,
             machine: self.machine,
             uses_dlopen: false,
+            loader_name: None,
             // ET_EXEC (2) or ET_DYN (3); goblin is not a dependency of this workspace.
             e_type: if self.not_shared { 2 } else { 3 },
             libc: self
@@ -334,6 +335,7 @@ fuzz_target!(|scn: Scenario| {
             is_64: true,
             machine: 0,
             uses_dlopen: false,
+            loader_name: None,
             // ET_CORE (4) or ET_DYN (3).
             e_type: if core { 4 } else { 3 },
             libc: None,
