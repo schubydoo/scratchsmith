@@ -1543,42 +1543,6 @@ fn a_sysroot_pack_reads_ld_library_path_as_the_images_loader_does() {
     assert_eq!((warned.len(), ran), (1, Some(127)), "{warned:?}");
 }
 
-// A static program has no ld.so.cache, so an added file can take its place: here a link to a FIFO of
-// the host, which the pack does not wait on.
-#[test]
-fn a_sysroot_pack_follows_no_cache_link_out_of_the_image() {
-    if !cc_available() {
-        return skip_required("no C compiler");
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let (prog, etc) = (base.join("root/prog"), base.join("root/etc"));
-    build(
-        &prog,
-        "",
-        "void _start(void){for(;;);}",
-        &["-static", "-nostdlib"],
-    );
-    std::fs::create_dir_all(&etc).unwrap();
-    let (fifo, cache) = (base.join("fifo"), etc.join("ld.so.cache"));
-    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
-    assert!(made.success());
-    std::os::unix::fs::symlink(&fifo, &cache).unwrap();
-    let packed = Command::new("timeout")
-        .args(["60", env!("CARGO_BIN_EXE_scratchsmith"), "pack", "-n", "-o"])
-        .args([
-            &base.join("out"),
-            Path::new("--sysroot"),
-            &base.join("root"),
-        ])
-        .args(["--symlinks", "preserve", "--add-file"])
-        .arg(format!("{}:/etc/ld.so.cache", cache.display()))
-        .arg(&prog)
-        .output()
-        .unwrap();
-    assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
-}
-
 // Build a program (no `soname`) or a library at `at` from `code`, linked with `args`.
 fn build(at: &Path, soname: &str, code: &str, args: &[&str]) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();

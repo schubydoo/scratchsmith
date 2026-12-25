@@ -238,9 +238,13 @@ impl<'a> Search<'a> {
                 continue;
             };
             process.names.extend(info.soname.iter().map(PathBuf::from));
-            let own = self.rpath(info, &object.at).into_iter();
-            let rpath: Rc<[_]> = unique(own.chain(object.rpath.iter().cloned())).into();
-            let dirs = self.search_dirs(&object.at, info, &rpath, &process.library_path);
+            let own = self.rpath(info, &object.at);
+            let rpath = if own.is_empty() {
+                object.rpath.clone()
+            } else {
+                unique(own.into_iter().chain(object.rpath.iter().cloned())).into()
+            };
+            let dirs = OnceCell::new();
             for name in &info.needed {
                 let names = self.expand(name, &object.at, info);
                 // The usual one, if `$PLATFORM` gives it more.
@@ -250,7 +254,10 @@ impl<'a> Search<'a> {
                 {
                     continue;
                 }
-                let Some((real, at, file)) = self.needed(&object, name, &names, &dirs, effect)
+                let dirs = dirs.get_or_init(|| {
+                    self.search_dirs(&object.at, info, &rpath, &process.library_path)
+                });
+                let Some((real, at, file)) = self.needed(&object, name, &names, dirs, effect)
                 else {
                     continue;
                 };
@@ -295,8 +302,14 @@ impl<'a> Search<'a> {
         let open = |at: PathBuf| Some((stager::opened_file(self.image.dest, &at)?, at));
         let mut hit = tried.clone().find_map(open);
         if hit.is_none() && bare {
-            let paths = self.cache()?.get(name.as_bytes()).into_iter().flatten();
+            // A real cache lists a few paths for a name. A crafted one can list any number.
+            const MAX: usize = 100;
+            let cache = self.cache()?;
+            let paths = names
+                .iter()
+                .filter_map(|name| cache.get(name.as_os_str().as_bytes()));
             hit = paths
+                .flat_map(|paths| paths.iter().take(MAX))
                 .map(|path| PathBuf::from(OsStr::from_bytes(path)))
                 .find_map(open);
         }
@@ -368,16 +381,7 @@ impl<'a> Search<'a> {
                 Some(bytes) => ldcache::index(self.cache_file.get_or_init(|| bytes)),
                 None => Ok(HashMap::new()),
             });
-            index
-                .inspect_err(|e| {
-                    crate::verbose::line(|| {
-                        format!(
-                            "no check for libraries that the loader finds only through the image's \
-                             /etc/ld.so.cache: {e:#}"
-                        )
-                    });
-                })
-                .ok()
+            index.ok()
         });
         index.as_ref()
     }
