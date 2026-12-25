@@ -170,6 +170,9 @@ The text of a case names the last version with the old behavior, as in "Through 
       a file whose path starts with `/gomodule-`, and an archive with a name of about 245
       bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
+- Changed in 2.7.5:
+    - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way):
+      a file whose header gives its program headers another size than the standard one
 
 </details>
 
@@ -512,6 +515,12 @@ they could exit `0`, if the file:
 
 Two rare kinds of genuine Linux file can be refused. For a program with a loader path that is not UTF-8,
 link it with another path. For a 64-bit file of about 12 GiB or more, strip it.
+
+Through 2.7.4, scratchsmith did not check the size that the ELF header gives for a program header. musl's
+loader reads the program headers of a library by that size, so it could load another library than
+scratchsmith showed. Now the same commands also exit `1` for a file that has program headers and gives
+them another size than the standard one: 56 bytes in a 64-bit file, 32 in a 32-bit one. The kernel and
+glibc refuse such a file, and linkers do not write one.
 
 </details>
 

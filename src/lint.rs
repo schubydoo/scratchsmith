@@ -218,10 +218,10 @@ fn analyze_elf(elf: &Elf) -> Hardening {
     let nx = stacks.peek().is_some() && stacks.all(|ph| ph.p_flags & program_header::PF_X == 0);
 
     let canary = has_dynsym(elf, |name| {
-        name == "__stack_chk_fail" || name == "__stack_chk_guard"
+        name == b"__stack_chk_fail" || name == b"__stack_chk_guard"
     });
     // Fortified libc wrappers are named `*_chk` (e.g. __printf_chk, __memcpy_chk).
-    let fortify = has_dynsym(elf, |name| name.ends_with("_chk"));
+    let fortify = has_dynsym(elf, |name| name.ends_with(b"_chk"));
 
     Hardening {
         pie,
@@ -279,11 +279,8 @@ fn gate_name(gate: Gate) -> String {
         .to_string()
 }
 
-fn has_dynsym(elf: &Elf, pred: impl Fn(&str) -> bool) -> bool {
-    elf.dynsyms
-        .iter()
-        .filter_map(|sym| elf.dynstrtab.get_at(sym.st_name))
-        .any(pred)
+fn has_dynsym(elf: &Elf, pred: impl Fn(&[u8]) -> bool) -> bool {
+    elf.symbols().any(|(_, name)| pred(name))
 }
 
 impl std::fmt::Display for Hardening {

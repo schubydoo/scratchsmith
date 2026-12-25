@@ -57,7 +57,15 @@ fuzz_target!(|data: &[u8]| {
     // TASK-582: pack reads a library's facts and its symbol versions from one parse, so both
     // run on the same input here.
     let _ = scratchsmith::resolver::symbol_versions(data);
-    if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
+    let info = scratchsmith::resolver::parse_elf_info(data);
+    // A refusal quotes at most 4096 bytes of the file, each as 6 characters or fewer, on one line.
+    if let Err(err) = &info {
+        let text = format!("{err:#}");
+        let broken = text.chars().any(scratchsmith::display::breaks_a_line);
+        assert!(!broken, "the refusal breaks a line: {text:?}");
+        assert!(text.len() <= 6 * 4096 + 512, "{} bytes", text.len());
+    }
+    if let Ok(info) = info {
         one_reading(data);
         scratchsmith::elf::assert_loaders_read_the_same(data);
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
@@ -104,24 +112,30 @@ fn one_reading(data: &[u8]) {
     const PT_INTERP: u32 = 3;
     assert!(scratchsmith::lint::hardening_from_bytes(data).is_some());
     let elf = scratchsmith::elf::Elf::parse(data).expect("an ELF");
+    let step = [32, 56][usize::from(elf.is_64)];
+    assert!(elf.program_headers.is_empty() || elf.header.e_phentsize == step);
     let of = |kind| {
         elf.program_headers
             .iter()
             .filter(move |ph| ph.p_type == kind)
     };
-    let paths: Vec<_> = of(PT_INTERP).map(|ph| data.get(ph.file_range())).collect();
+    // Of a path that is too long for a kernel, the start and the length.
+    let paths: Vec<_> = of(PT_INTERP)
+        .map(|ph| data.get(ph.file_range()))
+        .map(|path| path.map(|path| (path.len(), &path[..path.len().min(4096)])))
+        .collect();
     assert!(paths.windows(2).all(|w| w[0] == w[1]), "{paths:?}");
     let tables: Vec<_> = of(PT_DYNAMIC)
         .map(|ph| (ph.p_offset, ph.p_vaddr, ph.p_filesz))
         .collect();
     assert!(tables.windows(2).all(|w| w[0] == w[1]), "{tables:?}");
-    let mut kept = paths
-        .iter()
-        .flatten()
-        .filter_map(|path| path.strip_suffix(b"\0"));
+    let path = of(PT_INTERP)
+        .next()
+        .and_then(|ph| data.get(ph.file_range()));
+    let path = path.and_then(|path| path.strip_suffix(b"\0"));
     assert!(
-        kept.all(|path| !path.starts_with(b"/") || std::str::from_utf8(path).is_ok()),
-        "{paths:?}"
+        path.is_none_or(|path| !path.starts_with(b"/") || std::str::from_utf8(path).is_ok()),
+        "{path:?}"
     );
     // Of each segment: the place in the file, and in memory the start, the end of the bytes from the
     // file and the end.

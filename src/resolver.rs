@@ -392,9 +392,9 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
 // `load_library`). glibc's libc defines versions named `GLIBC_*`, and musl's defines none.
 fn libc_kind(elf: &Elf) -> Option<Libc> {
     let defines = |want: &str| {
-        elf.dynsyms.iter().any(|sym| {
+        elf.symbols().any(|(sym, name)| {
             sym.st_shndx != goblin::elf::section_header::SHN_UNDEF as usize
-                && elf.dynstrtab.get_at(sym.st_name) == Some(want)
+                && name == want.as_bytes()
         })
     };
     if !(defines("__libc_start_main") && defines("stdin")) {
@@ -413,10 +413,8 @@ fn libc_kind(elf: &Elf) -> Option<Libc> {
 // A binary that calls dlopen imports the symbol, so finding it among the dynamic symbols
 // means the binary loads plugins at run time, which the static graph cannot see.
 fn references_dlopen(elf: &Elf) -> bool {
-    elf.dynsyms
-        .iter()
-        .filter_map(|sym| elf.dynstrtab.get_at(sym.st_name))
-        .any(|name| name == "dlopen" || name == "dlmopen")
+    elf.symbols()
+        .any(|(_, name)| name == b"dlopen" || name == b"dlmopen")
 }
 
 /// Whether an ELF holds a Go build info blob: the module list that `go version -m`, syft and

@@ -612,6 +612,69 @@ fn entries_and_names_past_their_declared_sizes_are_refused() {
     }
 }
 
+// Where the first dynamic entry with this tag is, in a 64-bit little-endian file.
+fn dynamic_entry(bytes: &[u8], tag: u64) -> usize {
+    let field = |at: usize| u64::from_le_bytes(bytes[at..][..8].try_into().unwrap());
+    let table = usize::try_from(field(entry(bytes, PT_DYNAMIC) + 8)).unwrap();
+    (table..).step_by(16).find(|at| field(*at) == tag).unwrap()
+}
+
+#[test]
+fn program_headers_of_another_size_are_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &[]);
+    let mut bytes = std::fs::read(&app).unwrap();
+    bytes[54] = 112; // e_phentsize
+    let why = "gives a program header the size of 112 bytes";
+    check(&app, "phentsize", &bytes, Some(why));
+}
+
+// The loader starts the program, so it reads the name of the function where the symbol puts it: in
+// another segment than the string table, and past the table's size.
+#[test]
+fn a_symbol_name_outside_the_string_table_counts() {
+    const DT_STRTAB: u64 = 5;
+    const DT_SYMTAB: u64 = 6;
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("n.c");
+    let text = "void __stack_chk_fail(void);\n\
+                char copy[] = \"@__stack_chk_fail\";\n\
+                int main(int c, char **v) { if (c > 5) __stack_chk_fail(); return copy[c] == 0; }";
+    std::fs::write(&source, text).unwrap();
+    let app = tmp.path().join("app");
+    let flags = ["-fno-stack-protector", "-Wl,-z,now", "-o"];
+    let paths = [app.to_str().unwrap(), source.to_str().unwrap()];
+    cc(&[&flags[..], &paths].concat());
+    let mut bytes = std::fs::read(&app).unwrap();
+    let field = |at: usize| u64::from_le_bytes(bytes[at..][..8].try_into().unwrap());
+    let find = |text: &[u8]| bytes.windows(text.len()).position(|w| w == text).unwrap();
+    // The tables are where their addresses say, in the first segment. The copy is in the last one.
+    let strings = field(dynamic_entry(&bytes, DT_STRTAB) + 8);
+    let symbols = usize::try_from(field(dynamic_entry(&bytes, DT_SYMTAB) + 8)).unwrap();
+    let name = |at: usize| u64::from(u32::from_le_bytes(bytes[at..][..4].try_into().unwrap()));
+    let old = find(b"\0__stack_chk_fail\0") as u64 + 1 - strings;
+    let symbol = (symbols..).step_by(24).find(|at| name(*at) == old).unwrap();
+    let copy = find(b"@__stack_chk_fail\0") as u64 + 1;
+    let data = entry(&bytes, 0x6474_e552); // PT_GNU_RELRO, in the segment of the data
+    let address = copy + field(data + 16) - field(data + 8);
+    let offset = u32::try_from(address - strings).unwrap();
+    bytes[symbol..][..4].copy_from_slice(&offset.to_le_bytes());
+    // Not at its old place any more.
+    let old = usize::try_from(old + strings).unwrap();
+    bytes[old..old + 4].copy_from_slice(b"gone");
+    std::fs::write(&app, &bytes).unwrap();
+    assert!(Command::new(&app).status().unwrap().success());
+    assert!(analyze(&app).unwrap().canary);
+}
+
 // A 64-bit little-endian file with these segments: p_type, p_offset, p_vaddr, p_filesz, p_memsz.
 fn segments(machine: u16, list: &[(u32, [u64; 4])]) -> Vec<u8> {
     let mut b = b"\x7fELF\x02\x01\x01".to_vec();
