@@ -375,8 +375,8 @@ fn many_deep_paths_under_the_limits_do_not_multiply_in_memory() {
     }
 }
 
-// TASK-849: `--platform` keeps the platform of each config that it reads, not the parsed config. The
-// 32 configs are over 9 MiB of text, and well over the bound once parsed.
+// TASK-849: `--platform` does not keep the parsed configs. The 32 configs are over 9 MiB of text,
+// and well over the bound once parsed.
 #[test]
 fn many_different_configs_are_not_held_in_memory() {
     let tmp = scratch();
@@ -432,5 +432,77 @@ fn many_different_configs_are_not_held_in_memory() {
     assert!(
         rss < RSS_BOUND_KIB,
         "peak RSS {rss} KiB with 32 configs, bound {RSS_BOUND_KIB} KiB"
+    );
+}
+
+// TASK-849: an image config can hold a platform string of almost 4 MiB, and an archive any number of
+// configs. Neither the check of manifest.json nor `--platform` holds those strings for each config.
+// The archive is written one config at a time, so it does not count in the child's peak.
+#[test]
+fn long_platform_strings_of_many_configs_are_not_held_in_memory() {
+    let tmp = scratch();
+    let archive = tmp.path().join("img.tar");
+    let mut ar = tar::Builder::new(std::io::BufWriter::new(
+        std::fs::File::create(&archive).unwrap(),
+    ));
+    let mut add = |name: &str, bytes: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(bytes.len() as u64);
+        h.set_mode(0o644);
+        ar.append_data(&mut h, name, bytes).unwrap();
+    };
+    let layer = layer_of("f", 1, Vec::new());
+    let layer_digest = digest_of(&layer[..]);
+    add(&format!("blobs/sha256/{layer_digest}"), &layer);
+    let mut listed = Vec::new();
+    let mut loaded = Vec::new();
+    for n in 0..=24 {
+        let (arch, variant) = if n == 0 {
+            ("amd64", 0)
+        } else {
+            ("s390x", 3 << 20)
+        };
+        let config = json_blob(&serde_json::json!({
+            "os": "linux",
+            "architecture": arch,
+            "variant": "v".repeat(variant),
+            "author": n.to_string(),
+            "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{layer_digest}")] },
+        }));
+        let manifest = json_blob(&serde_json::json!({
+            "config": { "digest": format!("sha256:{}", config.0) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{layer_digest}"),
+            }],
+        }));
+        for (digest, bytes) in [&config, &manifest] {
+            add(&format!("blobs/sha256/{digest}"), bytes);
+        }
+        listed.push(serde_json::json!({ "digest": format!("sha256:{}", manifest.0) }));
+        loaded.push(serde_json::json!({
+            "Config": format!("blobs/sha256/{}", config.0),
+            "Layers": [format!("blobs/sha256/{layer_digest}")],
+        }));
+    }
+    let index = serde_json::json!({ "manifests": listed });
+    add("index.json", &serde_json::to_vec(&index).unwrap());
+    add("manifest.json", &serde_json::to_vec(&loaded).unwrap());
+    ar.into_inner().unwrap().flush().unwrap();
+
+    let mut peaks = Vec::new();
+    for (dest, platform) in [
+        ("first", &[][..]),
+        ("asked", &["--platform", "linux/amd64"]),
+    ] {
+        let dest = tmp.path().join(dest);
+        let mut args = platform.to_vec();
+        args.extend([archive.to_str().unwrap(), dest.to_str().unwrap()]);
+        peaks.push(unpack_peak_rss(&args, tmp.path(), &[]));
+        assert!(dest.join("f").is_file(), "{platform:?}");
+    }
+    assert!(
+        peaks.iter().all(|rss| *rss < RSS_BOUND_KIB),
+        "peak RSS {peaks:?} KiB without and with --platform, bound {RSS_BOUND_KIB} KiB"
     );
 }

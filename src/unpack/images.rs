@@ -160,13 +160,13 @@ fn manifest_for(
                 next.extend(children.iter().cloned());
                 continue;
             }
-            let parts = platform_parts(configs, descriptor, &manifest, &wanted)?;
+            // `None`: another manifest named the same config, whose label is in `seen` and which does
+            // not match.
+            let Some(parts) = platform_parts(configs, descriptor, &manifest, &wanted)? else {
+                continue;
+            };
             let image = parts.read_as();
-            let Parts {
-                os,
-                architecture: arch,
-                variant,
-            } = parts;
+            let (os, arch, variant) = (parts.os, parts.architecture, parts.variant);
             let label = [&os, &arch, &variant]
                 .into_iter()
                 .flatten()
@@ -281,20 +281,20 @@ fn is_for_another(
 }
 
 // An image's `os`, `architecture` and `variant`: its descriptor's `platform`, or without one, its
-// config's.
+// config's. `None` for a config that an earlier manifest named and that `wanted` does not match.
 fn platform_parts(
     configs: &mut Configs,
     descriptor: &serde_json::Value,
     manifest: &serde_json::Value,
     wanted: &crate::platform::Wanted,
-) -> Result<Parts> {
+) -> Result<Option<Parts>> {
     if let Some(p) = descriptor["platform"].as_object() {
         let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-        return Ok(Parts {
+        return Ok(Some(Parts {
             os: field("os"),
             architecture: field("architecture"),
             variant: field("variant"),
-        });
+        }));
     }
     let config_digest = strip_sha256(
         manifest["config"]["digest"]

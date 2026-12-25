@@ -1,6 +1,6 @@
 //! The image configs that `unpack` reads. Many manifests can name one config, which can hold 4 MiB,
-//! so the platform of each comes from one parse (TASK-849). `diff_ids` can need a second parse, of the
-//! config of the image to apply only.
+//! so `--platform` parses each once to choose an image (TASK-849). The check of manifest.json and
+//! `diff_ids` can parse a config again.
 
 use super::blobs::{blob, Blobs};
 use super::json::{checked_json, Doc};
@@ -29,11 +29,13 @@ impl Parts {
     }
 }
 
-// What the parsed configs said. An archive can hold any number of configs, so this keeps only the
-// platform of each, and the diff IDs of one.
+// What the parsed configs said. An archive can hold any number of configs, each with a platform
+// string of almost 4 MiB. So this keeps the platform only of those that `--platform` matches, and the
+// diff IDs of one.
 pub(super) struct Configs<'a> {
     blobs: &'a Blobs,
-    platforms: HashMap<String, Parts>,
+    // By the digest of each config that `platform` has read: its platform, or `None` if `keep` said no.
+    platforms: HashMap<String, Option<Parts>>,
     // The digest and the `rootfs.diff_ids` of the last config that a caller asked to keep at its
     // first parse.
     kept: Option<(String, serde_json::Value)>,
@@ -48,32 +50,42 @@ impl<'a> Configs<'a> {
         }
     }
 
-    // The platform that the config names. `keep` says whether the image can be the one to apply, so
-    // that `diff_ids` does not parse its config again. It counts only at the first parse of a config.
-    // So `diff_ids` parses again if the index gives the image to apply another platform than its config
-    // does, and gives none for another image with the same config. Holding the diff IDs of every
-    // config would avoid that, but their number has no bound.
-    // A config that was read before is not read again: its platform comes from bytes that matched the
-    // digest.
+    // The platform that the config names, or `None` for a config that was read before and that `keep`
+    // refused then. A config that was read before is not read again: the answer comes from bytes that
+    // matched the digest.
+    //
+    // `keep` says whether the image can be the one to apply, so that `diff_ids` does not parse its
+    // config again. It counts only at the first parse of a config. So the config of the image to apply
+    // is parsed twice if the index gives that image another platform than its config does, and gives
+    // none for another image with the same config. Holding the diff IDs of every config would avoid
+    // that, but their number has no bound.
     pub(super) fn platform(
         &mut self,
         digest: &str,
         keep: impl FnOnce(&Parts) -> bool,
-    ) -> Result<Parts> {
-        match self.platforms.get(digest) {
-            Some(parts) => Ok(parts.clone()),
-            None => self.checked_platform(digest, keep),
+    ) -> Result<Option<Parts>> {
+        if let Some(known) = self.platforms.get(digest) {
+            return Ok(known.clone());
         }
+        let mut kept = false;
+        let parts = self.checked_platform(digest, |parts| {
+            kept = keep(parts);
+            kept
+        })?;
+        self.platforms
+            .insert(digest.to_owned(), kept.then(|| parts.clone()));
+        Ok(Some(parts))
     }
 
-    // As `platform`, `keep` included, but always reads the blob and checks its size and digest.
+    // The platform that the config names. Always reads the blob and checks its size and digest, and
+    // parses it unless `platform` kept its platform. A `keep` that says yes keeps the diff IDs.
     pub(super) fn checked_platform(
         &mut self,
         digest: &str,
         keep: impl FnOnce(&Parts) -> bool,
     ) -> Result<Parts> {
         let bytes = blob(self.blobs, digest)?;
-        if let Some(parts) = self.platforms.get(digest) {
+        if let Some(Some(parts)) = self.platforms.get(digest) {
             return Ok(parts.clone());
         }
         let mut config = parse(&bytes)?;
@@ -86,7 +98,6 @@ impl<'a> Configs<'a> {
         if keep(&parts) {
             self.kept = Some((digest.to_owned(), take_diff_ids(&mut config)));
         }
-        self.platforms.insert(digest.to_owned(), parts.clone());
         Ok(parts)
     }
 
