@@ -399,9 +399,9 @@ wait.
 
 Before the archive, scratchsmith waits for the filter to write out the text that came before it, for as
 long as the reader takes. A process that scratchsmith started can still hold the stream open. When the
-filter gets text from that process, or makes no progress for 5 seconds, scratchsmith prints a warning on
-standard error that starts with `warning: before the archive, the output filter`, and then writes the
-archive.
+filter gets text from that process, or gets no text and writes none for 5 seconds, scratchsmith prints a
+warning on standard error that starts with `warning: before the archive, the output filter`, and then
+writes the archive. With the archive at `/dev/stderr`, that warning comes before it on the same stream.
 
 If that process writes to the stream between two parts of the archive, the archive is broken, and
 the pack fails with exit 1. The pack also fails when the filter held the start of a line, which can

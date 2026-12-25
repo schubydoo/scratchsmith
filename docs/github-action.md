@@ -107,9 +107,9 @@ pass its path as `binary`:
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 
-Use `pack go` only for a module you trust, with or without `--cgo`. The build can put parts of a text
-file that the job can read into the job log or the image. With `--cgo`, C code can copy a whole file into
-the image, for example a registry login that an earlier step wrote.
+Use `pack go` only for a module you trust, with or without `--cgo`. The job log or the image
+can get parts of any text file that the job can read. With `--cgo`, C code can copy any file that the job
+can read into the image as a whole, for example a registry login that an earlier step wrote.
 [Go and GitHub sources](pack-go.md#fetch-and-pack-a-go-module) has the details. From v2.7.0,
 [`--cgo --cgo-confine`](pack-go.md#build-with-cgo) limits what the build can read, and keeps a
 `GITHUB_TOKEN` in the job's environment from the build.

@@ -477,9 +477,9 @@ The records depend on the package manager of the build host, or of the root with
 - If `rpmdb --exportdb` exits but a process that it started keeps its output or its messages
   open, scratchsmith waits 2 seconds, kills rpmdb's process group, and goes on with what rpmdb
   printed. If a process that left the group still holds the output, the records fail.
-- When the records fail for another reason than rpm 4.11, the same outputs fail, but the default `sbom`
-  turns off with a warning that names the cause. The SBOM then has no package records, and the scan does
-  not see the packages. The pack does not fail.
+- If the records fail for another reason than rpm 4.11, `image` or a `sbom` that you set fails the pack.
+  The default `sbom` turns off with a warning that names the cause, and the pack goes on. The SBOM then
+  has no package records, and the scan does not see the packages.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.

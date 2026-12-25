@@ -4,7 +4,7 @@ These commands check a release of scratchsmith. Put the version without its `v` 
 To check an image that you made, see
 [Verifying an image you signed with `pack`](#verifying-an-image-you-signed-with-pack).
 
-You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or newer, and `gh`
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6.3 or newer, and `gh`
 2.68.0 or newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
 an image that has an attestation and no signature. Unset the `COSIGN_*` variables that you
 do not need: cosign reads them as options, and `COSIGN_KEY`, for example, can replace the check of the

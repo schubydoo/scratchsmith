@@ -243,5 +243,5 @@ you trust.
 
 In this release, hooks cannot run with a program from a source or `--watch`.
 [CI and automation](ci.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
-is given, what a failure does, what GitHub Actions ignores in its output, and how to turn the hooks
-off.
+is given, what a failure does, which workflow commands in its output do nothing in GitHub Actions, and
+how to turn the hooks off.
