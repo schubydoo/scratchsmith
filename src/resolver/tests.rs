@@ -3261,6 +3261,50 @@ fn an_included_fifo_that_starts_like_an_elf_fails_in_2_0() {
     assert!(err.is::<UnparsableElf>(), "{err:#}");
 }
 
+// The walk in the other order must not read the FIFO again: it would find the rest of the stream,
+// or wait for a writer that is gone.
+#[test]
+fn an_included_fifo_whose_read_failed_is_not_read_again() {
+    struct Capped(ScriptedRoot);
+    impl LinkInfoSource for Capped {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            self.0.read(path)
+        }
+        fn read_object_in(&self, root: &Path, path: &Path, regular: bool) -> Result<ObjectRead> {
+            let (bytes, _) = read_bounded_open(root, path, path, regular, TEST_CAP, false)?;
+            Ok(ObjectRead {
+                info: link_info_of(path, &bytes)?,
+                pin: None,
+                versions: SymbolVersions::default(),
+                regular: false,
+            })
+        }
+    }
+    let over = vec![0; usize::try_from(TEST_CAP).unwrap() + 1];
+    let cases = [
+        (over, "yields more than 65536 bytes"),
+        (b"\x7fELF and junk".to_vec(), "cannot be parsed"),
+    ];
+    for (bytes, why) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = canonical(tmp.path()).join("exe");
+        touch(&exe);
+        let fifo = exe.with_file_name("plugin.fifo");
+        mkfifo(&fifo);
+        let include = [fifo.display().to_string()];
+        std::thread::spawn(move || {
+            let _ = fs::write(&fifo, bytes);
+        });
+        let src = Capped(ScriptedRoot {
+            root: exe.clone(),
+            info: elf(&[], &[], &[], None),
+        });
+        let walked = returns(move || resolve_with(&exe, &Sysroot::new("/"), &include, &src));
+        let err = format!("{:#}", walked.unwrap_err());
+        assert!(err.contains(why), "{err}");
+    }
+}
+
 // A FIFO loader is refused by the stat before its open, so it cannot block, inside a sysroot
 // and at `/`.
 #[test]

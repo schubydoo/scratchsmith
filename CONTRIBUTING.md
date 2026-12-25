@@ -104,7 +104,7 @@ runner.
 - a `cosign` with `sign --signing-config`
 - `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
 - `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `openssl`, `setsid`, `sleep`, `syft`,
-  `unshare -r` and `unshare -Urpf --mount-proc`
+  `timeout`, `unshare -r` and `unshare -Urpf --mount-proc`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
