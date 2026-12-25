@@ -113,8 +113,9 @@ nothing.
 
 Reviewing is a reading job. **Don't run `cargo test`, `cargo nextest`, `cargo build`, or
 Docker.** Many tests need Docker / a C compiler / `ldconfig` / musl-gcc that this runner
-may lack, and CI runs the full suite (with Docker) on every PR that is ready for review,
-for free. A draft PR runs no suite.
+may lack, and CI runs the full suite (with Docker) on every PR that is ready for review and
+changes code, for free. A draft PR runs no suite, and a PR without code runs only the tests that
+read its files (`scripts/ci_scope.py`).
 
 When a PR asserts a test result, check the change *could* produce it (read the code,
 fixtures, gates) and name CI as the measurement. "Verified by reading; CI is the gate"
