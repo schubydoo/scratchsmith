@@ -2179,6 +2179,14 @@ fn shell_word(path: &Path) -> Option<String> {
     Some(format!("'{raw}'"))
 }
 
+// `SRC:DST` as one shell word, under the rule of `shell_word` for each path.
+fn shell_pair(src: &Path, dst: &Path) -> Option<String> {
+    let (src_word, dst_word) = (shell_word(src)?, shell_word(dst)?);
+    let quoted = src_word.starts_with('\'') || dst_word.starts_with('\'');
+    let pair = format!("{}:{}", src.to_str()?, dst.to_str()?);
+    Some(if quoted { format!("'{pair}'") } else { pair })
+}
+
 // Wrap the entrypoint so tini is pid 1: [tini, --, <original entrypoint...>].
 fn init_entrypoint(tini: &str, base: Vec<String>) -> Vec<String> {
     [tini.to_string(), "--".to_string()]
@@ -3508,6 +3516,19 @@ mod tests {
         assert_eq!(word("/srv/.../id").as_deref(), Some("'/srv/.../id'"));
         assert_eq!(word("/opt/g++/id").as_deref(), Some("'/opt/g++/id'"));
         assert_eq!(word("/a/../b-c_d.e").as_deref(), Some("/a/../b-c_d.e"));
+    }
+
+    #[test]
+    fn shell_pair_is_one_word_or_none() {
+        let pair = |src: &str, dst: &str| shell_pair(Path::new(src), Path::new(dst));
+        assert_eq!(pair("/r/a.so", "/a.so").as_deref(), Some("/r/a.so:/a.so"));
+        // The quotes go around both, as PowerShell reads `'/a b':/c` as two words.
+        assert_eq!(pair("/r b/a", "/a").as_deref(), Some("'/r b/a:/a'"));
+        assert_eq!(pair("/r/a", "/a+").as_deref(), Some("'/r/a:/a+'"));
+        for bad in ["/a;b", "/$(b)", "/`b`", "/a'b", "/a:b", "/a\nb"] {
+            assert_eq!(pair(bad, "/a"), None, "{bad}");
+            assert_eq!(pair("/a", bad), None, "{bad}");
+        }
     }
 
     #[test]

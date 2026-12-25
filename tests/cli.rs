@@ -1142,6 +1142,55 @@ fn graph_prints_a_dependency_tree() {
     assert!(stdout.contains("interpreter:"), "loader missing: {stdout}");
 }
 
+// The writer opens a named FIFO once, so a second read of it would wait forever.
+#[test]
+fn graph_reads_an_included_fifo_once() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to inspect");
+        return;
+    };
+    let Some(lib) = [
+        "/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib/aarch64-linux-gnu/libc.so.6",
+        "/lib64/libc.so.6",
+        "/usr/lib64/libc.so.6",
+    ]
+    .iter()
+    .find_map(|path| std::fs::read(path).ok()) else {
+        skip_required("no libc.so.6 to pipe");
+        return;
+    };
+    let damaged = lib[..100].to_vec();
+    for (bytes, code) in [(lib, 0), (damaged, 1)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("plugin");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let fifo = fifo.canonicalize().unwrap();
+        let id = fifo.to_str().unwrap();
+        let args = ["graph", "--format", "json", "--include", id, bin];
+        let mut graph = Command::new("timeout");
+        graph.args(["60", env!("CARGO_BIN_EXE_scratchsmith")]);
+        let writer = fifo.clone();
+        std::thread::spawn(move || std::fs::write(writer, bytes));
+        let out = graph.args(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{err}");
+        if code == 1 {
+            assert!(err.contains("cannot be parsed"), "{err}");
+            continue;
+        }
+        // libc needs the loader, so a FIFO read as a data file has no `needs`.
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut nodes = v["nodes"].as_array().unwrap().iter();
+        let node = nodes.find(|node| node["id"] == id).expect("the FIFO");
+        assert!(!node["needs"].as_array().unwrap().is_empty(), "{v}");
+    }
+}
+
 #[test]
 fn graph_json_is_valid_and_lists_nodes() {
     let Some(bin) = small_fixture() else {

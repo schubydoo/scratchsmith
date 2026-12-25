@@ -161,6 +161,14 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.4:
+    - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a path through a link of your own
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
+      a file whose path starts with `/gomodule-`, and an archive with a name of about 245
+      bytes or more
+    - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
 
 </details>
 
@@ -447,6 +455,21 @@ depends on the old reading.
 <details markdown="1">
 <summary markdown="block">
 
+### A binary whose RELRO entry protects no page
+
+</summary>
+
+The loaders of glibc and musl make the range of the last `PT_GNU_RELRO` entry read-only, with both ends
+rounded down to a page. If no page is left, they protect nothing. Through 2.7.3, `lint` counted any
+entry, so such a binary passed `--fail-on no-relro` and could pass `--fail-on partial-relro`. Now `lint`
+reports `RELRO: none` for it, and both gates exit `1`. Linkers write one entry, which leaves at least one
+page of 4 KiB, so no working gate depends on the old reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
 ### A binary that loads by another layout than it declares
 
 </summary>
@@ -524,6 +547,12 @@ A kept link with no swap: through 2.6.1, scratchsmith also read a kept link thro
 with no swap. This was the case for a kept link under a directory in the root that links to a
 place the root lacks. Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree
 of the target system, where such a link is broken anyway.
+
+A link of your own: through 2.7.3, the path of the binary, an `--add-binary` or an `--add-file` could
+go through a link outside the root to a link in the root. If that link led out of the root, `pack`
+took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is taken,
+or the command fails with exit `1` if the root does not have it. If you want the host's file, give
+its own path.
 
 </details>
 
@@ -660,10 +689,15 @@ grype leaves out an archive that it cannot unpack
 [in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it, in a file that the
-gate never checked. Now the pack exits `1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
-when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
-another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
-more room.
+gate never checked. Now the pack exits `1` if grype's log shows a write error that `pack` knows. The
+log shows it for each file except a Nix database. This applies when `$TMPDIR` has too little room,
+when it is missing or read-only with `--no-build`, or when another error stops the write, such as a
+file size limit. Set `TMPDIR` to a writable directory with more room.
+
+Through 2.7.3, the gate also passed in these two cases, and now the pack exits `1`. grype failed on its
+own folder in `$TMPDIR` for a file of the image whose path starts with `/gomodule-`: `pack` only
+warned. grype could not copy an archive with a name of about 245 bytes or more: `pack` said nothing.
+Give such an archive a shorter name.
 
 </details>
 
@@ -1109,6 +1143,31 @@ end stays open, as before. To close it, give each alternative its own `$`, or wr
 If you want an alternative to match further in, say so in the pattern. For example, write
 `^https://github\.com/you/|^.*@example\.com$` in place of
 `^https://github\.com/you/|@example\.com$`.
+
+</details>
+
+<details markdown="1" id="cosign-variable-in-verify">
+<summary markdown="block">
+
+### A cosign variable that replaces what `verify` checks
+
+</summary>
+
+cosign reads an option that is not on its command line from an environment variable, such as
+`COSIGN_KEY` for `--key`. Through 2.7.3, `verify` passed all these variables on. Some replace the
+identity, the issuer or the image to check, so `verify` could exit `0` for a signer or an image that
+cosign had not checked.
+
+Now `verify` runs cosign without these variables, for the signature and for the `--sbom` attestation:
+
+- `COSIGN_KEY` and `COSIGN_SK`
+- `COSIGN_CERTIFICATE_IDENTITY`, `COSIGN_CERTIFICATE_IDENTITY_REGEXP` and
+  `COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP`
+- `COSIGN_CHECK_CLAIMS`, `COSIGN_LOCAL_IMAGE` and `COSIGN_ATTACHMENT`
+
+If the signer that you name did not sign the image, `verify` exits `1`. To check a signature by a key,
+which has no identity, run `cosign verify --key`. All other variables still reach cosign, such as
+`COSIGN_TRUSTED_ROOT` and `SIGSTORE_ROOT_FILE` for a private Sigstore.
 
 </details>
 
