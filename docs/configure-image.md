@@ -264,6 +264,9 @@ order:
   RUNPATH.
 - the system path of the loader
 
+In a glibc image, `pack` does not count the added library itself as loaded. So if a library that it
+needs also needs it back, a search path must lead to it.
+
 In a glibc image, a program that you add with `--add-binary` can open the library too. If that program
 leads the library to another copy of one that it needs, the image gets both copies. A library that
 also names a loader, such as `libcap.so.2`, can start as a program. So the image has what it needs
