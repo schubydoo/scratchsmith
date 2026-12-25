@@ -107,14 +107,19 @@ pub(super) fn spool_file(dir: &Path) -> Result<std::fs::File> {
     let file = tempfile::tempfile_in(dir)
         .with_context(|| format!("making a spool file in {}", printable(dir)))?;
     #[cfg(test)]
-    SPOOL_FILES.with_borrow_mut(|files| files.extend(file.try_clone()));
+    SPOOL_FILES.with_borrow_mut(|files| {
+        if let Some(files) = files {
+            files.extend(file.try_clone());
+        }
+    });
     Ok(file)
 }
 
-// Every spool file made on this thread, so a test can read their sizes after the unpack.
+// Every spool file made on this thread since a test set a list here, so it can read their sizes after
+// the unpack. `None` for each other test, because each one stays open (TASK-951).
 #[cfg(test)]
-thread_local!(static SPOOL_FILES: std::cell::RefCell<Vec<std::fs::File>> =
-    const { std::cell::RefCell::new(Vec::new()) });
+thread_local!(static SPOOL_FILES: std::cell::RefCell<Option<Vec<std::fs::File>>> =
+    const { std::cell::RefCell::new(None) });
 
 // Every verified blob: where each sits in `file` (its start and length), by its sha256 hex
 // digest. `file` is the archive itself for `Source::File`, and for `Source::Pipe` the spool file.

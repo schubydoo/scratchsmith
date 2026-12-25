@@ -4,6 +4,12 @@ use crate::unpack::fixtures::{tar_entries, tar_of, tar_shapes};
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
 
+// Empty the folder of a test that makes a deep tree. The drop of a `TempDir` holds a file open for each
+// level, so a test beside this one could run into the limit of the process (TASK-951).
+fn clear(tmp: &tempfile::TempDir) {
+    clear_dir(&open_root(tmp.path()).unwrap(), tmp.path()).unwrap();
+}
+
 // Whether a directory can lie as deep as MAX_IMAGE_PATH: `None` where the kernel answers
 // ENAMETOOLONG. AppArmor finds the full path of each directory made or opened, and refuses one past
 // its `path_max` (8192 bytes), even by file descriptor.
@@ -19,6 +25,7 @@ fn deep_paths() -> Option<()> {
         }
         dir = open_dir_handle(&dir, OsStr::new(&name)).unwrap();
     }
+    clear(&tmp);
     Some(())
 }
 
@@ -32,7 +39,9 @@ fn walk_through_dot_dot(rel: &str) -> Result<Option<Walked>> {
     let tmp = tempfile::tempdir().unwrap();
     let dest = std::fs::canonicalize(tmp.path()).unwrap();
     std::os::unix::fs::symlink(format!("{long}/{long}/../{long}"), dest.join("s")).unwrap();
-    walk_in_root(&dest, Path::new(&format!("s/{rel}")), Walk::Make, None)
+    let walked = walk_in_root(&dest, Path::new(&format!("s/{rel}")), Walk::Make, None);
+    clear(&tmp);
+    walked
 }
 
 // The image path counts as it lands: 254 more parts of 256 bytes make exactly 64 KiB.
@@ -563,6 +572,7 @@ fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
         .unwrap()
         .unwrap();
     assert_eq!(made, 241);
+    clear(&tmp);
 }
 
 // TASK-352 (F56): an entry path far longer than any image holds is refused, and so is one
@@ -601,6 +611,7 @@ fn an_entry_path_too_long_or_too_deep_is_refused() {
         &mut Applied::default(),
     )
     .unwrap();
+    clear(&tmp);
 }
 
 // TASK-489: a link to an absolute path starts the image path over, so its length does too.
@@ -619,6 +630,7 @@ fn an_absolute_link_starts_the_image_path_length_over() {
         .unwrap()
         .unwrap();
     assert_eq!(image, Path::new("/").join(&deep));
+    clear(&tmp);
 }
 
 // TASK-489: 40 symlinks in one path resolve, as in the kernel, and one more does not.
