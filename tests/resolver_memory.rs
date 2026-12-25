@@ -91,6 +91,18 @@ impl LinkInfoSource for Deep {
     }
 }
 
+// The CPU time of this process, which other work on the host does not add to.
+fn cpu_seconds() -> i64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid timespec for the call to write.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut now) };
+    assert_eq!(rc, 0);
+    now.tv_sec
+}
+
 // Each search path is about 1 MiB, and expands to 250 MiB or more. Its last entry has the library.
 fn a_long_search_path_is_expanded_an_entry_at_a_time(root: &Path) {
     let dir = (0..18).fold(root.to_path_buf(), |dir, _| dir.join("d".repeat(200)));
@@ -114,13 +126,13 @@ fn a_long_search_path_is_expanded_an_entry_at_a_time(root: &Path) {
         let source = Deep(list + "$ORIGIN/x");
         let before = HELD.load(Relaxed);
         PEAK.store(before, Relaxed);
-        let started = std::time::Instant::now();
+        let started = cpu_seconds();
         let walked = resolve_with(&dir.join("exe"), &Sysroot::new(root), &[], &source).unwrap();
         let peak = PEAK.load(Relaxed) - before;
         assert_eq!((walked.libs.len(), walked.missing.len()), (1, 0), "{shape}");
         assert!(peak < 32 << 20, "{shape}: peak {peak}");
         // About 2 s in all. A scan of the list for each entry takes many minutes.
-        let took = started.elapsed().as_secs();
+        let took = cpu_seconds() - started;
         assert!(took < 60, "{shape}: {took} s");
     }
 }

@@ -71,7 +71,7 @@ scratchsmith graph --verbose ./app
 The command then prints one line on standard error for each decision, each starting
 `verbose: `. Each line says one of these:
 
-- the directories that an object searches
+- the directories that an object searches (for a musl program, at most the first 64)
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk

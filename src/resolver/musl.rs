@@ -152,7 +152,10 @@ fn musl_object_dirs(
         );
         return OwnPath::default();
     }
-    OwnPath::new(raw, origin_dir, opened, root)
+    OwnPath {
+        object: obj_path.to_path_buf(),
+        ..OwnPath::new(raw, origin_dir, opened, root)
+    }
 }
 
 // The longest search path entry, once expanded, that the walk searches. musl cannot open a path past
@@ -161,7 +164,7 @@ fn musl_object_dirs(
 // between the two, as in earlier releases.
 const ENTRY_MAX: usize = 4096;
 
-// The directories shown in one `--verbose` line.
+// The most directories that the `searches` line of `--verbose` shows.
 const SHOWN_DIRS: usize = 64;
 
 // A value of `$ORIGIN`.
@@ -179,36 +182,38 @@ impl Origin {
         Self { text, splits }
     }
 
-    // `entry` with this origin, or `None` if it is over ENTRY_MAX. One left-to-right pass, as musl's
-    // `fixup_rpath` does, so a `$ORIGIN` inside the origin itself is copied, not expanded again.
-    fn expand(&self, entry: &str) -> Option<String> {
+    // The paths that musl reads `entry` as with this origin: one, or several if the origin holds a
+    // separator. Each text comes once, and one over ENTRY_MAX is `None`. One left-to-right pass, as
+    // musl's `fixup_rpath` does, so a `$ORIGIN` inside the origin itself is copied, not expanded again.
+    fn expand(&self, entry: &str) -> Vec<Option<String>> {
         let mut text = String::new();
         let mut rest = entry;
         while let Some((before, token)) = rest.split_once('$') {
             if text.len() > ENTRY_MAX && !self.splits {
-                return None;
+                return vec![None];
             }
             text.push_str(before);
             text.push_str(&self.text);
             rest = after_origin(token).unwrap_or(token);
         }
         text.push_str(rest);
-        (text.len() <= ENTRY_MAX || self.splits).then_some(text)
+        let fits = |path: &str| path.len() <= ENTRY_MAX;
+        if !self.splits {
+            return vec![fits(&text).then_some(text)];
+        }
+        let mut seen = HashSet::new();
+        let paths = text.split([':', '\n']).filter(|path| !path.is_empty());
+        let paths = paths.map(|path| fits(path).then_some(path));
+        let paths = paths.filter(|path| seen.insert(*path));
+        paths.map(|path| path.map(str::to_owned)).collect()
     }
 
     // The absolute directories that musl reads `entry` as.
-    fn dirs(&self, entry: &str) -> Vec<PathBuf> {
-        let text = self.expand(entry).unwrap_or_default();
-        if !self.splits {
-            return if text.starts_with('/') {
-                vec![text.into()]
-            } else {
-                Vec::new()
-            };
-        }
-        let mut dirs = parse_musl_path_file(text.as_bytes());
-        dirs.retain(|dir| dir.is_absolute() && dir.as_os_str().len() <= ENTRY_MAX);
-        dirs
+    fn dirs(&self, entry: &str) -> impl Iterator<Item = PathBuf> {
+        let paths = self.expand(entry).into_iter().flatten();
+        paths
+            .filter(|path| path.starts_with('/'))
+            .map(PathBuf::from)
     }
 }
 
@@ -216,6 +221,8 @@ impl Origin {
 // them: a list of 1 MiB can expand to gigabytes.
 #[derive(Clone, Default)]
 struct OwnPath {
+    // The file that has it.
+    object: PathBuf,
     // The entries, joined with `:`, each text once: a repeat finds nothing new.
     raw: String,
     origin_dir: PathBuf,
@@ -266,7 +273,7 @@ impl OwnPath {
 
     // Where the walk searches for `entry`, rerooted.
     fn read(&self, entry: &str, root: &Path) -> Vec<PathBuf> {
-        let dirs = self.searched.dirs(entry).into_iter();
+        let dirs = self.searched.dirs(entry);
         dirs.map(|dir| match dir.strip_prefix("/") {
             // Not `reroot`: the chroot's name of a directory can start with the root's own path.
             Ok(inside) if self.kept.is_some() && !self.literal.contains(&dir) => root.join(inside),
@@ -281,8 +288,15 @@ impl OwnPath {
             return Vec::new();
         };
         let first = self.read(entry, root);
-        let dirs = kept.dirs(entry).into_iter().map(|dir| reroot(root, &dir));
+        let dirs = kept.dirs(entry).map(|dir| reroot(root, &dir));
         dirs.filter(|dir| !first.contains(dir)).collect()
+    }
+
+    // Whether the walk skips a path of some entry, because it is over ENTRY_MAX.
+    fn skips(&self) -> bool {
+        let origins = || std::iter::once(&self.searched).chain(&self.kept);
+        self.entries()
+            .any(|entry| origins().any(|origin| origin.expand(entry).contains(&None)))
     }
 
     // The directories that the walk searches, in order.
@@ -321,8 +335,9 @@ fn other_token(raw: &str) -> Option<&str> {
     other.map(|(at, _)| dollar_token(&raw[at..]))
 }
 
-// Whether a file can be at `path`. For a path in a `--sysroot` root, one system call finds most of
-// those that cannot, where the walk of `exists_in` takes one for each part of the path.
+// `exists_in`, but for a path in a `--sysroot` root, the kernel looks the whole path up first. Most
+// paths of a search name no file, and the walk of `exists_in` takes a call for each part of one. The
+// lookup takes three calls, whatever the length: a copy of the held root, openat2 and a close.
 fn found_in(root: &Path, path: &Path) -> bool {
     let missing = || {
         let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC;
@@ -921,8 +936,9 @@ impl<'a> MuslWalk<'a> {
             let lists = object.for_children.lists();
             lists.flat_map(|path| path.entries().map(move |entry| (path, entry)))
         };
-        let read = |(path, entry): (&OwnPath, &str)| -> PathBuf {
-            path.opened.expand(entry).unwrap_or_default().into()
+        let read = |(path, entry): (&OwnPath, &str)| {
+            let paths = path.opened.expand(entry).into_iter().flatten();
+            paths.map(PathBuf::from)
         };
         // The image can lack every other system dir.
         let default = |dir: &&Path| MUSL_DEFAULT_DIRS.iter().any(|d| Path::new(d) == *dir);
@@ -934,7 +950,7 @@ impl<'a> MuslWalk<'a> {
             let at = inside.map(|dir| root.join(dir).join(name));
             at.is_some_and(|at| at == hit.found || at == hit.real)
         };
-        if let Some(text) = entries().map(read).chain(system).find(leads) {
+        if let Some(text) = entries().flat_map(read).chain(system).find(leads) {
             return text;
         }
         // A program outside the root is in no chroot of it.
@@ -946,8 +962,8 @@ impl<'a> MuslWalk<'a> {
                     .any(|d| d == dir)
         };
         if let Some((path, entry)) = entries().find(through) {
-            let text = read((path, entry));
-            let reads = if !text.as_os_str().is_empty() {
+            let text = read((path, entry)).find(|text| !text.as_os_str().is_empty());
+            let reads = if let Some(text) = text {
                 format!("reads that entry as {}", printable(&text))
             } else if path.opened.text.is_empty() {
                 "skips that entry, because `$ORIGIN` is empty there".to_owned()
@@ -982,12 +998,12 @@ impl<'a> MuslWalk<'a> {
             );
             push_unique(&mut self.resolution.hints, hint);
         }
-        let too_long = |path: &OwnPath| path.entries().any(|e| path.searched.expand(e).is_none());
-        if is_bare(name) && object.for_children.lists().any(too_long) {
+        let lists = object.for_children.lists();
+        for path in lists.filter(|path| is_bare(name) && path.skips()) {
             let hint = format!(
-                "musl skips an entry of the search path that {} uses, because `$ORIGIN` makes it \
-                 longer than {ENTRY_MAX} bytes.",
-                printable(&object.obj_path)
+                "an entry of the search path in {} is skipped, because `$ORIGIN` makes it longer \
+                 than {ENTRY_MAX} bytes.",
+                printable(&path.object)
             );
             push_unique(&mut self.resolution.hints, hint);
         }

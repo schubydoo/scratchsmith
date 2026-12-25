@@ -296,8 +296,8 @@ program had no limit on the expanded path, so a crafted program could make `grap
 1 GB of memory, and `graph --sysroot` could also take minutes. Now `pack` and `graph` skip a path that
 expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such a path
 leads to a library, `graph --sysroot` reports the library as missing and exits `1`, where it exited `0`
-before. musl cannot start such a program. To fix it, link the program or library
-that has the path with a shorter `RUNPATH`.
+before. A `note:` line then names the file whose search path has the entry. musl cannot start such a
+program. To fix it, link the program or library that has the path with a shorter `RUNPATH`.
 
 The library version warning reads the version names under the same limits, and skips a file past
 them. `lint` does not fail on such a file. It cannot tell the libc, so it reports the hardening

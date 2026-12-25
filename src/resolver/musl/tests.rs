@@ -852,13 +852,128 @@ fn a_miss_names_an_entry_that_was_skipped() {
         resolve(&deep, root, infos).hints
     };
     let hint = format!(
-        "musl skips an entry of the search path that {} uses, because `$ORIGIN` makes it longer \
-         than 4096 bytes.",
+        "an entry of the search path in {} is skipped, because `$ORIGIN` makes it longer than \
+         4096 bytes.",
         deep.display()
     );
-    assert_eq!(hints("liba.so", &long), [hint]);
+    assert_eq!(hints("liba.so", &long), [hint.as_str()]);
     assert_eq!(hints("liba.so", &format!("{long}:$ORIGIN")), [""; 0]);
     assert_eq!(hints("liba.so", "/no"), [""; 0]);
+
+    // The note names the file that has the entry, not the library that inherits it.
+    let libb = dir.join("libb.so");
+    let infos = HashMap::from([
+        (
+            deep.clone(),
+            bin(&["libb.so"], &[], &[&format!("{long}:$ORIGIN")]),
+        ),
+        (libb.clone(), elf(&["libno.so"], &[], &[], None)),
+    ]);
+    touch(&libb);
+    assert_eq!(resolve(&deep, root, infos).hints, [hint]);
+
+    // An origin that splits: the first path of the entry fits, and the last one does not.
+    let split = root.join("app/x:y").join("d".repeat(200)).join("exe");
+    touch(&split);
+    let runpath = format!("$ORIGIN{}", "/".repeat(4000));
+    let infos = HashMap::from([(split.clone(), bin(&["liba.so"], &[], &[&runpath]))]);
+    let hints = resolve(&split, root, infos).hints;
+    assert_eq!(hints.len(), 1, "{hints:?}");
+    assert!(hints[0].contains(&split.display().to_string()), "{hints:?}");
+}
+
+// TASK-953. The origin of each library holds a `:`, or the text of the one before it.
+#[test]
+fn an_origin_that_splits_does_not_grow_with_each_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    setup(root);
+    let exe = root.join("a:b/exe");
+    touch(&exe);
+    std::os::unix::fs::symlink("a:b", root.join("a")).unwrap();
+    let path = OwnPath::new("", Path::new("/a:b"), Path::new("/a:b"), Path::new("/"));
+    let long = format!("$ORIGIN{}", "/".repeat(4095));
+    let expanded = path.opened.expand(&long);
+    assert_eq!(
+        expanded,
+        [
+            Some("/a".to_owned()),
+            Some(format!("b{}", "/".repeat(4095)))
+        ]
+    );
+    assert_eq!(
+        path.opened.expand(&(long + "/")),
+        [Some("/a".to_owned()), None]
+    );
+
+    let runpath = format!("$ORIGIN{}", "/".repeat(4000));
+    let name = |i: usize| format!("l{i}.so");
+    let mut infos = HashMap::from([(exe.clone(), bin(&["l0.so"], &[], &[&runpath]))]);
+    for i in 0..20 {
+        let lib = root.join("a:b").join(name(i));
+        touch(&lib);
+        let needed = name(i + 1);
+        let needed: &[&str] = if i < 19 { &[&needed] } else { &[] };
+        infos.insert(lib, elf(needed, &[], &[&runpath], None));
+    }
+    let source = with_leaves(root, infos);
+    let sysroot = Sysroot::new(root);
+    let walk = resolve_with(&exe, &sysroot, &[], &source).unwrap();
+    assert!(walk.missing.is_empty(), "{:?}", walk.missing);
+    assert_eq!(walk.libs.len(), 20);
+    // musl finds them through `/a`, which holds no `:`.
+    assert_eq!(walk.arch_warnings, [""; 0]);
+}
+
+// The quick lookup of a candidate gives what the walk alone gives.
+#[test]
+fn a_candidate_is_found_as_the_walk_finds_it() {
+    use std::os::unix::fs::symlink;
+    crate::resolver::tests::with_both_opens(|how| {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = &base.join("root");
+        touch(&root.join("dir/name"));
+        touch(&root.join("file"));
+        touch(&base.join("host/name"));
+        for (to, at) in [
+            ("/dir", "abs"),
+            ("dir", "rel"),
+            ("../../dir", "climb"),
+            ("no", "dangling"),
+            ("loop", "loop"),
+        ] {
+            symlink(to, root.join(at)).unwrap();
+        }
+        symlink(base.join("host"), root.join("out")).unwrap();
+        let long = "x/".repeat(2100);
+        for (path, found) in [
+            ("dir/name", true),
+            ("dir/no", false),
+            ("no/name", false),
+            ("no/../dir/name", false),
+            ("dir/../dir/name", true),
+            ("../../dir/name", true),
+            ("file/../dir/name", true),
+            ("file/name", false),
+            ("abs/name", true),
+            ("rel/name", true),
+            ("climb/name", true),
+            ("dangling", false),
+            ("loop/name", false),
+            ("out/name", false),
+            (&format!("{}dir/name", "dir/../".repeat(700)), true),
+            (&format!("{long}name"), false),
+        ] {
+            let at = root.join(path);
+            assert_eq!(exists_in(root, &at), found, "{how}: {path}");
+            assert_eq!(found_in(root, &at), found, "{how}: {path}");
+        }
+        // A path outside the root is the host's.
+        for (path, found) in [("host/name", true), ("host/no", false)] {
+            assert_eq!(found_in(root, &base.join(path)), found, "{how}: {path}");
+        }
+    });
 }
 
 // TASK-851. The walk searches `/` for `/app`, and musl's text of the entry is empty.
@@ -871,7 +986,7 @@ fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
         let obj = bin(&[], &[], &["$ORIGIN"]);
         let path = musl_object_dirs(&obj, app, dir, &origin, root, &mut Vec::new());
         assert_eq!(path.dirs(root).collect::<Vec<_>>(), [dir], "{app:?}");
-        assert_eq!(path.opened.expand(&path.raw).unwrap(), opened);
+        assert_eq!(path.opened.expand(&path.raw), [Some(opened.to_owned())]);
     }
 }
 
