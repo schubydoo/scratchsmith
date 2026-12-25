@@ -33,8 +33,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    # Can this PR change the program? A PR that touches only docs, other workflows, the formula and
+    # the like skips the jobs that build and test it, and runs repo-file-tests instead (TASK-945).
+    # The path list is in the script. A `paths:` filter on the workflow is no option: the required
+    # check would then never report. If this job fails, the jobs that need it skip, and
+    # ci-required-checks is red.
+    name: what the PR changes
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # a checkout and a diff; 10-minute floor, as for the other jobs
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Depth 2: on a PR, HEAD is the merge commit and HEAD^1 is the base it merges into.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        run: python3 scripts/ci_scope.py >> "$GITHUB_OUTPUT"
+
   lint:
     name: fmt · clippy · docs · typos
+    needs: changes
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~40s; 10-minute floor
@@ -78,18 +100,38 @@ jobs:
         run: python3 scripts/check_markdown_links.py
       - name: Lists in the docs agree with the code
         run: python3 scripts/check_doc_lists.py
+      - name: Tests that read files of the repository
+        run: python3 scripts/ci_scope.py --check
+      # fuzz-seconds in cflite_batch.yml is the budget for the WHOLE batch run, split across the
+      # targets, so a new target quietly shortens every target's share. Keep 300 s each.
+      - name: Fuzz budget covers every target
+        run: |
+          set -euo pipefail
+          targets=$(find fuzz/fuzz_targets -maxdepth 1 -name '*.rs' | wc -l)
+          budget=$(sed -nE 's/^ *fuzz-seconds: *([0-9]+).*/\1/p' .github/workflows/cflite_batch.yml)
+          share=$((budget / targets))
+          if [ "$share" -lt 300 ]; then
+            echo "::error::cflite_batch.yml fuzz-seconds ($budget) gives each of $targets targets ${share} s; set it to $((targets * 300))."
+            exit 1
+          fi
+          echo "fuzz budget: $budget s over $targets targets = $share s each"
+      # The steps from here on read only the Rust code.
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        if: needs.changes.outputs.code == 'true'
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
           rustflags: ""
       - name: Format
+        if: needs.changes.outputs.code == 'true'
         run: cargo fmt --all --check
       - name: Clippy (deny warnings)
+        if: needs.changes.outputs.code == 'true'
         run: cargo clippy --all-targets --all-features -- -D warnings
       # The only step that fires rustdoc:: lints (broken intra-doc links, bad code
       # blocks). --document-private-items because this is a binary crate.
       - name: Docs (deny warnings)
+        if: needs.changes.outputs.code == 'true'
         run: cargo doc --no-deps --all-features --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
@@ -98,7 +140,8 @@ jobs:
     # Prove the crate still builds on its declared MSRV, not just on the release toolchain, and
     # that the unit tests of src/display.rs and `unpack` pass there.
     name: build (MSRV 1.96)
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -133,7 +176,8 @@ jobs:
     # Linux-only: scratchsmith packs Linux ELF binaries and its integration tests
     # need ldconfig / the ELF loader / Docker, which don't exist on macOS/Windows.
     name: test
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # The slowest of 142 green runs on 2026-12-21 and 22 took 11.4 min without its apt install.
     # .github/actions/apt-install stops a slow download after about 7 min. The dpkg step after it has
@@ -147,6 +191,7 @@ jobs:
         with:
           toolchain: 1.100.1
           rustflags: ""
+          cache-shared-key: test # repo-file-tests restores it
       # nextest instead of `cargo test`: same gate, plus a junit.xml (the ci
       # profile in .config/nextest.toml) — the only format Codecov Test Analytics
       # ingests. Prebuilt binary via install-action.
@@ -221,9 +266,53 @@ jobs:
           report_type: test_results
           fail_ci_if_error: false
 
+  repo-file-tests:
+    # The Rust tests that read docs, workflows, action.yml or install.sh, for a PR that skips the
+    # test job. scripts/ci_scope.py --check, in the lint job, fails on such a test that is missing
+    # here. It looks for the names and the `# whole file` marks below.
+    name: tests that read repository files
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # room for a build without the cache, as for the completions job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This job never runs on main, so it has no cache of its own there. It reads the test job's.
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: 1.100.1
+          rustflags: ""
+          cache-shared-key: test
+          cache-save-if: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest
+      - name: Test
+        run: |
+          set -euo pipefail
+          files=(
+            --test docs_coverage  # whole file
+            --test release_signer # whole file
+            --test usage_spec     # whole file
+          )
+          cargo nextest run --all-features "${files[@]}"
+          tests=(
+            the_docs_list_what_a_confined_build_gets
+            the_documented_comparison_shows_each_setuid_change
+            the_documented_full_config_passes_every_sink_check
+            the_documented_fetch_config_reaches_the_build
+          )
+          # One run for each, because nextest fails when a filter matches no test.
+          for t in "${tests[@]}"; do
+            cargo nextest run --all-features --lib --test cli --test pack_go -E "test(/(^|::)$t\$/)"
+          done
+
   coverage:
     name: coverage
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25 # as for the test job: the slowest of 134 green runs took 15.6 min
     steps:
@@ -279,7 +368,8 @@ jobs:
 
   supply-chain:
     name: audit · deny
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~25s; 10-minute floor
     steps:
@@ -294,7 +384,7 @@ jobs:
       - name: Deny
         run: cargo deny check
       # The release SBOM scans Cargo.lock pruned by scripts/shipped_lock.py (TASK-591). Run it
-      # on every PR, so a lock that it refuses fails here and not in a release.
+      # on every PR that changes code, so a lock that it refuses fails here and not in a release.
       - name: Prune the lock for the release SBOM
         run: |
           set -euo pipefail
@@ -469,7 +559,8 @@ jobs:
     # Generate the shell completion scripts and prove each one sources cleanly
     # under its own shell. bash ships on the runner; install zsh/fish.
     name: shell completions
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # The slowest of 60 green runs took 38 s without its apt install, which can take about 7 min
     # (see the test job). The rest is room for a build without the cache.
@@ -510,14 +601,15 @@ jobs:
           echo "fish: sourced OK"
 
   musl:
-    # Gate the shipped artifact's invariant on EVERY PR, not just at release: the
+    # Gate the shipped artifact's invariant on every PR that changes code, not just at release: the
     # binary must link fully static against musl. The release builds it via zig, but
     # nothing else did — so a dependency bump that pulls OpenSSL/native-tls (breaking
     # the static link) used to pass PR CI and only fail at release. TLS must stay on
     # rustls + aws-lc-rs. amd64 is enough to catch a link/TLS regression (same crates
     # + features as arm64); the release still builds both arches.
     name: build (static musl)
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~1 min; 10-minute floor
     steps:
@@ -569,8 +661,8 @@ jobs:
     # fail the pack if it ran (TASK-302), and a Go program with `pack go`, with and without
     # --cgo (TASK-304).
     name: pack on Alpine (musl)
-    if: github.event.pull_request.draft != true
-    needs: musl
+    needs: [changes, musl]
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10 # the oracle, the packs and Alpine's Go and gcc install take a few minutes
     env:
@@ -646,7 +738,8 @@ jobs:
     # drift fails a required check, and holds it to the lints of fuzz/Cargo.toml. The release
     # toolchain is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags), not to check.
     name: fuzz harness check
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10 # the 10-minute floor
     steps:
@@ -670,19 +763,6 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
           CFLAGS: "-O1"
-      # fuzz-seconds in cflite_batch.yml is the budget for the WHOLE batch run, split across the
-      # targets, so a new target quietly shortens every target's share. Keep 300 s each.
-      - name: Fuzz budget covers every target
-        run: |
-          set -euo pipefail
-          targets=$(find fuzz/fuzz_targets -maxdepth 1 -name '*.rs' | wc -l)
-          budget=$(sed -nE 's/^ *fuzz-seconds: *([0-9]+).*/\1/p' .github/workflows/cflite_batch.yml)
-          share=$((budget / targets))
-          if [ "$share" -lt 300 ]; then
-            echo "::error::cflite_batch.yml fuzz-seconds ($budget) gives each of $targets targets ${share} s; set it to $((targets * 300))."
-            exit 1
-          fi
-          echo "fuzz budget: $budget s over $targets targets = $share s each"
 
   usage-diff:
     # The CLI contract against the last release (TASK-632). tests/scratchsmith.released.usage.kdl
@@ -794,11 +874,17 @@ jobs:
           exit "$rc"
       # Last, so that the maintainer sees the result of the other checks before the label. It reads
       # the label live, so a re-run of this job sees one that was set after the PR's last push.
+      # The label stays on the PR after a later push, but it approves only the text that the PR had
+      # when it was set (TASK-943). GitHub does not say which commit that was, but its activity
+      # log has every push to the branch, with GitHub's own time. The last one before the label names
+      # the commit. A push in the same second as the label could be on either side of it, so that fails.
       - name: Check the lock of COMPATIBILITY.md
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -811,15 +897,36 @@ jobs:
             echo "::error::git diff failed with exit $rc, so this job cannot tell whether COMPATIBILITY.md changed."
             exit 1
           fi
-          if ! labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then
-            echo "::error::This PR changes COMPATIBILITY.md, and its labels could not be read. Run this job again."
+          unreadable() {
+            echo "::error::This PR changes COMPATIBILITY.md, and $1 could not be read. Run this job again."
             exit 1
-          fi
+          }
+          labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name') || unreadable "its labels"
           if ! grep -qxF contract-change <<< "$labels"; then
             echo "::error::This PR changes COMPATIBILITY.md, the rules of the contract. The maintainer approves the text and sets the label contract-change. Then run this job again."
             exit 1
           fi
-          echo "COMPATIBILITY.md changed, and the label contract-change is set"
+          labeled=$(gh api --paginate "repos/$REPO/issues/$PR/events" --jq \
+            '.[] | select(.event == "labeled" and .label.name == "contract-change") | .created_at' \
+            | sort | tail -n 1) || unreadable "the time of its label"
+          # Newest first. `sed` reads to the end, so gh gets no SIGPIPE.
+          export labeled
+          push=$(gh api --paginate --method GET "repos/$HEAD_REPO/activity" \
+            -f ref="refs/heads/$HEAD_REF" -f direction=desc -f per_page=100 \
+            --jq '.[] | select(.timestamp <= env.labeled) | "\(.timestamp) \(.after)"' \
+            | sed -n 1p) || unreadable "the pushes to its branch"
+          approved=${push#* }
+          if [ -z "$push" ] || [ "${push%% *}" = "$labeled" ]; then
+            echo "::error::This job cannot tell which text the label contract-change approves: GitHub lists no push before the label, or one in the same second. The maintainer removes the label and sets it again. Then run this job again."
+            exit 1
+          fi
+          text=$(gh api "repos/$REPO/contents/COMPATIBILITY.md?ref=$approved" --jq .sha) \
+            || unreadable "its text in commit $approved"
+          if [ "$text" != "$(git rev-parse HEAD:COMPATIBILITY.md)" ]; then
+            echo "::error::COMPATIBILITY.md is not the text of commit $approved, which the PR had when the label contract-change was set. If the branch is behind main, update it first. The maintainer approves the new text, removes the label and sets it again. Then run this job again."
+            exit 1
+          fi
+          echo "COMPATIBILITY.md has the text that the label contract-change approves (commit $approved)"
 
   semver:
     # INFORMATIONAL ONLY: deliberately NOT in ci-required-checks below, so it never blocks
@@ -860,7 +967,8 @@ jobs:
     # It also scans a Go program with the real syft and grype (TASK-301). A missing tool fails
     # here, where the suite's fake-tool tests prove only the wiring.
     name: pack real tools
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20 # the packs take under a minute; grype's database download takes the rest
     steps:
@@ -1052,7 +1160,7 @@ jobs:
     name: ci required checks passed
     # No draft guard here on purpose: see the pull_request trigger comment above.
     if: always()
-    needs: [lint, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, usage-diff, real-tools]
+    needs: [changes, lint, repo-file-tests, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, usage-diff, real-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10 # only checks the needs results; 10-minute floor, as for the other jobs
     steps:
@@ -1065,16 +1173,29 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          # Only "success" passes. Every job above can skip on a draft, so a
-          # skipped need must fail here too, or an all-skipped run would pass.
-          failing=$(echo "$NEEDS_JSON" | jq -r '
-            to_entries[]
-            | select(.value.result != "success")
-            | "\(.key): \(.value.result)"
-          ')
-          if [ -n "$failing" ]; then
-            echo "Jobs that did not succeed:"
-            echo "$failing"
+          # A job may skip only if `changes` ran and its answer says that the job is not needed.
+          # Then it must skip, and every other job must succeed. So an all-skipped run, a failed
+          # `changes` and an answer other than true or false are all red.
+          wrong=$(jq -r '
+            (.changes.outputs.code // "" | tostring) as $code
+            | {
+                "true": ["repo-file-tests"],
+                "false": ["msrv", "test", "coverage", "supply-chain", "completions", "musl",
+                          "alpine", "fuzz-check", "real-tools"]
+              }[$code] as $skips
+            | if .changes.result != "success" or $skips == null then
+                "changes: \(.changes.result), with the answer \($code | tojson)"
+              else
+                to_entries[]
+                | (if IN(.key; $skips[]) then "skipped" else "success" end) as $want
+                | select(.value.result != $want)
+                | "\(.key): \(.value.result), not \($want)"
+              end
+          ' <<<"$NEEDS_JSON")
+          if [ -n "$wrong" ]; then
+            echo "Jobs with a wrong result:"
+            echo "$wrong"
             exit 1
           fi
+          jq -r '"Code changed: \(.changes.outputs.code)"' <<<"$NEEDS_JSON"
           echo "All required jobs passed."
