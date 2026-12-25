@@ -41,8 +41,8 @@
 ///   and the comparisons with Go in `src/fetch.rs`, which read Go's source.
 /// - `ci.yml` installs `cosign` in both suite jobs, for the test in `tests/pack.rs` that signs a
 ///   pushed image with a local key.
-/// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
-///   unreadable.
+/// - Both suite jobs and `msrv` run as the runner's non-root user, so a directory with mode `000`
+///   is unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
 /// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry.rs` whose certificate
 ///   is not trusted.
@@ -53,10 +53,12 @@
 /// - Docker on `ubuntu-latest` comes with the `buildx` plugin.
 /// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`, and a timezone at
 ///   `/etc/localtime`.
-/// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
-///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
-///   and the resolver tests that compare `walk_in_root` with it). That kernel (7.0 in CI run
-///   51131136514) has Landlock with TCP rules, for the `--cgo-confine` tests.
+/// - Both suite jobs and `msrv` run on the `ubuntu-latest` runner itself, not in a container, with
+///   a kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
+///   and the resolver tests that compare `walk_in_root` with it). No `AppArmor` profile, such as a
+///   Docker container has, refuses a directory whose full path is past 8192 bytes (the deep-path
+///   tests of `unpack`). That kernel (7.0 in CI run 51131136514) has Landlock with TCP rules, for
+///   the `--cgo-confine` tests.
 /// - `/proc/<pid>/wchan` on `ubuntu-latest` names what a process of the same user waits on, which
 ///   two tests in `tests/actions.rs` read. In CI run 50881673872 the first of them took 8.5 s,
 ///   and a skip there takes 2 s.
