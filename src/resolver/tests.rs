@@ -1037,6 +1037,12 @@ fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
     let typed = base.join("only/../real/app");
     assert_eq!(locate(&root, &typed).unwrap(), root.join("real/app"));
 
+    // An absolute --include, and one that only the host has, which stays missing.
+    let include = |typed: &Path| PathBuf::from(include_in_root(&root, typed.to_str().unwrap()));
+    assert_eq!(include(&base.join("only/app")), root.join("only/app"));
+    let missing = base.join("dir/app");
+    assert_eq!(include(&missing), missing);
+
     // No link in the root on the way: the host's walk, also past the root.
     symlink(root.join("bin/app"), base.join("plain")).unwrap();
     symlink(root.join("bin/../../host/app"), base.join("past")).unwrap();
