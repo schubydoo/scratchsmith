@@ -237,20 +237,43 @@ fn expand_origin<'a>(raw: &'a str, origin_dir: &Path) -> Result<Vec<PathBuf>, &'
     Ok(dirs)
 }
 
+// The text of a search path with `$ORIGIN` as `origin_dir`. An entry longer than PATH_MAX comes out
+// empty, which musl skips too: it cannot open a path there, and goes on with the next entry. Its
+// own limit is lower, 511 bytes with the name of the library (`load_library`, measured with musl
+// 1.2.5 and 1.2.6). The walk still finds a library between the two, as in earlier releases.
 fn expand<'a>(raw: &'a str, origin_dir: &Path) -> Result<String, &'a str> {
+    const PATH_MAX: usize = 4096;
     let origin = origin_dir.to_string_lossy();
-    let mut expanded = String::with_capacity(raw.len());
+    let mut expanded = String::new();
+    // Where the last entry starts in `expanded`, and whether it is over the limit.
+    let (mut start, mut over) = (0, false);
+    // The origin can hold a `:` too, and musl splits after it expands.
+    let mut push = |text: &str| {
+        for part in text.split_inclusive([':', '\n']) {
+            let entry = part.trim_end_matches([':', '\n']);
+            over |= expanded.len() - start + entry.len() > PATH_MAX;
+            if over {
+                expanded.truncate(start);
+            } else {
+                expanded.push_str(entry);
+            }
+            if entry.len() < part.len() {
+                expanded.push_str(&part[entry.len()..]);
+                (start, over) = (expanded.len(), false);
+            }
+        }
+    };
     let mut rest = raw;
     while let Some(at) = rest.find('$') {
-        expanded.push_str(&rest[..at]);
+        push(&rest[..at]);
         let token = &rest[at..];
         rest = token
             .strip_prefix("${ORIGIN}")
             .or_else(|| token.strip_prefix("$ORIGIN"))
             .ok_or_else(|| dollar_token(token))?;
-        expanded.push_str(&origin);
+        push(&origin);
     }
-    expanded.push_str(rest);
+    push(rest);
     Ok(expanded)
 }
 
@@ -861,11 +884,14 @@ impl<'a> MuslWalk<'a> {
                 && text_dirs(entry, &path.origin_dir, &path.opened, root)
                     .is_ok_and(|dirs| dirs.iter().any(|d| d == dir))
         };
-        if let Some(text) = entries().find(through).map(read) {
-            let reads = if text.as_os_str().is_empty() {
+        if let Some((path, entry)) = entries().find(through) {
+            let text = read((path, entry));
+            let reads = if !text.as_os_str().is_empty() {
+                format!("reads that entry as {}", printable(&text))
+            } else if path.opened.as_os_str().is_empty() {
                 "skips that entry, because `$ORIGIN` is empty there".to_owned()
             } else {
-                format!("reads that entry as {}", printable(&text))
+                "skips that entry, because it is too long there".to_owned()
             };
             let warning = format!(
                 "{} needs `{}`, found in {} through `$ORIGIN`, but musl's loader {reads}. So the \

@@ -749,6 +749,78 @@ fn origin_expands_in_one_pass() {
     );
 }
 
+// TASK-953. musl opens no path past PATH_MAX, and goes on with the next entry.
+#[test]
+fn an_entry_that_expands_past_path_max_is_skipped() {
+    let read = |raw: &str, origin: &str| expand_origin(raw, Path::new(origin)).unwrap();
+    // 4096 bytes stay, and one more is too long, wherever in the entry it is.
+    let origin = format!("/{}", "o".repeat(2045));
+    let fits = format!("{origin}/../{origin}");
+    assert_eq!(fits.len(), 4096);
+    let raw =
+        "/a:$ORIGIN/../$ORIGIN:$ORIGIN/../${ORIGIN}x\nx$ORIGIN/../$ORIGIN:$ORIGIN$ORIGIN$ORIGIN:/b";
+    assert_eq!(read(raw, &origin), ["/a", &fits, "/b"].map(PathBuf::from));
+    // The limit is on an entry, not on the list.
+    assert_eq!(read(&"$ORIGIN:".repeat(9), &origin).len(), 9);
+    // musl splits after it expands, so a `:` in the origin ends an entry.
+    let long = "l".repeat(4096);
+    assert_eq!(
+        read("$ORIGIN/c", &format!("/a:/{long}:/b")),
+        ["/a", "/b/c"].map(PathBuf::from)
+    );
+    // Any other token still drops the whole string.
+    let raw = "$ORIGIN$ORIGIN$ORIGIN:/a/$LIB";
+    assert_eq!(expand_origin(raw, Path::new(&origin)), Err("$LIB"));
+}
+
+// TASK-953. Each library doubles the text of its origin, so 30 of them would need gigabytes.
+#[test]
+fn origins_that_double_with_each_library_stay_short() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let runpath = "$ORIGIN/../$ORIGIN:$ORIGIN";
+    let name = |i: usize| format!("l{i}.so");
+    let mut infos = HashMap::from([(exe.clone(), bin(&["l0.so"], &[], &[runpath]))]);
+    for i in 0..30 {
+        let lib = root.join("app").join(name(i));
+        touch(&lib);
+        infos.insert(lib, elf(&[&name(i + 1)], &[], &[runpath], None));
+    }
+    touch(&root.join("app").join(name(30)));
+    let res = resolve(&exe, root, infos);
+    assert!(res.missing.is_empty(), "{:?}", res.missing);
+    assert_eq!(res.libs.len(), 31);
+    for (found, _) in &res.musl.unwrap().links {
+        assert!(found.as_os_str().len() < 3 * 4096, "{}", found.display());
+    }
+}
+
+// TASK-953. musl keeps each `/` of an entry in the origin, and the walk's own reading does not.
+#[test]
+fn an_entry_that_only_musl_reads_as_too_long_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let (first, second) = (root.join("d/liba.so"), root.join("d/d/libb.so"));
+    touch(&first);
+    touch(&second);
+    let slashes = format!("/d{}", "/".repeat(3000));
+    let infos = HashMap::from([
+        (exe.clone(), bin(&["liba.so"], &[], &[&slashes])),
+        (first, elf(&["libb.so"], &[], &["$ORIGIN$ORIGIN"], None)),
+    ]);
+    let res = resolve(&exe, root, infos);
+    assert_eq!(path_of(&res, "libb.so"), second);
+    let [warning] = &res.arch_warnings[..] else {
+        panic!("{:?}", res.arch_warnings);
+    };
+    assert!(
+        warning.contains("skips that entry, because it is too long there"),
+        "{warning}"
+    );
+}
+
 // TASK-851. The walk searches `/` for `/app`, and musl's text of the entry is empty.
 #[test]
 fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {

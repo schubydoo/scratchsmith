@@ -307,7 +307,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    inherited by every dependency below it.
 5. **Only `$ORIGIN` expands.** A search path that holds any other `$` token, such as `$LIB`,
    is dropped whole for that object, and `pack` prints a note. In a needed name no token expands,
-   `$ORIGIN` included. For `$ORIGIN`, `pack` and `graph` can also search
+   `$ORIGIN` included. An entry that expands to more than 4096 bytes is skipped. For
+   `$ORIGIN`, `pack` and `graph` can also search
    [a directory that musl does not](platforms.md#how-scratchsmith-reads-paths-under-the-root), such as `/`
    for a program at the top of `/`, and warn.
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
