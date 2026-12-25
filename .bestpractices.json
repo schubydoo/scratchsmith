@@ -45,7 +45,7 @@
   "release_notes_status": "Met",
   "release_notes_justification": "Each release has human-readable notes in CHANGELOG.md and on the GitHub Releases page, generated from changeset fragments by knope. https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md",
   "release_notes_vulns_status": "N/A",
-  "release_notes_vulns_justification": "No publicly known vulnerabilities have been fixed to date; changesets reserve a dedicated `security` category for such fixes when they occur.",
+  "release_notes_vulns_justification": "No release has fixed a vulnerability of scratchsmith itself that already had a CVE or a similar public ID. Security fixes are listed in the Security sections of CHANGELOG.md, which knope generates from `security` changesets, and updates that fix a RUSTSEC advisory in a dependency name its ID. https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md",
 
   "report_process_status": "Met",
   "report_process_justification": "The process for reporting bugs (GitHub Issues) is documented in CONTRIBUTING.md and the issue tracker: https://github.com/schubydoo/scratchsmith/issues",
@@ -133,7 +133,7 @@
   "static_analysis_often_status": "Met",
   "static_analysis_often_justification": "Static analysis runs on every pull request and push, plus scheduled Scorecard and CodeQL runs.",
   "dynamic_analysis_status": "Met",
-  "dynamic_analysis_justification": "Continuous fuzzing runs via ClusterFuzzLite: cargo-fuzz targets for the parsers of untrusted input (ELF files, image archives, registry responses, GitHub release data, and the output of package managers and Go), listed in fuzz/README.md, run on pull requests (code-change mode) and on a batch schedule every other day.",
+  "dynamic_analysis_justification": "Continuous fuzzing runs via ClusterFuzzLite: cargo-fuzz targets for the parsers of untrusted input (ELF files, image archives, registry responses, GitHub release data, and the output of package managers and Go), listed in fuzz/README.md, run on a pull request that changes the code, the fuzz targets or the dependencies when it is opened, reopened or marked ready for review (code-change mode, not again after each push), and on the main branch every other day (batch mode).",
   "dynamic_analysis_unsafe_status": "Met",
   "dynamic_analysis_unsafe_justification": "The fuzz targets build with AddressSanitizer, and the program is memory-safe Rust, apart from a few `unsafe` blocks for process, signal and Landlock calls in `src/proc.rs` and `src/confine.rs`. So memory-safety defect classes are guarded both at compile time and during fuzzing.",
   "dynamic_analysis_enable_assertions_status": "Met",
