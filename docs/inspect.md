@@ -306,10 +306,12 @@ names what it refused. These can hit honest input:
 - a layer that Docker wrote with
   [a rare set of file capabilities](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer)
   on a file whose path is over 100 characters or not ASCII. That section says how to get the files.
+- a layer that Docker wrote with a file whose path holds a newline and is over 100 characters or not
+  ASCII. The same section says how to get the files.
 - in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
-Apart from that archive and that layer, Docker, BuildKit, skopeo and `pack --oci-archive` write no
+Apart from that archive and those layers, Docker, BuildKit, skopeo and `pack --oci-archive` write no
 such content. So do not run a refused image until you know who built it, or that the cause of the
 refusal is harmless.
 

@@ -1671,8 +1671,8 @@ entry anyway.
 
 Now `unpack` refuses a layer with a PAX record that has a wrong length or no `=`, and exits `1`. It
 refuses the layer before it writes any file from it, and the error names the entry. Docker's tar
-reader refuses such a record too. It also refuses some that `unpack` still reads, such as a user name
-with a zero byte, or an empty line after the last record.
+reader refuses such a record too. Docker also refuses some that `unpack` still reads, such as a user
+name with a zero byte, or an empty line after the last record.
 
 From 2.0.1 through 2.7.4, `unpack` took each newline as the end of a record. So it refused a layer
 with a newline in the value of a record, which Docker loads. The binary value of the
@@ -1683,9 +1683,9 @@ sparse record.
 Docker itself can write a layer that is still refused, in rare cases. An attribute value with an empty
 line, or with a newline at its end, hides the records after it from `unpack`. One of them is the path of
 the file, if it is over 100 characters or not ASCII. Docker stores file capabilities as such a value. It
-holds an empty line for a few sets, such as exactly `CAP_DAC_OVERRIDE`, `CAP_FOWNER`,
-`CAP_LINUX_IMMUTABLE` and `CAP_NET_BROADCAST`. To get the files of such an image, export a container
-of it:
+holds an empty line for some rare sets, such as `CAP_DAC_OVERRIDE`, `CAP_FOWNER`,
+`CAP_LINUX_IMMUTABLE` and `CAP_NET_BROADCAST` together. The path itself can also hold the newline, if it
+is over 100 characters or not ASCII. To get the files of such an image, export a container of it:
 
 ```sh
 docker load -i app.oci.tar                 # prints the name or the ID of the image
@@ -1695,8 +1695,8 @@ docker export unpacked | tar -x -C rootfs
 docker rm unpacked
 ```
 
-This `tar` applies no check of `unpack`, and it keeps setuid bits if you run it as root. So do it only
-for an image that you trust.
+Docker adds a few files of its own, such as `.dockerenv` and `etc/hosts`. This `tar` applies no check
+of `unpack`, and it keeps setuid bits if you run it as root. So do it only for an image that you trust.
 
 Through 2.5.0, `unpack` also read some well-formed records differently from Docker:
 
