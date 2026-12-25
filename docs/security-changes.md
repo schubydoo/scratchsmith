@@ -162,6 +162,9 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
 - Changed in 2.7.4:
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
+      a file whose path starts with `/gomodule-`, and an archive with a name of about 245
+      bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
 
 </details>
@@ -662,10 +665,15 @@ grype leaves out an archive that it cannot unpack
 [in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it, in a file that the
-gate never checked. Now the pack exits `1` if grype's log shows that. The log shows it for each file except a Nix database. This applies
-when `$TMPDIR` has too little room, when it is missing or read-only with `--no-build`, or when
-another error stops the write, such as a file size limit. Set `TMPDIR` to a writable directory with
-more room.
+gate never checked. Now the pack exits `1` if grype's log shows a write error that `pack` knows. The
+log shows it for each file except a Nix database. This applies when `$TMPDIR` has too little room,
+when it is missing or read-only with `--no-build`, or when another error stops the write, such as a
+file size limit. Set `TMPDIR` to a writable directory with more room.
+
+Through 2.7.3, the gate also passed in these two cases, and now the pack exits `1`. grype failed on its
+own folder in `$TMPDIR` for a file of the image whose path starts with `/gomodule-`: `pack` only
+warned. grype could not copy an archive with a name of about 245 bytes or more: `pack` said nothing.
+Give such an archive a shorter name.
 
 </details>
 

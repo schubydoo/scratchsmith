@@ -178,3 +178,10 @@ path = "fuzz_targets/registry_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "trace_log"
+path = "fuzz_targets/trace_log.rs"
+test = false
+doc = false
+bench = false
