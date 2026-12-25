@@ -3180,7 +3180,7 @@ fn an_included_fifo_whose_read_failed_is_not_read_again() {
             self.0.read(path)
         }
         fn read_object_in(&self, root: &Path, path: &Path, regular: bool) -> Result<ObjectRead> {
-            let (bytes, _) = read_bounded_open(root, path, regular, TEST_CAP)?;
+            let (bytes, _) = read_bounded_open(root, path, path, regular, TEST_CAP, false)?;
             Ok(ObjectRead {
                 info: link_info_of(path, &bytes)?,
                 pin: None,
