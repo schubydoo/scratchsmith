@@ -1256,6 +1256,295 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
     }
 }
 
+// Pack with `--sysroot base/root` and `args`: the warnings of a library that the loader does not find,
+// and the exit code of `at` in the image.
+fn unfound(base: &Path, args: &[String], at: &str) -> (Vec<String>, Option<i32>) {
+    let out = base.join("out");
+    let _ = std::fs::remove_dir_all(&out);
+    let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--format", "json", "-n", "-o"])
+        .args([&out, Path::new("--sysroot"), &base.join("root")])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(packed.status.code(), Some(0), "{args:?}: {}", text(&packed));
+    let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    let warnings = report["warnings"].as_array().unwrap().iter();
+    let warnings = warnings.map(|w| w.as_str().unwrap().to_string());
+    let warnings = warnings.filter(|w| w.contains("does not look"));
+    std::fs::create_dir_all(out.join("proc")).unwrap();
+    let ran = in_rootfs(&out, Path::new(at))
+        .output()
+        .expect("run unshare");
+    (warnings.collect(), ran.status.code())
+}
+
+// The warning that `from` needs `name`, with `lib` as the library in the image and `add` as the
+// `--add-file` for it.
+fn unfound_warning(from: &str, name: &str, lib: &str, effect: &str, add: &str) -> String {
+    format!(
+        "{from} needs `{name}`. The image has it at {lib}, where the loader does not look for it, so \
+         {effect}. Put it where the loader looks: --add-file {add}"
+    )
+}
+
+// TASK-748, TASK-774, TASK-782. The resolver finds a library under the root, and the image's loader
+// can look elsewhere for it: at a path with the root's prefix, or from another `$ORIGIN`. The pack then
+// warns, and only then, and with the --add-file that the warning names the program starts.
+#[test]
+fn a_sysroot_pack_warns_of_a_library_that_the_images_loader_does_not_find() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    // The directory in `/opt`, the DT_SONAME of the library, where it is under the directory, the
+    // search path, and whether the loader misses it from the program at its place without the prefix
+    // and at the one with it. It then looks at the library's path with the prefix.
+    let (entry, cached) = (format!("{r}/opt/entry"), format!("{r}/opt/cached"));
+    let name = format!("{r}/opt/name/f.so");
+    for (dir, soname, file, search, plain, prefixed) in [
+        ("origin", "f.so", "lib/f.so", "$ORIGIN/lib", false, true),
+        ("lib", "libf.so", "lib/libf.so", "$ORIGIN/lib", false, false),
+        ("needed", "$ORIGIN/f.so", "f.so", "/none", false, true),
+        ("entry", "f.so", "f.so", &entry, true, true),
+        ("cached", "libf.so", "libf.so", &cached, false, false),
+        ("name", &name, "f.so", "/none", true, true),
+    ] {
+        let (prog, lib) = (format!("/opt/{dir}/prog"), format!("/opt/{dir}/{file}"));
+        let (host, host_lib) = (format!("{r}{prog}"), format!("{r}{lib}"));
+        let link = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        link_with(Path::new(&host), Path::new(&host_lib), soname, &link);
+        let advised = format!("{host_lib}:{host_lib}");
+        let add = |dst: &str| vec!["--add-binary".into(), format!("{host}:{dst}"), bin.into()];
+        for (mut args, at, missed) in [
+            (vec![host.clone()], &prog, plain),
+            (add(&prog), &prog, plain),
+            (add(&host), &host, prefixed),
+        ] {
+            let effect = format!("{at} cannot start");
+            let warning = unfound_warning(at, soname, &lib, &effect, &advised);
+            let want = if missed {
+                (vec![warning], Some(127))
+            } else {
+                (vec![], Some(7))
+            };
+            assert_eq!(unfound(&base, &args, at), want, "{dir}");
+            args.extend(["--add-file".into(), advised.clone()]);
+            assert_eq!(unfound(&base, &args, at), (vec![], Some(7)), "{dir}");
+        }
+    }
+    // The image's LD_LIBRARY_PATH counts too.
+    let env = "LD_LIBRARY_PATH=/none:/opt/entry".to_string();
+    let args = ["--env".into(), env, format!("{entry}/prog")];
+    assert_eq!(unfound(&base, &args, bin).0, Vec::<String>::new());
+}
+
+// As above, for what a library needs: one that the program loads at its start, and one that a
+// program can open later (`--include`, `--add-binary`).
+#[test]
+fn a_sysroot_pack_warns_of_what_a_library_does_not_find_in_the_image() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    let calls_f = "int f(void);int g(void){return f();}";
+    // The resolver finds `f.so` only in the directory that `$ORIGIN` names on the host.
+    let deep = format!("/x{r}/opt/y/lib/f.so");
+    let f = format!("{r}{deep}");
+    let (y, prog) = (format!("{r}/opt/y/y.so"), format!("{r}/opt/y/prog"));
+    build(Path::new(&f), "f.so", "int f(void){return 7;}", &[]);
+    let link = [&*f, "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib"];
+    build(Path::new(&y), "y.so", calls_f, &link);
+    let link = [&*y, "-Wl,--enable-new-dtags,-rpath,/opt/y"];
+    let main = "int g(void);int main(void){return g();}";
+    build(Path::new(&prog), "", main, &link);
+    let add = format!("{f}:/x/opt/y/lib/f.so");
+    let of_y = |effect: &str| unfound_warning("/opt/y/y.so", "f.so", &deep, effect, &add);
+
+    let at = "/opt/y/prog";
+    let want = (vec![of_y("/opt/y/prog cannot start")], Some(127));
+    assert_eq!(unfound(&base, std::slice::from_ref(&prog), at), want);
+    let advised = ["--add-file".into(), add.clone(), prog];
+    assert_eq!(unfound(&base, &advised, at), (vec![], Some(7)));
+    let args = ["--include".into(), "/opt/y/y.so".into(), bin.into()];
+    let want = of_y("a program cannot open /opt/y/y.so");
+    assert_eq!(unfound(&base, &args, bin).0, [want]);
+
+    // An added library that keeps the prefix.
+    let (z, lib) = (format!("{r}/opt/z/z.so"), "/opt/z/lib/f.so");
+    let host_lib = format!("{r}{lib}");
+    build(Path::new(&host_lib), "f.so", "int f(void){return 7;}", &[]);
+    let link = [&*host_lib, "-Wl,--enable-new-dtags,-rpath,$ORIGIN/lib"];
+    build(Path::new(&z), "z.so", calls_f, &link);
+    let args = ["--add-binary".into(), format!("{z}:{z}"), bin.into()];
+    let effect = format!("a program cannot open {z}");
+    let add = format!("{host_lib}:{host_lib}");
+    let want = unfound_warning(&z, "f.so", lib, &effect, &add);
+    assert_eq!(unfound(&base, &args, bin).0, [want]);
+}
+
+// The names and paths that the check reads as the loader does: one text that names two files, a
+// library that names itself, and a `..`.
+#[test]
+fn a_sysroot_pack_reads_the_names_of_a_library_as_the_images_loader_does() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    let (f_c, calls_f) = (
+        "int f(void){return 7;}",
+        "int f(void);int g(void){return f();}",
+    );
+    let main = "int f(void);int main(void){return f();}";
+
+    // The program finds `$ORIGIN/f.so` beside it, and an added library with the same name does not.
+    let (prog, z) = (format!("{r}/opt/two/prog"), format!("{r}/opt/two/z.so"));
+    let f = format!("{r}/opt/two/f.so");
+    link_with(
+        Path::new(&prog),
+        Path::new(&f),
+        "$ORIGIN/f.so",
+        "-Wl,-rpath,/none",
+    );
+    build(Path::new(&z), "z.so", calls_f, &[&f]);
+    let args = ["--add-binary".into(), format!("{z}:{z}"), prog];
+    let effect = format!("a program cannot open {z}");
+    let add = format!("{f}:{f}");
+    let want = unfound_warning(&z, "$ORIGIN/f.so", "/opt/two/f.so", &effect, &add);
+    assert_eq!(
+        unfound(&base, &args, "/opt/two/prog"),
+        (vec![want], Some(7))
+    );
+
+    // `a.so` needs itself by a path that gets longer each time.
+    let (own, itself) = (
+        format!("{r}/opt/self/a.so"),
+        format!("{r}/opt/self/stub.so"),
+    );
+    build(Path::new(&itself), "$ORIGIN/x/../a.so", "", &[]);
+    build(
+        Path::new(&own),
+        "a.so",
+        f_c,
+        &["-Wl,--no-as-needed", &itself],
+    );
+    let prog = format!("{r}/opt/self/prog");
+    build(Path::new(&prog), "", main, &[&own, "-Wl,-rpath,/opt/self"]);
+    std::fs::create_dir(format!("{r}/opt/self/x")).unwrap();
+    let keep = |at: &str| vec!["--add-file".to_string(), format!("{r}/etc/keep:{at}/keep")];
+    std::fs::create_dir_all(format!("{r}/etc")).unwrap();
+    std::fs::write(format!("{r}/etc/keep"), "x").unwrap();
+    let args = [keep("/opt/self/x"), vec![prog]].concat();
+    assert_eq!(unfound(&base, &args, "/opt/self/prog"), (vec![], Some(7)));
+
+    // The loader's `..` needs the folder that it leaves.
+    let (sub, f) = (format!("{r}/opt/up/sub"), format!("{r}/opt/up/f.so"));
+    let (name, prog) = (format!("{sub}/../f.so"), format!("{r}/opt/up/prog"));
+    std::fs::create_dir_all(&sub).unwrap();
+    link_with(Path::new(&prog), Path::new(&f), &name, "-Wl,-rpath,/none");
+    // A soname with a `..` is refused.
+    build(Path::new(&f), "f.so", f_c, &[]);
+    let at = "/opt/up/prog";
+    let add = format!(
+        "{f}:{f}. The loader opens it as {name}, so the image also needs each folder before a `..`"
+    );
+    let want = unfound_warning(at, &name, "/opt/up/f.so", "/opt/up/prog cannot start", &add);
+    assert_eq!(
+        unfound(&base, std::slice::from_ref(&prog), at),
+        (vec![want], Some(127))
+    );
+    let args = [
+        keep(&sub),
+        vec!["--add-file".into(), format!("{f}:{f}"), prog],
+    ]
+    .concat();
+    assert_eq!(unfound(&base, &args, at), (vec![], Some(7)));
+}
+
+// The loader reads `$ORIGIN` in LD_LIBRARY_PATH from the program, also for a library in another folder.
+#[test]
+fn a_sysroot_pack_reads_ld_library_path_as_the_images_loader_does() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    let calls_f = "int f(void);int g(void){return f();}";
+    let (lib, user) = (
+        format!("{r}/opt/env/lib/e.so"),
+        format!("{r}/opt/env/sub/g.so"),
+    );
+    build(Path::new(&lib), "e.so", "int f(void){return 7;}", &[]);
+    build(
+        Path::new(&user),
+        "g.so",
+        calls_f,
+        &[&lib, &format!("-Wl,-rpath,{r}/opt/env/lib")],
+    );
+    let (prog, at) = (format!("{r}/opt/env/prog"), "/opt/env/prog");
+    let main = "int g(void);int main(void){return g();}";
+    build(
+        Path::new(&prog),
+        "",
+        main,
+        &[&user, "-Wl,-rpath,/opt/env/sub"],
+    );
+    let env = "LD_LIBRARY_PATH=$ORIGIN/lib";
+    let args = ["--env".into(), env.into(), prog.clone()];
+    assert_eq!(unfound(&base, &args, at).0, Vec::<String>::new());
+    let mut ran = in_rootfs(&base.join("out"), Path::new(at));
+    let (key, value) = env.split_once('=').unwrap();
+    assert_eq!(ran.env(key, value).status().unwrap().code(), Some(7));
+
+    // The last LD_LIBRARY_PATH counts. An empty one is none, and not the working directory.
+    let args = [
+        "--add-file",
+        &format!("{lib}:/e.so"),
+        "--env",
+        env,
+        "--env",
+        "LD_LIBRARY_PATH=",
+        &prog,
+    ];
+    let (warned, ran) = unfound(&base, &args.map(String::from), at);
+    assert_eq!((warned.len(), ran), (1, Some(127)), "{warned:?}");
+}
+
 // Build a program (no `soname`) or a library at `at` from `code`, linked with `args`.
 fn build(at: &Path, soname: &str, code: &str, args: &[&str]) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();

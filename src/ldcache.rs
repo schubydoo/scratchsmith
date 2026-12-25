@@ -7,12 +7,12 @@
 //! `search_order` picks the order of the directories for both.
 
 use crate::display::printable;
+use crate::elf::Elf;
 use crate::resolver::{canonical_in, is_dso};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
-use goblin::elf::Elf;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -80,7 +80,7 @@ pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>
 /// Make the soname links by the rules of `ldconfig -r root` on a `machine` host, each in the
 /// directory of its library. The names come from the files, so `ldconfig` itself runs with `-X` and
 /// makes no link. A name too long for a file gets no link, as with `ldconfig`. `ldconfig` can also
-/// link a name that holds a `/` and a file that goblin cannot parse, such as one whose soname is
+/// link a name that holds a `/` and a file that [`crate::elf`] cannot parse, such as one whose soname is
 /// not UTF-8; they get no link here. On a host other than `x86_64` there can be more links than
 /// `ldconfig` makes.
 ///
@@ -157,10 +157,10 @@ fn sort(entries: &mut [Entry], signed: bool) {
 
 /// Put `entries` of a scan for `machine` in the cache order that a scan of `dirs` gives.
 pub(crate) fn reorder(entries: &mut [Entry], dirs: &[PathBuf], machine: u16) {
-    let index = index(dirs);
+    let positions = positions(dirs);
     entries.sort_by_key(|e| {
         e.dir()
-            .and_then(|dir| index.get(dir))
+            .and_then(|dir| positions.get(dir))
             .map_or(dirs.len(), |at| *at)
     });
     sort(
@@ -169,7 +169,7 @@ pub(crate) fn reorder(entries: &mut [Entry], dirs: &[PathBuf], machine: u16) {
     );
 }
 
-fn index(dirs: &[PathBuf]) -> HashMap<&Path, usize> {
+fn positions(dirs: &[PathBuf]) -> HashMap<&Path, usize> {
     dirs.iter().map(PathBuf::as_path).zip(0..).collect()
 }
 
@@ -293,7 +293,7 @@ fn search_dir(
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let Some((mut soname, flags)) = std::fs::read(&real)
+        let Some((mut soname, flags)) = crate::resolver::read_elf(&real)
             .ok()
             .and_then(|b| dso_soname(&b, wanted, n))
         else {
@@ -840,10 +840,10 @@ pub(crate) fn search_order<'a>(
     machine: u16,
     wishes: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Vec<PathBuf> {
-    let index = index(dirs);
+    let positions = positions(dirs);
     let mut holders: HashMap<&[u8], BTreeSet<usize>> = HashMap::new();
     for e in entries.iter().filter(|e| e.fits(machine)) {
-        if let Some(&at) = e.dir().and_then(|dir| index.get(dir)) {
+        if let Some(&at) = e.dir().and_then(|dir| positions.get(dir)) {
             holders.entry(&e.soname).or_default().insert(at);
         }
     }
@@ -851,7 +851,7 @@ pub(crate) fn search_order<'a>(
     // The directories that a wish puts before each one.
     let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); dirs.len()];
     for (soname, dir) in wishes {
-        let Some(first) = index.get(dir) else {
+        let Some(first) = positions.get(dir) else {
             continue;
         };
         let soname = soname.as_bytes();
@@ -1043,6 +1043,46 @@ pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
     out.extend_from_slice(&table);
     out.extend_from_slice(&strings);
     Ok(out)
+}
+
+/// The paths that a cache lists for each soname, in its order. The new format can follow an old one,
+/// as `ldconfig` before glibc 2.32 writes it. The file can be the user's own, so nothing is copied:
+/// many entries can share one long string. A name or path too long to open is left out.
+///
+/// # Errors
+///
+/// Fails if `bytes` holds no new-format cache, or if its entries run past the end.
+pub fn index(bytes: &[u8]) -> Result<HashMap<&[u8], Vec<&[u8]>>> {
+    const NAME_MAX: usize = 255;
+    const PATH_MAX: usize = 4096;
+    let start = bytes.windows(MAGIC.len()).position(|at| at == MAGIC);
+    // Its offsets count from its own header.
+    let bytes = &bytes[start.context("not a new-format ld.so.cache")?..];
+    let u32_at = |b: &[u8], o: usize| {
+        let word = b.get(o..o + 4).and_then(|word| word.try_into().ok());
+        word.map(|word| u32::from_le_bytes(word) as usize)
+    };
+    let cstr = |at: usize, max: usize| {
+        let rest = bytes.get(at..)?;
+        let end = rest.iter().take(max + 1).position(|&b| b == 0)?;
+        Some(&rest[..end])
+    };
+    let table = u32_at(bytes, 20)
+        .and_then(|n| n.checked_mul(ENTRY)?.checked_add(HEADER))
+        .and_then(|end| bytes.get(HEADER..end))
+        .context("truncated ld.so.cache")?;
+    let mut paths: HashMap<&[u8], Vec<&[u8]>> = HashMap::new();
+    for entry in table.as_chunks::<ENTRY>().0 {
+        let name = u32_at(entry, 4).and_then(|at| cstr(at, NAME_MAX));
+        let path = u32_at(entry, 8).and_then(|at| cstr(at, PATH_MAX));
+        if let (Some(name), Some(path)) = (name, path) {
+            let listed = paths.entry(name).or_default();
+            if listed.last() != Some(&path) {
+                listed.push(path);
+            }
+        }
+    }
+    Ok(paths)
 }
 
 /// Read back a new-format cache's entries. The tests compare a cache the host's `ldconfig`
@@ -2323,6 +2363,31 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let err = scan(tmp.path(), &[], goblin::elf::header::EM_RISCV).unwrap_err();
         assert!(err.to_string().contains("no loader cache format"), "{err}");
+    }
+
+    #[test]
+    fn index_reads_the_new_format_after_an_old_one_and_copies_no_string() {
+        let entry = |soname: &[u8], path: &[u8]| Entry {
+            soname: soname.to_vec(),
+            path: path.to_vec(),
+            flags: FLAG_ELF_LIBC6,
+        };
+        let entries = [
+            entry(b"liba.so", b"/opt/liba.so"),
+            entry(b"liba.so", b"/lib/liba.so"),
+            entry(&[b'n'; 256], b"/lib/n"),
+            entry(b"libp.so", &[b'/'; 4097]),
+        ];
+        let new = encode(&entries).unwrap();
+        // `ldconfig -c compat`, the default before glibc 2.32.
+        let old = [b"ld.so-1.7.0\0\0\0\0\0", &new[..]].concat();
+        let want: &[&[u8]] = &[b"/opt/liba.so", b"/lib/liba.so"];
+        for bytes in [&new, &old] {
+            let paths = index(bytes).unwrap();
+            assert_eq!((paths.len(), &paths[&b"liba.so"[..]][..]), (1, want));
+        }
+        assert!(index(b"ld.so-1.7.0").is_err());
+        assert!(index(&new[..HEADER + ENTRY]).is_err());
     }
 
     #[test]
