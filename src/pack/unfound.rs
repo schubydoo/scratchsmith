@@ -174,10 +174,11 @@ impl<'a> Search<'a> {
         let info = self.loads.objects.get(real);
         let library_path = info.map_or(Vec::new(), |info| {
             let env = self.image.env.iter();
-            let env = env.filter_map(|var| var.strip_prefix("LD_LIBRARY_PATH="));
-            // An empty entry is the working directory, but the loader ignores an empty list.
-            let env = env.filter(|list| !list.is_empty());
-            let entries = env.flat_map(|list| list.split([':', ';']));
+            let mut env = env.filter_map(|var| var.strip_prefix("LD_LIBRARY_PATH="));
+            // The image keeps the last one. An empty entry is the working directory, but the loader
+            // ignores an empty list.
+            let env = env.next_back().filter(|list| !list.is_empty());
+            let entries = env.into_iter().flat_map(|list| list.split([':', ';']));
             entries
                 .flat_map(|entry| self.expand(entry, &at, info))
                 .collect()
