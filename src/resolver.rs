@@ -4788,7 +4788,9 @@ fn canonical(path: &Path) -> PathBuf {
 /// user supplied, so its link values are untrusted: none may lead the walk to a host file.
 ///
 /// With `root` at `/`, or an absolute `path` outside `root`, this is `canonical`, the host's own
-/// walk. Under another root it is `None` for a relative `path`, and when a part is missing or
+/// walk. But if that walk meets a link in `root` and ends outside it, `path` is walked in `root` from
+/// the first such link, also when a `..` of `path` and not the link leads out.
+/// Under another root it is `None` for a relative `path`, and when a part is missing or
 /// the links loop (40 links, the kernel's own limit). The caller takes that as missing: `path` itself may still lead to a
 /// host file through a link, so it is never a fallback.
 #[must_use]
@@ -4800,7 +4802,19 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
         // A relative path names no place in the root, and the host's walk would read it from
         // the working directory (TASK-355). Only an absolute path outside the root is a host
         // file the caller meant.
-        return path.is_absolute().then(|| canonical(path));
+        if !path.is_absolute() {
+            return None;
+        }
+        // The host's walk stands if it ends in the root, or met no link there. After such a link, the
+        // rest is walked as in a chroot, so the link leads to no host file (TASK-955).
+        let real = canonical(path);
+        if real.starts_with(root) {
+            return Some(real);
+        }
+        return match link_in(root, path) {
+            Some(link) => walk_links(root, link.strip_prefix(root).ok()?, None),
+            None => Some(real),
+        };
     };
     walk_links(root, rel, None)
 }
@@ -4983,6 +4997,10 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     // `$ORIGIN` is the directory the object was found in, which can hold only a link to `from`.
     if name.is_relative() && edge.opened.is_none() {
         let _ = write!(read, ", from the directory of {}", show(&edge.from));
+    }
+    // The host shows a file there, so say why it does not count.
+    if !at.starts_with(root) && at.exists() && !exists_in(root, &at) {
+        let _ = write!(read, ": {NOT_IN_ROOT}");
     }
     Some(read)
 }

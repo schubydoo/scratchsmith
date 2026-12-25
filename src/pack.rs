@@ -3824,16 +3824,15 @@ mod tests {
             if n == 1 {
                 let github = Some(fetched_by(Ecosystem::Github));
                 packed("tool", "../../lib/libthere.so", github).unwrap();
-                // From outside the root the path is a host path, also when it leads into the root.
+                // From outside the root the path is a host path, also when it leads into the root. But a
+                // link in the root takes it to no host file (TASK-955).
                 let inside = |name: &str| base.join("root/usr/lib").join(name);
                 assert_eq!(
                     packed("tool", "../../../root/usr/lib/libthere.so", go()),
                     Ok(vec![inside("libthere.so")])
                 );
-                assert_eq!(
-                    packed("tool", "../../../root/usr/lib/libhost.so", go()),
-                    Ok(vec![inside("libhost.so"), lib("libfoo.so")])
-                );
+                let err = packed("tool", "../../../root/usr/lib/libhost.so", go()).unwrap_err();
+                assert!(err.contains(resolver::NOT_IN_ROOT), "{err}");
             }
             for (program, include, missing) in [
                 ("tool", "../../lib/libinherits.so", "libbar.so"),
