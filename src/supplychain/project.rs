@@ -17,9 +17,9 @@ const KEY: &str = "fail-on-severity";
 // A configuration is small, and this one can come from someone else.
 const SIZE_LIMIT: u64 = 1 << 20;
 
-// The value is in a form that is not read. No detail: an error of a parser quotes the file.
+/// The value is in a form that is not read. No detail: an error of a parser quotes the file.
 #[derive(Debug, PartialEq, Eq)]
-struct Unread;
+pub struct Unread;
 
 /// Whether the user named a configuration of `tool` in its variable. The tool then searches for no
 /// other one. It drops an entry that is empty or holds only whitespace, also of Unicode.
@@ -169,12 +169,10 @@ fn first_threshold(files: &[String], set: &str) -> Result<Option<Severity>> {
 }
 
 fn threshold_in(path: &Path) -> Result<Option<Severity>, Unread> {
-    let parse = match path.extension().and_then(|ext| ext.to_str()) {
-        Some("json") => json_threshold,
-        Some("toml") => toml_threshold,
-        Some("yaml" | "yml") => yaml_threshold,
+    let kind = path.extension().and_then(|ext| ext.to_str());
+    let Some(kind @ ("json" | "toml" | "yaml" | "yml")) = kind else {
         // The key cannot be set there: a name has no `-`.
-        _ => return Ok(None),
+        return Ok(None);
     };
     // A pipe at the path must not block the open.
     let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
@@ -196,7 +194,21 @@ fn threshold_in(path: &Path) -> Result<Option<Severity>, Unread> {
     if read.map_err(|_| Unread)? as u64 > SIZE_LIMIT {
         return Err(Unread);
     }
-    parse(&text)
+    project_threshold(kind, &text)
+}
+
+/// The `fail-on-severity` in `text`, a grype configuration of a project whose name ends in `kind`:
+/// `json`, `toml`, or else YAML. The text is untrusted. Public for the `grype_config` fuzz target.
+///
+/// # Errors
+///
+/// Fails when `text` has the key in a form that is not read, or is no JSON or TOML of that `kind`.
+pub fn project_threshold(kind: &str, text: &str) -> Result<Option<Severity>, Unread> {
+    match kind {
+        "json" => json_threshold(text),
+        "toml" => toml_threshold(text),
+        _ => yaml_threshold(text),
+    }
 }
 
 fn severity(value: &str) -> Result<Option<Severity>, Unread> {

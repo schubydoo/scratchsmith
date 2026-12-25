@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod project;
 pub(crate) use project::project_configuration;
+pub use project::{project_threshold, Unread};
 
 /// SBOM output format. `CycloneDX` is the default (better security-tool support);
 /// SPDX is offered for license/compliance consumers.
