@@ -25,6 +25,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.7.4 | `verify` ignores [cosign variables that replace what it checks](security-changes.md#cosign-variable-in-verify), such as `COSIGN_KEY`. A job that set it to check a signature by a key now fails | Run `cosign verify --key` for that image |
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |
 | 2.7.3 | With cosign 3 before 3.1.6, `verify` now fails for an image that has [an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature). Other versions of cosign refused it before | Sign the digest of the image with `cosign sign` |
 | 2.7.3 | In `verify --certificate-identity-regexp`, each alternative of a pattern with <code>&#124;</code> [matches only at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored) | Write what can come before it, as in <code>^(a&#124;.&#42;b)$</code> |
