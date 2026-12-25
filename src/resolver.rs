@@ -1760,13 +1760,14 @@ pub(crate) fn lstat_in(
 }
 
 thread_local! {
-    // The root `hold_root` opened for this pack, and that path.
+    // The root `hold_root` opened for this `pack` or `graph`, and that path.
     static HELD_ROOT: std::cell::RefCell<Option<(PathBuf, rustix::fd::OwnedFd)>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Holds the `--sysroot` root open while it lives, so each [`open_in`] and [`lstat_in`] in the
-/// root during one pack starts from this directory, not a second lookup of the path (TASK-563).
+/// root during one `pack` or `graph` starts from this directory, not a second lookup of the path
+/// (TASK-563).
 /// The walks of `canonical_in` still read the root by path. The hold is per thread and matches
 /// the root by its exact path, so an open on another thread, or under another spelling of the
 /// root, opens the path again. Dropping it ends the hold.

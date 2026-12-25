@@ -882,6 +882,51 @@ fn a_miss_names_an_entry_that_was_skipped() {
     assert!(hints[0].contains(&split.display().to_string()), "{hints:?}");
 }
 
+// Under a root, an entry is read as the chroot names it, and then with the host's path of the root.
+#[test]
+fn the_note_on_a_long_entry_says_which_reading_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let hints = |root: &Path, count: usize| {
+        setup(root);
+        let exe = root.join("d".repeat(200)).join("exe");
+        touch(&exe);
+        let runpath = "$ORIGIN".repeat(count);
+        let infos = HashMap::from([(exe.clone(), bin(&["liba.so"], &[], &[&runpath]))]);
+        let start = format!("an entry of the search path in {} ", exe.display());
+        let hints = resolve(&exe, root, infos).hints;
+        let ends = hints.iter().map(|hint| hint.strip_prefix(&start).unwrap());
+        ends.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let skipped = "is skipped, because `$ORIGIN` makes it longer than 4096 bytes.";
+    let chroot_only = "is searched only as in a chroot, because the path of the root makes it \
+                       longer than 4096 bytes.";
+    // An origin of 201 bytes in the chroot: 20 of them fit, and the root's path adds the rest.
+    let root = base.join("r".repeat(100));
+    assert_eq!(hints(&root, 10), [""; 0]);
+    assert_eq!(hints(&root, 20), [chroot_only]);
+    assert_eq!(hints(&root, 21), [skipped]);
+    // A `:` in the root's path splits only the host's reading, into short paths.
+    let root = base.join("r:r");
+    assert_eq!(hints(&root, 20), [""; 0]);
+    assert_eq!(hints(&root, 21), [skipped]);
+}
+
+// musl splits `$ORIGIN` at the `:`, and so finds the library as the walk does.
+#[test]
+fn a_library_beside_a_directory_with_a_colon_gives_no_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    setup(root);
+    let (exe, liba) = (root.join("a:b/exe"), root.join("a/liba.so"));
+    touch(&exe);
+    touch(&liba);
+    let infos = HashMap::from([(exe.clone(), bin(&["liba.so"], &[], &["$ORIGIN"]))]);
+    let res = resolve(&exe, root, infos);
+    assert_eq!(path_of(&res, "liba.so"), liba);
+    assert_eq!(res.arch_warnings, [""; 0]);
+}
+
 // TASK-953. The origin of each library holds a `:`, or the text of the one before it.
 #[test]
 fn an_origin_that_splits_does_not_grow_with_each_library() {
@@ -968,6 +1013,11 @@ fn a_candidate_is_found_as_the_walk_finds_it() {
             let at = root.join(path);
             assert_eq!(exists_in(root, &at), found, "{how}: {path}");
             assert_eq!(found_in(root, &at), found, "{how}: {path}");
+        }
+        // The root itself, as the needed name `.` with the entry `/` gives it.
+        for at in [root.clone(), root.join("").join("."), root.join("dir/..")] {
+            assert!(exists_in(root, &at), "{how}: {}", at.display());
+            assert!(found_in(root, &at), "{how}: {}", at.display());
         }
         // A path outside the root is the host's.
         for (path, found) in [("host/name", true), ("host/no", false)] {

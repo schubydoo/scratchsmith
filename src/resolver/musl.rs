@@ -292,11 +292,19 @@ impl OwnPath {
         dirs.filter(|dir| !first.contains(dir)).collect()
     }
 
-    // Whether the walk skips a path of some entry, because it is over ENTRY_MAX.
-    fn skips(&self) -> bool {
-        let origins = || std::iter::once(&self.searched).chain(&self.kept);
-        self.entries()
-            .any(|entry| origins().any(|origin| origin.expand(entry).contains(&None)))
+    // Why the walk skips a path of some entry, if one is over ENTRY_MAX: the end of a note.
+    fn skips(&self) -> Option<&'static str> {
+        let over = |origin: &Origin| {
+            let mut entries = self.entries();
+            entries.any(|entry| origin.expand(entry).contains(&None))
+        };
+        if over(&self.searched) {
+            return Some("is skipped, because `$ORIGIN` makes it longer than");
+        }
+        let kept = self.kept.as_ref().filter(|kept| over(kept));
+        kept.map(|_| {
+            "is searched only as in a chroot, because the path of the root makes it longer than"
+        })
     }
 
     // The directories that the walk searches, in order.
@@ -337,14 +345,16 @@ fn other_token(raw: &str) -> Option<&str> {
 
 // `exists_in`, but for a path in a `--sysroot` root, the kernel looks the whole path up first. Most
 // paths of a search name no file, and the walk of `exists_in` takes a call for each part of one. The
-// lookup takes three calls, whatever the length: a copy of the held root, openat2 and a close.
+// lookup takes three calls, whatever the length: a copy of the held root, openat2 and a close. openat2
+// takes no empty path, so the root itself goes to the walk.
 fn found_in(root: &Path, path: &Path) -> bool {
     let missing = || {
         let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC;
         open_flags_in(root, path, flags, |_| Err(std::io::ErrorKind::Other.into()))
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     };
-    (is_host(root) || !path.starts_with(root) || !missing()) && exists_in(root, path)
+    let quick = !is_host(root) && path.starts_with(root) && path != root;
+    !(quick && missing()) && exists_in(root, path)
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the
@@ -999,10 +1009,12 @@ impl<'a> MuslWalk<'a> {
             push_unique(&mut self.resolution.hints, hint);
         }
         let lists = object.for_children.lists();
-        for path in lists.filter(|path| is_bare(name) && path.skips()) {
+        for path in lists.filter(|_| is_bare(name)) {
+            let Some(why) = path.skips() else {
+                continue;
+            };
             let hint = format!(
-                "an entry of the search path in {} is skipped, because `$ORIGIN` makes it longer \
-                 than {ENTRY_MAX} bytes.",
+                "an entry of the search path in {} {why} {ENTRY_MAX} bytes.",
                 printable(&path.object)
             );
             push_unique(&mut self.resolution.hints, hint);
