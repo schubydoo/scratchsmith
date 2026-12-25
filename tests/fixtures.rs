@@ -80,7 +80,7 @@ fn build_fixture(dir: &Path, app_name: &str, dtag_flag: &str) -> PathBuf {
 }
 
 #[test]
-fn goblin_reads_rpath_and_runpath_as_the_linker_emits_them() {
+fn rpath_and_runpath_are_read_as_the_linker_emits_them() {
     if !cc_available() {
         skip_required("no C compiler");
         return;

@@ -22,6 +22,8 @@ serde_json = "1"
 # bearer_realm checks scratchsmith's challenge parse against oci-client's parser. Features off, as
 # oci-client takes it, so no dependency joins the lock.
 http-auth = { version = "0.1", default-features = false }
+# registry_text plants its secrets in URLs as reqwest writes them.
+url = "2"
 
 [dependencies.scratchsmith]
 path = ".."
@@ -166,6 +168,13 @@ bench = false
 [[bin]]
 name = "stage_files"
 path = "fuzz_targets/stage_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "registry_text"
+path = "fuzz_targets/registry_text.rs"
 test = false
 doc = false
 bench = false
