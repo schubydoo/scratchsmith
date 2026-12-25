@@ -3382,7 +3382,7 @@ fn ldconfig_changes_nothing_outside_the_staging_root() {
         assert!(err.contains(&format!("has the soname {soname},")), "{err}");
 
         crate::ldcache::link_sonames(&dest, &["/usr/lib".into()], machine).unwrap();
-        run_ldconfig(&dest, LDCONFIG_LIMIT).unwrap();
+        run_ldconfig(&dest, &[], LDCONFIG_LIMIT).unwrap();
         assert!(dest.join("etc/ld.so.cache").exists());
         assert!(!kept.is_symlink(), "{name}");
         assert_eq!(fs::read(&kept).unwrap(), b"KEPT", "{name}");
@@ -3416,7 +3416,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
     }
     let made = Command::new("mkfifo").arg(dest.join("pipe")).status();
     assert!(made.unwrap().success());
-    let warnings = generate_ld_cache(&dest, &res).unwrap();
+    let (warnings, _) = generate_ld_cache(&dest, &res).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap(),
         "/opt/a b\n/opt/a=b\n/opt/c#/lib\n"
@@ -3429,6 +3429,214 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
         "{warning}"
     );
     assert!(!warning.contains('\n'), "{warning}");
+}
+
+// Two copies of a soname. The needed name comes from the cache, so the directory of the resolved copy
+// goes first there, for the host's loader and for one of another architecture. A copy that a search
+// entry finds in the image asks for nothing, unless the entry leads there over a link that the image
+// lacks. The list keeps the bytes of a name that is not UTF-8.
+#[test]
+fn the_cache_leads_to_the_copy_that_the_resolver_picked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xff"));
+    let (own, system) = (odd.join("libz.so.1"), Path::new("/usr/lib/libz.so.1"));
+    let host = crate::resolver::host_machine();
+    for (at, machine) in [host, foreign_machine()].into_iter().enumerate() {
+        let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"libz.so.1"));
+        let source = make_file(&base.join(format!("{at}/ld.so")), &bytes);
+        let first = |edges: Vec<crate::resolver::DepEdge>| {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let libs = [own.as_path(), system].map(|path| {
+                make_file(&under(&dest, path), &bytes);
+                ResolvedLib {
+                    soname: "libz.so.1".into(),
+                    path: path.to_path_buf(),
+                }
+            });
+            let res = Resolution {
+                libs: libs.into(),
+                edges,
+                ..with_interp("/lib/ld.so", &source)
+            };
+            generate_ld_cache(&dest, &res).unwrap();
+            let conf = fs::read(dest.join("etc/ld.so.conf")).unwrap();
+            let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+            let entries = crate::ldcache::parse(&cache).unwrap();
+            let entry = entries.into_iter().find(|e| e.soname == b"libz.so.1");
+            (
+                conf,
+                PathBuf::from(std::ffi::OsStr::from_bytes(&entry.unwrap().path)),
+            )
+        };
+        let needs = |to: &Path, searched: Option<&Path>, declared| crate::resolver::DepEdge {
+            beside_file: true,
+            declared,
+            searched: searched.map(Path::to_path_buf),
+            ..edge(Path::new("/app"), "libz.so.1", to)
+        };
+        let sorted = (b"/lib\n/opt/\xff\n/usr/lib\n".to_vec(), own.clone());
+        let moved = (
+            b"/lib\n/usr/lib\n/opt/\xff\n".to_vec(),
+            system.to_path_buf(),
+        );
+        assert_eq!(first(vec![needs(&own, None, true)]), sorted, "{machine}");
+        assert_eq!(first(vec![needs(system, None, true)]), moved, "{machine}");
+        let by_entry = needs(&own, Some(&own), true);
+        assert_eq!(first(vec![by_entry, needs(system, None, true)]), moved);
+        let over_link = needs(&own, Some(Path::new("/opt/link/libz.so.1")), true);
+        assert_eq!(first(vec![over_link, needs(system, None, true)]), sorted);
+        // What an ELF needs goes before an `--include`.
+        let include = needs(system, None, false);
+        assert_eq!(first(vec![include, needs(&own, None, true)]), sorted);
+    }
+}
+
+// Two programs that need different copies from the cache: one warning for the one that gets the other
+// copy, also when two of its files need the name, and none for a program with a search entry. A copy
+// under another soname has no entry in the cache, so its program gets the other one too. The chain
+// holds two sonames, and the order for the first one decides the second.
+#[test]
+fn a_program_that_gets_another_copy_from_the_cache_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let host = crate::resolver::host_machine();
+    let warning = |program: &str, soname: &str, got: &str, found: &str, from: &str| {
+        format!(
+            "in the image, {program} loads {got}/{soname} for `{soname}`, not {found}/{soname}, \
+             which `pack` found for it, because the programs there share one loader cache. To \
+             change that, list {found} in the RPATH of {from}, or in its RUNPATH if it has one."
+        )
+    };
+    for machine in [host, foreign_machine()] {
+        let source = base.join(format!("{machine}/ld.so"));
+        make_file(
+            &source,
+            &crate::ldcache::tests::tiny_dso_bytes(machine, None),
+        );
+        let object = |e: &DepEdge| {
+            let info = crate::resolver::read_elf_info(&source).unwrap();
+            let versions = crate::resolver::SymbolVersions::default();
+            (e.from.clone(), crate::resolver::Object { info, versions })
+        };
+        let warnings = |files: &[(&str, &str)], edges: Vec<DepEdge>| {
+            let dest = base.join("dest");
+            let _ = fs::remove_dir_all(&dest);
+            let libs = files.iter().map(|(path, soname)| {
+                let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(soname.as_bytes()));
+                make_file(&under(&dest, Path::new(path)), &bytes);
+                ResolvedLib {
+                    soname: (*soname).into(),
+                    path: path.into(),
+                }
+            });
+            let res = Resolution {
+                libs: libs.collect(),
+                objects: edges.iter().map(object).collect(),
+                edges,
+                ..with_interp("/lib/ld.so", &source)
+            };
+            let copies = generate_ld_cache(&dest, &res).unwrap().1;
+            copy_warnings(&dest, &copies, |_, _| Vec::new())
+        };
+        let needs = |program: &str, from: &str, to: &str| DepEdge {
+            beside_file: true,
+            declared: true,
+            program: program.into(),
+            ..edge(
+                Path::new(from),
+                Path::new(to).file_name().unwrap().to_str().unwrap(),
+                Path::new(to),
+            )
+        };
+        let (a, b) = ("/a/libz.so.1", "/b/libz.so.1");
+        let two = [(a, "libz.so.1"), (b, "libz.so.1")];
+        let by_entry = DepEdge {
+            searched: Some(a.into()),
+            ..needs("/entry", "/entry", a)
+        };
+        let edges = vec![
+            needs("/main", "/main", b),
+            needs("/added", "/lib/liby.so", a),
+            needs("/added", "/added", a),
+            by_entry,
+        ];
+        let added = warning("/added", "libz.so.1", "/b", "/a", "/lib/liby.so");
+        assert_eq!(warnings(&two, edges), [added], "{machine}");
+
+        let misnamed = [(a, "libother.so.1"), (b, "libz.so.1")];
+        let main = warning("/main", "libz.so.1", "/b", "/a", "/main");
+        let edges = vec![needs("/main", "/main", a)];
+        assert_eq!(warnings(&misnamed, edges), [main], "{machine}");
+
+        let (x, y) = ("/a/libx.so.1", "/b/libx.so.1");
+        let chain = [two[0], two[1], (x, "libx.so.1"), (y, "libx.so.1")];
+        let edges = vec![needs("/main", "/main", b), needs("/added", "/added", x)];
+        let added = warning("/added", "libx.so.1", "/b", "/a", "/added");
+        assert_eq!(warnings(&chain, edges), [added], "{machine}");
+    }
+}
+
+// Two x86 types with one soname in one directory. ldconfig alone records the type of the entry that
+// the file system lists first. Ten sonames, with their files made in both orders, would not all come
+// out right by chance.
+#[test]
+fn the_cache_names_the_type_that_the_soname_link_leads_to() {
+    if crate::resolver::host_machine() != 62 {
+        crate::test_support::skip_optional("only the ldconfig of x86_64 takes the types of x86");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    let mut res = Resolution::default();
+    for i in 0..10 {
+        for (kind, newer_is_64) in [("a", true), ("b", false)] {
+            let soname = format!("lib{kind}{i}.so.1");
+            let wide = crate::ldcache::tests::tiny_dso_bytes(62, Some(soname.as_bytes()));
+            let narrow = crate::test_support::dso32_bytes(3, &soname);
+            fs::create_dir_all(dest.join("opt/lib")).unwrap();
+            let link = dest.join("opt/lib").join(&soname);
+            std::os::unix::fs::symlink(format!("{soname}.5"), link).unwrap();
+            let mut files = [("5", newer_is_64), ("2", !newer_is_64)];
+            files.rotate_left(i % 2);
+            for (version, is_64) in files {
+                let path = PathBuf::from(format!("/opt/lib/{soname}.{version}"));
+                make_file(&under(&dest, &path), if is_64 { &wide } else { &narrow });
+                res.libs.push(ResolvedLib {
+                    soname: path.display().to_string(),
+                    path,
+                });
+            }
+        }
+    }
+    // A program needs a copy in a directory that sorts later, so its entry goes first.
+    let system = Path::new("/usr/lib/liba0.so.1");
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(62, Some(b"liba0.so.1"));
+    make_file(&under(&dest, system), &bytes);
+    res.libs.push(ResolvedLib {
+        soname: "liba0.so.1".into(),
+        path: system.into(),
+    });
+    res.edges.push(DepEdge {
+        beside_file: true,
+        declared: true,
+        ..edge(Path::new("/app"), "liba0.so.1", system)
+    });
+    generate_ld_cache(&dest, &res).unwrap();
+    let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
+    let entries = crate::ldcache::parse(&cache).unwrap();
+    assert_eq!(entries.len(), 21);
+    let first = entries.iter().find(|e| e.soname == b"liba0.so.1").unwrap();
+    assert_eq!(first.path, system.as_os_str().as_bytes());
+    for e in &entries {
+        let want = if e.soname.starts_with(b"liba") {
+            0x0303
+        } else {
+            0x0003
+        };
+        assert_eq!(e.flags, want, "{e:?}");
+    }
 }
 
 // For a foreign image, the cache is written with no list between, so it keeps such a directory, and
@@ -3451,7 +3659,7 @@ fn a_foreign_cache_keeps_a_directory_name_with_a_line_break() {
         }],
         ..Default::default()
     };
-    assert_eq!(generate_ld_cache(&dest, &res).unwrap(), [] as [String; 0]);
+    assert_eq!(generate_ld_cache(&dest, &res).unwrap().0, [] as [String; 0]);
     assert_eq!(fs::read(dest.join("etc/ld.so.conf")).unwrap(), b"/lib\n");
     let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
     let entries = crate::ldcache::parse(&cache).unwrap();
@@ -3464,7 +3672,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("dest");
     let res = musl_res(tmp.path(), &["/opt/sys", "/opt/x\n/evil"]);
-    let warnings = configure_loader(&dest, &res).unwrap();
+    let (warnings, _) = configure_loader(&dest, &res).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap(),
         "/lib\n/opt/sys\n/usr/lib\n/usr/local/lib\n"
@@ -3479,7 +3687,7 @@ fn ldconfig_is_stopped_at_its_time_limit() {
     make_file(&tmp.path().join("etc/ld.so.conf"), b"include /pipe\n");
     let made = Command::new("mkfifo").arg(tmp.path().join("pipe")).status();
     assert!(made.unwrap().success());
-    let err = run_ldconfig(tmp.path(), Duration::from_secs(1)).unwrap_err();
+    let err = run_ldconfig(tmp.path(), &[], Duration::from_secs(1)).unwrap_err();
     assert!(
         err.to_string()
             .starts_with("ldconfig did not finish within 1 second"),
