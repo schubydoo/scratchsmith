@@ -1221,8 +1221,8 @@
 <p>These commands check a release of scratchsmith. Put the version without its <code>v</code> in place of <code>&lt;ver&gt;</code>.
 To check an image that you made, see
 <a href="#verifying-an-image-you-signed-with-pack">Verifying an image you signed with <code>pack</code></a>.</p>
-<p>You need <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a>, and <code>gh</code> 2.68.0 or
-newer, signed in (<code>gh auth login</code>). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
+<p>You need <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 2.6.3 or newer, and <code>gh</code>
+2.68.0 or newer, signed in (<code>gh auth login</code>). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit <code>0</code> for
 an image that has an attestation and no signature. Unset the <code>COSIGN_*</code> variables that you
 do not need: cosign reads them as options, and <code>COSIGN_KEY</code>, for example, can replace the check of the
 identity.</p>
@@ -1377,12 +1377,11 @@ the signature carries the OIDC identity of whoever ran <code>--sign</code>. Veri
 </table>
 <p>For a terminal login with another provider, the identity is still your email, and the issuer is
 that provider's. Sigstore's <a href="https://docs.sigstore.dev/quickstart/verification-cheat-sheet/">verification cheat sheet</a>
-lists them. In CI, <code>--certificate-identity-regexp</code> lets one check hold for every branch or tag
-of the workflow. To accept only one branch, put its ref and a <code>$</code> after the <code>@</code>, as in
-<code>release\.yml@refs/heads/main$</code>.</p>
+lists them.</p>
 <h3 id="with-scratchsmith-verify">With <code>scratchsmith verify</code><a class="headerlink" href="#with-scratchsmith-verify" title="Permanent link">&para;</a></h3>
-<p><code>scratchsmith verify</code> runs both checks below with cosign (cosign must be installed). It takes
-cosign's names for the identity and issuer flags:</p>
+<p><code>scratchsmith verify</code> runs both checks below with cosign, which must be installed. Only cosign
+<a href="#verifying-releases">2.6.3 or newer</a> finds a signature that cosign 3 made. The command takes cosign's
+names for the identity and issuer flags:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>ghcr.io/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="se">\</span>
@@ -1486,21 +1485,13 @@ decode its payload:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>cosign<span class="w"> </span>verify-attestation<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>--type<span class="w"> </span>cyclonedx<span class="w"> </span>&lt;identity<span class="w"> </span>flags<span class="w"> </span>as<span class="w"> </span>above&gt;<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.payload<span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.predicate
 </code></pre></div>
-<p>Scratchsmith's <code>push-auth-smoke</code> workflow packs a binary and a <code>pack go</code> build, pushes both images
-to GHCR and signs them. It then runs the same <code>cosign verify</code> and <code>cosign verify-attestation</code>
-checks, and <code>scratchsmith verify</code>, on each image with its own workflow identity.</p>
 <h3 id="a-program-from-pack-go-or-pack-github">A program from <code>pack go</code> or <code>pack github</code><a class="headerlink" href="#a-program-from-pack-go-or-pack-github" title="Permanent link">&para;</a></h3>
-<p>For an image of a program that <code>pack go</code> built, the signature says who packed it, not who wrote
-the module. The <code>org.opencontainers.image.source</code> and <code>org.opencontainers.image.version</code> labels
-and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
-<code>/v2</code>-style suffix, for the source label) and the version Go built. A <code>--label</code> you set for
-either one wins over it. Go's checksum
-database checks the module's contents when it applies (the report's <code>source.verified</code>), but
-nothing here proves that the module's publisher signed off on the build.</p>
-<p>The same holds for <code>pack github</code>: the signature says who packed the file, not who made it. The two
-labels and the SBOM's subject record the repository and the release's tag, and a <code>--label</code> wins there
-too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
-not that the repository's owner made it.</p>
+<p>The signature says who packed the image, not who wrote the module or made the release file. The two
+<code>org.opencontainers.image</code> labels and the SBOM's subject hold
+<a href="../pack-go/#fetch-and-pack-a-go-module">what the packer recorded</a>. Go's checksum
+database checks the module's contents when it applies (the report's <code>source.verified</code>). The SHA-256 that
+the packer gave to <code>pack github</code> proves which file was packed. Neither proves that the publisher signed
+off on the build.</p>
 
 
 

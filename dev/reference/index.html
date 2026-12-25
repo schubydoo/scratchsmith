@@ -1831,12 +1831,10 @@ notes in <a href="../deprecations/#removed-in-200">Removed in 2.0.0</a> list it.
 </summary>
 <p>In 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to standard output did
 not fail the run. When scratchsmith wrote nothing more, the run exited <code>0</code>, and the output was lost.
-When it wrote again, the run aborted (SIGABRT, which a shell reports as <code>134</code>). That abort was a
-crash, not an exit code the contract promises. From 2.6.4 both cases exit <code>1</code>. That covers a closed
-pipe too. In a step with <code>pipefail</code>, such as <code>shell: bash</code>, <code>scratchsmith ... | head</code> or <code>| grep -q</code>
-passed before when scratchsmith wrote nothing after the failed write, as with an output small enough
-to fit in the pipe of scratchsmith's own output filter. Such a step now fails. Only the exit-<code>0</code> case
-shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
+When it wrote again, the run crashed (SIGABRT, which a shell reports as <code>134</code>). From 2.6.4 both cases
+exit <code>1</code>, also for a closed pipe. So a step with <code>pipefail</code>, such as <code>shell: bash</code>, that pipes
+scratchsmith into <code>head</code> or <code>grep -q</code> can now fail. Only the exit-<code>0</code> case shipped as a fix under the
+wrong-exit-<code>0</code> rule.</p>
 </details>
 <details>
 <summary>

@@ -1654,15 +1654,11 @@ Actions, an archive on a pipe suits only a very small image. A label that holds 
 cause. The dependable choice is a file path for <code>--oci-archive</code>. A stream sent to a file also gets
 the exact archive, but the wait below still applies to it. A stream sent to <code>/dev/null</code> needs no
 wait.</p>
-<p>Before the archive, scratchsmith waits for the filter to write out the text that scratchsmith wrote
-before it. While the filter gets that text, the pack waits. It also waits while the reader of the
-stream has not taken the text yet, as any write to the stream does.</p>
-<p>A process that scratchsmith started can still hold the stream open. Text that comes after the
-filter's pipe was empty, or more text than scratchsmith can have left there, is that process's
-text. When the filter gets such text, or it gets no text and writes none for 5 seconds,
-scratchsmith prints a warning on standard error. The warning starts with
-<code>warning: before the archive, the output filter</code>. Then scratchsmith writes the archive. With the
-archive at <code>/dev/stderr</code>, that warning comes before the archive on the same stream.</p>
+<p>Before the archive, scratchsmith waits for the filter to write out the text that came before it, for as
+long as the reader takes. A process that scratchsmith started can still hold the stream open. When the
+filter gets text from that process, or gets no text and writes none for 5 seconds, scratchsmith prints a
+warning on standard error that starts with <code>warning: before the archive, the output filter</code>, and then
+writes the archive. With the archive at <code>/dev/stderr</code>, that warning comes before it on the same stream.</p>
 <p>If that process writes to the stream between two parts of the archive, the archive is broken, and
 the pack fails with exit 1. The pack also fails when the filter held the start of a line, which can
 be scratchsmith's own text, and writes it out at that time. With <code>2&gt;&amp;1</code>, both streams are one, so a
@@ -1683,14 +1679,11 @@ container engine for the default sink and strip, syft or grype for the options t
 <summary>
 <h3 id="registry-certificates-in-the-from-scratch-release-image">Registry certificates in the <code>FROM scratch</code> release image<a class="headerlink" href="#registry-certificates-in-the-from-scratch-release-image" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>index</code> reaches a registry over HTTPS, which needs a list of trusted certificate authorities.
-On a host with a certificate store, scratchsmith uses that store. This image has none, so
-scratchsmith uses the Mozilla root certificates that are compiled into the binary. It prints one
-warning to standard error to say so. To use your own certificates, mount a PEM file and set
-<code>SSL_CERT_FILE</code> to its path. A registry behind a proxy that inspects TLS needs that.</p>
-<p>The compiled-in certificates are as new as the scratchsmith release that carries them. A
-certificate store on the host gets updates from the operating system. The compiled-in set
-changes only with a newer scratchsmith release.</p>
+<p><code>index</code> reaches a registry over HTTPS. This image has no certificate store, so scratchsmith uses the
+<a href="../reference/#registry-connections">Mozilla root certificates</a> that are compiled into the binary, and
+prints one warning. They change only with a newer scratchsmith release. To use your own certificates,
+mount a PEM file and set <code>SSL_CERT_FILE</code> to its path. A registry behind a proxy that inspects TLS needs
+that.</p>
 <p>If <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> is set, scratchsmith never uses the compiled-in
 certificates. If the path that you set gives no certificates, the command fails and names the
 variable.</p>

@@ -1886,19 +1886,13 @@ Without it, a scanner cannot match a package to an advisory.</p>
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
 <li>If <code>rpmdb --exportdb</code> ends its output but has not exited 5 seconds later, scratchsmith stops
-  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
-  default <code>sbom</code> turns off with a warning (see below).</li>
+  it, and the records fail.</li>
 <li>If <code>rpmdb --exportdb</code> exits but a process that it started keeps its output or its messages
-  open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
-  with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
-  more for each pipe it holds. If it still holds the output, the records fail as above.</li>
-<li>Only when <code>rpmdb</code> prints no header, prints rpm 4.11's line
-  <code>rpmdb: --exportdb: unknown option</code> and exits with code 1, the default <code>sbom</code> turns off
-  quietly. If the records fail for any other reason, the default <code>sbom</code> turns off with a
-  warning that names the cause. On an rpm host, such reasons include the stop after 5 seconds, an
-  output still held after the kill, a failed <code>rpmdb</code>, or a header list that scratchsmith cannot
-  parse. On a dpkg host, a failed <code>dpkg-query -s</code> is such a reason. The SBOM then has no package
-  records, and the scan does not see the packages. The pack does not fail.</li>
+  open, scratchsmith waits 2 seconds, kills rpmdb's process group, and goes on with what rpmdb
+  printed. If a process that left the group still holds the output, the records fail.</li>
+<li>If the records fail for another reason than rpm 4.11, <code>image</code> or a <code>sbom</code> that you set fails the pack.
+  The default <code>sbom</code> turns off with a warning that names the cause, and the pack goes on. The SBOM then
+  has no package records, and the scan does not see the packages.</li>
 <li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.</li>

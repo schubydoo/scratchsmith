@@ -1781,7 +1781,8 @@ soname links it needs. A soname is the name that a library records for itself, a
 looks for a library by that name.</p>
 <p>Preserving a link never pulls its target into the image. You add the target yourself, with
 <code>--add-file</code>, or you accept a link that dangles. The packed binary is the exception: its real
-file is always staged, so a preserved link to it always resolves. Added files are staged in
+file is always staged, so a preserved link to it always resolves. With <code>--sysroot</code>, your own link
+outside the root to a file in it becomes that file in every mode. Added files are staged in
 the order you list them, <code>--add-binary</code> files last. With <code>copy-unsafe</code> or <code>skip-unsafe</code>, a target
 that comes after its link counts as outside the image. With <code>preserve</code>, it can come later.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>

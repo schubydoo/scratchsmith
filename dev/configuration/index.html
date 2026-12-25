@@ -1416,16 +1416,12 @@ after it. Each command is a list that starts with the program, and it runs with 
 </code></pre></div>
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you run
 scratchsmith, not from the directory of the file. A bare name, such as <code>go</code>, is looked up in
-<code>PATH</code>. In GitHub Actions, a workflow command such as <code>::group::</code> in a hook's output (standard
-output or standard error) does nothing. A line that starts with <code>::add-mask::</code>, in lowercase and
-after any leading whitespace, still masks its value, and file commands such as <code>$GITHUB_OUTPUT</code>
-still work (see <a href="../ci/#in-ci">CI and automation</a>). A config file with hooks makes this host run its
-commands, so pass <code>--config</code> only for a file you trust. An empty command, as in <code>pre-pack = [[]]</code>,
-or <code>timeout-secs = 0</code> fails the pack with exit code 2, even with the hooks off.</p>
-<p>In this release, hooks cannot run with a program from a source or <code>--watch</code>. If <code>[hooks]</code> lists a
-command, those packs exit with code 2. For those packs, pass <code>--no-hooks</code> or set <code>enabled = false</code>.
+<code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only for a file
+you trust.</p>
+<p>In this release, hooks cannot run with a program from a source or <code>--watch</code>.
 <a href="../ci/#run-your-own-steps-before-and-after-a-pack">CI and automation</a> says when each hook runs, what it
-is given, and what a failure does.</p>
+is given, what a failure does, which workflow commands in its output do nothing in GitHub Actions, and
+how to turn the hooks off.</p>
 
 
 

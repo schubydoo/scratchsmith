@@ -1116,15 +1116,12 @@ pass its path as <code>binary</code>:</p>
 <a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="w">    </span><span class="no">echo "$RUNNER_TEMP/scratchsmith" &gt;&gt; "$GITHUB_PATH"</span>
 <a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar</span>
 </code></pre></div>
-<p>Use <code>pack go</code> only for a module you trust, with or without <code>--cgo</code>. Without <code>--cgo --cgo-confine</code>,
-the build is not confined, so assembly code in the module or its dependencies can <code>#include</code> a text
-file that the job can read. The job log can then show parts of it, such as the first word of a line,
-and values that fit the assembler's syntax, such as a number or a quoted string, can end up in the
-image with no message. With <code>--cgo</code>, C code can copy any file that the job can read into the image
-as a whole, for example a registry login that an earlier step wrote. From
-v2.7.0, <code>--cgo-confine</code>, which needs <code>--cgo</code>, limits what the build can read, and keeps a
-<code>GITHUB_TOKEN</code> in the job's environment from the build (see
-<a href="../pack-go/#build-with-cgo">Build with cgo</a>).</p>
+<p>Use <code>pack go</code> only for a module you trust, with or without <code>--cgo</code>. The job log or the image
+can get parts of any text file that the job can read. With <code>--cgo</code>, C code can copy any file that the job
+can read into the image as a whole, for example a registry login that an earlier step wrote.
+<a href="../pack-go/#fetch-and-pack-a-go-module">Go and GitHub sources</a> has the details. From v2.7.0,
+<a href="../pack-go/#build-with-cgo"><code>--cgo --cgo-confine</code></a> limits what the build can read, and keeps a
+<code>GITHUB_TOKEN</code> in the job's environment from the build.</p>
 <p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.
 The script comes from that release's tag too, not <code>main</code>, so a later change to it cannot
 change what the job runs.</p>
