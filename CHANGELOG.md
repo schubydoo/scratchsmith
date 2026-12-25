@@ -5,6 +5,84 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.4 (2026-12-25)
+
+### Fixes
+
+#### Reading an ELF file takes less memory ([#1166](https://github.com/schubydoo/scratchsmith/pull/1166))
+
+A crafted ELF file could make `lint`, `graph` and `pack` take far more memory than its size. Now they need little more than the size of the file. A large file that is not an ELF, but that a name in the program leads to, is now refused after its first bytes and no longer read whole. The reports and the exit codes stay the same. The error for a damaged ELF can give its cause in other words.
+
+#### `graph` exits `1` again for a FIFO that it refuses ([#1169](https://github.com/schubydoo/scratchsmith/pull/1169))
+
+In 2.7.1 to 2.7.3, `graph` read a FIFO named with `--include` again if it gave more than 256 MiB or a damaged ELF, as in `graph --include <(cat big-file) PROGRAM`, and exited `0` with a warning. With a named FIFO, `graph` and `pack` could wait forever. Now both read it once and exit `1` with the reason, as in 2.0.0 to 2.7.0.
+
+#### `install.sh` and the GitHub Action check the release also when `COSIGN_KEY` is set ([#1160](https://github.com/schubydoo/scratchsmith/pull/1160))
+
+cosign reads its options from environment variables such as `COSIGN_KEY`. Through 2.7.3, a job that set one for its own signing could make `install.sh` and the GitHub Action refuse a good scratchsmith release, and `install.sh` said that the binary may be tampered with. Now both ignore the `COSIGN_` and `SIGSTORE_` variables when they check the release, except `COSIGN_TRUSTED_ROOT`, which a host without access to Sigstore needs. The rest of the job still sees them.
+
+#### The loader finds a library in a directory whose name is not UTF-8 ([#1168](https://github.com/schubydoo/scratchsmith/pull/1168))
+
+Through 2.7.3, if an image for the host's architecture had a library in such a directory, and glibc's loader looked for it in its cache, the program did not start: "cannot open shared object file". Now the loader cache holds the name of the directory as it is.
+
+#### An image with two copies of a library loads the one that `pack` found ([#1168](https://github.com/schubydoo/scratchsmith/pull/1168))
+
+If a glibc image holds two copies of a library, such as one that `--add-binary` brings, the packed program could load the other copy in the image than on the host. Now the loader cache leads each program that takes the library from it to the copy that `pack` found. If one cache cannot give each program its own copy, `pack` warns. If, on an x86_64 host, a 32-bit and a 64-bit library share a soname and a directory, the cache now names the type of the one that the soname link leads to, on every file system of `$TMPDIR`.
+
+#### `pack` and `graph` warn if musl's loader reads `$ORIGIN` as another directory ([#1171](https://github.com/schubydoo/scratchsmith/pull/1171))
+
+For a musl program at the top of `/`, such as `/app`, the loader reads `$ORIGIN` as empty, so it does not find a library beside the program. `pack` and `graph` find it, and now warn that the program can fail to load it. Write an absolute directory in the search path in place of `$ORIGIN`.
+
+#### `pack` no longer waits 50 ms for `ldconfig` ([#1168](https://github.com/schubydoo/scratchsmith/pull/1168))
+
+Since 2.7.2, a pack of a dynamic glibc program took about 50 ms longer than before, because scratchsmith looked only every 50 ms whether `ldconfig` had ended. Now a small pack takes about as long as with 2.7.0.
+
+#### The warnings of `pack` about a link are true, and their advice works ([#1162](https://github.com/schubydoo/scratchsmith/pull/1162))
+
+`pack` now warns that a link kept by `--symlinks` will dangle only if it leads to nothing in the finished image. In 2.7.3, `preserve` also warned about a link to a file that a later `--add-file` or `--add-binary` adds, and about some with a `..` in the target, and each mode that keeps links missed some that do dangle. When the binary is a link and `--add-file` or `--add-binary` puts a file at its path, the warning now says to leave out that entry, because the advised `--symlinks copy-unsafe` fails with it. If syft or grype fails after it started outside your project, the first warning of a `--no-build` pack now says so too, and not only the final error.
+
+#### A long `DT_RPATH` over many libraries needs far less memory ([#1164](https://github.com/schubydoo/scratchsmith/pull/1164))
+
+While `pack` and `graph` searched for the libraries of a program, they kept a copy of the inherited search path for each library: `DT_RPATH` for glibc, and `DT_RUNPATH` too for musl. With thousands of entries and thousands of libraries, that took gigabytes. Now the libraries share one list. The libraries found and the reports stay the same.
+
+#### `--sign` no longer lets a cosign variable change what it signs or skip the upload ([#1170](https://github.com/schubydoo/scratchsmith/pull/1170))
+
+`pack --push --sign` and `index --sign` now run cosign without `COSIGN_UPLOAD`, `COSIGN_PAYLOAD`, `COSIGN_ATTACHMENT` and, for the SBOM attestation, `COSIGN_NO_UPLOAD`. Through 2.7.3, a run with one of them could report a signature or an attestation that was not in the registry. `COSIGN_KEY` and the other variables still reach cosign.
+
+#### `pack --sysroot` warns when the image's loader cannot find a library ([#1167](https://github.com/schubydoo/scratchsmith/pull/1167))
+
+With `--sysroot DIR`, a program can look for a library at a path that the image does not have, for example because its RUNPATH or a needed name holds `DIR`, or because `--add-binary` keeps `DIR` in its place. Through 2.7.3, `pack` could exit `0` with no warning, and the program then failed to start. Now a warning names the program, the library and the `--add-file` that fixes it. The exit code does not change.
+
+#### `unpack` built with Rust 1.96 to 1.98 unpacks a directory that its owner cannot read ([#1163](https://github.com/schubydoo/scratchsmith/pull/1163))
+
+If you built scratchsmith with Rust 1.96, 1.97 or 1.98, `unpack` as a user who is not root failed with `failed to set mtime` and exit code `1` when a directory in the image gave its owner no read permission, such as mode `0311`. Now it unpacks such an image. The release binaries were not affected.
+
+### Security
+
+#### `pack`, `graph` and `lint` refuse an ELF that the loader can read in another way ([#1176](https://github.com/schubydoo/scratchsmith/pull/1176))
+
+Through 2.7.3, scratchsmith could read a crafted ELF in another way than the kernel or the loader does, so the image and the report could miss what the program loads. Now, as a security exception, `pack`, `graph` and `lint` exit `1` for such a file, where they could exit `0`, also with `lint --fail-on`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-elf-that-the-loader-can-read-in-another-way).
+
+#### `lint` reports RELRO only if its entry leaves a page to protect ([#1173](https://github.com/schubydoo/scratchsmith/pull/1173))
+
+Through 2.7.3, `lint` reported RELRO for a binary with any `PT_GNU_RELRO` entry, even one whose range is empty or too small for the loader to protect a page. Now, as a security exception, it reads only the last entry and rounds both ends of its range down to a page, as the loaders of glibc and musl do. If no page is left, the report says `RELRO: none`, and `--fail-on no-relro` and `--fail-on partial-relro` exit `1`, where they could exit `0`. Linkers do not write such an entry. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#a-binary-whose-relro-entry-protects-no-page).
+
+#### Registry errors also hide the query of an address without `https://` ([#1165](https://github.com/schubydoo/scratchsmith/pull/1165))
+
+In 2.7.3, an error or warning of `--push`, `index` or `verify` left the query out of a full URL only. If a registry wrote a signed address without a scheme (`host/path?key=value`) or percent-encoded in its own text, the query stayed, for example in a CI log. Now scratchsmith leaves it out there too. A question mark with no `=` after it in the same word stays, so normal text reads as before.
+
+#### The scan gate counts a file that grype lost in two more cases ([#1172](https://github.com/schubydoo/scratchsmith/pull/1172))
+
+Through 2.7.3, a pack with `--scan-fail-on` could exit `0` although grype had not checked each file: when it failed on its own folder in `$TMPDIR` for a file whose path in the image starts with `/gomodule-` (only a warning), or when it could not copy an archive with a name of about 245 bytes or more (no message). Now, as a security exception, it exits `1`. Give such an archive a shorter name. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#scan-fail-on-file-not-checked).
+
+#### `--sysroot` stays in the root when your own link leads to a link there ([#1175](https://github.com/schubydoo/scratchsmith/pull/1175))
+
+Through 2.7.3, the path of the program, an `--add-binary` or an `--add-file` could lead through a link outside the `--sysroot` root to a link in the root. If that link led out of the root, `pack` and `graph` took the host's file. Now, as a security exception, they take the root's own file. If the root does not have it, they exit `1`, where they could exit `0` before. If you want the host's file, give its own path. An absolute `--include` through such a link is now found if the root has the file, where it was reported as missing. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#sysroot-path-that-leads-out-of-the-root).
+
+#### `verify` no longer lets a cosign variable replace what it checks ([#1170](https://github.com/schubydoo/scratchsmith/pull/1170))
+
+Through 2.7.3, a cosign variable such as `COSIGN_KEY` or `COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP` could replace the identity, the issuer or the image that `scratchsmith verify` gives to cosign, and `verify` could exit `0` for a signer that cosign had not checked. Now, as a security exception, `verify` runs cosign without those variables, and exits `1` if the signer that you name did not sign the image. The settings for a private Sigstore, such as `COSIGN_TRUSTED_ROOT`, still work, and `COSIGN_OUTPUT=text` no longer makes `verify` fail. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#cosign-variable-in-verify).
+
 ## 2.7.3 (2026-12-24)
 
 ### Fixes
