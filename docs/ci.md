@@ -397,16 +397,11 @@ cause. The dependable choice is a file path for `--oci-archive`. A stream sent t
 the exact archive, but the wait below still applies to it. A stream sent to `/dev/null` needs no
 wait.
 
-Before the archive, scratchsmith waits for the filter to write out the text that scratchsmith wrote
-before it. While the filter gets that text, the pack waits. It also waits while the reader of the
-stream has not taken the text yet, as any write to the stream does.
-
-A process that scratchsmith started can still hold the stream open. Text that comes after the
-filter's pipe was empty, or more text than scratchsmith can have left there, is that process's
-text. When the filter gets such text, or it gets no text and writes none for 5 seconds,
-scratchsmith prints a warning on standard error. The warning starts with
-`warning: before the archive, the output filter`. Then scratchsmith writes the archive. With the
-archive at `/dev/stderr`, that warning comes before the archive on the same stream.
+Before the archive, scratchsmith waits for the filter to write out the text that came before it, for as
+long as the reader takes. A process that scratchsmith started can still hold the stream open. When the
+filter gets text from that process, or makes no progress for 5 seconds, scratchsmith prints a warning on
+standard error that starts with `warning: before the archive, the output filter`, and then writes the
+archive.
 
 If that process writes to the stream between two parts of the archive, the archive is broken, and
 the pack fails with exit 1. The pack also fails when the filter held the start of a line, which can
@@ -436,15 +431,11 @@ container engine for the default sink and strip, syft or grype for the options t
 
 </summary>
 
-`index` reaches a registry over HTTPS, which needs a list of trusted certificate authorities.
-On a host with a certificate store, scratchsmith uses that store. This image has none, so
-scratchsmith uses the Mozilla root certificates that are compiled into the binary. It prints one
-warning to standard error to say so. To use your own certificates, mount a PEM file and set
-`SSL_CERT_FILE` to its path. A registry behind a proxy that inspects TLS needs that.
-
-The compiled-in certificates are as new as the scratchsmith release that carries them. A
-certificate store on the host gets updates from the operating system. The compiled-in set
-changes only with a newer scratchsmith release.
+`index` reaches a registry over HTTPS. This image has no certificate store, so scratchsmith uses the
+[Mozilla root certificates](reference.md#registry-connections) that are compiled into the binary, and
+prints one warning. They change only with a newer scratchsmith release. To use your own certificates,
+mount a PEM file and set `SSL_CERT_FILE` to its path. A registry behind a proxy that inspects TLS needs
+that.
 
 If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, scratchsmith never uses the compiled-in
 certificates. If the path that you set gives no certificates, the command fails and names the

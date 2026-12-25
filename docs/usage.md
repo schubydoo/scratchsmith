@@ -316,8 +316,8 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 - cosign attests a private copy of the SBOM that `pack` made, so a later change to the file at the
   SBOM path does not change the attestation. The copy is in a
   [private folder](reference.md#temporary-directories) in `$TMPDIR`, which cosign must be able to read.
-- cosign gets your `COSIGN_*` variables, such as `COSIGN_KEY`, except those that change what it signs or
-  skip the upload.
+- cosign gets your `COSIGN_*` variables, such as `COSIGN_KEY`, but not `COSIGN_UPLOAD`,
+  `COSIGN_PAYLOAD` and `COSIGN_ATTACHMENT`, or for the SBOM attestation `COSIGN_NO_UPLOAD`.
 
 `index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
 as [Multi-arch images](platforms.md#multi-arch-images) explains.

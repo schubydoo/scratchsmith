@@ -4,8 +4,8 @@ These commands check a release of scratchsmith. Put the version without its `v` 
 To check an image that you made, see
 [Verifying an image you signed with `pack`](#verifying-an-image-you-signed-with-pack).
 
-You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), and `gh` 2.68.0 or
-newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or newer, and `gh`
+2.68.0 or newer, signed in (`gh auth login`). If you use cosign 3, use 3.1.6 or later. An older cosign 3 can exit `0` for
 an image that has an attestation and no signature. Unset the `COSIGN_*` variables that you
 do not need: cosign reads them as options, and `COSIGN_KEY`, for example, can replace the check of the
 identity.
@@ -157,9 +157,7 @@ the signature carries the OIDC identity of whoever ran `--sign`. Verify with the
 
 For a terminal login with another provider, the identity is still your email, and the issuer is
 that provider's. Sigstore's [verification cheat sheet](https://docs.sigstore.dev/quickstart/verification-cheat-sheet/)
-lists them. In CI, `--certificate-identity-regexp` lets one check hold for every branch or tag
-of the workflow. To accept only one branch, put its ref and a `$` after the `@`, as in
-`release\.yml@refs/heads/main$`.
+lists them.
 
 ### With `scratchsmith verify`
 
@@ -250,21 +248,11 @@ cosign verify-attestation "$IMAGE" --type cyclonedx <identity flags as above> \
   | jq -r .payload | base64 -d | jq .predicate
 ```
 
-Scratchsmith's `push-auth-smoke` workflow packs a binary and a `pack go` build, pushes both images
-to GHCR and signs them. It then runs the same `cosign verify` and `cosign verify-attestation`
-checks, and `scratchsmith verify`, on each image with its own workflow identity.
-
 ### A program from `pack go` or `pack github`
 
-For an image of a program that `pack go` built, the signature says who packed it, not who wrote
-the module. The `org.opencontainers.image.source` and `org.opencontainers.image.version` labels
-and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
-`/v2`-style suffix, for the source label) and the version Go built. A `--label` you set for
-either one wins over it. Go's checksum
-database checks the module's contents when it applies (the report's `source.verified`), but
-nothing here proves that the module's publisher signed off on the build.
-
-The same holds for `pack github`: the signature says who packed the file, not who made it. The two
-labels and the SBOM's subject record the repository and the release's tag, and a `--label` wins there
-too. The packer gave the SHA-256 that the file was checked against. It proves which file was packed,
-not that the repository's owner made it.
+The signature says who packed the image, not who wrote the module or made the release file. The two
+`org.opencontainers.image` labels and the SBOM's subject hold
+[what the packer recorded](pack-go.md#fetch-and-pack-a-go-module). Go's checksum
+database checks the module's contents when it applies (the report's `source.verified`). The SHA-256 that
+the packer gave to `pack github` proves which file was packed. Neither proves that the publisher signed
+off on the build.

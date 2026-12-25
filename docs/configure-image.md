@@ -420,7 +420,8 @@ looks for a library by that name.
 
 Preserving a link never pulls its target into the image. You add the target yourself, with
 `--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
-file is always staged, so a preserved link to it always resolves. Added files are staged in
+file is always staged, so a preserved link to it always resolves. With `--sysroot`, your own link
+outside the root to a file in it becomes that file in every mode. Added files are staged in
 the order you list them, `--add-binary` files last. With `copy-unsafe` or `skip-unsafe`, a target
 that comes after its link counts as outside the image. With `preserve`, it can come later.
 

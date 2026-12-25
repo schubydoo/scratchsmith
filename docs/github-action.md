@@ -107,15 +107,12 @@ pass its path as `binary`:
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 
-Use `pack go` only for a module you trust, with or without `--cgo`. Without `--cgo --cgo-confine`,
-the build is not confined, so assembly code in the module or its dependencies can `#include` a text
-file that the job can read. The job log can then show parts of it, such as the first word of a line,
-and values that fit the assembler's syntax, such as a number or a quoted string, can end up in the
-image with no message. With `--cgo`, C code can copy any file that the job can read into the image
-as a whole, for example a registry login that an earlier step wrote. From
-v2.7.0, `--cgo-confine`, which needs `--cgo`, limits what the build can read, and keeps a
-`GITHUB_TOKEN` in the job's environment from the build (see
-[Build with cgo](pack-go.md#build-with-cgo)).
+Use `pack go` only for a module you trust, with or without `--cgo`. The build can put parts of a text
+file that the job can read into the job log or the image. With `--cgo`, C code can copy a whole file into
+the image, for example a registry login that an earlier step wrote.
+[Go and GitHub sources](pack-go.md#fetch-and-pack-a-go-module) has the details. From v2.7.0,
+[`--cgo --cgo-confine`](pack-go.md#build-with-cgo) limits what the build can read, and keeps a
+`GITHUB_TOKEN` in the job's environment from the build.
 
 `pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
 The script comes from that release's tag too, not `main`, so a later change to it cannot
