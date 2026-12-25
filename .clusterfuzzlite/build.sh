@@ -185,6 +185,12 @@ trace_seed="$(mktemp -d)"
 printf '\007\001\100\377[0000] DEBUG config:\n  key: x\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: no space left on device location=/app/a.jar\n' > "$trace_seed/image-file.bin"
 printf '\100\100\100\100[0000]  WARN error=write /t/.tmpAb/getter1/archive: no space left on device\npanic: x\n' > "$trace_seed/database.bin"
 
+# Text seeds for grype_config: a byte that picks YAML, JSON or TOML, then a file that sets the key.
+config_seed="$(mktemp -d)"
+printf '\000# why\n---\nonly-fixed: true\nfail-on-severity: "high" # why\ndb:\n  a: b\n' > "$config_seed/yaml.bin"
+printf '\001{"db":{"a":"b"},"fail-on-severity":"low"}' > "$config_seed/json.bin"
+printf "\\002fail-on-severity = 'medium'\\n[db]\\na = 'b'\\n" > "$config_seed/toml.bin"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -201,6 +207,7 @@ seed_dir_for() {
   github_release) printf '%s' "$release_seed" ;;
   registry_text) printf '%s' "$text_seed" ;;
   trace_log) printf '%s' "$trace_seed" ;;
+  grype_config) printf '%s' "$config_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -212,4 +219,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$text_seed" "$trace_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$text_seed" "$trace_seed" "$config_seed"

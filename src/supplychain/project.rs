@@ -17,9 +17,9 @@ const KEY: &str = "fail-on-severity";
 // A configuration is small, and this one can come from someone else.
 const SIZE_LIMIT: u64 = 1 << 20;
 
-// The value is in a form that is not read. No detail: an error of a parser quotes the file.
+/// The value is in a form that is not read. No detail: an error of a parser quotes the file.
 #[derive(Debug, PartialEq, Eq)]
-struct Unread;
+pub struct Unread;
 
 /// Whether the user named a configuration of `tool` in its variable. The tool then searches for no
 /// other one. It drops an entry that is empty or holds only whitespace, also of Unicode.
@@ -82,9 +82,26 @@ pub(super) fn keeps_out(tool: &str, tree: &OsStr, dir: &Path) -> Option<String> 
     found.map(|name| format!("it holds {}", printable(Path::new(&name))))
 }
 
-/// A warning for each tool that runs and has a configuration in the working directory, and the
-/// `fail-on-severity` of grype in it. That is an error when a file names the key in a form that is not
-/// read, or cannot be read.
+/// Refuses an entry of `dir`, the directory where grype starts, that has the whole argument `tree`
+/// (`dir:/tree`) as its path. grype opens the argument as a file before it reads the `dir:`, so it
+/// takes a file there for an SBOM and never looks at the tree.
+pub(super) fn refuse_in_place_of(tree: &OsStr, dir: &Path) -> Result<()> {
+    // Of any type: grype follows a link, and a pipe blocks it.
+    if std::fs::symlink_metadata(dir.join(tree)).is_err() {
+        return Ok(());
+    }
+    bail!(
+        "{} holds an entry named {}, which grype can read in place of the files of the image. \
+         Rename dir: there, set TMPDIR to a writable directory with enough room, or run pack in \
+         another directory",
+        printable(&super::absolute(dir)),
+        printable(Path::new(tree))
+    );
+}
+
+/// A warning for each tool that runs and does not read a configuration in the working directory, or
+/// does not start there for another reason, and the `fail-on-severity` of grype in it. That is an error
+/// when a file names the key in a form that is not read, or cannot be read.
 pub(crate) fn project_configuration(
     syft: bool,
     grype: bool,
@@ -94,14 +111,25 @@ pub(crate) fn project_configuration(
     for (_, tool) in tools.into_iter().filter(|(runs, _)| *runs) {
         let name = tool.name();
         let unread = unread_configuration(name, Path::new("."));
+        let var = format!("{}_CONFIG", name.to_ascii_uppercase());
+        let here = printable(&super::absolute(Path::new(".")));
         if unread.is_empty() {
+            let named = names_configuration(name);
+            let why = (!named).then(|| keeps_out(name, OsStr::new("dir:"), Path::new(".")));
+            if let Some(why) = why.flatten() {
+                warnings.push(format!(
+                    "{name} does not start in {here}, because {why}. A relative path in your own \
+                     configuration of {name}, such as one for a log, then does not start \
+                     there, and a file written to it can be lost. Write an absolute path there, or \
+                     name that configuration in {var}"
+                ));
+            }
             continue;
         }
-        let set = format!("{}_CONFIG={}", name.to_ascii_uppercase(), unread.join(","));
+        let set = format!("{var}={}", unread.join(","));
         let mut warning = format!(
-            "{name} does not read {} in {} unless you set {set}",
-            unread.join(","),
-            printable(&super::absolute(Path::new(".")))
+            "{name} does not read {} in {here} unless you set {set}",
+            unread.join(",")
         );
         // grype lets the variable win, also an empty one.
         if matches!(tool, Tool::Grype) && std::env::var_os("GRYPE_FAIL_ON_SEVERITY").is_none() {
@@ -142,12 +170,10 @@ fn first_threshold(files: &[String], set: &str) -> Result<Option<Severity>> {
 }
 
 fn threshold_in(path: &Path) -> Result<Option<Severity>, Unread> {
-    let parse = match path.extension().and_then(|ext| ext.to_str()) {
-        Some("json") => json_threshold,
-        Some("toml") => toml_threshold,
-        Some("yaml" | "yml") => yaml_threshold,
+    let kind = path.extension().and_then(|ext| ext.to_str());
+    let Some(kind @ ("json" | "toml" | "yaml" | "yml")) = kind else {
         // The key cannot be set there: a name has no `-`.
-        _ => return Ok(None),
+        return Ok(None);
     };
     // A pipe at the path must not block the open.
     let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
@@ -169,7 +195,21 @@ fn threshold_in(path: &Path) -> Result<Option<Severity>, Unread> {
     if read.map_err(|_| Unread)? as u64 > SIZE_LIMIT {
         return Err(Unread);
     }
-    parse(&text)
+    project_threshold(kind, &text)
+}
+
+/// The `fail-on-severity` in `text`, a grype configuration of a project whose name ends in `kind`:
+/// `json`, `toml`, or else YAML. The text is untrusted. Public for the `grype_config` fuzz target.
+///
+/// # Errors
+///
+/// Fails when `text` has the key in a form that is not read, or is no JSON or TOML of that `kind`.
+pub fn project_threshold(kind: &str, text: &str) -> Result<Option<Severity>, Unread> {
+    match kind {
+        "json" => json_threshold(text),
+        "toml" => toml_threshold(text),
+        _ => yaml_threshold(text),
+    }
 }
 
 fn severity(value: &str) -> Result<Option<Severity>, Unread> {
