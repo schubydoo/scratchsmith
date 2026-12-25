@@ -161,6 +161,9 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.4:
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a path through a link of your own
 
 </details>
 
@@ -524,6 +527,13 @@ A kept link with no swap: through 2.6.1, scratchsmith also read a kept link thro
 with no swap. This was the case for a kept link under a directory in the root that links to a
 place the root lacks. Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree
 of the target system, where such a link is broken anyway.
+
+A link of your own: through 2.7.3, if the path of the binary, an `--add-binary` or an `--add-file`
+went through a link outside the root to a link in the root, and that link led out of the root,
+`pack` took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is
+taken, as for a path under the root. If the root does not have it, the command fails with exit `1`.
+If you want the host's file, give its own path. A path that leads back into the root is read as
+before.
 
 </details>
 

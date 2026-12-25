@@ -483,15 +483,19 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
     };
     // The root spelled through a host link to it takes the root's walk too.
     std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
-    for link in ["opt/abs", "opt/up"] {
-        let (got, shipped) = packs(&base.join("alias").join(link), sysroot());
-        let err = format!("{:#}", got.expect_err(link));
-        assert!(
-            err.contains("not in the --sysroot root"),
-            "alias/{link}: {err}"
-        );
-        assert!(!shipped, "alias/{link}");
-        let (got, shipped) = packs(&root.join(link), sysroot());
+    // And so does a host link to the link in the root.
+    for link in ["abs", "up", "secret"] {
+        std::os::unix::fs::symlink(root.join("opt").join(link), base.join(link)).unwrap();
+    }
+    for link in [
+        "alias/opt/abs",
+        "alias/opt/up",
+        "root/opt/abs",
+        "root/opt/up",
+        "abs",
+        "up",
+    ] {
+        let (got, shipped) = packs(&base.join(link), sysroot());
         let err = format!("{:#}", got.expect_err(link));
         assert!(err.contains("not in the --sysroot root"), "{link}: {err}");
         assert!(!shipped, "{link}");
@@ -499,7 +503,7 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
             bin,
             PackOptions {
                 add_binaries: vec![scratchsmith::stager::AddFile {
-                    src: root.join(link),
+                    src: base.join(link),
                     dst: "/usr/local/bin/extra".into(),
                     bare: false,
                 }],
@@ -510,21 +514,23 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
         assert!(err.contains("--add-binary"), "{link}: {err}");
         assert!(!shipped, "{link}");
     }
-    let (got, shipped) = packs(
-        bin,
-        PackOptions {
-            add_files: vec![scratchsmith::stager::AddFile {
-                src: root.join("opt/secret"),
-                dst: "/etc/secret".into(),
-                bare: false,
-            }],
-            symlinks: scratchsmith::stager::SymlinkMode::CopyAll,
-            ..sysroot()
-        },
-    );
-    let err = format!("{:#}", got.expect_err("an --add-file link to a host file"));
-    assert!(err.contains("--add-file"), "{err}");
-    assert!(!shipped);
+    for link in ["root/opt/secret", "secret"] {
+        let (got, shipped) = packs(
+            bin,
+            PackOptions {
+                add_files: vec![scratchsmith::stager::AddFile {
+                    src: base.join(link),
+                    dst: "/etc/secret".into(),
+                    bare: false,
+                }],
+                symlinks: scratchsmith::stager::SymlinkMode::CopyAll,
+                ..sysroot()
+            },
+        );
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(err.contains("--add-file"), "{link}: {err}");
+        assert!(!shipped, "{link}");
+    }
     // A link that stays in the root still packs, from the root's own file.
     std::fs::create_dir_all(root.join("srv")).unwrap();
     std::fs::copy(bin, root.join("srv/app")).unwrap();

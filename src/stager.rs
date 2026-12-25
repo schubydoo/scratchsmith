@@ -606,7 +606,7 @@ fn stage_added_files_with(
             None
         } else {
             crate::resolver::named_in(root, &file.src)
-                .or_else(|| crate::resolver::under_root(root, &file.src))
+                .or_else(|| crate::resolver::entry_under_root(root, &file.src))
         };
         let named = named.as_deref().unwrap_or(&file.src);
         (hooks.after_walk)(named);
@@ -617,9 +617,9 @@ fn stage_added_files_with(
         let (_, link) = crate::resolver::lstat_in(root, named).map_err(|e| {
             let in_root = !crate::resolver::is_host(root) && named.starts_with(root);
             let hint = if e.kind() == std::io::ErrorKind::NotFound && in_root {
-                ": it is not in the --sysroot root, or a link in the root leads outside it"
+                format!(": {}", crate::resolver::NOT_IN_ROOT)
             } else {
-                ""
+                String::new()
             };
             anyhow::Error::new(e).context(format!(
                 "{flag}: cannot read {}{hint}",
