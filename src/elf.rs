@@ -261,7 +261,8 @@ impl<'a> Elf<'a> {
         };
         let filled = end(holder, holder.p_filesz);
         let rest = bytes.get(at(table.p_offset)..).unwrap_or_default();
-        let rest = &rest[..rest.len().min(at(filled - table.p_vaddr))];
+        let own = at(filled - table.p_vaddr);
+        let rest = &rest[..rest.len().min(own)];
         let run = || {
             let entry = |raw: &[u8]| {
                 let mut whole = [0; 16];
@@ -284,7 +285,8 @@ impl<'a> Elf<'a> {
                 && past <= pages(holder).end
                 && loads.iter().filter(|ph| is_there(ph)).count() == 1
         };
-        to > rest.len() && !self.page_sizes().iter().all(is_zero)
+        // A file that ends before its segment does is cut, and not by a linker.
+        to > rest.len() && (rest.len() < own || !self.page_sizes().iter().all(is_zero))
             || count > read && run().any(|entry| counts(&entry)) && self.has_places(bytes, run)
             || self.is_elsewhere(table.p_vaddr, table.p_offset, to.min(rest.len()) as u64)
     }
@@ -1351,6 +1353,20 @@ mod tests {
             }
         }
         assert!(accepted > 1000, "{accepted}");
+    }
+
+    // The file ends before the segment does, and another segment brings what follows.
+    #[test]
+    fn a_run_of_entries_that_leaves_the_file_is_told() {
+        let more = [[5, 0x1ffc], [1, 1], [0, 0]];
+        let tables = [(0x3000, &more[..]), (0x4fc0, &[[0x7123_4567, 3]; 4])];
+        let data = (1, 6, [0x4000, 0x4000, 0x3000, 0x3200]);
+        let table = (2, 6, [0x4fc0, 0x4fc0, 16, 16]);
+        let next = (1, 6, [0x3000, 0x5000, 0x800, 0x800]);
+        let mut file = file(&[HEAD, NAMES, data, next, table], &tables);
+        file.truncate(0x5000);
+        assert_loaders_read_the_same(&file);
+        assert!(Elf::parse(&file).unwrap().tables_differ(&file).is_some());
     }
 
     #[test]
