@@ -1309,8 +1309,9 @@ pub trait LinkInfoSource {
 
     /// [`LinkInfoSource::read_pinned`] with the open confined to `root`, the `--sysroot` root:
     /// a link swapped in after the in-root walk still resolves inside it. With `regular_only`,
-    /// the same open reads anything but a regular file as `Ok(None)`, and does not wait on a
-    /// FIFO. A scripted source opens nothing, so it reads as [`LinkInfoSource::read_pinned`].
+    /// the same open reads anything but a regular file as `Ok(None)`, keeps nothing of a file that
+    /// is no ELF, and does not wait on a FIFO. A scripted source opens nothing, so it reads as
+    /// [`LinkInfoSource::read_pinned`].
     ///
     /// # Errors
     ///
@@ -2101,8 +2102,8 @@ impl<'a> OnceSource<'a> {
         let Some(key) = canonical_in(root, path) else {
             return Ok(self.inner.read_object_in(root, path, regular_only)?.into());
         };
-        // A read of a regular file answers any read. A read of another file answers only a read
-        // as strict as it was: one that must refuse all but a regular file reads again.
+        // A whole read of a regular file answers any read. A read of another file, or of only the
+        // first bytes of one that is no ELF, answers only a read as strict as it was.
         let hit = self.reads.borrow().get(&key).cloned();
         let answers = |(strict, read): &(bool, std::rc::Rc<ObjectRead>)| {
             read.regular || *strict == regular_only

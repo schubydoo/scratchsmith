@@ -1,8 +1,9 @@
 //! The ELF reader of the resolver, `lint` and the loader cache. It accepts the files that
-//! goblin's `Elf::parse` accepts and reads the same facts from them, by goblin's own parsers of
-//! each part. `Elf::parse` also keeps a list of every string of the string tables, 24 bytes for
-//! one that can take 1 byte in the file, and a copy of each section header and dynamic entry.
-//! This reader finds them in the file when asked, so it holds little besides the file's bytes.
+//! goblin's `Elf::parse` accepts and reads the same facts from them, mostly by goblin's own
+//! parsers. The string tables, the dynamic entries and the hash tables are read here.
+//! `Elf::parse` also keeps a list of every string of the string tables, 24 bytes for one that can
+//! take 1 byte in the file, and a copy of each section header and dynamic entry. This reader finds
+//! them in the file when asked, so it holds little besides the file's bytes.
 
 use goblin::container::{Container, Ctx, Endian};
 use goblin::elf::dynamic::{self, Dyn, DynamicInfo};
@@ -13,8 +14,9 @@ use goblin::elf::section_header::{
 use goblin::elf::symver::{VerdefSection, VerneedSection, VersymSection};
 use goblin::elf::{header, program_header, Header, ProgramHeader, SectionHeader, Symtab};
 use goblin::error::{Error, Result};
+use std::ffi::CStr;
 
-/// An ELF file, as goblin's `Elf` names its parts.
+/// An ELF file. The parts have the names of goblin's `Elf`, except `sections`.
 pub struct Elf<'a> {
     pub header: Header,
     pub program_headers: Vec<ProgramHeader>,
@@ -391,7 +393,8 @@ impl<'a> Strtab<'a> {
 fn nul_in_block(table: &[u8], offset: usize) -> Option<usize> {
     let end = (offset / BLOCK + 1) * BLOCK;
     let rest = table.get(offset..end.min(table.len()))?;
-    Some(offset + rest.iter().position(|&byte| byte == 0)?)
+    // A std search by words, faster than one by bytes.
+    Some(offset + CStr::from_bytes_until_nul(rest).ok()?.count_bytes())
 }
 
 /// For the tests and the fuzz targets, not a stable API: panics unless this reader and goblin's
