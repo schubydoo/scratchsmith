@@ -555,7 +555,7 @@ fn a_dynamic_table_that_can_load_from_another_place_is_refused() {
     // The same on the page of the program headers.
     put_entry(&mut covered, second, 1, 0x1_0000, 0x1000);
     covered[second + 16..][..8].fill(0);
-    let headers = Some("can read its program headers from another place");
+    let headers = Some("can read its program headers, or what they name, from another place");
     check("covered-headers", &covered, headers);
     // One that ends before the table and zeroes the rest of the page.
     let mut zeroed = good.clone();

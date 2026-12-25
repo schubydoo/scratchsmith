@@ -164,7 +164,10 @@ impl<'a> Elf<'a> {
     /// `DT_NULL` and a name up to its NUL. Neither `p_filesz` nor `DT_STRSZ` ends them.
     pub(crate) fn tables_differ(&self, bytes: &[u8]) -> Option<String> {
         if self.moves_headers() {
-            return Some("the loader can read its program headers from another place".into());
+            return Some(
+                "the loader can read its program headers, or what they name, from another place"
+                    .into(),
+            );
         }
         let dynamic = self.dynamic.as_ref()?;
         let is_dynamic = |ph: &&ProgramHeader| ph.p_type == program_header::PT_DYNAMIC;
