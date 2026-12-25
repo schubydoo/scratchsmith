@@ -586,11 +586,13 @@ its own path.
 
 Beside a program outside the root: through 2.7.4, a relative `--include`, or a library that a program
 finds through `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file.
-Then `pack` (also `pack go`) and `graph` took that file. Since 2.7.5, such a path is followed inside the
-root from that link on. If the root has no file there, the search goes on, and a library that is found
-nowhere fails the command with exit `1`. This also changes a rare valid path: one where the link stays
-in the root and a later `..` leads out, such as `../root/link/../../host/libfoo.so`. If you want the
-host's file, use a path that goes through no link in the root.
+Then `pack` (also `pack go`) and `graph` took that file. Since 2.7.5, such a path is followed from that
+link on as in a chroot of the root. If the root has no file there, a relative `--include` or a needed
+relative path fails the command with exit `1`. A search through `$ORIGIN` goes on to the next directory,
+and fails with exit `1` if it finds the library nowhere. This also changes a rare valid path: one where
+the link stays in the root and a later `..` leads out, such as `../root/link/../../host/libfoo.so` with
+a `link` that leads to `usr`. If you want the host's file, use a path that goes through no link in the
+root.
 
 </details>
 
