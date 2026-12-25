@@ -166,6 +166,33 @@ fn address_of(bytes: &[u8], at: usize) -> u64 {
     at - offset + address
 }
 
+// The second half of the search path `$ORIGIN/a:$ORIGIN/b` of `app` gets an entry of its own, in place
+// of DT_DEBUG.
+fn split_list(app: &Path, tag: u64) {
+    let mut bytes = std::fs::read(app).unwrap();
+    let table = usize::try_from(number(&bytes, header_at(&bytes, 2) + 8)).unwrap();
+    let entry = |tag: u64| {
+        let mut entries = (table..).step_by(16);
+        entries.find(|at| number(&bytes, *at) == tag).unwrap()
+    };
+    let (list, spare) = (entry(tag), entry(21));
+    let half = number(&bytes, list + 8) + "$ORIGIN/a:".len() as u64;
+    let colon = find(&bytes, b":$ORIGIN/b\0");
+    bytes[colon] = 0;
+    bytes[spare..][..8].copy_from_slice(&tag.to_le_bytes());
+    bytes[spare + 8..][..8].copy_from_slice(&half.to_le_bytes());
+    std::fs::write(app, &bytes).unwrap();
+}
+
+// `app` with the address of PT_INTERP at this text of its read-only data.
+fn named(app: &Path, text: &[u8]) {
+    let mut bytes = std::fs::read(app).unwrap();
+    let address = address_of(&bytes, find(&bytes, &[b"@", text, b"\0"].concat()) + 1);
+    let interp = header_at(&bytes, 3);
+    bytes[interp + 16..][..8].copy_from_slice(&address.to_le_bytes());
+    std::fs::write(app, bytes).unwrap();
+}
+
 // The file that the program's `libfoo.so` resolves to, and the status that the program exits with.
 fn foo_of(app: &Path) -> (Option<PathBuf>, Option<i32>) {
     let resolution = resolve(app, &Sysroot::new("/")).unwrap();
@@ -191,20 +218,7 @@ fn the_last_of_two_search_path_entries_counts() {
             let app = two_copies(&dir, compile, flag);
             assert_eq!(foo_of(&app), (Some(dir.join("a/libfoo.so")), Some(1)));
 
-            // The second half of the list gets an entry of its own, in place of DT_DEBUG.
-            let mut bytes = std::fs::read(&app).unwrap();
-            let table = usize::try_from(number(&bytes, header_at(&bytes, 2) + 8)).unwrap();
-            let entry = |tag: u64| {
-                let mut entries = (table..).step_by(16);
-                entries.find(|at| number(&bytes, *at) == tag).unwrap()
-            };
-            let (list, spare) = (entry(tag), entry(21));
-            let half = number(&bytes, list + 8) + "$ORIGIN/a:".len() as u64;
-            let colon = find(&bytes, b":$ORIGIN/b\0");
-            bytes[colon] = 0;
-            bytes[spare..][..8].copy_from_slice(&tag.to_le_bytes());
-            bytes[spare + 8..][..8].copy_from_slice(&half.to_le_bytes());
-            std::fs::write(&app, &bytes).unwrap();
+            split_list(&app, tag);
             let info = read_elf_info(&app).unwrap();
             let lists = [info.rpaths, info.runpaths].concat();
             assert_eq!(lists, ["$ORIGIN/a", "$ORIGIN/b"]);
@@ -239,6 +253,69 @@ fn the_last_of_two_search_path_entries_counts() {
     }
 }
 
+// The two rules above and below, for a library that the program opens.
+#[test]
+fn an_added_library_follows_the_last_list_and_the_loader_name_of_the_program() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let rpath = "-Wl,--disable-new-dtags";
+    two_copies(&dir, cc::<String>, rpath);
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    // The program does not need `libfoo.so` itself, or that copy would count.
+    let source = format!(
+        "#include <dlfcn.h>\nconst char name[] = \"@libfoo.so\";\n\
+         int main(int c, char **v) {{\n\
+         void *plugin = dlopen(\"{}\", RTLD_NOW);\n\
+         return plugin ? ((int (*)(void))dlsym(plugin, \"plugin\"))() : name[c]; }}",
+        at("plugin.so")
+    );
+    std::fs::write(at("opener.c"), source).unwrap();
+    let source =
+        "__attribute__((weak)) int foo(void); int plugin(void) { return foo ? foo() : 0; }";
+    std::fs::write(at("plugin.c"), source).unwrap();
+    let (opener, plugin, libs) = (at("opener"), at("plugin.so"), format!("-L{}", at("a")));
+    let search = "-Wl,-rpath,$ORIGIN/a:$ORIGIN/b";
+    cc(&["-o", &opener, &at("opener.c"), rpath, search, "-ldl"]);
+    let shared = ["-shared", "-fPIC", "-Wl,--no-as-needed", "-o", &plugin];
+    cc(&[&shared[..], &[&at("plugin.c"), &libs, "-lfoo"]].concat());
+
+    // The status of the program, with the copies in the image.
+    let check = |status: i32, copies: [bool; 2]| {
+        let host = Command::new(&opener).status().unwrap();
+        assert_eq!(host.code(), Some(status));
+        let rootfs = at("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args([
+            "pack",
+            "-n",
+            "-o",
+            &rootfs,
+            "--add-binary",
+            &plugin,
+            &opener,
+        ]);
+        let out = pack.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        let staged = ["a", "b"].map(|name| {
+            let copy = at(&format!("{name}/libfoo.so"));
+            Path::new(&format!("{rootfs}{copy}")).exists()
+        });
+        assert_eq!(staged, copies, "{stderr}");
+    };
+    check(1, [true, false]);
+    split_list(Path::new(&opener), 15);
+    check(2, [false, true]);
+    // The loader stands in for the library.
+    named(Path::new(&opener), b"libfoo.so");
+    check(0, [false, false]);
+}
+
 // The kernel finds the loader by the file offset of PT_INTERP, and the loader reads its own name at the
 // address there. It takes a library of that name for itself, and musl's finds its search path file by it.
 #[test]
@@ -247,14 +324,6 @@ fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
         skip_required("no C compiler or no musl-gcc");
         return;
     }
-    // `app` with the address of PT_INTERP at this text of its read-only data.
-    let named = |app: &Path, text: &[u8]| {
-        let mut bytes = std::fs::read(app).unwrap();
-        let address = address_of(&bytes, find(&bytes, &[b"@", text, b"\0"].concat()) + 1);
-        let interp = header_at(&bytes, 3);
-        bytes[interp + 16..][..8].copy_from_slice(&address.to_le_bytes());
-        std::fs::write(app, bytes).unwrap();
-    };
     for compile in [cc::<String> as fn(&[String]), musl_gcc::<String>] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();

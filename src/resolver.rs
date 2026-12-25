@@ -73,6 +73,8 @@ pub struct ElfInfo {
     /// ELF object type (`e_type`): `ET_DYN` for a shared object or a PIE, `ET_EXEC` for a
     /// fixed-address executable, `ET_CORE` for a core dump.
     pub e_type: u16,
+    /// `DF_1_PIE`, the mark of a position-independent program, which glibc's `dlopen` refuses.
+    pub pie: bool,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -356,7 +358,7 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 // `parse_elf_info`, and with `with_versions` the symbol versions from the same parse. A version
 // list that `symbol_versions` refuses reads as none, as pack's own read of it did (TASK-455).
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersions)> {
-    use goblin::elf::dynamic::{DT_NEEDED, DT_RPATH, DT_RUNPATH};
+    use goblin::elf::dynamic::{DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
     if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
         return Err(TwoReadings(why).into());
@@ -401,6 +403,10 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
         machine: elf.header.e_machine,
         uses_dlopen: references_dlopen(&elf),
         e_type: elf.header.e_type,
+        pie: elf
+            .dynamic
+            .as_ref()
+            .is_some_and(|d| d.info.flags_1 & DF_1_PIE != 0),
         libc: libc_kind(&elf),
     };
     Ok((info, versions))
@@ -2053,6 +2059,61 @@ pub(crate) fn resolve_start(
     walk_start(start, sysroot, includes, false)
 }
 
+/// [`resolve_start`] for a library, as if a program with no RPATH opens it that has loaded nothing. It
+/// prints no `--verbose` line.
+pub(crate) fn resolve_library_alone(library: &StartFile, sysroot: &Sysroot) -> Result<Resolution> {
+    walk_start(library, sysroot, &[], true)
+}
+
+/// What a glibc program has loaded at its start, and the RPATH that it hands to each library it
+/// opens with `dlopen`. That library then loads in the same way as an `--include` one.
+pub(crate) struct Opener {
+    program: PathBuf,
+    at_start: LoadedAtStart,
+}
+
+impl Opener {
+    /// The walk of `program` stages nothing, so it prints no `--verbose` line.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`resolve_with`] does.
+    pub(crate) fn new(program: &StartFile, sysroot: &Sysroot) -> Result<Self> {
+        let once = started(program);
+        let info = &program.object.info;
+        let how = (program.keeps_host_dir, true, Order::AsLoaded);
+        let root = (program.path.as_path(), info, info.needed.len());
+        let start = LoadedAtStart::default();
+        let (_, at_start) = walk_glibc(root, how, sysroot, Vec::new(), start, &once)?;
+        Ok(Self {
+            program: program.path.clone(),
+            at_start,
+        })
+    }
+
+    /// Resolve `library`, which the program opens by its path.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`resolve_with`] does.
+    pub(crate) fn resolve(&self, library: &StartFile, sysroot: &Sysroot) -> Result<Resolution> {
+        let once = started(library);
+        crate::verbose::line(|| {
+            let (library, program) = (library.path.display(), self.program.display());
+            format!("the search for {library} as {program} opens it")
+        });
+        // The program's loader opens it, whatever loader it names itself.
+        let info = ElfInfo {
+            interpreter: None,
+            ..library.object.info.clone()
+        };
+        let how = (library.keeps_host_dir, false, Order::AsLoaded);
+        let root = (library.path.as_path(), &info, info.needed.len());
+        let walked = walk_glibc(root, how, sysroot, Vec::new(), self.at_start.clone(), &once)?;
+        Ok(with_start(walked.0, library, &once))
+    }
+}
+
 /// [`Resolution::needs_host_dir`] of a file at its place without the `--sysroot` prefix. Its walk
 /// stages nothing, so it prints no `--verbose` line.
 pub(crate) fn needs_host_dir_there(start: &StartFile, sysroot: &Sysroot) -> bool {
@@ -2072,20 +2133,31 @@ fn walk_start(
     includes: &[String],
     quiet: bool,
 ) -> Result<Resolution> {
-    let once = OnceSource::new(&GoblinSource);
+    let once = started(start);
     let info = start.object.info.clone();
-    // An `--include` or a library can name this file too.
+    let how = (start.keeps_host_dir, quiet);
+    let includes = Includes::new(includes, Some(start), sysroot.root.path());
+    let resolution = walk_from(&start.path, info, how, sysroot, includes, &once)?;
+    Ok(with_start(resolution, start, &once))
+}
+
+// The reads of a walk from `start`, which holds the read of it: an `--include` or a library can name
+// this file too.
+fn started(start: &StartFile) -> OnceSource<'static> {
+    let once = OnceSource::new(&GoblinSource);
     let read = ObjectRead {
-        info: Some(info.clone()),
+        info: Some(start.object.info.clone()),
         pin: Some(start.pin.clone()),
         versions: start.object.versions.clone(),
         regular: true,
     };
     let entry = (true, read.into());
     once.reads.borrow_mut().insert(start.path.clone(), entry);
-    let how = (start.keeps_host_dir, quiet);
-    let includes = Includes::new(includes, Some(start), sysroot.root.path());
-    let mut resolution = walk_from(&start.path, info, how, sysroot, includes, &once)?;
+    once
+}
+
+// The resolution of a walk from `start`, with what was read of it and of each library.
+fn with_start(mut resolution: Resolution, start: &StartFile, once: &OnceSource) -> Resolution {
     once.keep_objects(&mut resolution);
     // An added file can link this one, and its library copy then lands on the same image path:
     // `merge` keeps the first read of a path, so both copies are of this read.
@@ -2097,7 +2169,7 @@ fn walk_start(
     objects
         .entry(path.clone())
         .or_insert_with(|| start.object.clone());
-    Ok(resolution)
+    resolution
 }
 
 // Each file a walk reads, by real path, so the arch check, the walk and pack share one read
@@ -2585,15 +2657,28 @@ fn load_interpreter(
     interp: &str,
     root_path: &Path,
     source: &dyn LinkInfoSource,
+    quiet: bool,
 ) -> Result<Option<(PathBuf, ElfInfo)>> {
     if sysroot.root.is_host() && Path::new(interp).is_relative() {
         let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         resolution.relative_loader = Some((interp.to_owned(), dir));
     }
-    let Some((loader, info, pin)) = find_loader(sysroot, interp, root_path, source)? else {
+    let Some((loader, info, pin)) = find_loader(sysroot, interp, source)? else {
+        if !quiet {
+            crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
+        }
         resolution.missing.push(interp.to_owned());
         return Ok(None);
     };
+    if !quiet {
+        crate::verbose::line(|| {
+            format!(
+                "{} loads through the interpreter {interp}, found at {}",
+                root_path.display(),
+                loader.display()
+            )
+        });
+    }
     resolution.pins.insert(loader.clone(), pin);
     resolution.elf_types.insert(loader.clone(), info.e_type);
     resolution.interpreter = Some(ResolvedInterp {
@@ -2747,19 +2832,36 @@ fn walk_from(
         }
         let how = (keeps_host_dir, quiet, order);
         let root = (root_path, &root_info, declared_needed);
-        walk_glibc(root, how, sysroot, build_includes, source)
+        let start = LoadedAtStart::default();
+        let walked = walk_glibc(root, how, sysroot, build_includes, start, source);
+        walked.map(|(resolution, _)| resolution)
     })
 }
 
+// What the root of a glibc walk finds in the process: nothing for a program, and for a library that
+// one opens after its start what that program loaded.
+#[derive(Clone, Default)]
+struct LoadedAtStart {
+    // As in `GlibcWalk`.
+    loaded: HashMap<String, PathBuf>,
+    // The RPATH that the root inherits.
+    inherited: RpathView<SearchDirs>,
+}
+
 // `walk_from` for a glibc binary. `root_info.needed` already holds the --include entries after its
-// first `declared_needed` names.
+// first `declared_needed` names. Returns also what a library finds that the root opens later, if there
+// is no --include.
 fn walk_glibc(
     (root_path, root_info, declared_needed): (&Path, &ElfInfo, usize),
     (keeps_host_dir, quiet, order): (bool, bool, Order),
     sysroot: &Sysroot,
     build_includes: Vec<(String, PathBuf)>,
+    LoadedAtStart {
+        mut loaded,
+        inherited,
+    }: LoadedAtStart,
     source: &dyn LinkInfoSource,
-) -> Result<Resolution> {
+) -> Result<(Resolution, LoadedAtStart)> {
     let libs = lib_values(sysroot, root_info, source);
 
     let mut resolution = Resolution {
@@ -2770,12 +2872,11 @@ fn walk_glibc(
 
     // Each name a loaded object answers to, with its real file. The first object loaded wins.
     // The loader answers to its own name and its DT_SONAME.
-    let mut loaded: HashMap<String, PathBuf> = HashMap::new();
     // The loader is named by PT_INTERP, not DT_NEEDED, so resolve it separately.
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
     if let Some(interp) = &root_info.interpreter {
         if let Some((loader, info)) =
-            load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
+            load_interpreter(&mut resolution, sysroot, interp, root_path, source, quiet)?
         {
             let own = root_info
                 .loader_calls_itself()
@@ -2815,15 +2916,16 @@ fn walk_glibc(
             dirs_for_display(&sysroot.default_dirs)
         )
     });
-    walk.program(WalkItem {
+    let inherited = walk.program(WalkItem {
         obj_path: root_path.to_path_buf(),
         found_at: root_path.to_path_buf(),
         obj: root_info.clone(),
-        inherited: RpathView::default(),
+        inherited,
         declared: declared_needed,
         loaded: true,
     })?;
-    Ok(walk.finish())
+    let loaded = std::mem::take(&mut walk.loaded);
+    Ok((walk.finish(), LoadedAtStart { loaded, inherited }))
 }
 
 // The glibc walk: what it reads against, and what it has found so far.
@@ -2972,8 +3074,9 @@ impl<'a> GlibcWalk<'a> {
         }
     }
 
-    // The whole walk, from the program or the added library at its root.
-    fn program(&mut self, root: WalkItem<RpathView<SearchDirs>>) -> Result<()> {
+    // The whole walk, from the program or the added library at its root. Returns the RPATH that the
+    // root hands on.
+    fn program(&mut self, root: WalkItem<RpathView<SearchDirs>>) -> Result<RpathView<SearchDirs>> {
         let object = self.search_list(root)?;
         let (declared, includes) = object.obj.needed.split_at(object.declared);
         for (i, soname) in declared.iter().enumerate() {
@@ -2983,7 +3086,8 @@ impl<'a> GlibcWalk<'a> {
             for (i, soname) in includes.iter().enumerate() {
                 self.needed(&object, declared.len() + i, soname)?;
             }
-            return self.drain();
+            self.drain()?;
+            return Ok(object.for_children);
         }
         self.drain()?;
         let at_start = (self.visited.clone(), self.loaded.clone());
@@ -2995,7 +3099,7 @@ impl<'a> GlibcWalk<'a> {
             self.drain()?;
             keep_new(&mut self.resolution.edges, edges, &mut seen);
         }
-        Ok(())
+        Ok(object.for_children)
     }
 
     fn drain(&mut self) -> Result<()> {
@@ -3636,7 +3740,6 @@ type FoundLoader = (PathBuf, ElfInfo, Option<Pin>);
 fn find_loader(
     sysroot: &Sysroot,
     interp: &str,
-    root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<FoundLoader>> {
     // One path for the read, the messages and the return, with no host re-walk after the
@@ -3647,7 +3750,6 @@ fn find_loader(
         &reroot(sysroot.root.path(), Path::new(interp)),
     );
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
-        crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
         return Ok(None);
     };
     // PT_INTERP is a string out of the packed binary and can name any host file, which
@@ -3692,13 +3794,6 @@ fn find_loader(
             printable(&loader)
         );
     }
-    crate::verbose::line(|| {
-        format!(
-            "{} loads through the interpreter {interp}, found at {}",
-            root_path.display(),
-            loader.display()
-        )
-    });
     Ok(Some((loader, info, pin)))
 }
 
