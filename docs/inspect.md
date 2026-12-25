@@ -215,6 +215,9 @@ honors it.
 as zstd, stops the unpack with exit code `1`, and the message names the media type. The archive
 itself must not be compressed, so decompress an `app.oci.tar.gz` first.
 
+A successful `unpack` does not prove that `docker load` accepts the archive. `unpack` can read some
+malformed archives that `docker load` refuses.
+
 `unpack` creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or empty directory.
@@ -295,18 +298,23 @@ that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. These can hit honest input:
+names what it refused. Some can hit honest input, such as:
 
 - an archive that somebody compressed. Decompress it first.
 - [a header that `git archive` or GNU tar writes](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on),
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 - [rare valid content](security-changes.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
+- a layer that Docker wrote with a path or a link target that holds a newline and is over 100
+  characters or not ASCII, or with a rare set of file capabilities on a path of that length or kind.
+  [That section](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer) says how to
+  get the files.
 - in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
-Apart from that archive, Docker, BuildKit, skopeo and `pack --oci-archive` write no such content. So do
-not run a refused image until you know who built it, or that the cause of the refusal is harmless.
+Apart from such rare cases, Docker, BuildKit, skopeo and `pack --oci-archive` do not normally write
+such content. So do not run a refused image until you know who built it, or that the cause of the
+refusal is harmless.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -335,7 +343,7 @@ deletes any file:
 - a sparse entry
 - an entry with a `..` part
 - a hard link above the image root
-- a malformed PAX record
+- a PAX record with a wrong length or no `=`
 
 It also refuses an entry that a container runtime reads another way:
 
@@ -344,6 +352,8 @@ It also refuses an entry that a container runtime reads another way:
 - a file entry whose name ends in `/`
 - a repeated or empty PAX `path`, `linkpath` or `size`
 - a PAX `size` that is not a number or differs from the header's
+- in a layer, a PAX value with a newline that changes which name, link target, size or sparse record
+  `unpack` reads
 - an empty GNU long name or link
 - in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way

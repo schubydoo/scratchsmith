@@ -98,6 +98,318 @@ fn rpath_and_runpath_are_read_as_the_linker_emits_them() {
     assert!(info.rpaths.is_empty(), "new dtags => RUNPATH only");
 }
 
+// `compile` builds `dir/app`, which exits with the number that `foo` returns: 1 from `dir/a/libfoo.so`
+// and 2 from `dir/b/libfoo.so`. Its search path, in entries with this dtag flag, names both.
+fn two_copies(dir: &Path, compile: fn(&[String]), dtag_flag: &str) -> PathBuf {
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+    for (name, number) in [("a", 1), ("b", 2)] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        let source = at(&format!("{name}.c"));
+        std::fs::write(&source, format!("int foo(void) {{ return {number}; }}")).unwrap();
+        let lib = at(&format!("{name}/libfoo.so"));
+        compile(&args(&["-shared", "-fPIC", "-o", &lib, &source]));
+    }
+    // Three names that PT_INTERP can lead the loader to. The second is not UTF-8.
+    let source = format!(
+        "int foo(void);\nconst char needed[] = \"@libfoo.so\";\n\
+         const char bytes[] = \"@\\377foo.so\";\n\
+         const char prefix[] = \"@{}/lib/ld-musl-x86_64.so.1\";\n\
+         int main(int c, char **v) {{ return c > 9 ? needed[c] + prefix[c] : foo(); }}",
+        dir.display()
+    );
+    std::fs::write(dir.join("app.c"), source).unwrap();
+    let search = "-Wl,-rpath,$ORIGIN/a:$ORIGIN/b";
+    let (app, libs) = (at("app"), format!("-L{}", at("a")));
+    compile(&args(&[
+        &at("app.c"),
+        "-o",
+        &app,
+        &libs,
+        "-lfoo",
+        dtag_flag,
+        search,
+    ]));
+    dir.join("app")
+}
+
+fn number(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..][..8].try_into().unwrap())
+}
+
+fn find(bytes: &[u8], text: &[u8]) -> usize {
+    let mut windows = bytes.windows(text.len());
+    windows.position(|w| w == text).unwrap()
+}
+
+// Where the first program header of this type is, in a 64-bit little-endian file.
+fn header_at(bytes: &[u8], kind: u32) -> usize {
+    let table = usize::try_from(number(bytes, 32)).unwrap();
+    (table..)
+        .step_by(56)
+        .find(|at| bytes[*at..][..4] == kind.to_le_bytes())
+        .unwrap()
+}
+
+// Where this place of the file is in memory.
+fn address_of(bytes: &[u8], at: usize) -> u64 {
+    let count = usize::from(u16::from_le_bytes([bytes[56], bytes[57]]));
+    let headers = usize::try_from(number(bytes, 32)).unwrap();
+    // The place, address and size in the file of each segment.
+    let mut segments = (0..count)
+        .map(|i| headers + i * 56)
+        .filter(|at| bytes[*at..][..4] == 1u32.to_le_bytes())
+        .map(|at| [8, 16, 32].map(|field| number(bytes, at + field)));
+    let at = at as u64;
+    let holder = segments.find(|[offset, _, size]| (*offset..offset + size).contains(&at));
+    let [offset, address, _] = holder.unwrap();
+    at - offset + address
+}
+
+// The second half of the search path `$ORIGIN/a:$ORIGIN/b` of `app` gets an entry of its own, in place
+// of DT_DEBUG.
+fn split_list(app: &Path, tag: u64) {
+    let mut bytes = std::fs::read(app).unwrap();
+    let table = usize::try_from(number(&bytes, header_at(&bytes, 2) + 8)).unwrap();
+    let entry = |tag: u64| {
+        let mut entries = (table..).step_by(16);
+        entries.find(|at| number(&bytes, *at) == tag).unwrap()
+    };
+    let (list, spare) = (entry(tag), entry(21));
+    let half = number(&bytes, list + 8) + "$ORIGIN/a:".len() as u64;
+    let colon = find(&bytes, b":$ORIGIN/b\0");
+    bytes[colon] = 0;
+    bytes[spare..][..8].copy_from_slice(&tag.to_le_bytes());
+    bytes[spare + 8..][..8].copy_from_slice(&half.to_le_bytes());
+    std::fs::write(app, &bytes).unwrap();
+}
+
+// `app` with the address of PT_INTERP at this text of its read-only data.
+fn named(app: &Path, text: &[u8]) {
+    let mut bytes = std::fs::read(app).unwrap();
+    let address = address_of(&bytes, find(&bytes, &[b"@", text, b"\0"].concat()) + 1);
+    let interp = header_at(&bytes, 3);
+    bytes[interp + 16..][..8].copy_from_slice(&address.to_le_bytes());
+    std::fs::write(app, bytes).unwrap();
+}
+
+// The file that the program's `libfoo.so` resolves to, and the status that the program exits with.
+fn foo_of(app: &Path) -> (Option<PathBuf>, Option<i32>) {
+    let resolution = resolve(app, &Sysroot::new("/")).unwrap();
+    let foo = resolution.libs.iter().find(|l| l.soname == "libfoo.so");
+    let status = Command::new(app).status().unwrap();
+    (foo.map(|foo| foo.path.clone()), status.code())
+}
+
+// Of two search path entries in one file, glibc and musl use only the last.
+#[test]
+fn the_last_of_two_search_path_entries_counts() {
+    if !cc_available() || !tool_available("musl-gcc") {
+        skip_required("no C compiler or no musl-gcc");
+        return;
+    }
+    for compile in [cc::<String> as fn(&[String]), musl_gcc::<String>] {
+        for (flag, tag) in [
+            ("-Wl,--disable-new-dtags", 15),
+            ("-Wl,--enable-new-dtags", 29),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let app = two_copies(&dir, compile, flag);
+            assert_eq!(foo_of(&app), (Some(dir.join("a/libfoo.so")), Some(1)));
+
+            split_list(&app, tag);
+            let info = read_elf_info(&app).unwrap();
+            let lists = [info.rpaths, info.runpaths].concat();
+            assert_eq!(lists, ["$ORIGIN/a", "$ORIGIN/b"]);
+            assert_eq!(foo_of(&app), (Some(dir.join("b/libfoo.so")), Some(2)));
+
+            // Only the first list has a copy. glibc finds it through the cache of the image, and
+            // musl has no cache.
+            std::fs::remove_file(dir.join("b/libfoo.so")).unwrap();
+            let (foo, status) = foo_of(&app);
+            assert_eq!(status, Some(127));
+            let musl = info.interpreter.unwrap().contains("musl");
+            assert_eq!(foo, (!musl).then(|| dir.join("a/libfoo.so")));
+            let rootfs = dir.join("rootfs");
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "-n", "-o"]).arg(&rootfs).arg(&app);
+            let out = pack.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(i32::from(musl)), "{stderr}");
+            if musl {
+                continue;
+            }
+            assert_eq!(stderr.matches("note: ").count(), 1, "{stderr}");
+            assert!(stderr.contains("it uses only the last"), "{stderr}");
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                return;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let status = in_rootfs(&rootfs, &app).status().unwrap();
+            assert_eq!(status.code(), Some(1));
+        }
+    }
+}
+
+// The two rules above and below, for a library that the program opens.
+#[test]
+fn an_added_library_follows_the_last_list_and_the_loader_name_of_the_program() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let rpath = "-Wl,--disable-new-dtags";
+    two_copies(&dir, cc::<String>, rpath);
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    // The program does not need `libfoo.so` itself, or that copy would count.
+    let source = format!(
+        "#include <dlfcn.h>\nconst char name[] = \"@libfoo.so\";\n\
+         int main(int c, char **v) {{\n\
+         void *plugin = dlopen(\"{}\", RTLD_NOW);\n\
+         return plugin ? ((int (*)(void))dlsym(plugin, \"plugin\"))() : name[c]; }}",
+        at("plugin.so")
+    );
+    std::fs::write(at("opener.c"), source).unwrap();
+    let source =
+        "__attribute__((weak)) int foo(void); int plugin(void) { return foo ? foo() : 0; }";
+    std::fs::write(at("plugin.c"), source).unwrap();
+    let (opener, plugin, libs) = (at("opener"), at("plugin.so"), format!("-L{}", at("a")));
+    let search = "-Wl,-rpath,$ORIGIN/a:$ORIGIN/b";
+    cc(&["-o", &opener, &at("opener.c"), rpath, search, "-ldl"]);
+    let shared = ["-shared", "-fPIC", "-Wl,--no-as-needed", "-o", &plugin];
+    cc(&[&shared[..], &[&at("plugin.c"), &libs, "-lfoo"]].concat());
+
+    // The status of the program, with the copies in the image.
+    let check = |status: i32, copies: [bool; 2]| {
+        let host = Command::new(&opener).status().unwrap();
+        assert_eq!(host.code(), Some(status));
+        let rootfs = at("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args([
+            "pack",
+            "-n",
+            "-o",
+            &rootfs,
+            "--add-binary",
+            &plugin,
+            &opener,
+        ]);
+        let out = pack.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        let staged = ["a", "b"].map(|name| {
+            let copy = at(&format!("{name}/libfoo.so"));
+            Path::new(&format!("{rootfs}{copy}")).exists()
+        });
+        assert_eq!(staged, copies, "{stderr}");
+    };
+    check(1, [true, false]);
+    split_list(Path::new(&opener), 15);
+    check(2, [false, true]);
+    // The loader stands in for the library.
+    named(Path::new(&opener), b"libfoo.so");
+    check(0, [false, false]);
+}
+
+// The kernel finds the loader by the file offset of PT_INTERP, and the loader reads its own name at the
+// address there. It takes a library of that name for itself, and musl's finds its search path file by it.
+#[test]
+fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
+    if !cc_available() || !tool_available("musl-gcc") {
+        skip_required("no C compiler or no musl-gcc");
+        return;
+    }
+    for compile in [cc::<String> as fn(&[String]), musl_gcc::<String>] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let app = two_copies(&dir, compile, "-Wl,--enable-new-dtags");
+        named(&app, b"libfoo.so");
+        let info = read_elf_info(&app).unwrap();
+        assert_eq!(info.loader_name.as_deref(), Some("libfoo.so".as_ref()));
+        // The loader stands in for the library, and has no `foo`.
+        let (foo, status) = foo_of(&app);
+        assert!(!foo.is_some_and(|foo| foo.starts_with(&dir)));
+        assert_eq!(status, Some(127));
+
+        // The name of this library is what a name that is not UTF-8 is often shown as.
+        let app = two_copies(&dir, compile, "-Wl,--enable-new-dtags");
+        named(&app, b"\xfffoo.so");
+        let lossy = "\u{fffd}foo.so";
+        let mut bytes = std::fs::read(&app).unwrap();
+        let needed = find(&bytes, b"\0libfoo.so\0") + 1;
+        bytes[needed..][..9].copy_from_slice(lossy.as_bytes());
+        std::fs::write(&app, bytes).unwrap();
+        std::fs::rename(dir.join("a/libfoo.so"), dir.join("a").join(lossy)).unwrap();
+        assert_eq!(Command::new(&app).status().unwrap().code(), Some(1));
+        let resolution = resolve(&app, &Sysroot::new("/")).unwrap();
+        let foo = resolution.libs.iter().find(|lib| lib.soname == lossy);
+        assert_eq!(foo.unwrap().path, dir.join("a").join(lossy));
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let app = two_copies(&dir, musl_gcc::<String>, "-Wl,--enable-new-dtags");
+    std::fs::create_dir(dir.join("etc")).unwrap();
+    let list = dir.join("etc/ld-musl-x86_64.path");
+    std::fs::remove_dir_all(dir.join("a")).unwrap();
+    std::fs::rename(dir.join("b"), dir.join("c")).unwrap();
+    std::fs::write(&list, dir.join("c").to_str().unwrap()).unwrap();
+    let name = format!("{}/lib/ld-musl-x86_64.so.1", dir.display());
+    named(&app, name.as_bytes());
+    assert_eq!(foo_of(&app), (Some(dir.join("c/libfoo.so")), Some(2)));
+}
+
+// musl refuses a library with the two symbols of a libc, which it looks up in the hash table. Here only
+// the names of two other symbols lead to those texts, so musl loads the library.
+#[test]
+fn a_library_whose_names_past_the_string_table_look_like_a_libc_loads() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let app = two_copies(&dir, musl_gcc::<String>, "-Wl,--enable-new-dtags");
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let source = "int one_symbol = 1, two_symbol = 2;\n\
+                  char one_text[] = \"@__libc_start_main\", two_text[] = \"@stdin\";\n\
+                  int foo(void) { return 3; }";
+    std::fs::write(at("a.c"), source).unwrap();
+    let lib = at("a/libfoo.so");
+    musl_gcc(&["-shared", "-fPIC", "-o", &lib, &at("a.c")]);
+    let mut bytes = std::fs::read(&lib).unwrap();
+    let table = usize::try_from(number(&bytes, header_at(&bytes, 2) + 8)).unwrap();
+    let mut entries = (table..).step_by(16);
+    let strings = entries.find(|at| number(&bytes, *at) == 5).unwrap(); // DT_STRTAB
+    let strings = number(&bytes, strings + 8);
+    let mut entries = (table..).step_by(16);
+    let symbols = entries.find(|at| number(&bytes, *at) == 6).unwrap(); // DT_SYMTAB
+    let symbols = usize::try_from(number(&bytes, symbols + 8)).unwrap();
+    for (symbol, text) in [
+        (&b"\0one_symbol\0"[..], &b"@__libc_start_main\0"[..]),
+        (b"\0two_symbol\0", b"@stdin\0"),
+    ] {
+        // The string table is in the first segment, where the address is the offset.
+        let old = u32::try_from(find(&bytes, symbol) as u64 + 1 - strings).unwrap();
+        let mut entries = (symbols..).step_by(24);
+        let entry = entries.find(|at| bytes[*at..][..4] == old.to_le_bytes());
+        let new = address_of(&bytes, find(&bytes, text) + 1) - strings;
+        let new = u32::try_from(new).unwrap().to_le_bytes();
+        bytes[entry.unwrap()..][..4].copy_from_slice(&new);
+    }
+    let elf = scratchsmith::elf::Elf::parse(&bytes).unwrap();
+    for name in [&b"__libc_start_main"[..], b"stdin"] {
+        assert!(elf.symbols().any(|(_, found)| found == name));
+    }
+    std::fs::write(&lib, &bytes).unwrap();
+    assert_eq!(foo_of(&app), (Some(dir.join("a/libfoo.so")), Some(3)));
+}
+
 #[test]
 fn resolves_a_real_binary_via_origin_rpath_and_versioned_soname() {
     if !cc_available() {

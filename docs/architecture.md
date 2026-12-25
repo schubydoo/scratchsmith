@@ -65,7 +65,10 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
 
 - **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. The closed sections below have the special cases.
+  default directories. An object can hold more than one RPATH list or RUNPATH list. Then the last
+  list counts first, and [the others come after the default
+  directories](#entries-that-only-scratchsmith-searches). The closed sections below have the special
+  cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.
@@ -115,9 +118,10 @@ Each RPATH or RUNPATH string is a `:` list, and its entries are searched in orde
 - An empty entry in a list means the directory the program starts in. A build cannot know that
   directory, so Scratchsmith does not search it.
 - If the split entries miss, a string that holds `:` is also tried whole as one directory, before
-  the default directories. The loader finds a `DT_NEEDED` library (one that an ELF lists as needed)
-  there only through the `ld.so.cache` of the image. So Scratchsmith takes only a library that
-  `ldconfig` caches under the needed name. An `--include` file there stages with no such check.
+  the default directories (for an earlier list, after them). The loader finds a `DT_NEEDED` library
+  (one that an ELF lists as needed) there only through the `ld.so.cache` of the image. So
+  Scratchsmith takes only a library that `ldconfig` caches under the needed name. An `--include` file
+  there stages with no such check.
 
 `ldconfig` caches a library under the needed name by two rules, and both must hold:
 
@@ -141,6 +145,9 @@ Scratchsmith searches these entries as it always did, though `ld.so` does not:
 - A name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`. Scratchsmith expands the token, and
   `ld.so` keeps the name literal.
 - An entry with `$LIB`, read again with [the old value](#the-value-of-lib).
+- An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. `ld.so` uses
+  only the last list. Up to 2.7.4, Scratchsmith searched the lists in order. Now it searches the earlier
+  ones only for a library that nothing else finds, the default directories included.
 - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read again with the `DIR` prefix. An
   added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
@@ -299,7 +306,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    at that path to the staged file.
 2. **libc is the loader.** A needed name of `lib` plus `c.`, `pthread.`, `rt.`, `m.`, `dl.`,
    `util.` or `xnet.`, such as `libc.so`, `libc.musl-x86_64.so.1` or `libm.so`, is the loader
-   itself, found with no search. So is a name equal to the `PT_INTERP` string.
+   itself, found with no search. So is a name equal to the `PT_INTERP` string, as the loader
+   reads it in memory.
 3. **Search order.** A name with no `/` matches an object already loaded under that name first.
    Then come the search path of the object that needs it, of the object that needed that one,
    and so on up to the program, then the system path.
@@ -311,8 +319,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    [a directory that musl does not](platforms.md#how-scratchsmith-reads-paths-under-the-root), such as `/`
    for a program at the top of `/`, and warn.
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
-   the `--sysroot` root), split on `:` and on newlines. The prefix is the `PT_INTERP` path less its
-   last two parts. With no such file, it is `/lib:/usr/local/lib:/usr/lib`. When the system path
+   the `--sysroot` root), split on `:` and on newlines. The prefix is that same name (rule 2) less
+   its last two parts. With no such file, it is `/lib:/usr/local/lib:/usr/lib`. When the system path
    finds a library outside those defaults, the image gets its own path file that lists that directory
    and the defaults.
 7. **"Already loaded" goes by file name.** musl never reads `DT_SONAME`. A name matches an
