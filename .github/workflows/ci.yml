@@ -96,7 +96,7 @@ jobs:
 
   msrv:
     # Prove the crate still builds on its declared MSRV, not just on the release toolchain, and
-    # that the tests of src/display.rs pass there.
+    # that the unit tests of src/display.rs and `unpack` pass there.
     name: build (MSRV 1.96)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -120,11 +120,14 @@ jobs:
           build-warnings: warn
       - run: cargo build --all-features
       # `str::escape_debug` keeps a combining mark raw here and escapes it on the release toolchain,
-      # so only a run on the MSRV shows that src/display.rs escapes it on both (TASK-696). cargo
-      # test passes when no test matches, so grep asks for at least one that passed.
+      # so only a run on the MSRV shows that src/display.rs escapes it on both (TASK-696). Below Rust
+      # 1.99, a crate under `unpack` sets file times with other code (TASK-934). cargo test passes
+      # when no test matches, so grep asks for at least one that passed, for each filter.
       - shell: bash # with pipefail
         run: |
-          cargo test --lib display::tests | tee /dev/stderr | grep '^test result: ok\. [1-9]'
+          for tests in display::tests unpack::; do
+            cargo test --lib "$tests" | tee /dev/stderr | grep '^test result: ok\. [1-9]'
+          done
 
   test:
     # Linux-only: scratchsmith packs Linux ELF binaries and its integration tests

@@ -464,6 +464,7 @@ impl Extraction<'_> {
             link_mode(e, at, &target, setid, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else {
+            e.set_preserve_mtime(!kind.is_dir());
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
             // kernel starts from that directory. The path stays short however deep the entry is
             // (a full host path past PATH_MAX failed, TASK-251), and a symlink swapped into the
@@ -478,6 +479,7 @@ impl Extraction<'_> {
             self.note_inode(at, kind.is_symlink(), keep, applied)?;
         }
         if kind.is_dir() {
+            set_dir_mtime(at, e.header())?;
             hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
         }
         if !kind.is_hard_link() {
@@ -743,6 +745,28 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
         }
     }
     Ok(())
+}
+
+// Give a directory the time that tar would (1 for a 0). tar sets the mode first, and in a build with
+// a Rust below 1.99 it then opens the directory, which fails when its owner cannot read it.
+fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
+    use rustix::fs::{AtFlags, Timespec, Timestamps, UTIME_OMIT};
+    let Ok(mtime) = header.mtime() else {
+        return Ok(());
+    };
+    let time = |tv_sec, tv_nsec| Timespec { tv_sec, tv_nsec };
+    let times = Timestamps {
+        last_access: time(0, UTIME_OMIT),
+        last_modification: time(mtime.max(1).cast_signed(), 0),
+    };
+    rustix::fs::utimensat(at.parent, at.name, &times, AtFlags::SYMLINK_NOFOLLOW).with_context(
+        || {
+            format!(
+                "setting the time of {}",
+                shown(at.image.display(), SHOWN_MAX)
+            )
+        },
+    )
 }
 
 // tar has just set the directory `path` to the mode its entry names. When that mode lacks
