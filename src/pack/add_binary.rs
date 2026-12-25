@@ -2,7 +2,7 @@
 //! loader, `$ORIGIN`), and how its libraries join the resolution.
 
 use super::glibc::symbol_version_warnings;
-use super::{object_of, prose, shell_pair};
+use super::{library_names, object_of, prose, shell_pair, LibPolicy};
 use crate::display;
 use crate::resolver::{self, search_entries, Opener, StartFile, Sysroot};
 use crate::stager::{self, lexical_image_path, AddFile};
@@ -26,6 +26,7 @@ pub(super) fn add_binary_libs(
     resolution: &mut resolver::Resolution,
     added: &[AddFile],
     sysroot: &Sysroot,
+    policy: LibPolicy<'_>,
 ) -> Result<(Vec<String>, Vec<StartFile>)> {
     let main = &program.object.info;
     let root = sysroot.root().path();
@@ -88,8 +89,15 @@ pub(super) fn add_binary_libs(
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A).
         let mut theirs = if !main.is_musl() {
-            openers.resolve(i, start, *kind, &shown, |walk| {
+            let shipped = library_names(resolution);
+            let unmet = policy
+                .require
+                .iter()
+                .filter(|name| !shipped.contains(*name));
+            let unmet: Vec<_> = unmet.map(String::as_str).collect();
+            openers.resolve(i, start, *kind, &shown, &unmet, |walk| {
                 refuse_climbing_soname(walk)?;
+                refuse_denied(walk, policy.deny)?;
                 fits(walk)
             })
         } else if *kind == Kind::Library {
@@ -114,21 +122,7 @@ pub(super) fn add_binary_libs(
             }
         }
         resolution.merge(theirs);
-        // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
-        let files = [add.dst.file_name(), real.file_name()];
-        let files: Vec<String> = files
-            .into_iter()
-            .flatten()
-            .map(|f| f.to_string_lossy().into_owned())
-            .collect();
-        if info.soname.is_some()
-            || files
-                .iter()
-                .any(|f| stager::is_shared_object_name(Path::new(f)))
-        {
-            names.extend(files);
-            names.extend(info.soname.clone());
-        }
+        names.extend(own_names(add, start));
         host_dirs.push(needs_host_dir);
     }
     let files = files.into_iter().zip(host_dirs);
@@ -137,6 +131,20 @@ pub(super) fn add_binary_libs(
         ..start
     });
     Ok((names, files.collect()))
+}
+
+// The names of an added shared library, by its DT_SONAME or by a `.so` name, as the NSS modules count.
+fn own_names(add: &AddFile, start: &StartFile) -> Vec<String> {
+    let soname = &start.object.info.soname;
+    let files = [add.dst.file_name(), start.path.file_name()];
+    let files = files.into_iter().flatten();
+    let mut names: Vec<_> = files.map(|f| f.to_string_lossy().into_owned()).collect();
+    let is_library = |name: &String| stager::is_shared_object_name(Path::new(name));
+    if soname.is_none() && !names.iter().any(is_library) {
+        return Vec::new();
+    }
+    names.extend(soname.clone());
+    names
 }
 
 // How the image can use an added file.
@@ -226,13 +234,14 @@ impl<'a> Openers<'a> {
 
     // The libraries of the added file `i`. If each program leads it to what a search for the file alone
     // finds, that walk is the answer, so the image stays as it was before 2.7.5. `fits` refuses a walk
-    // whose libraries cannot join the image.
+    // whose libraries cannot join the image, and `unmet` holds the `--require` names it still lacks.
     fn resolve(
         &self,
         i: usize,
         file: &StartFile,
         kind: Kind,
         shown: &str,
+        unmet: &[&str],
         fits: impl Fn(&resolver::Resolution) -> Result<bool>,
     ) -> Result<resolver::Resolution> {
         if kind == Kind::Program || file.object.info.needed.is_empty() {
@@ -283,6 +292,13 @@ impl<'a> Openers<'a> {
             let why = "it finds a library without a symbol version that is needed";
             return Ok(not_opened(alone, shown, why));
         }
+        let (has, still) = (library_names(&alone), library_names(&opened));
+        let lost = |name: &&&str| !both && has.contains(**name) && !still.contains(**name);
+        if let Some(name) = unmet.iter().find(lost) {
+            let name = display::escape_if_line_breaking(name);
+            let why = format!("it does not lead to the required {name}");
+            return Ok(not_opened(alone, shown, &why));
+        }
         Ok(if both {
             join(alone, std::iter::once(opened))
         } else {
@@ -303,6 +319,19 @@ fn refuse_climbing_soname(walk: &resolver::Resolution) -> Result<()> {
                 display::escape_for_display(name)
             );
         }
+    }
+    Ok(())
+}
+
+// `--deny` judges what ships. A walk that brings a denied library must not fail a pack that the walk
+// for the file alone passes.
+fn refuse_denied(walk: &resolver::Resolution, deny: &[String]) -> Result<()> {
+    let names = library_names(walk);
+    if let Some(name) = deny.iter().find(|name| names.contains(*name)) {
+        bail!(
+            "denied library present: {}",
+            display::escape_if_line_breaking(name)
+        );
     }
     Ok(())
 }
@@ -342,7 +371,7 @@ fn not_opened(mut alone: resolver::Resolution, shown: &str, why: &str) -> resolv
     alone.arch_warnings.push(format!(
         "when a program in the image opens {shown}, the loader can fail to load a library that it \
          needs: {why}. The image holds the libraries that a search for this file alone finds. Put a \
-         copy that loads in a directory that the loader searches first"
+         usable copy in a directory that the loader searches first"
     ));
     alone
 }
@@ -1042,6 +1071,7 @@ pub(super) mod tests {
                 &mut resolution,
                 &added,
                 &Sysroot::new(&root),
+                LibPolicy::of(&crate::pack::PackOptions::default()),
             )
         });
         let err = result.unwrap_err();

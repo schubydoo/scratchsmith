@@ -335,10 +335,14 @@ impl PluginTree {
     // Whether the image of the program with `added` has the private copy and glibc's, and what the
     // pack writes on stderr.
     fn pack(&self, added: &[&str]) -> (bool, bool, String) {
+        self.pack_with(added, &[])
+    }
+
+    fn pack_with(&self, added: &[&str], policy: &[&str]) -> (bool, bool, String) {
         let rootfs = self.at("rootfs");
         let _ = std::fs::remove_dir_all(&rootfs);
         let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
-        pack.args(["pack", "-n", "-o", &rootfs]);
+        pack.args(["pack", "-n", "-o", &rootfs]).args(policy);
         for name in added {
             pack.args(["--add-binary", &self.at(name)]);
         }
@@ -454,6 +458,66 @@ fn an_added_library_that_a_program_leads_to_a_refused_copy_packs_with_a_warning(
             assert!(stderr.contains(&refusal), "{stderr}");
         }
     }
+}
+
+// `--deny` and `--require` judge what ships, so a copy that would fail them does not ship either.
+#[test]
+fn an_added_library_led_to_a_copy_that_a_policy_fails_packs_with_a_warning() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC"];
+    let library = |dir: &str, soname: &str, code: &str, needs: &[&str]| {
+        let name = format!("{dir}/{soname}");
+        let soname = format!("-Wl,-soname,{soname}");
+        let own = "-Wl,--enable-new-dtags,-rpath,$ORIGIN";
+        tree.build(&name, code, &[&shared[..], &[&soname, own], needs].concat());
+        tree.at(&name)
+    };
+    let warned = |added: &str, policy: &[&str], why: &str| {
+        let (private, _, stderr) = tree.pack_with(&[added], policy);
+        let start = format!(
+            "warning: when a program in the image opens {}, the loader can fail to load a library \
+             that it needs: {why}. The image holds",
+            tree.at(added)
+        );
+        assert!(stderr.starts_with(&start), "{stderr}");
+        assert!(!private, "{added}");
+    };
+
+    // The private copy brings a library.
+    tree.build_needer("plugin.so", "", &shared);
+    tree.build_needer("both.so", &tree.names_a_loader(), &shared);
+    let new = library("priv", "libssnew.so.1", "", &[]);
+    library(
+        "priv",
+        "libutil.so.1",
+        "int ssplug(void) { return 7; }",
+        &[&new],
+    );
+    for added in ["plugin.so", "both.so"] {
+        assert_eq!(tree.pack(&[added]).2, "", "{added}");
+        let why = "pack refuses what it finds (denied library present: libssnew.so.1)";
+        warned(added, &["--deny", "libssnew.so.1"], why);
+    }
+
+    // The program has loaded a copy that does not bring what the copy of the library brings.
+    let old = library("own", "libssold.so.1", "", &[]);
+    let own = library("own", "libssmid.so.1", "", &[&old]);
+    let loaded = library("priv", "libssmid.so.1", "", &[]);
+    let rpath = |dir: &str| format!("-Wl,--enable-new-dtags,-rpath,{}", tree.at(dir));
+    let main = "int main(void) { return 0; }";
+    tree.build("app", main, &[&rpath("priv"), &loaded]);
+    tree.build(
+        "mid.so",
+        "",
+        &[&shared[..], &[&rpath("own"), &own]].concat(),
+    );
+    assert_eq!(tree.pack(&["mid.so"]).2, "");
+    let why = "it does not lead to the required libssold.so.1";
+    warned("mid.so", &["--require", "libssold.so.1"], why);
 }
 
 // Alone it finds glibc's libm, and the program leads it to one without the symbol versions.

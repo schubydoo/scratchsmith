@@ -123,6 +123,15 @@ struct LibPolicy<'a> {
     deny: &'a [String],
 }
 
+impl<'a> LibPolicy<'a> {
+    fn of(opts: &'a PackOptions) -> Self {
+        Self {
+            require: &opts.require,
+            deny: &opts.deny,
+        }
+    }
+}
+
 // Enforce the library allow/deny policy (`--require` / `--deny`) against everything that
 // actually ships as a shared object: the resolved libraries, the loader, the staged NSS
 // modules (which are copied in outside the dependency graph), and the shared libraries added
@@ -140,28 +149,8 @@ fn check_lib_policy(
     if require.is_empty() && deny.is_empty() {
         return Ok(());
     }
-    let mut present: HashSet<String> = added.iter().cloned().collect();
-    let mut name = |needed: &str| {
-        present.insert(needed.to_string());
-        if let Some((_, last)) = needed.rsplit_once('/') {
-            present.insert(last.to_string());
-        }
-    };
-    for lib in &resolution.libs {
-        name(&lib.soname);
-        if let Some(file) = lib.path.file_name() {
-            name(&file.to_string_lossy());
-        }
-        // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
-        // that name, and a library named by another link or path is still that library.
-        if let Some(own) = object_of(resolution, &lib.path).and_then(|o| o.info.soname.as_deref()) {
-            name(own);
-        }
-    }
-    // `libs` keeps one name per real file. An edge keeps the name each object asked for.
-    for edge in resolution.edges.iter().filter(|e| e.to.is_some()) {
-        name(&edge.soname);
-    }
+    let mut present = library_names(resolution);
+    present.extend(added.iter().cloned());
     // The loader lives in `interpreter`, not `libs`, but it still ships.
     if let Some(interp) = &resolution.interpreter {
         if let Some(name) = interp.image_path.file_name() {
@@ -198,6 +187,33 @@ fn check_lib_policy(
     } else {
         bail!("library policy failed: {}", parts.join(" and "))
     }
+}
+
+// Every name of the resolved libraries, for `check_lib_policy`.
+fn library_names(resolution: &resolver::Resolution) -> HashSet<String> {
+    let mut present = HashSet::new();
+    let mut name = |needed: &str| {
+        present.insert(needed.to_string());
+        if let Some((_, last)) = needed.rsplit_once('/') {
+            present.insert(last.to_string());
+        }
+    };
+    for lib in &resolution.libs {
+        name(&lib.soname);
+        if let Some(file) = lib.path.file_name() {
+            name(&file.to_string_lossy());
+        }
+        // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
+        // that name, and a library named by another link or path is still that library.
+        if let Some(own) = object_of(resolution, &lib.path).and_then(|o| o.info.soname.as_deref()) {
+            name(own);
+        }
+    }
+    // `libs` keeps one name per real file. An edge keeps the name each object asked for.
+    for edge in resolution.edges.iter().filter(|e| e.to.is_some()) {
+        name(&edge.soname);
+    }
+    present
 }
 
 /// What `build_rootfs` produced. A struct rather than a tuple because the pieces are
@@ -352,10 +368,7 @@ fn build_rootfs(
         &resolution,
         &default_includes.staged,
         &added_libs,
-        LibPolicy {
-            require: &opts.require,
-            deny: &opts.deny,
-        },
+        LibPolicy::of(opts),
     )?;
     let sizes = stager::strip_and_measure_with(
         dest,
@@ -615,8 +628,14 @@ fn resolve_libraries(
 ) -> Result<(resolver::Resolution, Vec<String>, Vec<StartFile>)> {
     let sysroot = opts.sysroot();
     let mut resolution = resolver::resolve_start(start, &sysroot, &opts.includes)?;
-    let (added_libs, added) =
-        add_binary_libs(binary, start, &mut resolution, &opts.add_binaries, &sysroot)?;
+    let (added_libs, added) = add_binary_libs(
+        binary,
+        start,
+        &mut resolution,
+        &opts.add_binaries,
+        &sysroot,
+        LibPolicy::of(opts),
+    )?;
     resolution.print_deprecations();
     resolution.print_notes();
     if !resolution.missing.is_empty() {
