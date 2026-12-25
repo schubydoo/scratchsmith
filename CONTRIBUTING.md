@@ -381,20 +381,13 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   and `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
   that each word reads the same in all three places.
 - **CLI surface against the last release**: `tests/usage_spec.rs` keeps the
-  [usage](https://usage.jdx.dev) spec of the CLI in `tests/scratchsmith.usage.kdl`
-  (`BLESS=1 cargo test --test usage_spec` after a reviewed change). The spec leaves help text
-  out, because help is not part of the contract, so a help edit needs no regen. The required
-  `usage diff (CLI contract)` CI job runs `usage diff --breaking` from
-  `tests/scratchsmith.released.usage.kdl`, the spec of the last release, to that file. It fails
+  [usage](https://usage.jdx.dev) spec of the CLI in `tests/scratchsmith.usage.kdl`. The spec leaves
+  help text out, because help is not part of the contract. The required `usage diff (CLI contract)` CI
+  job [compares it with the last release](#the-contract-with-the-last-release). It fails
   when a PR removes a flag, a spelling, a short, a choice or a subcommand. It also fails on a
   changed clap default, a newly required flag, a new conflict, or a flag that is no longer
-  global. Each release PR copies the current spec over the released one. The spec does not
-  record clap's `requires` rules or a default that the code sets, so review those by hand.
-  A planned removal at a major (the end of a deprecation cycle) and a security-exception
-  refusal are the two breaks that land on purpose. Such a PR re-baselines the released spec:
-  it copies `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`, and
-  the maintainer reviews that change. On any PR but the release PR, the job prints a warning
-  when the released spec changes, and that warning marks the re-baseline for review.
+  global. The spec does not record clap's `requires` rules or a default that the code sets, so review
+  those by hand.
 - **Config keys**: `parses_a_full_config` exercises every top-level key,
   `a_fetch_table_parses_and_a_profile_replaces_it_whole` and
   `a_hooks_table_parses_and_a_profile_layers_each_key` cover the `[fetch]` and `[hooks]` tables,

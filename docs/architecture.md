@@ -328,38 +328,7 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 
 ## Stability
 
-Scratchsmith follows [Semantic Versioning](https://semver.org/). As of **1.0**, these surfaces are a
-stable contract. A breaking change to any of them requires a new major version:
-
-- **CLI flags and positionals**: the names and meaning of `pack` / `lint` / `doctor` / `index` /
-  `graph` / `diff` / `unpack` / `verify` flags and positional arguments, and the top-level
-  `--completions` and `--verbose`. New flags arrive in minor releases. A removed or renamed
-  flag, or a changed default, is a major change.
-- **`scratchsmith.toml`**: the configuration keys and their types (the [Configuration](configuration.md) reference).
-- **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`, `diff`,
-  `unpack`, and `lint` reports (the schema CI gates consume). Each is pinned by a golden test, so a
-  change is always deliberate.
-- **Hook environment**: `SCRATCHSMITH_BINARY` and `SCRATCHSMITH_REPORT`, the two variables a
-  `[hooks]` command gets, and what they hold.
-- **GitHub Action** (from v2.7): the inputs and outputs of the [action](github-action.md), the
-  defaults of the inputs, and what the outputs hold.
-- **Exit codes**: `0` on success, `2` on a usage error and `1` on any other failure.
-  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
-  full rule, and [Reference](reference.md#exit-codes) has the special cases and the history.
-
-A minor or patch can make a breaking change with no deprecation cycle only under two narrow
-exceptions, the
-[security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
-and the
-[fix of a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
-
-**Not** frozen (these can change in any release): human-readable text and warning wording, log
-output, the text reports (`--format text`) such as the `graph` tree, `doctor`'s exact phrasing, the Rust **library API**, and the exact bytes of the produced
-image. The crate's `pub` items exist for its own tests, not as a supported API. Layers stay
-reproducible for identical inputs, but that is a property, not a frozen API.
-
-**[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)** covers
-how the contract changes over time. It describes the deprecation cycle (keep it working, warn on
-stderr, remove only in the next major).
-[What guards the contract](https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md#what-guards-the-contract)
-in CONTRIBUTING.md names the tests and CI jobs for each surface, and their gaps.
+Scratchsmith follows [Semantic Versioning](https://semver.org/).
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) lists
+what stays stable within a major version, what can change in any release, and how a stable surface
+changes.

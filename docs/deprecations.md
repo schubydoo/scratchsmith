@@ -84,9 +84,6 @@ has all of them.
 A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
 standard error, and exits with the same code as before. The table says what 3.0 does instead.
 
-Version 2.0.0 removed the 1.x deprecations, and the list [Removed in 2.0.0](#removed-in-200)
-names each one. This table shows the input shapes that are deprecated now.
-
 | Input | Warned since | In 3.0 | Write this instead |
 |---|---|---|---|
 | [A digest in the `--push` reference](#push-digest) (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
@@ -349,16 +346,16 @@ make a result safe that is itself the hazard. Each case says what the old versio
 scratchsmith does now. If a refusal can also hit rare valid input, the case names that input, and a way
 around the refusal if there is one. The cases are in eight groups, by what the case is about:
 
-| Group | Commands | The cases are about |
-|---|---|---|
-| [The binary, its libraries and the NSS modules](security-changes.md#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack, a RELRO entry that protects no page, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by |
-| [A sysroot](security-changes.md#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so, cannot be listed or cannot be copied |
-| [Other flags of `pack`](security-changes.md#other-flags-of-pack) | `pack` | `--smoke`, the names that `--deny` and `--require` match, `--upx` with `--scan-fail-on`, `--scan-fail-on` with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where `pack` runs, a link at the default SBOM path, `--sign` with a cosign that cannot read the private folder, `--oci-archive` to a stream in GitHub Actions, an `--output` directory that changes while `pack` runs, and a setuid, setgid or sticky file in a `--no-build` rootfs |
-| [A registry login](security-changes.md#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password, a redirect to another address, and with `--sign`, a registry that reports another digest than the one pushed |
-| [The checks of `verify`](security-changes.md#the-checks-of-verify) | `verify` | An image with an attestation and no signature, an identity pattern with an alternative that is not anchored, a cosign variable that replaces what `verify` checks |
-| [The archive that `unpack` reads](security-changes.md#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, `repositories`, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes |
-| [The layers that `unpack` applies](security-changes.md#the-layers-that-unpack-applies) | `unpack` | Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count |
-| [A scratchsmith release](security-changes.md#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
+| Group | Commands |
+|---|---|
+| [The binary, its libraries and the NSS modules](security-changes.md#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` |
+| [A sysroot](security-changes.md#a-sysroot) | `pack`, `graph` |
+| [Other flags of `pack`](security-changes.md#other-flags-of-pack) | `pack` |
+| [A registry login](security-changes.md#a-registry-login) | `pack --push`, `index`, `verify` |
+| [The checks of `verify`](security-changes.md#the-checks-of-verify) | `verify` |
+| [The archive that `unpack` reads](security-changes.md#the-archive-that-unpack-reads) | `unpack` |
+| [The layers that `unpack` applies](security-changes.md#the-layers-that-unpack-applies) | `unpack` |
+| [A scratchsmith release](security-changes.md#a-scratchsmith-release) | The GitHub Action, `install.sh` |
 
 The cases are on the page [Security changes](security-changes.md), which also lists them
 [by version](security-changes.md#the-cases-by-version). [All cases](#all-cases) has one line for each case.
@@ -368,16 +365,7 @@ The cases are on the page [Security changes](security-changes.md), which also li
 This list shows what version 2.0.0 changed. Most inputs in it now fail, and one gets a new
 default.
 
-The list also shows five changes in 2.0.0 with no warning first:
-
-- the [exit code of a refused command line](#a-command-line-refused-after-the-parse-exits-2)
-- an [output directory that cannot be listed](#an-output-directory-that-cannot-be-listed)
-- an `--include` file that is not a regular file
-- a program or a library at a package record path
-- a `DT_NEEDED` library (a library that an ELF lists as needed) in a directory whose name holds `:`
-
-Four of the five have "Not warned" in the column "Warned since". The `--include` file is in the
-row of the library that cannot be parsed.
+A row with "Not warned" changed with no warning first.
 
 | Input | Warned since | Now | Write this instead |
 |---|---|---|---|
@@ -407,11 +395,8 @@ Five rows have a section below with more detail.
 
 Scratchsmith refuses some command lines only after the parse, because the refusal needs a
 second flag or the config. Examples are `--watch --format json`, `pack` with no binary, and one
-`--add-file` image path given twice. In 1.x these refusals exited `1`, the code for a failed
-pack, and printed no warning about a change. In 2.0.0 they exit `2`, the same code as an
-argument-parse error. This change had no deprecation cycle, because the 1.x contract promised
-only a non-zero code for these refusals. A script that tests for exactly `1` must also accept
-`2`.
+`--add-file` image path given twice. The 1.x contract promised only a non-zero code for these
+refusals.
 
 </details>
 
@@ -481,12 +466,9 @@ $ cc -Wl,-rpath,/opt/app/lib/riscv64 -o myapp main.c
 
 </summary>
 
-A library that the program or a library needs (`DT_NEEDED`) can sit only in a directory whose name
-holds `:`, such as `x:y` from `RUNPATH` `$ORIGIN/x:y`. If `ldconfig` does not cache it under the needed
-name, it is missing.
-
-`ldconfig` caches a name that starts with `lib` or `ld-` and holds `.so`. It also caches a name that
-starts with `ld.so.` or `ld64.so.`. The library's soname must be that name, or absent.
+A library that sits only in such a directory, for example in `x:y` from `RUNPATH` `$ORIGIN/x:y`, is
+missing if `ldconfig` does not cache it under the needed name. Architecture has
+[the rules of `ldconfig`](architecture.md#empty-entries-and-a-directory-whose-name-holds-a-colon).
 
 </details>
 
