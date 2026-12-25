@@ -2783,6 +2783,8 @@ more than one release is under each of them, with the part that changed.</p>
 </ul>
 </li>
 <li>Changed in 2.7.5:<ul>
+<li><a href="#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a>:
+  a file whose header gives its program headers another size than the standard one</li>
 <li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
   a relative <code>--include</code>, or a library beside a program outside the root</li>
 <li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a>:
@@ -3042,6 +3044,11 @@ they could exit <code>0</code>, if the file:</p>
 </ul>
 <p>Two rare kinds of genuine Linux file can be refused. For a program with a loader path that is not UTF-8,
 link it with another path. For a 64-bit file of about 12 GiB or more, strip it.</p>
+<p>Through 2.7.4, scratchsmith did not check the size that the ELF header gives for a program header. musl's
+loader reads the program headers of a library by that size, so it could load another library than
+scratchsmith showed. Now the same commands also exit <code>1</code> for a file that has program headers and gives
+them another size than the standard one: 56 bytes in a 64-bit file, 32 in a 32-bit one. The kernel and
+glibc refuse such a file, and linkers do not write one.</p>
 </details>
 <h2 id="a-sysroot">A sysroot<a class="headerlink" href="#a-sysroot" title="Permanent link">&para;</a></h2>
 <p>These cases are about the root that you name with <code>--sysroot</code>.</p>

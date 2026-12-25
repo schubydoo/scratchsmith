@@ -1341,7 +1341,10 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <ul>
 <li><strong>Search order.</strong> For a needed name with no <code>/</code>, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. The closed sections below have the special cases.</li>
+  default directories. An object can hold more than one RPATH list or RUNPATH list. Then the last
+  list counts first, and <a href="#entries-that-only-scratchsmith-searches">the others come after the default
+  directories</a>. The closed sections below have the special
+  cases.</li>
 <li><strong>RUNPATH hides RPATH.</strong> An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.</li>
@@ -1385,9 +1388,10 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li>An empty entry in a list means the directory the program starts in. A build cannot know that
   directory, so Scratchsmith does not search it.</li>
 <li>If the split entries miss, a string that holds <code>:</code> is also tried whole as one directory, before
-  the default directories. The loader finds a <code>DT_NEEDED</code> library (one that an ELF lists as needed)
-  there only through the <code>ld.so.cache</code> of the image. So Scratchsmith takes only a library that
-  <code>ldconfig</code> caches under the needed name. An <code>--include</code> file there stages with no such check.</li>
+  the default directories (for an earlier list, after them). The loader finds a <code>DT_NEEDED</code> library
+  (one that an ELF lists as needed) there only through the <code>ld.so.cache</code> of the image. So
+  Scratchsmith takes only a library that <code>ldconfig</code> caches under the needed name. An <code>--include</code> file
+  there stages with no such check.</li>
 </ul>
 <p><code>ldconfig</code> caches a library under the needed name by two rules, and both must hold:</p>
 <ul>
@@ -1407,6 +1411,9 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li>A name glued to a token, such as <code>$ORIGINX</code> or <code>$ORIGIN_x</code>. Scratchsmith expands the token, and
   <code>ld.so</code> keeps the name literal.</li>
 <li>An entry with <code>$LIB</code>, read again with <a href="#the-value-of-lib">the old value</a>.</li>
+<li>An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. <code>ld.so</code> uses
+  only the last list. Up to 2.7.4, Scratchsmith searched the lists in order. Now it searches the earlier
+  ones only for a library that nothing else finds, the default directories included.</li>
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
   added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>
@@ -1565,7 +1572,8 @@ other differences in the image.</p>
    at that path to the staged file.</li>
 <li><strong>libc is the loader.</strong> A needed name of <code>lib</code> plus <code>c.</code>, <code>pthread.</code>, <code>rt.</code>, <code>m.</code>, <code>dl.</code>,
    <code>util.</code> or <code>xnet.</code>, such as <code>libc.so</code>, <code>libc.musl-x86_64.so.1</code> or <code>libm.so</code>, is the loader
-   itself, found with no search. So is a name equal to the <code>PT_INTERP</code> string.</li>
+   itself, found with no search. So is a name equal to the <code>PT_INTERP</code> string, as the loader
+   reads it in memory.</li>
 <li><strong>Search order.</strong> A name with no <code>/</code> matches an object already loaded under that name first.
    Then come the search path of the object that needs it, of the object that needed that one,
    and so on up to the program, then the system path.</li>
@@ -1577,8 +1585,8 @@ other differences in the image.</p>
    <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>, such as <code>/</code>
    for a program at the top of <code>/</code>, and warn.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
-   the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its
-   last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
+   the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is that same name (rule 2) less
+   its last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
    finds a library outside those defaults, the image gets its own path file that lists that directory
    and the defaults.</li>
 <li><strong>"Already loaded" goes by file name.</strong> musl never reads <code>DT_SONAME</code>. A name matches an
