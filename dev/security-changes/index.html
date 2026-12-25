@@ -3005,10 +3005,10 @@ they could exit <code>0</code>, if the file:</p>
 <li>loads by <a href="#a-binary-that-loads-by-another-layout-than-it-declares">another layout than it declares</a>,
   which <code>lint</code> refuses since 2.7.2</li>
 <li>has a second loader path (<code>PT_INTERP</code>) that differs, or an absolute one that is not UTF-8</li>
-<li>has a second <code>PT_DYNAMIC</code> entry that differs, or one that the loader can read from another place</li>
+<li>has a second <code>PT_DYNAMIC</code> entry that differs</li>
 <li>has a dynamic or string table whose declared size or segment ends too early, so that scratchsmith could
   miss a library name, a search path or a hardening flag</li>
-<li>has a string or symbol table that the loader can read from another place</li>
+<li>has program headers, or a dynamic, string or symbol table, that the loader can read from another place</li>
 </ul>
 <p>Two rare kinds of genuine Linux file can be refused. For a program with a loader path that is not UTF-8,
 link it with another path. For a 64-bit file of about 12 GiB or more, strip it.</p>
@@ -3170,9 +3170,9 @@ gate never checked. Now the pack exits <code>1</code> if grype's log shows a wri
 log shows it for each file except a Nix database. This applies when <code>$TMPDIR</code> has too little room,
 when it is missing or read-only with <code>--no-build</code>, or when another error stops the write, such as a
 file size limit. Set <code>TMPDIR</code> to a writable directory with more room.</p>
-<p>Through 2.7.3, the gate also passed in these two cases, and now the pack exits <code>1</code>. grype failed on its
-own folder in <code>$TMPDIR</code> for a file of the image whose path starts with <code>/gomodule-</code>: <code>pack</code> only
-warned. grype could not copy an archive with a name of about 245 bytes or more: <code>pack</code> said nothing.
+<p>Through 2.7.3, the gate could also pass in these two cases, and now the pack exits <code>1</code>. grype failed on
+its own folder in <code>$TMPDIR</code> for a file of the image whose path starts with <code>/gomodule-</code>: after some
+errors, <code>pack</code> only warned. grype could not copy an archive with a name of about 245 bytes or more: <code>pack</code> said nothing.
 Give such an archive a shorter name.</p>
 </details>
 <details id="scan-file-without-owner-read">

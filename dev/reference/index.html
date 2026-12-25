@@ -1878,8 +1878,7 @@ This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 <h3 id="271-to-273-a-fifo-that-graph-refuses">2.7.1 to 2.7.3: a FIFO that <code>graph</code> refuses<a class="headerlink" href="#271-to-273-a-fifo-that-graph-refuses" title="Permanent link">&para;</a></h3>
 </summary>
 <p>In 2.7.1 to 2.7.3, <code>graph</code> warned and exited <code>0</code> when a FIFO named with <code>--include</code> gave more than
-256 MiB or a damaged ELF. With a named FIFO, <code>graph</code> and <code>pack</code> could wait forever. From 2.7.4 both
-exit <code>1</code>, as in 2.0.0 to 2.7.0.</p>
+256 MiB or a damaged ELF. From 2.7.4 it exits <code>1</code>, as in 2.0.0 to 2.7.0.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
