@@ -2820,10 +2820,11 @@ fn an_openat2_that_fails_to_try_takes_the_walk_and_any_other_failure_stands() {
 // With `regular_only`, a device is never read: `/dev/zero` would fill the cap and fail.
 #[test]
 fn a_regular_only_read_of_a_device_reads_no_byte() {
-    let (bytes, file) =
-        read_bounded_open(Path::new("/"), Path::new("/dev/zero"), true, TEST_CAP).unwrap();
+    let zero = Path::new("/dev/zero");
+    let read = |regular| read_bounded_open(Path::new("/"), zero, zero, regular, TEST_CAP, false);
+    let (bytes, file) = read(true).unwrap();
     assert!(bytes.is_empty() && file.is_none());
-    assert!(read_bounded_open(Path::new("/"), Path::new("/dev/zero"), false, TEST_CAP).is_err());
+    assert!(read(false).is_err());
 }
 
 // TASK-562. `read_in_root` opens inside the root: a file behind a directory swapped for a
@@ -6898,4 +6899,53 @@ fn a_relative_include_leaves_the_build_and_keeps_the_rest_as_written() {
         let path = from_program(Path::new("/t/x/bin/tool"), name);
         assert_eq!(path.to_str().unwrap(), at, "{name}");
     }
+}
+
+// TASK-831. A name in an ELF can lead to any host file, so a large one that is no ELF is refused
+// after its first bytes. An `--include` data file ships, so that read is still whole.
+#[test]
+fn a_large_file_that_is_no_elf_is_refused_after_its_first_bytes() {
+    use std::io::Seek;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let big = root.join("libbig.so");
+    fs::File::create(&big).unwrap().set_len(3 << 30).unwrap();
+    let host = Path::new("/");
+    let (bytes, held) = read_bounded_open(host, &big, &big, true, TEST_CAP, true).unwrap();
+    assert_eq!(
+        (bytes.len(), held.unwrap().0.stream_position().unwrap()),
+        (16, 16)
+    );
+    assert_eq!(read_elf(&big).unwrap().len(), 16);
+
+    let exe = root.join("app");
+    fs::write(&exe, elf_with_entries(1, 1, "libbig.so")).unwrap();
+    let sysroot = Sysroot {
+        root: Root::host(),
+        default_dirs: vec![root.clone()],
+    };
+    let err = format!("{:#}", resolve(&exe, &sysroot).unwrap_err());
+    assert!(
+        err.contains("that file is not an ELF. Refusing it"),
+        "{err}"
+    );
+
+    let data = root.join("data.txt");
+    fs::write(&data, "more bytes than the start of an ELF").unwrap();
+    let source = OnceSource::new(&GoblinSource);
+    let strict = source.read_object_in(host, &data, true).unwrap();
+    assert!(strict.info.is_none() && strict.pin.is_none());
+    let whole = source.read_object_in(host, &data, false).unwrap();
+    let Some(Pin::Open(pin)) = whole.pin else {
+        panic!("an included file is held open")
+    };
+    assert_eq!(pin.read().len, fs::metadata(&data).unwrap().len());
+}
+
+// One link per library, so the default drop would recurse as deep as the libraries nest.
+#[test]
+fn a_long_chain_of_rpath_views_drops_without_recursion() {
+    let view = (0..200_000).fold(RpathView::default(), RpathView::below);
+    assert_eq!(view.lists().count(), 200_000);
+    drop(view);
 }
