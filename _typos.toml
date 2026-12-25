@@ -9,3 +9,4 @@ flate = "flate" # flate2 (the gzip crate) tokenizes to "flate"
 intoto = "intoto" # the in-toto provenance file, scratchsmith.intoto.jsonl
 arbitre = "arbitre" # the workflow linter jdx/arbitre (French for referee)
 registrys = "registrys" # in an anchor: "registry's" without its apostrophe
+rela = "rela" # an ELF relocation with an addend, as in SHT_RELA

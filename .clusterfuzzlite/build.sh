@@ -52,7 +52,7 @@ done
 # noise — leave them unseeded.
 # Generated here from the image, never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
 
-# ELF seeds for the two goblin parsers: a real dynamic exec plus link-variant ELFs, so mutation
+# ELF seeds for the ELF parsers: a real dynamic exec plus link-variant ELFs, so mutation
 # reaches resolver's interpreter/RPATH/RUNPATH/$ORIGIN/soname branches and lint's hardening
 # branches (parse_elf_info sat at ~10% without them). Bare `clang` (NOT $CC/$CFLAGS) keeps them
 # small, clean ELFs rather than sanitizer-instrumented ones.
