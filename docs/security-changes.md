@@ -163,6 +163,8 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
 - Changed in 2.7.4:
     - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a path through a link of your own
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
       a file whose path starts with `/gomodule-`, and an archive with a name of about 245
       bytes or more
@@ -545,6 +547,12 @@ A kept link with no swap: through 2.6.1, scratchsmith also read a kept link thro
 with no swap. This was the case for a kept link under a directory in the root that links to a
 place the root lacks. Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree
 of the target system, where such a link is broken anyway.
+
+A link of your own: through 2.7.3, the path of the binary, an `--add-binary` or an `--add-file` could
+go through a link outside the root to a link in the root. If that link led out of the root, `pack`
+took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is taken,
+or the command fails with exit `1` if the root does not have it. If you want the host's file, give
+its own path.
 
 </details>
 
