@@ -170,6 +170,9 @@ The text of a case names the last version with the old behavior, as in "Through 
       a file whose path starts with `/gomodule-`, and an archive with a name of about 245
       bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
+- Changed in 2.7.5:
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a relative `--include`, or a library beside a program outside the root
 
 </details>
 
@@ -580,6 +583,12 @@ go through a link outside the root to a link in the root. If that link led out o
 took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is taken,
 or the command fails with exit `1` if the root does not have it. If you want the host's file, give
 its own path.
+
+Beside a program outside the root: through 2.7.4, a relative `--include`, or a library that a program
+finds through `$ORIGIN`, could still reach such a link in the root. Then `pack` (also `pack go`) and
+`graph` took the host's file. Since 2.7.5, they take the root's own file. If the root does
+not have it, the search goes on, and a library that is found nowhere fails the command with exit `1`.
+If you want the host's file, put it beside the program, or make your link lead straight to it.
 
 </details>
 

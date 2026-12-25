@@ -1070,6 +1070,76 @@ fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
     cc(&["-o", prog, &main, lib, search_path]);
 }
 
+// TASK-955: a program outside the root, and beside it a link of the user to a link in the root that
+// leads to a host file. The pack fails, for a relative --include, for a library of the program and
+// for one of an added program. The user's own file and link still work.
+#[test]
+fn a_link_in_the_root_leads_nothing_beside_the_program_to_a_host_file() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let (root, app, host) = (base.join("root"), base.join("app"), base.join("host"));
+    mirror_libraries(Path::new(bin), &root);
+    std::fs::create_dir_all(root.join("opt")).unwrap();
+    let rpath = "-Wl,--enable-new-dtags,-rpath,$ORIGIN/lib";
+    link_with(&app.join("prog"), &host.join("libf.so"), "libf.so", rpath);
+    std::fs::copy(bin, app.join("plain")).unwrap();
+    let link = |to: &Path, at: &Path| {
+        let _ = std::fs::remove_file(at);
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    link(&host, &root.join("opt/out"));
+    let pack = |program: &str, extra: &[&str]| {
+        let out = base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg("pack")
+            .arg(app.join(program))
+            .args(["--no-build", "--sysroot"])
+            .args([&root, Path::new("--output"), &out])
+            .args(extra)
+            .output()
+            .unwrap();
+        let shipped = tree(&out)
+            .iter()
+            .any(|(at, _)| at.ends_with("host/libf.so"));
+        let err = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status.code(), shipped, err)
+    };
+    let added = app.join("prog").display().to_string();
+    let cases: [(&str, &[&str], &str); 3] = [
+        (
+            "plain",
+            &["--include", "./lib/libf.so"],
+            "a link in the root leads outside it",
+        ),
+        ("prog", &[], "unresolved dependencies: \"libf.so\""),
+        ("plain", &["--add-binary", &added], "\"libf.so\""),
+    ];
+    for (program, extra, why) in cases {
+        link(&root.join("opt/out"), &app.join("lib"));
+        let (code, shipped, err) = pack(program, extra);
+        assert_eq!(
+            (code, shipped),
+            (Some(1), false),
+            "{program} {extra:?}: {err}"
+        );
+        assert!(err.contains(why), "{err}");
+        link(&host, &app.join("lib"));
+        let (code, shipped, err) = pack(program, extra);
+        assert_eq!(
+            (code, shipped),
+            (Some(0), true),
+            "{program} {extra:?}: {err}"
+        );
+    }
+}
+
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
 // `--add-binary` program under the root runs at its place without the root's prefix. With `$ORIGIN`
 // after the start of an entry, a library can be only under the host's name of that directory. Then

@@ -112,6 +112,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   relative one is read from the directory of the binary's real file, which can be outside
   `DIR`. For `pack github`, that is `DIR/usr/local/bin`. For `pack go`, it is the temporary directory
   of the build [until 3.0](deprecations.md#go-relative-include).
+- For a program outside `DIR`, a relative `--include` or an `$ORIGIN` entry can reach a link under
+  `DIR`, such as through a link of your own. If that link leads out of `DIR`, it is followed as a chroot
+  into `DIR` follows it, so it leads to no host file.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link under `DIR` on one of these
   paths is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and
