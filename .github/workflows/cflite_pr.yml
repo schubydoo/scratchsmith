@@ -4,16 +4,16 @@
 # scanning alert (category clusterfuzzlite-pr, apart from the batch set). Deeper runs
 # live in cflite_batch.yml.
 #
-# Storage (TASK-436): ClusterFuzzLite's GitHub artifact lookup reads the artifact count once and
-# pages until it has seen that many, with no stop on an empty page. Each lookup read every page
-# (about 13), once for the coverage report and once per target's corpus, and when artifacts
-# expired mid-lookup it paged on until the API limit, which every other job then hit. So this job
-# never uses the artifact list. A same-repo PR reads the corpus and coverage from the private
-# storage repo with FUZZ_CORPUS_READ_TOKEN, a token that can only read that one repo; the write
-# token (FUZZ_STORAGE_TOKEN) never reaches this job, and code-change mode writes nothing there.
-# With no token (a fork PR, or the secret is not set) or no access (it expired), the job runs with
-# no storage at all: every target, from its seeds, with crash files kept by the upload step at the
-# end.
+# No storage: this job builds and runs the code of a PR, so it gets no token for the stored corpus
+# (FUZZ_STORAGE_TOKEN stays with the scheduled runs). NO_CLUSTERFUZZ_DEPLOYMENT makes ClusterFuzzLite
+# look up no corpus, coverage report or earlier build, neither in a storage repo nor in the artifact
+# list, whose lookup can also page on until the API limit (TASK-436). The price: a run cannot tell
+# which targets a PR touches, so fuzz-seconds is split across every target, each from its seeds.
+# The upload step at the end keeps the crash files.
+#
+# A run starts when a PR is opened, reopened or leaves draft, not after each push: a run takes 10
+# to 15 minutes, and the batch run fuzzes main every other day. To fuzz a later push, close and
+# reopen the PR. .bestpractices.json names this trigger, so change both together.
 # Docs: https://google.github.io/clusterfuzzlite/
 name: ClusterFuzzLite PR fuzzing
 
@@ -42,7 +42,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -50,63 +49,34 @@ jobs:
     outputs:
       sarif: ${{ steps.sarif.outputs.artifact-id }}
     steps:
-      # Use the storage repo only when the token can read it. Otherwise ClusterFuzzLite would fall
-      # back to the artifact list, the lookup that loops.
-      - name: Check the corpus repo answers
-        id: storage
-        env:
-          TOKEN: ${{ secrets.FUZZ_CORPUS_READ_TOKEN }}
-        run: |
-          # Both branches by full name: the build reads coverage from gh-pages, the run reads
-          # the corpus from main. A failed ls-remote counts as 0.
-          set -o pipefail
-          refs=0
-          if [ -n "$TOKEN" ]; then
-            refs="$(git ls-remote \
-              "https://x-access-token:${TOKEN}@github.com/schubydoo/scratchsmith-fuzz-corpus.git" \
-              refs/heads/main refs/heads/gh-pages | wc -l)" || refs=0
-          fi
-          if [ "$refs" -eq 2 ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No read access to the fuzz corpus repo: fuzzing every target from its seeds, with no storage"
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Build fuzzers (${{ matrix.sanitizer }})
         id: build
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        env:
+          NO_CLUSTERFUZZ_DEPLOYMENT: "true"
         with:
           language: rust
           github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: ${{ matrix.sanitizer }}
-          # Without storage, keep every target: deciding which ones the PR touches reads the
-          # coverage report, from the artifact list.
-          keep-unaffected-fuzz-targets: ${{ steps.storage.outputs.ok != 'true' }}
-          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', secrets.FUZZ_CORPUS_READ_TOKEN) || '' }}
-          storage-repo-branch: main
-          storage-repo-branch-coverage: gh-pages
+          # The choice of targets that the PR touches needs the coverage report.
+          keep-unaffected-fuzz-targets: true
       - name: Run fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         env:
-          # Without storage, no ClusterFuzzLite deployment: no corpus, coverage or build lookup.
-          # cifuzz reads this as a Python literal and accepts only true or false, never empty.
-          NO_CLUSTERFUZZ_DEPLOYMENT: ${{ steps.storage.outputs.ok == 'true' && 'false' || 'true' }}
+          NO_CLUSTERFUZZ_DEPLOYMENT: "true"
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 180
           mode: code-change
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: true
-          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', secrets.FUZZ_CORPUS_READ_TOKEN) || '' }}
-          storage-repo-branch: main
-          storage-repo-branch-coverage: gh-pages
       # With no deployment, ClusterFuzzLite uploads no crash files, so keep them here. They are
       # written as root, and upload-artifact runs as the runner user.
       - name: Make the crash files readable
-        if: ${{ failure() && steps.storage.outputs.ok != 'true' }}
+        if: ${{ failure() }}
         run: if [ -d out/artifacts ]; then sudo chmod -R a+rX out/artifacts; fi
       - name: Keep crash files
-        if: ${{ failure() && steps.storage.outputs.ok != 'true' }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-fuzzing-crashes-${{ matrix.sanitizer }}
