@@ -2,7 +2,7 @@
 //! loader, `$ORIGIN`), and how its libraries join the resolution.
 
 use super::glibc::symbol_version_warnings;
-use super::object_of;
+use super::{object_of, prose, shell_pair};
 use crate::display;
 use crate::resolver::{self, search_entries, Opener, StartFile, Sysroot};
 use crate::stager::{self, lexical_image_path, AddFile};
@@ -80,7 +80,7 @@ pub(super) fn add_binary_libs(
                 ""
             };
             let place = if needs_host_dir { real } else { &image_place };
-            origin_fits(info, add, real, place, &shown, hint)?;
+            origin_fits(info, add, real, place, hint)?;
             added_libs_fit(binary, main, start, theirs, &shown)?;
             Ok(needs_host_dir)
         };
@@ -627,7 +627,6 @@ fn origin_fits(
     add: &AddFile,
     real: &Path,
     place: &Path,
-    shown: &str,
     hint: &str,
 ) -> Result<()> {
     let uses_origin = info
@@ -641,11 +640,20 @@ fn origin_fits(
     }
     let dir = add.dst.parent();
     if dir != place.parent() && dir != real.parent() {
+        // Both paths can hold text from a crafted file, and the option is there to be pasted.
+        let takes = match shell_pair(&add.src, place) {
+            Some(pair) => format!("`--add-binary {pair}`{hint}"),
+            None => format!(
+                "{} with --add-binary SRC:DST, where DST is {}{hint}. A path holds characters that \
+                 cannot be pasted safely, so no command is given",
+                prose(&add.src),
+                prose(place),
+            ),
+        };
         bail!(
-            "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
-             the program's own directory in the image. This check takes \
-             `--add-binary {shown}:{}`{hint}",
-            display::printable(place)
+            "--add-binary {} finds libraries through `$ORIGIN`, which ld.so reads from \
+             the program's own directory in the image. This check takes {takes}",
+            prose(&add.src)
         );
     }
     Ok(())
@@ -720,6 +728,45 @@ pub(super) mod tests {
         assert!(added_binary_fits(Path::new("/app"), &musl, &musl, "/x").is_ok());
     }
 
+    // TASK-959: the paths can come from a root of another person.
+    #[test]
+    fn the_origin_error_gives_no_command_for_a_path_that_a_shell_would_run() {
+        let info = resolver::ElfInfo {
+            runpaths: vec!["$ORIGIN".to_string()],
+            ..glibc_program()
+        };
+        let error = |src: &str, place: &str| {
+            let add = AddFile {
+                src: src.into(),
+                dst: "/usr/local/bin/tool".into(),
+                bare: false,
+            };
+            let place = Path::new(place);
+            let err = origin_fits(&info, &add, place, place, ", hint").unwrap_err();
+            let err = err.to_string();
+            err.split_once("This check takes ").unwrap().1.to_string()
+        };
+        assert_eq!(
+            error("/r/tool", "/opt/a b/tool"),
+            "`--add-binary '/r/tool:/opt/a b/tool'`, hint"
+        );
+        for (src, place) in [
+            ("/r/tool", "/opt/a;id;/tool"),
+            ("/r/tool", "/opt/$(id)/tool"),
+            ("/r/tool", "/opt/`id`/tool"),
+            ("/r/$(id)", "/opt/tool"),
+        ] {
+            assert_eq!(
+                error(src, place),
+                format!(
+                    "{src} with --add-binary SRC:DST, where DST is {}, hint. A path holds \
+                     characters that cannot be pasted safely, so no command is given",
+                    place.replace('`', r"\u{60}")
+                )
+            );
+        }
+    }
+
     #[test]
     fn an_added_binary_that_uses_origin_must_stay_in_its_real_directory() {
         let tmp = tempfile::tempdir().unwrap();
@@ -737,27 +784,27 @@ pub(super) mod tests {
         let plain = glibc_program();
         let moved = add(Path::new("/usr/local/bin/tool"));
         // No `$ORIGIN`: any destination works.
-        assert!(origin_fits(&plain, &moved, &src, &src, "t", "").is_ok());
+        assert!(origin_fits(&plain, &moved, &src, &src, "").is_ok());
         for origin in ["$ORIGIN/../lib", "${ORIGIN}/../lib"] {
             let info = resolver::ElfInfo {
                 runpaths: vec![origin.to_string()],
                 ..plain.clone()
             };
-            let err = origin_fits(&info, &moved, &src, &src, "t", "")
+            let err = origin_fits(&info, &moved, &src, &src, "")
                 .unwrap_err()
                 .to_string();
             assert!(
-                err.contains(&format!("`--add-binary t:{}`", src.display())),
+                err.contains(&format!("`--add-binary {0}:{0}`", src.display())),
                 "{err}"
             );
             // Its real directory, under another name, is fine.
-            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, &src, "t", "").is_ok());
+            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, &src, "").is_ok());
         }
         let rpath = resolver::ElfInfo {
             rpaths: vec!["$ORIGIN".to_string()],
             ..plain.clone()
         };
-        assert!(origin_fits(&rpath, &moved, &src, &src, "t", "").is_err());
+        assert!(origin_fits(&rpath, &moved, &src, &src, "").is_err());
     }
 
     // The packed program finds its copy over a link in RUNPATH that the image lacks, so through the

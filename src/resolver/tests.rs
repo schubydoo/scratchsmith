@@ -1067,6 +1067,51 @@ fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
     );
 }
 
+// TASK-955: the same for a path that the walk makes, such as a relative --include or a library
+// that `$ORIGIN` names beside a program outside the root.
+#[test]
+fn the_walk_from_outside_the_sysroot_takes_no_link_of_the_root_to_a_host_file() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, host, app) = (base.join("sr"), base.join("host"), base.join("app"));
+    for file in ["host/x.so", "sr/lib/x.so", "sr/opt/y.so", "app/own.so"] {
+        touch(&base.join(file));
+    }
+    symlink(host.join("x.so"), root.join("lib/abs.so")).unwrap();
+    symlink("../../host/x.so", root.join("lib/up.so")).unwrap();
+    symlink(&host, root.join("lib/dir")).unwrap();
+    symlink("/opt/y.so", root.join("lib/y.so")).unwrap();
+    symlink(root.join("lib/x.so"), root.join("lib/full.so")).unwrap();
+    symlink("../opt", root.join("lib/opt")).unwrap();
+    symlink(root.join("lib"), app.join("lib")).unwrap();
+    symlink(root.join("lib/abs.so"), app.join("mine.so")).unwrap();
+    symlink(&host, app.join("host")).unwrap();
+    // In the last one, the link stays in the root, and the `..` after it lead out.
+    let climbs = "lib/opt/../../host/x.so";
+    assert!(app.join(climbs).exists());
+    for out in ["mine.so", "lib/abs.so", "lib/up.so", "lib/dir/x.so", climbs] {
+        assert_eq!(canonical_in(&root, &app.join(out)), None, "{out}");
+        assert!(!exists_in(&root, &app.join(out)), "{out}");
+    }
+    for (path, real) in [
+        // The user's own files and links, and links that stay in the root.
+        ("own.so", app.join("own.so")),
+        ("host/x.so", host.join("x.so")),
+        ("lib/x.so", root.join("lib/x.so")),
+        ("lib/full.so", root.join("lib/x.so")),
+        ("lib/../../host/x.so", host.join("x.so")),
+        // Only the root has the target.
+        ("lib/y.so", root.join("opt/y.so")),
+    ] {
+        assert_eq!(canonical_in(&root, &app.join(path)), Some(real), "{path}");
+    }
+    // The root's own file, where it has one at that path.
+    let inside = root.join(host.strip_prefix("/").unwrap()).join("x.so");
+    touch(&inside);
+    assert_eq!(canonical_in(&root, &app.join("mine.so")), Some(inside));
+}
+
 // TASK-694. Only an absolute --include is looked for at a second path. A relative one is read
 // from the binary's directory alone, also when the working directory is inside the root.
 #[test]
@@ -6818,7 +6863,7 @@ fn canonical_in_walks_links_inside_the_root() {
     assert_eq!(canonical_in(&root, &escape), Some(root.join("etc/passwd")));
     assert!(exists_in(&root, &lib.join("host")));
     assert_eq!(canonical_in(&root, &lib.join("loop1")), None);
-    // At `/`, or outside the root, it is the host's own canonical path.
+    // At `/`, or outside the root with no link of the root on the way, it is the host's own canonical path.
     assert_eq!(
         canonical_in(Path::new("/"), &lib.join("libz.so.1.3")),
         Some(real)
