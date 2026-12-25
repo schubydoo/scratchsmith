@@ -1,4 +1,4 @@
-# ClusterFuzzLite: fuzz the code each PR changes (cargo-fuzz harnesses in fuzz/). A short
+# ClusterFuzzLite: fuzz the build of each PR (cargo-fuzz harnesses in fuzz/). A short
 # per-PR run on the address sanitizer. NOT a required check, so a flaky finding never blocks a
 # merge, but a reproducible crash fails this run and, on a same-repo PR, is uploaded as a code-
 # scanning alert (category clusterfuzzlite-pr, apart from the batch set). Deeper runs
@@ -7,13 +7,14 @@
 # No storage: this job builds and runs the code of a PR, so it gets no token for the stored corpus
 # (FUZZ_STORAGE_TOKEN stays with the scheduled runs). NO_CLUSTERFUZZ_DEPLOYMENT makes ClusterFuzzLite
 # look up no corpus, coverage report or earlier build, neither in a storage repo nor in the artifact
-# list, whose lookup can also page on until the API limit (TASK-436). The price: a run cannot tell
-# which targets a PR touches, so fuzz-seconds is split across every target, each from its seeds.
-# The upload step at the end keeps the crash files.
+# list, whose lookup can page on until the API limit (TASK-436). The price: a run cannot tell which
+# targets a PR touches, so fuzz-seconds is split across every target, each from its seeds if it has
+# any. The upload step at the end keeps the crash files.
 #
-# A run starts when a PR is opened, reopened or leaves draft, not after each push: a run takes 10
-# to 15 minutes, and the batch run fuzzes main every other day. To fuzz a later push, close and
-# reopen the PR. .bestpractices.json names this trigger, so change both together.
+# A run starts when a PR is opened or reopened, and is no draft, or when it leaves draft. It does
+# not start after each push: a run takes 10 to 15 minutes, and the batch run fuzzes main every other
+# day. To fuzz a later push, close and reopen the PR. .bestpractices.json names this trigger, so
+# change both together.
 # Docs: https://google.github.io/clusterfuzzlite/
 name: ClusterFuzzLite PR fuzzing
 
