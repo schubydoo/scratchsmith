@@ -117,7 +117,41 @@ pub fn check_cosign_to_verify() -> Result<()> {
 }
 
 fn cosign_runs() -> Result<()> {
-    run_tool(Tool::Cosign, &["version".into()], Io::Captured)
+    run_cosign(&["version".into()], &[], Io::Captured).map(|_| ())
+}
+
+// cosign reads each option that its command line does not set from `COSIGN_<OPTION>`. These would make
+// a check or a signature something else than scratchsmith reports. Settings for roots, logs and
+// registries stay the user's, and for a signature its key too.
+//
+// Another signer than the identity and issuer on the command line (a pattern wins over an exact value),
+// another image, or no comparison with the digest.
+const NOT_FOR_VERIFY: [&str; 8] = [
+    "attachment",
+    "certificate-identity",
+    "certificate-identity-regexp",
+    "certificate-oidc-issuer-regexp",
+    "check-claims",
+    "key",
+    "local-image",
+    "sk",
+];
+// A signature for something else than the pushed digest, or one that stays out of the registry.
+const NOT_FOR_SIGN: [&str; 3] = ["attachment", "payload", "upload"];
+const NOT_FOR_ATTEST: [&str; 1] = ["no-upload"];
+
+// Run cosign without the variables of the options in `ignored`.
+fn run_cosign(args: &[OsString], ignored: &[&str], io: Io) -> Result<Vec<u8>> {
+    let tool = Tool::Cosign;
+    let mut command = Command::new(tool.name());
+    command.args(args);
+    for option in ignored {
+        // cosign reads the name with `-` too.
+        let name = format!("COSIGN_{}", option.to_ascii_uppercase());
+        command.env_remove(name.replace('-', "_")).env_remove(name);
+    }
+    let hint = tool.install_hint();
+    run_command_within(command, tool.name(), &hint, io, limit_for(tool))
 }
 
 // `prefix` then `path`, byte for byte. A path's `display()` replaces a byte that is not UTF-8,
@@ -135,7 +169,7 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 ///
 /// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn cosign_sign(image_ref: &str) -> Result<()> {
-    run_tool(Tool::Cosign, &cosign_sign_args(image_ref), Io::Terminal)
+    run_cosign(&cosign_sign_args(image_ref), &NOT_FOR_SIGN, Io::Terminal).map(|_| ())
 }
 
 fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
@@ -148,11 +182,12 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
 ///
 /// As [`cosign_sign`].
 pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
-    run_tool(
-        Tool::Cosign,
+    run_cosign(
         &cosign_attest_args(image_ref, sbom, predicate_type),
+        &NOT_FOR_ATTEST,
         Io::Terminal,
     )
+    .map(|_| ())
 }
 
 fn cosign_attest_args(image_ref: &str, sbom: &Path, predicate_type: &str) -> Vec<OsString> {
@@ -203,13 +238,10 @@ impl CertificateIdentity {
 /// what it checked, and when cosign is missing, fails for another reason, or runs past its time
 /// limit.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
-    let tool = Tool::Cosign;
-    let stdout = run_tool_within(
-        tool.name(),
+    let stdout = run_cosign(
         &cosign_verify_args(image_ref, identity, issuer),
-        &tool.install_hint(),
+        &NOT_FOR_VERIFY,
         Io::Captured,
-        limit_for(tool),
     )?;
     require_signature(&stdout)
 }
@@ -281,6 +313,8 @@ fn cosign_verify_args(
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["verify".into(), image_ref.into()];
     args.extend(identity_args(identity, issuer));
+    // `COSIGN_OUTPUT` can ask for text, which `require_signature` cannot read.
+    args.extend(["--output".into(), "json".into()]);
     args
 }
 
@@ -296,11 +330,12 @@ pub fn cosign_verify_attestation(
     identity: &CertificateIdentity,
     issuer: &str,
 ) -> Result<()> {
-    run_tool(
-        Tool::Cosign,
+    run_cosign(
         &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer),
+        &NOT_FOR_VERIFY,
         Io::Captured,
     )
+    .map(|_| ())
 }
 
 fn cosign_verify_attestation_args(
@@ -462,12 +497,6 @@ enum Io {
     // login URL on stderr and can read a code from stdin, so outside CI the user has to see it and
     // answer it. A registry's words reach that stderr too.
     Terminal,
-}
-
-// Run an external tool, turning a not-found into a clear install hint and a non-zero
-// exit into a reported failure — never a silent skip.
-fn run_tool(tool: Tool, args: &[OsString], io: Io) -> Result<()> {
-    run_tool_within(tool.name(), args, &tool.install_hint(), io, limit_for(tool)).map(|_| ())
 }
 
 // Where to get syft, grype and cosign; `doctor` names them too.
@@ -923,20 +952,6 @@ impl<R: Read> Read for TraceLog<R> {
     }
 }
 
-// As `run_tool`, but returns captured stdout. A run past `limit` is killed and reported, naming the
-// tool and the limit. A stalled tool otherwise blocks the pack with no output at all.
-fn run_tool_within(
-    tool: &str,
-    args: &[OsString],
-    hint: &str,
-    io: Io,
-    limit: Duration,
-) -> Result<Vec<u8>> {
-    let mut command = Command::new(tool);
-    command.args(args);
-    run_command_within(command, tool, hint, io, limit)
-}
-
 /// Run `command` with its output captured and quoted in the error on a failure. `tool` names it
 /// there. A run past `limit` is killed.
 pub(crate) fn run_captured(
@@ -948,6 +963,8 @@ pub(crate) fn run_captured(
     run_command_within(command, tool, hint, Io::Captured, limit)
 }
 
+// Returns captured stdout. A run past `limit` is killed and reported, naming the tool and the limit.
+// A stalled tool otherwise blocks the pack with no output at all.
 fn run_command_within(
     command: Command,
     tool: &str,
@@ -1275,6 +1292,8 @@ mod tests {
                 "me@example.com",
                 "--certificate-oidc-issuer",
                 "https://accounts.example.com",
+                "--output",
+                "json",
             ]
         );
         let pattern = CertificateIdentity::Regexp("^https://github\\.com/you/".into());
@@ -1382,6 +1401,18 @@ mod tests {
     #[test]
     fn malformed_grype_json_is_an_error_not_a_panic() {
         assert!(parse_grype(b"not json").is_err());
+    }
+
+    fn run_tool_within(
+        tool: &str,
+        args: &[OsString],
+        hint: &str,
+        io: Io,
+        limit: Duration,
+    ) -> Result<Vec<u8>> {
+        let mut command = Command::new(tool);
+        command.args(args);
+        run_command_within(command, tool, hint, io, limit)
     }
 
     // `run_tool_within` for any program, with a limit no test reaches.

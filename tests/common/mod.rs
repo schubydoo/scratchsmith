@@ -194,6 +194,21 @@ pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
     path
 }
 
+/// The start of a fake cosign that lists the names of its settings in `$ASKED.<command>`. A shell can
+/// drop a variable with a dash in its name, so it reads what the process was started with.
+pub const LOG_SETTINGS: &str = r#"tr '\0' '\n' < /proc/$$/environ | sed -n 's/^\(COSIGN_[^=]*\|SIGSTORE_[^=]*\)=.*/\1/p' | LC_ALL=C sort > "$ASKED.$1""#;
+
+/// `command` without the cosign settings of the shell that runs the tests.
+pub fn without_settings(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b"COSIGN_") || bytes.starts_with(b"SIGSTORE_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 /// The `--qf` format scratchsmith passes to `rpm -qf` and `rpm -q`, as rpm sees it.
 pub const RPM_ROW: &str = r"%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n";
 
