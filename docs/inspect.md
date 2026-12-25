@@ -296,22 +296,21 @@ that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
-names what it refused. These can hit honest input:
+names what it refused. Some can hit honest input, such as:
 
 - an archive that somebody compressed. Decompress it first.
 - [a header that `git archive` or GNU tar writes](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on),
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 - [rare valid content](security-changes.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
-- a layer that Docker wrote with
-  [a rare set of file capabilities](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer)
-  on a file whose path is over 100 characters or not ASCII. That section says how to get the files.
-- a layer that Docker wrote with a file whose path holds a newline and is over 100 characters or not
-  ASCII. The same section says how to get the files.
+- a layer that Docker wrote with a path or a link target that holds a newline and is over 100
+  characters or not ASCII, or with a rare set of file capabilities on a path of that length or kind.
+  [That section](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer) says how to
+  get the files.
 - in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
-Apart from that archive and those layers, Docker, BuildKit, skopeo and `pack --oci-archive` write no
+Apart from such rare cases, Docker, BuildKit, skopeo and `pack --oci-archive` do not normally write
 such content. So do not run a refused image until you know who built it, or that the cause of the
 refusal is harmless.
 

@@ -1684,8 +1684,9 @@ Docker itself can write a layer that is still refused, in rare cases. An attribu
 line, or with a newline at its end, hides the records after it from `unpack`. One of them is the path of
 the file, if it is over 100 characters or not ASCII. Docker stores file capabilities as such a value. It
 holds an empty line for some rare sets, such as `CAP_DAC_OVERRIDE`, `CAP_FOWNER`,
-`CAP_LINUX_IMMUTABLE` and `CAP_NET_BROADCAST` together. The path itself can also hold the newline, if it
-is over 100 characters or not ASCII. To get the files of such an image, export a container of it:
+`CAP_LINUX_IMMUTABLE` and `CAP_NET_BROADCAST` together. The path itself, or the target of a symlink, can
+also hold the newline, if it is over 100 characters or not ASCII. To get the files of such an image,
+export a container of it:
 
 ```sh
 docker load -i app.oci.tar                 # prints the name or the ID of the image
