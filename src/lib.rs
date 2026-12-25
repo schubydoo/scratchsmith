@@ -12,6 +12,7 @@ pub(crate) mod confine;
 pub mod diff;
 pub mod display;
 pub mod doctor;
+pub mod elf;
 pub mod error;
 pub mod fetch;
 pub mod graph;
