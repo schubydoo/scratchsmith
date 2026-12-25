@@ -201,31 +201,62 @@ fn apply_layer_keeps_sticky_and_plain_modes() {
     assert_eq!(mode_of(&dest.join("etc/conf")), 0o644);
 }
 
-// TASK-753: tar gives a directory the modification time of its entry. A later entry that is
-// written into the directory moves that time again. A time out of the file system's range does not
-// fail the layer.
+// TASK-753: a directory gets the modification time of its entry, a closed one too, and 1 for a 0,
+// as from tar. A later entry that is written into the directory moves that time again. A time out of
+// the file system's range does not fail the layer.
 #[test]
 fn an_empty_directory_gets_the_modification_time_of_its_entry() {
     use std::os::unix::fs::MetadataExt;
     let tmp = tempfile::tempdir().unwrap();
-    let dir = |name: &str, mtime| {
+    let dir = |name: &str, mode, mtime| {
         let mut h = tar::Header::new_gnu();
         h.set_path(name).unwrap();
         h.set_entry_type(tar::EntryType::Directory);
-        h.set_mode(0o755);
+        h.set_mode(mode);
         h.set_size(0);
         h.set_mtime(mtime);
         (h, Vec::new())
     };
     let layer = tar_raw(vec![
-        dir("old/", 1000),
-        dir("huge/", i64::MAX.cast_unsigned()),
-        dir("negative/", u64::MAX),
+        dir("old/", 0o755, 1000),
+        dir("closed/", 0, 1000),
+        dir("zero/", 0o755, 0),
+        dir("huge/", 0o755, i64::MAX.cast_unsigned()),
+        dir("negative/", 0o755, u64::MAX),
     ]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
-    assert_eq!(tmp.path().join("old").metadata().unwrap().mtime(), 1000);
+    let mtime = |name| tmp.path().join(name).metadata().unwrap().mtime();
+    assert_eq!(mtime("old"), 1000);
+    assert_eq!(mtime("closed"), 1000);
+    assert_eq!(mtime("zero"), 1);
     assert!(tmp.path().join("huge").is_dir());
     assert!(tmp.path().join("negative").is_dir());
+}
+
+// A time field that is no number leaves the directory's time alone, as tar does. A time that cannot
+// be set fails with the image path.
+#[test]
+fn a_directory_time_that_is_no_number_is_left_out_and_a_failed_one_names_the_path() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("d")).unwrap();
+    let before = tmp.path().join("d").metadata().unwrap().mtime();
+    let parent = OwnedFd::from(std::fs::File::open(tmp.path()).unwrap());
+    let set = |name: &str, header: &tar::Header| {
+        let at = Place {
+            parent: &parent,
+            name: OsStr::new(name),
+            image: Path::new(name),
+        };
+        set_dir_mtime(at, header)
+    };
+    let mut header = tar::Header::new_gnu();
+    header.as_gnu_mut().unwrap().mtime = *b"no number  \0";
+    set("d", &header).unwrap();
+    assert_eq!(tmp.path().join("d").metadata().unwrap().mtime(), before);
+    header.set_mtime(1000);
+    let err = set("gone", &header).unwrap_err();
+    assert_eq!(err.to_string(), r#"setting the time of "gone""#);
 }
 
 #[test]
