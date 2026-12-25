@@ -506,8 +506,9 @@ they could exit `0`, if the file:
   which `lint` refuses since 2.7.2
 - has a second loader path (`PT_INTERP`) that differs, or an absolute one that is not UTF-8
 - has a second `PT_DYNAMIC` entry that differs, or one that the loader can read from another place
-- has dynamic entries that the loader reads past the declared size of their table, or a name past the
-  declared size of the string table
+- has a dynamic table that holds a name or a hardening flag and goes on past its declared size, or one
+  that does not end in its segment
+- has a name that ends past the declared size of the string table
 - has a string or symbol table that the loader can read from another place
 
 Two rare kinds of genuine Linux file can be refused. For a program with a loader path that is not UTF-8,
