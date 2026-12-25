@@ -131,10 +131,10 @@ fn musl_reserved(name: &str) -> bool {
         .is_some_and(|rest| RESERVED.iter().any(|r| rest.starts_with(r)))
 }
 
-// One object's search path, as releases to 2.7.3 read it (`gaps` has musl's own reading): RUNPATH when the object has one,
-// else RPATH, the last tag of that kind. `$ORIGIN` and `${ORIGIN}` are expanded with the
-// directory of the path the object was opened at, for an object under a `--sysroot` root as a
-// chroot of the root names it. Any other `$` drops the whole string, and that earns a note. The
+// One object's search path, as 2.7.3 reads it (`gaps` has musl's own reading): RUNPATH when the
+// object has one, else RPATH, the last tag of that kind. `$ORIGIN` and `${ORIGIN}` are expanded
+// with the directory of the path the object was opened at, for an object under a `--sysroot` root
+// as a chroot of the root names it. Any other `$` drops the whole string, and that earns a note. The
 // result splits on `:` and newlines, and each absolute entry is rerooted. A relative one is under
 // the working directory, which cannot be known, so it is left out. `double_slash` says that musl
 // opened an object at the top of the root as `//name`, not as `/name`.

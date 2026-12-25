@@ -2172,6 +2172,63 @@ fn a_library_added_to_a_musl_image_resolves_by_musl_rules_and_loads() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "9\n");
 }
 
+// TASK-851. The search path entry `deps/` makes musl read the `$ORIGIN-x` of a library there as
+// `deps/-x`. `pack` keeps the copy of `deps-x` and warns, for a rootfs, an archive and what an
+// `--add-binary` library needs.
+#[test]
+fn pack_warns_of_a_library_that_musl_does_not_load_in_the_image() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).display().to_string();
+    for made in ["deps", "deps-x"] {
+        std::fs::create_dir(dir.join(made)).unwrap();
+    }
+    std::fs::write(at("lib.c"), "int f(void){return 0;}").unwrap();
+    std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
+    let (dep, mid, plug) = (at("deps-x/libdep.so"), at("deps/libmid.so"), at("plug.so"));
+    let shared = ["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"];
+    let entry = format!("-Wl,-rpath,{}/", at("deps"));
+    let link = |args: &[&str]| musl_gcc(&[&shared[..], args].concat());
+    link(&[&dep, &at("lib.c"), "-Wl,-soname,libdep.so"]);
+    let origin = "-Wl,-rpath,$ORIGIN-x";
+    link(&[&mid, &at("lib.c"), &dep, "-Wl,-soname,libmid.so", origin]);
+    link(&[&plug, &at("lib.c"), &mid, &entry]);
+    let program = |name: &str, more: &[&str]| {
+        let (out, main) = (at(name), at("main.c"));
+        let args = ["-Wl,--no-as-needed", "-Wl,--allow-shlib-undefined", "-o"];
+        musl_gcc(&[&args[..], &[&out, &main], more].concat());
+        out
+    };
+    let (app, plain) = (program("app", &[&mid, &entry]), program("plain", &[]));
+
+    let added = format!("{plug}:/plugins/plug.so");
+    let (rootfs, image, tar) = (at("rootfs"), at("image"), at("app.tar"));
+    let cases: [(&[&str], usize); 4] = [
+        (&["-n", "-o", &rootfs, &app], 1),
+        (&["--oci-archive", &tar, &app], 1),
+        (&["-n", "-o", &image, "--add-binary", &added, &plain], 1),
+        (&["-n", "-o", &at("none"), &plain], 0),
+    ];
+    for (args, warned) in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg("pack")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        let warning = format!(
+            "{mid} needs `libdep.so`, taken from {dep}, but musl's loader does not find it."
+        );
+        assert_eq!(text.matches(&warning).count(), warned, "{args:?}: {text}");
+    }
+}
+
 // A glibc-only option is a usage refusal (exit 2) for a musl binary, from the command line, the
 // config's base or a selected profile, and each message says where to remove it (plan 025, D5
 // and D6). A musl pack never runs ldconfig: a failing one on PATH does not stop it (D7).
