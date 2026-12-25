@@ -7,8 +7,8 @@ use crate::unpack::fixtures::{
 use crate::unpack::run;
 use std::io::Cursor;
 
-// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing. The
-// scan reads the same names, and has its own test.
+// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing here
+// either. Pass 1 refuses the layer, and has its own test.
 #[test]
 fn a_marker_naming_no_file_is_no_deletion() {
     let tmp = tempfile::tempdir().unwrap();
@@ -168,13 +168,14 @@ fn a_whiteout_that_deletes_nothing_keeps_the_setid_record() {
         &mut applied,
     )
     .unwrap();
-    // A bare marker names the root, and an opaque marker on a missing directory has
-    // nothing to clear: the extractor deletes nothing, so the record keeps both paths.
+    // An opaque marker on a missing directory has nothing to clear: the extractor deletes
+    // nothing, so the record keeps both paths.
     apply_layer(
-        Cursor::new(&tar_with_modes(&[
-            (".wh.", tar::EntryType::Regular, 0o644),
-            ("gone/.wh..wh..opq", tar::EntryType::Regular, 0o644),
-        ])),
+        Cursor::new(&tar_with_modes(&[(
+            "gone/.wh..wh..opq",
+            tar::EntryType::Regular,
+            0o644,
+        )])),
         &dest,
         &mut applied,
     )
@@ -615,22 +616,6 @@ fn a_hard_link_through_a_symlink_above_the_root_is_refused() {
         "{err:#}"
     );
     assert!(!dest.join("b").exists());
-}
-
-#[test]
-fn bare_wh_marker_does_not_delete_its_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dest = tmp.path().join("out");
-    std::fs::create_dir_all(dest.join("usr/lib")).unwrap();
-    std::fs::write(dest.join("usr/lib/keep"), b"k").unwrap();
-    // `.wh.` with an empty name must not wipe `usr/lib`.
-    apply_layer(
-        Cursor::new(&tar_of(&[("usr/lib/.wh.", b"")])),
-        &dest,
-        &mut Applied::default(),
-    )
-    .unwrap();
-    assert!(dest.join("usr/lib/keep").exists());
 }
 
 #[test]
@@ -1456,12 +1441,6 @@ fn a_hard_link_that_differs_from_its_aufs_file_refuses_the_layer() {
     let first = || kept(FILE, b"first", 0o4755, 0);
     let mut rooted = raw_name(b"/.wh..wh.plnk/1.2", b"second");
     rooted.0.set_mode(0o755);
-    let symlink = |name: &str, target: &str| {
-        let mut e = owned(name, 0o777, 0, 0);
-        e.0.set_entry_type(tar::EntryType::Symlink);
-        e.0.set_link_name(target).unwrap();
-        e
-    };
     for (case, layer) in [
         ("mode", vec![first(), link_to("tool", FILE, 0o755, 0)]),
         ("owner", vec![first(), link_to("tool", FILE, 0o4755, 7)]),
@@ -1607,6 +1586,143 @@ fn a_layer_with_honest_aufs_entries_unpacks() {
     let rooted = raw_name(b"/.wh..wh.plnk/1.2", b"x");
     let link = link_to("tool", ".wh..wh.plnk/1.2", 0o4755, 0);
     assert_eq!(report_of(vec![vec![rooted, link]]).files, 2);
+}
+
+fn symlink(name: &str, target: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = owned(name, 0o777, 0, 0);
+    e.0.set_entry_type(tar::EntryType::Symlink);
+    e.0.set_link_name(target).unwrap();
+    e
+}
+
+fn root_dir(name: &str) -> (tar::Header, Vec<u8>) {
+    let mut e = dir(name);
+    e.0.set_mode(0o755);
+    e
+}
+
+// TASK-893: a runtime that leaves out the link puts nothing where it leads.
+#[test]
+fn a_path_that_leaves_an_aufs_directory_through_a_link_refuses_the_layer() {
+    let base = || {
+        vec![
+            root_dir("x/"),
+            owned("x/t", 0o644, 0, 0),
+            symlink(".wh..wh.plnk/sub", "/x"),
+            symlink(".wh..wh.orph/sub", "../x"),
+            symlink(".wh..wh.zz/sub", "/"),
+        ]
+    };
+    let mut rooted = raw_name(b"/.wh..wh.plnk/sub/new", b"");
+    rooted.0.set_mode(0o644);
+    for (case, last) in [
+        ("plnk", vec![owned(".wh..wh.plnk/sub/new", 0o644, 0, 0)]),
+        ("orph", vec![owned(".wh..wh.orph/sub/new", 0o644, 0, 0)]),
+        ("the root", vec![owned(".wh..wh.zz/sub/new", 0o644, 0, 0)]),
+        ("a directory", vec![root_dir(".wh..wh.plnk/sub/new/")]),
+        ("rooted", vec![rooted]),
+        (
+            "a hard link's name",
+            vec![link_to(".wh..wh.plnk/sub/new", "x/t", 0o644, 0)],
+        ),
+        (
+            "a hard link's target",
+            vec![link_to("new", ".wh..wh.orph/sub/t", 0o644, 0)],
+        ),
+        (
+            "through a link outside",
+            vec![
+                symlink("z", ".wh..wh.plnk/sub"),
+                owned("z/new", 0o644, 0, 0),
+            ],
+        ),
+    ] {
+        // The link in the same layer, and for a hard link's target also in a lower one.
+        let mut layers = vec![vec![[base(), last.clone()].concat()]];
+        if case == "a hard link's target" {
+            layers.push(vec![base(), last]);
+        }
+        for layers in layers {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut applied = Applied::default();
+            let mut result = Ok(0);
+            for layer in layers {
+                result = apply_layer(Cursor::new(&tar_raw(layer)), tmp.path(), &mut applied);
+            }
+            let err = format!("{:#}", result.unwrap_err());
+            assert!(
+                err.contains("leaves an AUFS directory through the link"),
+                "{case}: {err}"
+            );
+            for path in ["new", "x/new"] {
+                assert!(!tmp.path().join(path).exists(), "{case}: {path}");
+            }
+        }
+    }
+}
+
+const LEFT_OUT: &str =
+    "some container runtimes leave out the files under these directories of the \
+                        old AUFS storage, which unpack wrote: ";
+
+// The shapes that AUFS wrote, a hard-linked symlink and a deleted directory that was still open too.
+#[test]
+fn files_left_in_aufs_directories_get_one_warning() {
+    let layer = || {
+        vec![
+            owned(".wh..wh.aufs", 0o444, 0, 0),
+            dir(".wh..wh.orph/"),
+            dir(".wh..wh.plnk/"),
+            owned("a", 0o644, 0, 0),
+        ]
+    };
+    assert_eq!(report_of(vec![layer(), layer()]).warnings, [""; 0]);
+    let mut left = layer();
+    left.extend([
+        kept(".wh..wh.plnk/1.2", b"x", 0o755, 0),
+        link_to("b", ".wh..wh.plnk/1.2", 0o755, 0),
+        symlink(".wh..wh.plnk/3.4", "b"),
+        link_to("c", ".wh..wh.plnk/3.4", 0o777, 0),
+        root_dir(".wh..wh.orph/5.6/"),
+        owned(".wh..wh.orph/5.6/f", 0o644, 0, 0),
+        symlink(".wh..wh.orph/5.6/l", "/etc"),
+        // A link that stays inside.
+        symlink(".wh..wh.orph/in", "5.6"),
+        owned(".wh..wh.orph/in/g", 0o644, 0, 0),
+    ]);
+    let both = format!("{LEFT_OUT}\".wh..wh.orph\", \".wh..wh.plnk\"");
+    assert_eq!(report_of(vec![layer(), left.clone()]).warnings, [both]);
+    // A later layer took one of the two away.
+    let gone = vec![owned(".wh..wh..wh.orph", 0o644, 0, 0)];
+    let one = format!("{LEFT_OUT}\".wh..wh.plnk\"");
+    assert_eq!(report_of(vec![left.clone(), gone]).warnings, [one]);
+    let gone = vec![
+        owned(".wh..wh..wh.orph", 0o644, 0, 0),
+        owned(".wh..wh..wh.plnk", 0o644, 0, 0),
+    ];
+    assert_eq!(report_of(vec![left, gone]).warnings, [""; 0]);
+}
+
+#[test]
+fn the_warning_about_aufs_directories_is_bounded_and_escaped() {
+    let mut layer: Vec<_> = (0..500)
+        .map(|n| owned(&format!(".wh..wh.{n:03}/f"), 0o644, 0, 0))
+        .collect();
+    layer.extend((0..500).map(|n| owned(&format!(".wh..wh.\n/{n}"), 0o644, 0, 0)));
+    let first = r#"".wh..wh.\n", ".wh..wh.000", ".wh..wh.001" and 498 more"#;
+    assert_eq!(
+        report_of(vec![layer]).warnings,
+        [format!("{LEFT_OUT}{first}")]
+    );
+}
+
+#[test]
+fn a_target_that_cannot_be_listed_still_gets_the_aufs_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(
+        aufs_warning(&tmp.path().join("absent")),
+        Some(format!("{LEFT_OUT}\".wh..wh.*\""))
+    );
 }
 
 // A device or FIFO entry, with the bytes of its number fields.

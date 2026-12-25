@@ -10,7 +10,7 @@ use super::scan::{
 use super::tar_guard::Described;
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
-    stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked,
+    stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -118,6 +118,51 @@ pub(super) struct Applied {
     // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
     // layers count too, since they can link to another name of such a file.
     aufs_files: HashSet<DirId>,
+    // Whether an entry landed in an AUFS directory (see `AUFS_DIRS`).
+    aufs_dirs: bool,
+}
+
+// The most AUFS directories that the warning about them names.
+const AUFS_NAMED: usize = 3;
+
+// The warning about the AUFS directories in the final tree at `dest` (TASK-893). One line, however
+// many files and directories there are.
+fn aufs_warning(dest: &Path) -> Option<String> {
+    let mut first = BTreeSet::new();
+    let mut more = 0;
+    // The user can write to `dest` and yet not be able to list it.
+    let Ok(root) = std::fs::read_dir(dest) else {
+        return Some(aufs_line("\".wh..wh.*\""));
+    };
+    for entry in root.flatten() {
+        let name = entry.file_name();
+        if name.as_bytes().starts_with(AUFS_DIRS) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            first.insert(name);
+            if first.len() > AUFS_NAMED {
+                first.pop_last();
+                more += 1;
+            }
+        }
+    }
+    if first.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = first
+        .iter()
+        .map(|name| shown(Path::new(name).display(), SHOWN_MAX))
+        .collect();
+    let mut names = names.join(", ");
+    if more > 0 {
+        names = format!("{names} and {more} more");
+    }
+    Some(aufs_line(&names))
+}
+
+fn aufs_line(names: &str) -> String {
+    format!(
+        "some container runtimes leave out the files under these directories of the old AUFS \
+         storage, which unpack wrote: {names}"
+    )
 }
 
 impl Applied {
@@ -184,14 +229,16 @@ impl Applied {
     pub(super) fn warnings(&self, dest: &Path) -> Result<impl Iterator<Item = String> + '_> {
         let nodes = self.nodes.iter().map(|(path, node)| node.warning(path));
         let headers = still_absent(dest, &self.header_dirs)?.into_iter();
-        Ok(nodes.chain(headers.map(|HeaderDir { name, dir }| {
+        let headers = headers.map(|HeaderDir { name, dir }| {
             format!(
                 "some container runtimes make the directory {} for PAX global header {} in a \
                  layer; unpack does not",
                 shown(dir.display(), SHOWN_MAX),
                 shown(name.display(), SHOWN_MAX)
             )
-        })))
+        });
+        let aufs = self.aufs_dirs.then(|| aufs_warning(dest)).flatten();
+        Ok(nodes.chain(headers).chain(aufs))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -446,6 +493,7 @@ impl Extraction<'_> {
             .with_context(extracting)?;
         applied.make(made as u64 + 1)?;
         let image = parent_image.join(&name);
+        applied.aufs_dirs |= image.as_os_str().as_bytes()[1..].starts_with(AUFS_DIRS);
         let at = Place {
             parent: &parent,
             name: &name,
@@ -582,14 +630,15 @@ impl Extraction<'_> {
 // path is never resolved twice, so a symlink swapped in after the walk (a local user with
 // write access inside `dest`) cannot carry the deletion outside.
 // The setuid/setgid record is updated only where something is deleted, after every early
-// return, so a marker the extractor refuses (`.wh.` alone names the root) cannot erase it.
+// return, so a marker that deletes nothing (one in an absent directory) cannot erase it.
 fn apply_whiteout(
     dest: Dest<'_>,
     parent: &Path,
     stripped: &OsStr,
     applied: &mut Applied,
 ) -> Result<()> {
-    // `.wh.` alone, or a marker naming `.`/`..`/a path, is not a single-file deletion.
+    // `.wh.` alone, or a marker naming `.`/`..`/a path, is not a single-file deletion. Pass 1 refused
+    // these already.
     if stripped.is_empty()
         || stripped == "."
         || stripped == ".."
