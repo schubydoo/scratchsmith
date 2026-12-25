@@ -374,3 +374,63 @@ fn many_deep_paths_under_the_limits_do_not_multiply_in_memory() {
         );
     }
 }
+
+// TASK-849: `--platform` keeps the platform of each config that it reads, not the parsed config. The
+// 32 configs are 8 MiB of text, and well over the bound once parsed.
+#[test]
+fn many_different_configs_are_not_held_in_memory() {
+    let tmp = scratch();
+    let layer = layer_of("f", 1, Vec::new());
+    let layer_digest = digest_of(&layer[..]);
+    let mut blobs = Vec::new();
+    let mut listed = Vec::new();
+    for n in 0..=32 {
+        let (arch, labels) = if n == 0 {
+            ("amd64", 0)
+        } else {
+            ("s390x", 23_000)
+        };
+        let labels: serde_json::Map<_, _> = (0..labels)
+            .map(|label| (format!("{n}-{label}"), "".into()))
+            .collect();
+        let config = json_blob(&serde_json::json!({
+            "os": "linux",
+            "architecture": arch,
+            "config": { "Labels": labels },
+            "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{layer_digest}")] },
+        }));
+        let manifest = json_blob(&serde_json::json!({
+            "config": { "digest": format!("sha256:{}", config.0) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{layer_digest}"),
+            }],
+        }));
+        listed.push(serde_json::json!({ "digest": format!("sha256:{}", manifest.0) }));
+        blobs.extend([config, manifest]);
+    }
+    blobs.push((layer_digest, layer));
+    let archive = tmp.path().join("img.tar");
+    write_archive(
+        &archive,
+        &serde_json::json!({ "manifests": listed }),
+        &blobs,
+        None,
+    );
+    let dest = tmp.path().join("out");
+    let rss = unpack_peak_rss(
+        &[
+            "--platform",
+            "linux/amd64",
+            archive.to_str().unwrap(),
+            dest.to_str().unwrap(),
+        ],
+        tmp.path(),
+        &[],
+    );
+    assert!(dest.join("f").is_file());
+    assert!(
+        rss < RSS_BOUND_KIB,
+        "peak RSS {rss} KiB with 32 configs, bound {RSS_BOUND_KIB} KiB"
+    );
+}
