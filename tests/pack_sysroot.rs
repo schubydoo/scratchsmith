@@ -2039,6 +2039,65 @@ fn a_sysroot_program_with_origin_inside_an_entry_loads_its_library_in_the_image(
     }
 }
 
+// The program leads an added library to a copy that needs `y.so`. That one is only under the host's name
+// of the added library's `$ORIGIN`, so `$ORIGIN` does not fit the place that the library gets. The pack
+// keeps what a search for the library alone finds, as before 2.7.5.
+#[test]
+fn a_sysroot_add_binary_whose_origin_fits_only_alone_packs_with_a_warning() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    let resolution = mirror_libraries(Path::new(bin), &root);
+    let system = root.join(libc_dir(&resolution).strip_prefix("/").unwrap());
+    let plug = root.join("opt/plug");
+    let y = root.join(format!("x{}/lib/y.so", plug.display()));
+    build(&y, "y.so", "int y(void) { return 7; }", &[]);
+    build(
+        &system.join("libq.so.1"),
+        "libq.so.1",
+        "int q(void) { return 7; }",
+        &[],
+    );
+    let private = root.join("opt/priv/libq.so.1");
+    let code = "int y(void); int q(void) { return y(); }";
+    build(&private, "libq.so.1", code, &[y.to_str().unwrap()]);
+    let app = root.join("opt/app");
+    let rpath = "-Wl,--disable-new-dtags,-rpath,/opt/priv";
+    build(&app, "", "int main(void) { return 0; }", &[rpath]);
+    let plugin = plug.join("plugin.so");
+    let code = "int q(void); int plugin(void) { return q(); }";
+    let rpath = "-Wl,--disable-new-dtags,-rpath,/x/$ORIGIN/lib";
+    build(
+        &plugin,
+        "",
+        code,
+        &["-shared", "-fPIC", rpath, private.to_str().unwrap()],
+    );
+    let out = base.join("out");
+    let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o"])
+        .args([&out, Path::new("--sysroot"), &root])
+        .arg("--add-binary")
+        .arg(format!("{}:/opt/plug/plugin.so", plugin.display()))
+        .arg(&app)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&packed.stderr);
+    assert_eq!(packed.status.code(), Some(0), "{stderr}");
+    let why = format!(
+        "needs: pack refuses what it finds (--add-binary {} finds libraries through `$ORIGIN`",
+        plugin.display()
+    );
+    assert!(stderr.contains(&why), "{stderr}");
+    assert!(!out.join("opt/priv/libq.so.1").exists());
+}
+
 const KEEPS: &str = "--sysroot prefix included.";
 // `pack` cannot see each use of a file, such as `dlopen`, so its advice starts with this condition.
 const UNUSED: &str = "If nothing in the image opens it at this path,";

@@ -69,6 +69,7 @@ impl LinkInfoSource for Tree {
             machine: goblin::elf::header::EM_X86_64,
             uses_dlopen: false,
             e_type: goblin::elf::header::ET_DYN,
+            pie: false,
             libc: None,
         }))
     }

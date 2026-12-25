@@ -483,7 +483,7 @@ pub(super) fn resolve_musl(
         links: Vec::new(),
     };
 
-    let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
+    let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source, false)?
         .map(|(real, _)| real);
 
     let mut visited = HashSet::new();

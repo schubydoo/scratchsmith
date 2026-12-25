@@ -29,8 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         test: [differential, differential_musl]
-    # About 85 ms a glibc case, 270 ms a plugin case beside it and 140 ms a musl case, plus the build.
-    timeout-minutes: 30
+    # About 85 ms a glibc case, 270 to 530 ms a plugin case beside it and 140 ms a musl case, plus the
+    # build. So 3000 plugin cases can take 27 minutes.
+    timeout-minutes: 60
     permissions:
       contents: read
     concurrency:

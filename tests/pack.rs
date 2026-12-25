@@ -323,6 +323,15 @@ impl PluginTree {
         self.build(name, &code, &[args, &[&util]].concat());
     }
 
+    // Code that gives a shared library the PT_INTERP of the program.
+    fn names_a_loader(&self) -> String {
+        let app = scratchsmith::resolver::read_elf_info(Path::new(&self.at("app"))).unwrap();
+        format!(
+            "const char loader[] __attribute__((section(\".interp\"))) = \"{}\";",
+            app.interpreter.unwrap()
+        )
+    }
+
     // Whether the image of the program with `added` has the private copy and glibc's, and what the
     // pack writes on stderr.
     fn pack(&self, added: &[&str]) -> (bool, bool, String) {
@@ -363,17 +372,23 @@ fn an_added_library_gets_the_copy_that_each_program_leads_it_to() {
     tree.build("tool", "int main(void) { return 0; }", &[]);
     assert_eq!(staged(&["plugin.so", "tool"]), (true, true));
     assert_eq!(staged(&["tool", "plugin.so"]), (true, true));
+    // Only the walks whose result ships print the loader.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["--verbose", "pack", "-n", "-o", &tree.at("verbose")])
+        .args(["--add-binary", &tree.at("plugin.so")])
+        .args(["--add-binary", &tree.at("tool"), &tree.at("app")])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches(" opens it").count(), 2, "{stderr}");
+    let loaders = stderr.matches("loads through the interpreter").count();
+    assert_eq!(loaders, 2, "{stderr}");
     // A program starts by itself, so the RPATH of the packed one is not for it.
     let program = "int main(void) { return plugin(); }";
     tree.build_needer("program", program, &["-pie", "-fPIE"]);
     assert_eq!(staged(&["program"]), (false, true));
     // A library with a PT_INTERP does both.
-    let app = scratchsmith::resolver::read_elf_info(Path::new(&tree.at("app"))).unwrap();
-    let loader = format!(
-        "const char loader[] __attribute__((section(\".interp\"))) = \"{}\";",
-        app.interpreter.unwrap()
-    );
-    tree.build_needer("both.so", &loader, &["-shared", "-fPIC"]);
+    tree.build_needer("both.so", &tree.names_a_loader(), &["-shared", "-fPIC"]);
     assert_eq!(staged(&["both.so"]), (true, true));
 }
 
@@ -404,6 +419,74 @@ fn an_added_library_that_no_program_can_open_packs_with_a_warning() {
         tree.at("plugin.so")
     );
     assert!(stderr.starts_with(&start), "{stderr}");
+}
+
+// As above, with a private copy that the image cannot take: one that reads as musl's libc, and one
+// with a DT_SONAME that `ldconfig` would follow out of its directory.
+#[test]
+fn an_added_library_that_a_program_leads_to_a_refused_copy_packs_with_a_warning() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC"];
+    tree.build_needer("plugin.so", "", &shared);
+    tree.build_needer("both.so", &tree.names_a_loader(), &shared);
+    let util = tree.at("priv/libutil.so.1");
+    let libc = "int __libc_start_main(void) { return 0; } void *stdin;";
+    for (soname, code, refusal) in [
+        ("libutil.so.1", libc, format!("loads musl through {util}")),
+        ("../libutil.so.1", "", format!("{util} has the DT_SONAME")),
+    ] {
+        let code = format!("int ssplug(void) {{ return 7; }} {code}");
+        let soname = format!("-Wl,-soname,{soname}");
+        tree.build("priv/libutil.so.1", &code, &["-shared", "-fPIC", &soname]);
+        for name in ["plugin.so", "both.so"] {
+            let (private, glibcs, stderr) = tree.pack(&[name]);
+            assert_eq!((private, glibcs), (false, true), "{name}");
+            let start = format!(
+                "warning: when a program in the image opens {}, the loader can fail to load a \
+                 library that it needs: pack refuses what it finds (",
+                tree.at(name)
+            );
+            assert!(stderr.starts_with(&start), "{stderr}");
+            assert!(stderr.contains(&refusal), "{stderr}");
+        }
+    }
+}
+
+// Alone it finds glibc's libm, and the program leads it to one without the symbol versions.
+#[test]
+fn an_added_library_led_to_a_copy_without_its_versions_packs_with_a_warning() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let code = "double cos(double); double plugin(double x) { return cos(x); }";
+    let shared = ["-shared", "-fPIC", "-fno-builtin", "-lm"];
+    tree.build("plugin.so", code, &shared);
+    let code = format!("{code} {}", tree.names_a_loader());
+    tree.build("both.so", &code, &shared);
+    std::fs::write(tree.at("own.map"), "OWN_1 { global: cos; };").unwrap();
+    let map = format!("-Wl,--version-script,{}", tree.at("own.map"));
+    let private = "priv/libm.so.6";
+    let shared = ["-shared", "-fPIC", "-fno-builtin", "-Wl,-soname,libm.so.6"];
+    let shared = [&shared[..], &[&map]].concat();
+    tree.build(private, "double cos(double x) { return x; }", &shared);
+    for name in ["plugin.so", "both.so"] {
+        let (_, _, stderr) = tree.pack(&[name]);
+        let start = format!(
+            "warning: when a program in the image opens {}, the loader can fail to load a library \
+             that it needs: it finds a library without a symbol version that is needed.",
+            tree.at(name)
+        );
+        assert!(stderr.starts_with(&start), "{stderr}");
+        let rootfs = tree.at("rootfs");
+        assert!(!Path::new(&format!("{rootfs}{}", tree.at(private))).exists());
+        assert!(walk_contains(Path::new(&rootfs), "libm.so.6"));
+    }
 }
 
 #[test]

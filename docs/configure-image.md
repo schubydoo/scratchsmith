@@ -254,8 +254,9 @@ prefix. If the loader there finds no copy of one, `pack`
 
 </summary>
 
-An added shared library names no loader, so it follows the packed binary's libc. `pack` finds the
-libraries of an added library as the loader does when the packed program `dlopen`s it, in this order:
+Most shared libraries name no loader, so an added one follows the packed binary's libc. `pack` finds
+the libraries of an added library as the loader does when the packed program `dlopen`s it, in this
+order:
 
 - a name the program already loaded, with no search
 - the library's own search path
@@ -266,10 +267,11 @@ libraries of an added library as the loader does when the packed program `dlopen
 In a glibc image, a program that you add with `--add-binary` can open the library too. If that program
 leads the library to another copy of one that it needs, the image gets both copies. A library that
 also names a loader, such as `libcap.so.2`, can start as a program. So the image has what it needs
-to start, and what it needs when a program opens it.
+to start, and what it needs when a program opens it. A position-independent program without the flag
+`DF_1_PIE` counts as such a library too.
 
-If no program in the image can load all that a glibc library needs, `pack` still stages what a
-search for the library alone finds, and warns.
+If no program in the image leads a glibc library to copies that load and that `pack` accepts, `pack`
+stages what a search for the library alone finds, and warns. If that search fails too, `pack` fails.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails

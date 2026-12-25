@@ -7,6 +7,7 @@ use crate::display;
 use crate::resolver::{self, search_entries, Opener, StartFile, Sysroot};
 use crate::stager::{self, lexical_image_path, AddFile};
 use anyhow::{anyhow, bail, Context, Result};
+use goblin::elf::header::ET_DYN;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -44,7 +45,7 @@ pub(super) fn add_binary_libs(
         } else {
             &real
         };
-        let (mut start, bytes) = resolver::read_start(root, &real, called).map_err(|e| {
+        let (mut start, _) = resolver::read_start(root, &real, called).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
             if is_readable_non_elf(root, &real) {
@@ -60,11 +61,7 @@ pub(super) fn add_binary_libs(
         start.keeps_host_dir = add.dst.parent() == real.parent();
         let info = &start.object.info;
         added_binary_fits(binary, main, info, &shown)?;
-        let kind = match &info.interpreter {
-            None => Kind::Library,
-            Some(_) if resolver::opens_with_dlopen(&bytes) => Kind::Both,
-            Some(_) => Kind::Program,
-        };
+        let kind = Kind::of(info);
         files.push((start, kind));
     }
     let openers = Openers::new(program, added, &files, sysroot);
@@ -73,11 +70,28 @@ pub(super) fn add_binary_libs(
         let shown = display::printable(&add.src);
         let real = &start.path;
         let info = &start.object.info;
+        let image_place = resolution.image_path(real);
+        // Whether the file needs its host directory, or why the image cannot take the walk.
+        let fits = |theirs: &resolver::Resolution| -> Result<bool> {
+            let needs_host_dir = needs_host_dir(start, theirs, sysroot);
+            let hint = if needs_host_dir && image_place != *real {
+                ", but the program can still fail to start there"
+            } else {
+                ""
+            };
+            let place = if needs_host_dir { real } else { &image_place };
+            origin_fits(info, add, real, place, &shown, hint)?;
+            added_libs_fit(binary, main, start, theirs, &shown)?;
+            Ok(needs_host_dir)
+        };
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A).
         let mut theirs = if !main.is_musl() {
-            openers.resolve(i, start, *kind, &shown)
+            openers.resolve(i, start, *kind, &shown, |walk| {
+                refuse_climbing_soname(walk)?;
+                fits(walk)
+            })
         } else if *kind == Kind::Library {
             resolver::resolve_musl_library(start, program, sysroot)
         } else {
@@ -88,16 +102,7 @@ pub(super) fn add_binary_libs(
             Some(refusal) => anyhow!(refusal),
             None => e.context(format!("--add-binary {shown}")),
         })?;
-        let needs_host_dir = needs_host_dir(start, &theirs, sysroot);
-        let image_place = resolution.image_path(real);
-        let hint = if needs_host_dir && image_place != *real {
-            ", but the program can still fail to start there"
-        } else {
-            ""
-        };
-        let place = if needs_host_dir { real } else { &image_place };
-        origin_fits(info, add, real, place, &shown, hint)?;
-        added_libs_fit(binary, main, start, &theirs, &shown)?;
+        let needs_host_dir = fits(&theirs)?;
         let keeps_place = add.dst.parent() == image_place.parent();
         for edge in &mut theirs.edges {
             edge.program.clone_from(&add.dst);
@@ -143,6 +148,16 @@ enum Kind {
     Library,
     // A library with a PT_INTERP, such as libcap.so.2, which starts and which a program can open.
     Both,
+}
+
+impl Kind {
+    fn of(info: &resolver::ElfInfo) -> Self {
+        match &info.interpreter {
+            None => Self::Library,
+            Some(_) if info.e_type == ET_DYN && !info.pie => Self::Both,
+            Some(_) => Self::Program,
+        }
+    }
 }
 
 // The programs of a glibc image, each of which can open an added library. The library then takes a
@@ -210,57 +225,86 @@ impl<'a> Openers<'a> {
     }
 
     // The libraries of the added file `i`. If each program leads it to what a search for the file alone
-    // finds, that walk is the answer, so the image stays as it was before 2.7.5.
+    // finds, that walk is the answer, so the image stays as it was before 2.7.5. `fits` refuses a walk
+    // whose libraries cannot join the image.
     fn resolve(
         &self,
         i: usize,
         file: &StartFile,
         kind: Kind,
         shown: &str,
+        fits: impl Fn(&resolver::Resolution) -> Result<bool>,
     ) -> Result<resolver::Resolution> {
         if kind == Kind::Program || file.object.info.needed.is_empty() {
             return resolver::resolve_start(file, self.sysroot, &[]);
         }
         let programs = self.programs.iter().filter(|p| p.added != Some(i));
-        let walks = programs.map(|p| p.open(file, self.sysroot));
+        let walks = programs.map(|p| {
+            let walk = p.open(file, self.sysroot)?;
+            if found_all(&walk) {
+                fits(&walk)?;
+            }
+            Ok(walk)
+        });
         let opens = |walk: &resolver::Resolution| {
             found_all(walk) && symbol_version_warnings(&[(&file.path, file)], walk).is_empty()
         };
-        if kind == Kind::Both {
-            // It must start, as before.
-            let start = resolver::resolve_start(file, self.sysroot, &[])?;
-            if !found_all(&start) {
-                return Ok(start);
-            }
-            let opened = walks.filter_map(Result::ok).filter(opens);
-            let other: Vec<_> = opened
-                .filter(|walk| !finds(walk).is_subset(&finds(&start)))
-                .collect();
-            return Ok(join(start, other.into_iter()));
-        }
-        let alone = resolver::resolve_library_alone(file, self.sysroot);
         let opened = opened_libs(walks.collect(), opens);
-        match (alone, opened) {
-            (Ok(alone), Ok(opened)) if finds(&alone) == finds(&opened) => Ok(alone),
-            // No program can load it. A file that packed before must pack until 3.0
-            // (COMPATIBILITY.md).
-            (Ok(alone), Err(e)) if found_all(&alone) => Ok(not_opened(
-                alone,
-                shown,
-                &format!("it finds a file that Scratchsmith refuses ({e:#})"),
-            )),
-            (Ok(alone), Ok(opened)) if found_all(&alone) && !found_all(&opened) => {
-                let missing = opened.missing_for_display();
-                Ok(not_opened(
-                    alone,
-                    shown,
-                    &format!("it does not find {missing}"),
-                ))
+        let alone = if kind == Kind::Both {
+            // It must start, as before.
+            resolver::resolve_start(file, self.sysroot, &[])
+        } else {
+            resolver::resolve_library_alone(file, self.sysroot)
+        };
+        let alone = match alone {
+            Ok(alone) if found_all(&alone) => alone,
+            alone if kind == Kind::Both => return alone,
+            alone => return opened.or(alone),
+        };
+        // If no program can load it: a file that packed before must pack until 3.0
+        // (COMPATIBILITY.md).
+        let opened = match opened {
+            Ok(opened) if found_all(&opened) => opened,
+            Ok(opened) => {
+                let why = format!("it does not find {}", opened.missing_for_display());
+                return Ok(not_opened(alone, shown, &why));
             }
-            (alone, Err(_)) => alone,
-            (_, opened) => opened,
+            Err(e) => {
+                let e = format!("{e:#}");
+                let why = format!("pack refuses what it finds ({})", e.trim_end_matches('.'));
+                return Ok(not_opened(alone, shown, &why));
+            }
+        };
+        let both = kind == Kind::Both;
+        if finds(&opened) == finds(&alone) || both && finds(&opened).is_subset(&finds(&alone)) {
+            return Ok(alone);
+        }
+        if !opens(&opened) && (both || opens(&alone)) {
+            let why = "it finds a library without a symbol version that is needed";
+            return Ok(not_opened(alone, shown, why));
+        }
+        Ok(if both {
+            join(alone, std::iter::once(opened))
+        } else {
+            opened
+        })
+    }
+}
+
+// The stager refuses each ELF of the image with such a name.
+fn refuse_climbing_soname(walk: &resolver::Resolution) -> Result<()> {
+    let climbs = |name: &str| name.split('/').any(|part| part == "..");
+    for lib in &walk.libs {
+        let own = object_of(walk, &lib.path).and_then(|object| object.info.soname.as_deref());
+        if let Some(name) = own.filter(|name| climbs(name)) {
+            bail!(
+                "{} has the DT_SONAME `{}`, which has a `..` part",
+                display::printable(&lib.path),
+                display::escape_for_display(name)
+            );
         }
     }
+    Ok(())
 }
 
 fn found_all(walk: &resolver::Resolution) -> bool {

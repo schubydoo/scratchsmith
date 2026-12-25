@@ -66,6 +66,8 @@ pub struct ElfInfo {
     /// ELF object type (`e_type`): `ET_DYN` for a shared object or a PIE, `ET_EXEC` for a
     /// fixed-address executable, `ET_CORE` for a core dump.
     pub e_type: u16,
+    /// `DF_1_PIE`, the mark of a position-independent program, which glibc's `dlopen` refuses.
+    pub pie: bool,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -343,7 +345,7 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 // `parse_elf_info`, and with `with_versions` the symbol versions from the same parse. A version
 // list that `symbol_versions` refuses reads as none, as pack's own read of it did (TASK-455).
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersions)> {
-    use goblin::elf::dynamic::{DT_NEEDED, DT_RPATH, DT_RUNPATH};
+    use goblin::elf::dynamic::{DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
     if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
         return Err(TwoReadings(why).into());
@@ -383,6 +385,10 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
         machine: elf.header.e_machine,
         uses_dlopen: references_dlopen(&elf),
         e_type: elf.header.e_type,
+        pie: elf
+            .dynamic
+            .as_ref()
+            .is_some_and(|d| d.info.flags_1 & DF_1_PIE != 0),
         libc: libc_kind(&elf),
     };
     Ok((info, versions))
@@ -2089,16 +2095,6 @@ impl Opener {
     }
 }
 
-/// Whether glibc's `dlopen` takes the ELF of `bytes`, which has a `PT_INTERP`. It refuses a program,
-/// also a position-independent one. A library such as libcap.so.2 has a `PT_INTERP` too.
-pub(crate) fn opens_with_dlopen(bytes: &[u8]) -> bool {
-    use goblin::elf::{dynamic::DF_1_PIE, header::ET_DYN};
-    Elf::parse(bytes).is_ok_and(|elf| {
-        let flags = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
-        elf.header.e_type == ET_DYN && flags & DF_1_PIE == 0
-    })
-}
-
 /// [`Resolution::needs_host_dir`] of a file at its place without the `--sysroot` prefix. Its walk
 /// stages nothing, so it prints no `--verbose` line.
 pub(crate) fn needs_host_dir_there(start: &StartFile, sysroot: &Sysroot) -> bool {
@@ -2625,15 +2621,25 @@ fn load_interpreter(
     interp: &str,
     root_path: &Path,
     source: &dyn LinkInfoSource,
+    quiet: bool,
 ) -> Result<Option<(PathBuf, ElfInfo)>> {
     if sysroot.root.is_host() && Path::new(interp).is_relative() {
         let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         resolution.relative_loader = Some((interp.to_owned(), dir));
     }
-    let Some((loader, info, pin)) = find_loader(sysroot, interp, root_path, source)? else {
+    let Some((loader, info, pin)) = find_loader(sysroot, interp, source)? else {
         resolution.missing.push(interp.to_owned());
         return Ok(None);
     };
+    if !quiet {
+        crate::verbose::line(|| {
+            format!(
+                "{} loads through the interpreter {interp}, found at {}",
+                root_path.display(),
+                loader.display()
+            )
+        });
+    }
     resolution.pins.insert(loader.clone(), pin);
     resolution.elf_types.insert(loader.clone(), info.e_type);
     resolution.interpreter = Some(ResolvedInterp {
@@ -2831,7 +2837,7 @@ fn walk_glibc(
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
     if let Some(interp) = &root_info.interpreter {
         if let Some((loader, info)) =
-            load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
+            load_interpreter(&mut resolution, sysroot, interp, root_path, source, quiet)?
         {
             loaded
                 .entry(interp.clone())
@@ -3666,7 +3672,6 @@ type FoundLoader = (PathBuf, ElfInfo, Option<Pin>);
 fn find_loader(
     sysroot: &Sysroot,
     interp: &str,
-    root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<FoundLoader>> {
     // One path for the read, the messages and the return, with no host re-walk after the
@@ -3722,13 +3727,6 @@ fn find_loader(
             printable(&loader)
         );
     }
-    crate::verbose::line(|| {
-        format!(
-            "{} loads through the interpreter {interp}, found at {}",
-            root_path.display(),
-            loader.display()
-        )
-    });
     Ok(Some((loader, info, pin)))
 }
 

@@ -764,6 +764,7 @@ pub(super) fn elf(
         machine: goblin::elf::header::EM_X86_64,
         uses_dlopen: false,
         e_type: goblin::elf::header::ET_DYN,
+        pie: false,
         libc: None,
     }
 }
@@ -1969,14 +1970,9 @@ fn the_loader_is_read_at_the_path_the_in_root_walk_found() {
     let root = tmp.path().join("alias");
     std::os::unix::fs::symlink(&real, &root).unwrap();
     let source = Recording(std::cell::RefCell::default());
-    let (found, _, _) = find_loader(
-        &Sysroot::new(&root),
-        "/lib64/ld-linux-x86-64.so.2",
-        &root.join("app/exe"),
-        &source,
-    )
-    .unwrap()
-    .expect("the loader is in the sysroot");
+    let (found, _, _) = find_loader(&Sysroot::new(&root), "/lib64/ld-linux-x86-64.so.2", &source)
+        .unwrap()
+        .expect("the loader is in the sysroot");
     assert_eq!(*source.0.borrow(), std::slice::from_ref(&found));
     assert!(found.starts_with(&root), "{}", found.display());
 }
@@ -3093,12 +3089,7 @@ fn a_device_pt_interp_is_refused_without_an_open() {
         }
     }
     let source = Recording(std::cell::RefCell::default());
-    let res = find_loader(
-        &Sysroot::new("/"),
-        "/dev/null",
-        Path::new("/app/exe"),
-        &source,
-    );
+    let res = find_loader(&Sysroot::new("/"), "/dev/null", &source);
     let err = format!("{:#}", res.expect_err("a device is no loader"));
     assert!(err.contains("not an ELF"), "{err}");
     assert!(
@@ -3325,9 +3316,8 @@ fn a_fifo_loader_is_refused_by_the_stat_before_any_open() {
         (root.clone(), "/lib64/ld-fifo.so.2".to_string()),
         ("/".into(), host),
     ] {
-        let exe = at.join("app/exe");
         let err = returns(move || {
-            find_loader(&Sysroot::new(&at), &interp, &exe, &GoblinSource)
+            find_loader(&Sysroot::new(&at), &interp, &GoblinSource)
                 .map(|_| ())
                 .map_err(|e| format!("{e:#}"))
         })

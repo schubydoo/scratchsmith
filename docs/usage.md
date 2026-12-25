@@ -516,8 +516,8 @@ Read the warnings of the pack:
 
 - If one says that the loader opens a path from the working directory, set the `--workdir` that it
   names.
-- If one says that a file will not start or cannot start, or that a program cannot open a file, do
-  what that warning says.
+- If one says that a file will not start or cannot start, that a program cannot open a file, or that
+  the loader can fail to load a library, do what that warning says.
 - Otherwise the program probably opens the library while it runs. See
   [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
