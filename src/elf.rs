@@ -165,7 +165,8 @@ impl<'a> Elf<'a> {
     /// its last page past its bytes, if it is larger in memory. But musl maps a library's file once
     /// for the first entry with the lowest address, and no segment that starts on that page again.
     /// If the table's segment does, that entry gives the bytes, and each other segment can change
-    /// them. A file with no `PT_LOAD` does not load.
+    /// them. musl also loads a segment whose offset does not fit its page, from other bytes. A file
+    /// with no `PT_LOAD` does not load.
     pub(crate) fn dynamic_is_elsewhere(&self) -> bool {
         use header::{EM_386, EM_ARM, EM_RISCV, EM_S390, EM_X86_64};
         let of = |kind| {
@@ -182,13 +183,14 @@ impl<'a> Elf<'a> {
         let same = |ph: &ProgramHeader| shift(ph) == shift(table);
         let holds = |ph: &ProgramHeader| ph.p_vaddr <= from && to <= end(ph, ph.p_filesz);
         let loads: Vec<_> = of(program_header::PT_LOAD).collect();
-        let Some(holder) = loads.iter().rposition(|ph| same(ph) && holds(ph)) else {
+        let holder = loads.iter().rposition(|ph| same(ph) && holds(ph));
+        let Some(holder) = holder.filter(|_| shift(table) % 0x1000 == 0) else {
             return !loads.is_empty();
         };
         let lowest = loads.iter().min_by_key(|ph| ph.p_vaddr);
         // The page sizes of the machine's kernels. A file loads only where its segments fit them,
-        // but musl does not check that. This counts for 4 KiB pages only, because a genuine file can
-        // be linked for no larger one.
+        // but musl does not check that. What only musl does counts for 4 KiB pages: `pack` takes musl
+        // on x86_64 only, and a genuine arm64 file can look like that on a larger page.
         let pages: &[u64] = match self.header.e_machine {
             EM_386 | EM_ARM | EM_RISCV | EM_S390 | EM_X86_64 => &[0x1000],
             _ => &[0x1000, 0x4000, 0x1_0000],
@@ -203,7 +205,9 @@ impl<'a> Elf<'a> {
                 let zeroes = ph.p_memsz > ph.p_filesz;
                 same(ph) && (!zeroes || ph.p_filesz != 0 && to <= end(ph, ph.p_filesz))
             };
-            let reused = lowest.filter(|ph| ph.p_vaddr / page == loads[holder].p_vaddr / page);
+            let first_page = |ph: &ProgramHeader| ph.p_vaddr / page;
+            let reused =
+                lowest.filter(|ph| *page == 0x1000 && first_page(ph) == first_page(loads[holder]));
             let first = if reused.is_some() { 0 } else { holder + 1 };
             (*page == 0x1000 || loads.iter().all(|ph| shift(ph) % page == 0))
                 && (reused.is_some_and(|ph| !same(ph))

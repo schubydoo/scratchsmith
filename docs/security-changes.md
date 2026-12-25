@@ -485,8 +485,8 @@ they could exit `0`, if the file:
 - has a second loader path (`PT_INTERP`) that differs, or an absolute one that is not UTF-8
 - has a second `PT_DYNAMIC` entry that differs, or one that the loader can read from another place
 
-Two rare genuine files can be refused. For a program with a loader path that is not UTF-8, link it with
-another path. For a 64-bit file of about 12 GiB or more, strip it.
+Two rare genuine Linux files can be refused. For a program with a loader path that is not UTF-8, link it
+with another path. For a 64-bit file of about 12 GiB or more, strip it.
 
 </details>
 
