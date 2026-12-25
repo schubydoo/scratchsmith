@@ -204,7 +204,9 @@ only. With no such `libc.so.6`, the old value is the only one.
   [check](configure-image.md#trim-the-nss-modules) is stricter than that of a library.
 - **The loader cache**, `ld.so.cache`, is regenerated. For a binary of the host's architecture, the
   host's `ldconfig` writes it. For [another architecture](platforms.md#pack-for-another-architecture),
-  Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load.
+  Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load. If the image holds
+  two copies of a library, the cache leads each program that takes the library from it to the copy that
+  Scratchsmith found. If one cache cannot give each program its own copy, `pack` warns.
 - **A line break in a directory name.** `/etc/ld.so.conf` lists the library directories for
   `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
