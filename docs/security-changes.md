@@ -171,6 +171,8 @@ The text of a case names the last version with the old behavior, as in "Through 
       bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
 - Changed in 2.7.5:
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a relative `--include`, or a library beside a program outside the root
     - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory):
       a warning about a relative path in your own configuration
     - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
@@ -584,6 +586,16 @@ go through a link outside the root to a link in the root. If that link led out o
 took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is taken,
 or the command fails with exit `1` if the root does not have it. If you want the host's file, give
 its own path.
+
+Beside a program outside the root: through 2.7.4, a relative `--include`, or a library that a program
+finds through `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file.
+Then `pack` (also `pack go`) and `graph` took that file. Since 2.7.5, such a path is followed from that
+link on as in a chroot of the root. If the root has no file there, a relative `--include` or a needed
+relative path fails the command with exit `1`. A search through `$ORIGIN` goes on to the next directory,
+and fails with exit `1` if it finds the library nowhere. This also changes a rare valid path: one where
+the link stays in the root and a later `..` leads out, such as `../root/link/../../host/libfoo.so` with
+a `link` that leads to `usr`. If you want the host's file, use a path that goes through no link in the
+root.
 
 </details>
 
