@@ -1503,6 +1503,8 @@ honors it.</p>
 <p><code>unpack</code> reads layers that are gzip-compressed or not compressed. A layer of another type, such
 as zstd, stops the unpack with exit code <code>1</code>, and the message names the media type. The archive
 itself must not be compressed, so decompress an <code>app.oci.tar.gz</code> first.</p>
+<p>A successful <code>unpack</code> does not prove that <code>docker load</code> accepts the archive. <code>unpack</code> can read some
+malformed archives that <code>docker load</code> refuses.</p>
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
@@ -1569,18 +1571,23 @@ container runtimes make a directory that the unpacked tree lacks, and about
 that of an OCI artifact such as a Helm chart.</p>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
-names what it refused. These can hit honest input:</p>
+names what it refused. Some can hit honest input, such as:</p>
 <ul>
 <li>an archive that somebody compressed. Decompress it first.</li>
 <li><a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that <code>git archive</code> or GNU tar writes</a>,
   the latter with <code>--pax-option</code>, if a layer below has a file, directory or link of its name, or if
   <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run, or a directory above it) is a symlink in a layer below.</li>
 <li><a href="../security-changes/#the-layers-that-unpack-applies">rare valid content</a> in a layer from an unusual tool.</li>
+<li>a layer that Docker wrote with a path or a link target that holds a newline and is over 100
+  characters or not ASCII, or with a rare set of file capabilities on a path of that length or kind.
+  <a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">That section</a> says how to
+  get the files.</li>
 <li>in rare cases, <a href="../security-changes/#the-archive-that-unpack-reads">a valid archive</a>, such as one that
   <code>docker save</code> wrote from two images for one platform.</li>
 </ul>
-<p>Apart from that archive, Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write no such content. So do
-not run a refused image until you know who built it, or that the cause of the refusal is harmless.</p>
+<p>Apart from such rare cases, Docker, BuildKit, skopeo and <code>pack --oci-archive</code> do not normally write
+such content. So do not run a refused image until you know who built it, or that the cause of the
+refusal is harmless.</p>
 <p><code>unpack</code> also refuses these, with exit <code>1</code>:</p>
 <ul>
 <li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
@@ -1604,7 +1611,7 @@ deletes any file:</p>
 <li>a sparse entry</li>
 <li>an entry with a <code>..</code> part</li>
 <li>a hard link above the image root</li>
-<li>a malformed PAX record</li>
+<li>a PAX record with a wrong length or no <code>=</code></li>
 </ul>
 <p>It also refuses an entry that a container runtime reads another way:</p>
 <ul>
@@ -1613,6 +1620,8 @@ deletes any file:</p>
 <li>a file entry whose name ends in <code>/</code></li>
 <li>a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code></li>
 <li>a PAX <code>size</code> that is not a number or differs from the header's</li>
+<li>in a layer, a PAX value with a newline that changes which name, link target, size or sparse record
+  <code>unpack</code> reads</li>
 <li>an empty GNU long name or link</li>
 <li>in a layer, a name with a zero byte, or a link whose target has one</li>
 <li>a name prefix or mode that Go reads another way</li>
