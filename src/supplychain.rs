@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod project;
 pub(crate) use project::project_configuration;
+pub use project::{project_threshold, Unread};
 
 /// SBOM output format. `CycloneDX` is the default (better security-tool support);
 /// SPDX is offered for license/compliance consumers.
@@ -723,6 +724,10 @@ fn run_traced(
         }
         // Without a private folder, only root can put a configuration in `/`.
         command.current_dir(own.as_ref().map_or(Path::new("/"), |dir| dir.path()));
+    } else if tool == "grype" {
+        // The path of the tree is known in advance if the pack stages in the output directory. syft
+        // never opens the whole argument.
+        project::refuse_in_place_of(&args[0], Path::new("."))?;
     }
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
