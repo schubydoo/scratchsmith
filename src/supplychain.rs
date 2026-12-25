@@ -223,9 +223,15 @@ const SIGNATURE_TYPES: [&str; 2] = [
     "cosign container image signature",
 ];
 
+/// Check that the output of `cosign verify` lists an image signature. The attestations in it come
+/// from the registry, so it is untrusted. Public for the `registry_parse` fuzz target.
+///
+/// # Errors
+///
+/// Fails when `json` is not cosign's list, or no entry of it is an image signature.
 // cosign 3 before 3.1.6 lists attestations here too, and exits 0 when it found nothing else. An
 // entry has an empty type when such a cosign could not convert one of the attestations.
-fn require_signature(json: &[u8]) -> Result<()> {
+pub fn require_signature(json: &[u8]) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct Entry {
         critical: Critical,
