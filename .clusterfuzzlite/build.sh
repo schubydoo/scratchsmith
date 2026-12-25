@@ -96,16 +96,18 @@ printf '{"imageLayoutVersion":"1.0.0"}' > "$oci/oci-layout"
 ( cd "$oci" && tar -cf "$oci_seed/app.oci.tar" oci-layout index.json blobs )
 rm -f "$layer_tar"
 
-# JSON seeds for registry_parse: a valid child manifest, config blob, token response, and an
-# index with no mediaType (the manifest-kind reader's other branch), so mutation reaches each
-# field (mediaType/config.digest, architecture/os/variant, token/access_token, manifests) from
-# valid JSON instead of bouncing off the outer serde parse.
+# JSON seeds for registry_parse: a valid child manifest, config blob, token response, an
+# index with no mediaType (the manifest-kind reader's other branch), and cosign's list with an
+# attestation and a signature, so mutation reaches each field (mediaType/config.digest,
+# architecture/os/variant, token/access_token, manifests, critical.type) from valid JSON
+# instead of bouncing off the outer serde parse.
 json_seed="$(mktemp -d)"
 zero="0000000000000000000000000000000000000000000000000000000000000000"
 printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"sha256:%s"}}' "$zero" > "$json_seed/manifest.json"
 printf '{"architecture":"amd64","os":"linux","variant":"v8"}' > "$json_seed/config.json"
 printf '{"token":"t","access_token":"a"}' > "$json_seed/token.json"
 printf '{"schemaVersion":2,"manifests":[]}' > "$json_seed/index.json"
+printf '[{"critical":{"type":"https://slsa.dev/provenance/v1"}},{"critical":{"type":"cosign container image signature"}}]' > "$json_seed/cosign.json"
 
 # An rpm header seed for rpm_headers: the 8-byte magic, an entry count of 4, a data length of
 # 8, four STRING index entries (NAME 1000, VERSION 1001, RELEASE 1002, ARCH 1022, each
@@ -168,6 +170,12 @@ release_seed="$(mktemp -d)"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"a.tar.gz","size":1,"digest":"sha256:%s"},{"id":8,"name":"b.txt","size":2,"digest":null}]}' "$zero" > "$release_seed/others.json"
 
+# Text seeds for registry_text: NULs split the text before a URL, the URL and the text after it. A
+# JSON answer, and reqwest's error with a port and a user.
+text_seed="$(mktemp -d)"
+printf '{"see":\000https://s3.example/b/k?X-Amz-Date=1&a=b,c\000,"code":403}' > "$text_seed/json.bin"
+printf 'error for url (\000http://u:p@127.0.0.1:5000/v2/#top\000): refused?' > "$text_seed/reqwest.bin"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -182,6 +190,7 @@ seed_dir_for() {
   bearer_realm) printf '%s' "$auth_seed" ;;
   github_spec) printf '%s' "$github_spec_seed" ;;
   github_release) printf '%s' "$release_seed" ;;
+  registry_text) printf '%s' "$text_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -193,4 +202,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed" "$text_seed"
