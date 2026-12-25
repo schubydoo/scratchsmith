@@ -3755,7 +3755,7 @@ fn an_earlier_search_path_list_is_searched_last() {
     let needed = ["liba.so", "libb.so", "libc.so"];
     let interp = Some("/lib64/ld-linux-x86-64.so.2");
     for by_runpath in [false, true] {
-        // The first list of the program, or of the library that it leads to, names `/three`.
+        // The first list of the program also names `/three`, where only `libd.so` is.
         let lists = ["/one:/three", "/two"];
         let (rpaths, runpaths): (&[&str], &[&str]) = if by_runpath {
             (&[], &lists)

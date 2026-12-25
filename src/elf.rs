@@ -1038,11 +1038,14 @@ pub fn assert_loaders_read_the_same(bytes: &[u8]) {
 }
 
 // A byte that a loader has in memory and that `Elf::runs` says is another one. It looks at the ends of
-// each run and at some places between them, and at the first runs only, because the model of a loader
-// goes through all segments for each byte.
+// each run and at some places between them, and at the first and the last runs only, because the model of
+// a loader goes through all segments for each byte.
 fn runs_differ(elf: &Elf, bytes: &[u8]) -> Option<String> {
     let loads = elf.loads();
-    for run in elf.runs().into_iter().take(64) {
+    let runs = elf.runs();
+    let (first, rest) = runs.split_at(runs.len().min(32));
+    let last = &rest[rest.len().saturating_sub(32)..];
+    for run in first.iter().chain(last) {
         let step = ((run.end - run.start) / 8).max(1);
         let places = (0..8).map(|i| run.start.saturating_add(i * step));
         let ends = [run.end - 1, run.end];

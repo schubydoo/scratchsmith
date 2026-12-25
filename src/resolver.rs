@@ -409,7 +409,8 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
 // musl's loader refuses a second libc by these two symbols, both defined (`dynlink.c`,
 // `load_library`). glibc's libc defines versions named `GLIBC_*`, and musl's defines none. A name
 // past the string table does not count, as up to 2.7.4: musl looks the two up in the hash table, where
-// such a library need not list them. It then loads, and the walk leaves a second libc out.
+// such a library need not list them. Such a library loads, and to count it as a libc would leave it
+// out of the image.
 fn libc_kind(elf: &Elf) -> Option<Libc> {
     let defines = |want: &str| {
         elf.dynsyms.iter().any(|sym| {
