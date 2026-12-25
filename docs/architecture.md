@@ -65,7 +65,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
 
 - **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. The closed sections below have the special cases.
+  default directories. If an object has several RPATH or several RUNPATH entries, only the last one
+  counts. The closed sections below have the special cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.

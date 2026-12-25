@@ -763,6 +763,7 @@ pub(super) fn elf(
         is_64: true,
         machine: goblin::elf::header::EM_X86_64,
         uses_dlopen: false,
+        loader_name: None,
         e_type: goblin::elf::header::ET_DYN,
         libc: None,
     }

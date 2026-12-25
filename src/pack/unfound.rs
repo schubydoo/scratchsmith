@@ -118,6 +118,7 @@ impl Loads {
             own.map(PathBuf::from)
                 .into_iter()
                 .chain([interp.image_path.clone()])
+                .chain(program.object.info.loader_name.as_ref().map(PathBuf::from))
         });
         Some(Self {
             files: std::iter::once(packed).chain(added).collect(),

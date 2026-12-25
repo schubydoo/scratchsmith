@@ -393,6 +393,7 @@ fn walk_musl_library(
     );
     // The library loads through the program's loader, which also names the path file.
     library_info.interpreter = program_info.interpreter;
+    library_info.loader_name = program_info.loader_name;
     let declared = library_info.needed.len();
     let start = MuslStart {
         inherited,
@@ -471,7 +472,8 @@ pub(super) fn resolve_musl(
         build_includes,
         ..Resolution::default()
     };
-    let path_file = musl_path_file(interp, arch);
+    let own_name = root_info.loader_calls_itself().unwrap_or(interp);
+    let path_file = musl_path_file(own_name, arch);
     // Each system dir as the image names it, and as it sits under the sysroot.
     let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(sysroot.root.path(), &path_file)
         .into_iter()
@@ -504,7 +506,7 @@ pub(super) fn resolve_musl(
         source,
         root_path,
         root_info,
-        interp,
+        own_name,
         loader,
         system,
         resolution,
@@ -545,8 +547,8 @@ struct MuslWalk<'a> {
     source: &'a dyn LinkInfoSource,
     root_path: &'a Path,
     root_info: &'a ElfInfo,
-    // The loader's PT_INTERP string.
-    interp: &'a str,
+    // The loader's name for itself, which is its PT_INTERP string.
+    own_name: &'a str,
     // The loader's real path, when the sysroot has it.
     loader: Option<PathBuf>,
     // Each system dir under the sysroot, and as the image names it.
@@ -778,7 +780,7 @@ impl<'a> MuslWalk<'a> {
     // A name musl answers with no search, with its edge: the loader itself, or a bare name an
     // object already loaded answers to.
     fn answered(&mut self, object: &MuslObject, name: &str) -> bool {
-        if musl_reserved(name) || name == self.interp {
+        if musl_reserved(name) || name == self.own_name {
             crate::verbose::line(|| {
                 format!(
                     "{} needs `{name}`: the loader itself",

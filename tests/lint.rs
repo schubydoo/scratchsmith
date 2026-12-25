@@ -633,6 +633,25 @@ fn program_headers_of_another_size_are_refused() {
     check(&app, "phentsize", &bytes, Some(why));
 }
 
+// glibc binds every symbol at the start for a DT_BIND_NOW entry of any value, with no flag.
+#[test]
+fn a_bind_now_entry_alone_gives_full_relro() {
+    const DT_DEBUG: u64 = 21;
+    const DT_BIND_NOW: u64 = 24;
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &["-Wl,-z,relro,-z,lazy"]);
+    assert_eq!(analyze(&app).unwrap().relro, Relro::Partial);
+    let mut bytes = std::fs::read(&app).unwrap();
+    let at = dynamic_entry(&bytes, DT_DEBUG);
+    bytes[at..][..8].copy_from_slice(&DT_BIND_NOW.to_le_bytes());
+    std::fs::write(&app, &bytes).unwrap();
+    assert_eq!(analyze(&app).unwrap().relro, Relro::Full);
+}
+
 // The loader starts the program, so it reads the name of the function where the symbol puts it: in
 // another segment than the string table, and past the table's size.
 #[test]

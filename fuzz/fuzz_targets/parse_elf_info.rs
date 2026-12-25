@@ -71,6 +71,8 @@ fuzz_target!(|data: &[u8]| {
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
         // names, and 1 MiB in all.
+        // Of several search paths of one kind, a loader uses the last.
+        assert!(info.rpaths.len() <= 1 && info.runpaths.len() <= 1);
         let lists = info.rpaths.iter().chain(&info.runpaths);
         assert!(lists.flat_map(|l| l.split(':')).all(|e| e.len() <= 4096));
         let names = info.needed.iter().chain(&info.rpaths).chain(&info.runpaths);

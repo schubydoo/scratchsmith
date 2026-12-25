@@ -2,7 +2,7 @@
 //!
 //! Each property is derived from the exact ELF structure that encodes it.
 
-use crate::elf::Elf;
+use crate::elf::{Dynamic, Elf};
 use anyhow::{bail, Context, Result};
 use goblin::elf::{dynamic, header, program_header};
 use std::path::Path;
@@ -200,7 +200,11 @@ fn analyze_elf(elf: &Elf) -> Hardening {
         .iter()
         .rfind(|ph| ph.p_type == program_header::PT_GNU_RELRO)
         .is_some_and(|ph| protects_a_page(elf.is_64, ph.p_vaddr, ph.p_memsz));
-    let bind_now = flags & dynamic::DF_BIND_NOW != 0 || flags_1 & dynamic::DF_1_NOW != 0;
+    // glibc looks only for the DT_BIND_NOW entry, whose value linkers leave at 0.
+    let mut entries = elf.dynamic.iter().flat_map(Dynamic::entries);
+    let bind_now = flags & dynamic::DF_BIND_NOW != 0
+        || flags_1 & dynamic::DF_1_NOW != 0
+        || entries.any(|entry| entry.d_tag == dynamic::DT_BIND_NOW);
     let relro = match (has_relro, bind_now) {
         (true, true) => Relro::Full,
         (true, false) => Relro::Partial,

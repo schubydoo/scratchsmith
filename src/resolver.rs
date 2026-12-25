@@ -48,11 +48,17 @@ pub struct ElfInfo {
     /// binaries and shared objects. Not listed in `DT_NEEDED`, so it must be staged
     /// explicitly; omitting it is the "exit 127 in an empty container" bug.
     pub interpreter: Option<String>,
+    /// The name that the loader of a program takes for itself, only if it is not `interpreter`: the
+    /// kernel and the loader can read `PT_INTERP` at two places. The loader takes a needed name that
+    /// equals it for itself, and musl's finds its search path file by it.
+    pub loader_name: Option<String>,
     /// `DT_NEEDED`: direct shared-library dependencies, by soname.
     pub needed: Vec<String>,
     /// `DT_RPATH`: deprecated search paths; searched transitively, only when no RUNPATH.
+    /// Of several such entries in a file, glibc and musl use the last, so this holds one at most.
     pub rpaths: Vec<String>,
     /// `DT_RUNPATH`: object-local search paths; not inherited by this object's deps.
+    /// One at most, as `rpaths`.
     pub runpaths: Vec<String>,
     /// `DT_SONAME`: this object's own soname, if it declares one.
     pub soname: Option<String>,
@@ -103,6 +109,11 @@ impl ElfInfo {
         } else {
             Linking::Dynamic
         }
+    }
+
+    // The name by which the loader knows itself.
+    fn loader_calls_itself(&self) -> Option<&str> {
+        self.loader_name.as_deref().or(self.interpreter.as_deref())
     }
 
     /// True when the interpreter is the musl loader. musl differs from glibc (no NSS, no
@@ -353,10 +364,13 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
         .dynamic_strings(DT_NEEDED)
         .map(|name| copied.take("DT_NEEDED", name))
         .collect::<Result<_>>()?;
+    // Each entry counts for the limit, and the loader uses the last.
     let mut lists = |what: &str, tag: u64| -> Result<Vec<String>> {
-        elf.dynamic_strings(tag)
-            .map(|list| copied.take_list(what, list))
-            .collect()
+        let mut last = None;
+        for list in elf.dynamic_strings(tag) {
+            last = Some(copied.take_list(what, list)?);
+        }
+        Ok(last.into_iter().collect())
     };
     let rpaths = lists("DT_RPATH", DT_RPATH)?;
     let runpaths = lists("DT_RUNPATH", DT_RUNPATH)?;
@@ -373,8 +387,13 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
     } else {
         SymbolVersions::default()
     };
+    // A longer name can equal no needed name and lead to no file.
+    let loader_name = elf
+        .loader_name()
+        .map(|name| String::from_utf8_lossy(&name[..name.len().min(NAME_MAX + 1)]).into_owned());
     let info = ElfInfo {
         interpreter,
+        loader_name,
         needed,
         rpaths,
         runpaths,
@@ -2731,7 +2750,7 @@ fn walk_glibc(
     };
 
     // Each name a loaded object answers to, with its real file. The first object loaded wins.
-    // The loader answers to its PT_INTERP string and its DT_SONAME.
+    // The loader answers to its own name and its DT_SONAME.
     let mut loaded: HashMap<String, PathBuf> = HashMap::new();
     // The loader is named by PT_INTERP, not DT_NEEDED, so resolve it separately.
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
@@ -2739,9 +2758,8 @@ fn walk_glibc(
         if let Some((loader, info)) =
             load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
         {
-            loaded
-                .entry(interp.clone())
-                .or_insert_with(|| loader.clone());
+            let own = root_info.loader_calls_itself().unwrap_or(interp);
+            loaded.insert(own.to_owned(), loader.clone());
             if let Some(name) = info.soname {
                 loaded.entry(name).or_insert(loader);
             }

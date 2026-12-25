@@ -464,6 +464,19 @@ impl<'a> Elf<'a> {
         })
     }
 
+    /// The name that the loader of a program takes for itself, if it is not `interpreter`. The kernel
+    /// reads the path at the file offset of `PT_INTERP`, and the loader at its address.
+    pub(crate) fn loader_name(&self) -> Option<&'a [u8]> {
+        let is_interp = |ph: &&ProgramHeader| ph.p_type == program_header::PT_INTERP;
+        let entry = self.program_headers.iter().rfind(is_interp)?;
+        let run = self.run_at(entry.p_vaddr)?;
+        if run.offset_of(entry.p_vaddr) == at(entry.p_offset) {
+            return None;
+        }
+        let name = self.string_at(entry.p_vaddr);
+        name.filter(|name| self.interpreter.map(str::as_bytes) != Some(name))
+    }
+
     // The largest address of the file's class.
     fn word(&self) -> u64 {
         if self.is_64 {
@@ -1514,6 +1527,22 @@ mod tests {
         file[0x1ffc..0x2005].copy_from_slice(b"\0liba.so\0");
         file[0x300..0x305].copy_from_slice(b"liba\0");
         file
+    }
+
+    // The last PT_INTERP can name another string at its address than at its offset.
+    #[test]
+    fn the_loader_takes_its_own_name_from_memory() {
+        for (address, want) in [
+            (0x300, None),
+            (0x1ffd, Some(&b"liba.so"[..])),
+            (0x9000, None), // in no segment
+        ] {
+            let interp = (3, 4, [0x300, address, 5, 5]);
+            let bytes = file(&[HEAD, NAMES, DATA, TABLE, interp], &[(0x4100, &ENTRIES)]);
+            let elf = Elf::parse(&bytes).unwrap();
+            assert_eq!(elf.interpreter, Some("liba"));
+            assert_eq!(elf.loader_name(), want, "{address:#x}");
+        }
     }
 
     // 60,000 entries over 8 MiB, at one place or each a byte further. A read of each would take
