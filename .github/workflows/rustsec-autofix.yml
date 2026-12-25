@@ -7,7 +7,7 @@ name: RustSec lockfile autofix
 # publisher chooses when to yank (TASK-320). It is not even opened while a version it moves to
 # is younger than the script's MIN_AGE_DAYS on crates.io (TASK-398), so a release published to
 # go with a yank can be looked at first. deny.toml denies yanked crates, so a yank turns every
-# PR red (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only
+# PR with code red (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only
 # advisories in fuzz-only crates opens at once but also waits for a person: its update can move
 # a crate that ships. cargo audit reads the shared lock, so a fuzz-only vulnerability keeps
 # every PR with code red until it merges.

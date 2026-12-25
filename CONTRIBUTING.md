@@ -230,7 +230,7 @@ A change that breaks one of these is wrong, even with every test green:
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
 | A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |
 | A test that can skip | Use `skip_required` or `skip_optional` from `src/test_support.rs`, or `required!` and `optional!` in unit tests. | the check for hand-rolled skips |
-| A Rust test that reads a file outside `tests/`, such as a page in `docs/` | Add it to the `repo-file-tests` job in `ci.yml`, which runs [for a PR without code](#what-a-pr-without-code-skips). | `scripts/ci_scope.py --check` |
+| A Rust test that reads a file outside `tests/`, such as a page in `docs/` | Add it to the `repo-file-tests` job in `ci.yml`, which runs [for a PR without code](#what-a-pr-without-code-skips). | `scripts/ci_scope.py --check`, if the test names the path with `CARGO_MANIFEST_DIR` or `include_str!("../`. Otherwise nothing. |
 | A new workflow that runs cargo | Add a `setup-rust-toolchain` step with [the Rust version of the release](#rust-versions-in-ci). | Nothing, if the step is missing. A wrong version fails `scripts/check_rust_toolchains.py`. |
 
 When the strict CI gate is on (see [Tests in CI](#tests-in-ci)), each golden check
@@ -295,8 +295,9 @@ A merged changeset ships when the next `chore: prepare release …` PR is merged
 
 ## Review
 
-Every PR that is ready for review runs CI, a PR without code only [a part of it](#what-a-pr-without-code-skips) (a draft runs only the checks listed under
-[Draft PRs](#draft-prs)). To request a second-opinion pass, comment `@claude review`
+Every PR that is ready for review runs CI. A PR without code runs only
+[a part of it](#what-a-pr-without-code-skips), and a draft only the checks listed under
+[Draft PRs](#draft-prs). To request a second-opinion pass, comment `@claude review`
 (maintainer-only). Merge does **not** require an approving review
 (`required_approving_review_count: 0`, because this is a solo project). Merge **does**
 require all review threads resolved and the required checks green. Be kind, and see the
@@ -332,8 +333,8 @@ Where one of the scripts cannot be sure, it only warns. Any other fault fails th
 ### What a PR without code skips
 
 A PR that changes only files such as docs, the Homebrew formula or a workflow other than `ci.yml` cannot
-change the program. For it, CI skips the jobs that build, test and audit the program, and clippy and
-rustfmt. It still runs the scripts, the spell check, the `install.sh` and `usage diff (CLI contract)`
+change the program. For it, CI skips the jobs that build, test and audit the program, and
+clippy, rustfmt and rustdoc. It still runs the scripts, the spell check, the `install.sh` and `usage diff (CLI contract)`
 jobs, and the Rust tests that read such files (the `repo-file-tests` job).
 
 `scripts/ci_scope.py` holds the list of those files. Every other path counts as code. So do `ci.yml`, the
@@ -450,8 +451,8 @@ reviewed major change. Each check has gaps, and the maintainer reviews those by 
   job until it has the label `contract-change`. Only the maintainer sets that label, after approving
   the exact text, and then runs the job again. The label approves only the text that the PR had when it
   was set. If a later push changes the file, the job fails until the maintainer removes the label and
-  sets it again. The job takes that text from the newest `ci.yml` run that started before the label, so a
-  push just before the label counts as approved. GitHub lets everyone with triage rights set a label, so
+  sets it again. The approved text is the one of the last push before the label, so a push that the
+  maintainer did not see yet counts too. GitHub lets everyone with triage rights set a label, so
   the check cannot prove who set it. A PR can also change the check itself, so review a change of that
   job by hand. The check does not see the special cases of the exit codes in `docs/reference.md`, which
   are part of the contract too, so review an edit there with the same care.

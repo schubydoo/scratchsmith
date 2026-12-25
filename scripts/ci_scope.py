@@ -8,9 +8,11 @@ ci.yml, the local actions and scripts/ are code too, because the skipped jobs ru
 
 Before you add a path to ``OTHER``, check that no job that ci.yml skips reads it.
 
-``--check`` finds a Rust test that reads a file of the repository outside tests/ but is not in the
-``repo-file-tests`` job of ci.yml, which would then not run for a change of that file. It knows
-such a test by ``CARGO_MANIFEST_DIR`` or ``include_str!("../``, so write the path in that way.
+``--check`` finds a Rust test that reads a file of the repository outside tests/ but that the
+``repo-file-tests`` job of ci.yml does not run, so a change of that file would not run it. It sees
+only a path written with ``CARGO_MANIFEST_DIR`` or ``include_str!("../``, and not a relative path
+that a test opens. Write the path in the test itself: one in a helper function fails here, unless
+the job runs the whole test file.
 
 Exit codes: ``0`` done; ``1`` a fault, or git failed.
 """
@@ -66,28 +68,37 @@ def classify() -> int:
     return 0
 
 
-def unlisted(name: str, text: str, ci: str) -> list[str]:
-    """The functions of one Rust file that read a repository file and that ci.yml does not run."""
-    if name.startswith("tests/") and re.search(rf"--test {Path(name).stem}\b.*# whole file", ci):
+# A golden file under tests/ is code, so its test runs with all the others.
+GOLDEN = re.compile(
+    r"""concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/tests/"""
+    r"""|format!\("\{\}/tests/[^"]*", env!\("CARGO_MANIFEST_DIR"\)"""
+)
+
+
+def unlisted(name: str, text: str, job: str) -> list[str]:
+    """The functions of one Rust file that read a repository file and that `job` does not run."""
+    target = "--lib" if name.startswith("src/") else f"--test {Path(name).stem}"
+    if re.search(rf"^ +{target} +# whole file$", job, re.MULTILINE):
         return []
+    # The binaries of the single tests are in the nextest command with a filter.
+    runs = re.search(rf"nextest run .*{target} .*-E ", job)
     found = []
+    text = GOLDEN.sub("", text)
     for use in re.finditer(r'CARGO_MANIFEST_DIR|include_(?:str|bytes)!\(\s*"\.\./', text):
-        # A golden file under tests/ is code, so its test runs with all the others.
-        if "/tests/" in text[max(use.start() - 60, 0) : use.end() + 60]:
-            continue
-        test = (re.findall(r"\bfn (\w+)", text[: use.start()]) or ["?"])[-1]
-        if not re.search(rf"^ +{test}( \\)?$", ci, re.MULTILINE):
-            found.append(test)
+        fn = (re.findall(r"(#\[test\]\s+(?:#\[.*\]\s+)*)?\bfn (\w+)", text[: use.start()]) or [("", "?")])[-1]
+        if not (runs and fn[0] and re.search(rf"^ +{fn[1]}$", job, re.MULTILINE)):
+            found.append(fn[1])
     return found
 
 
 def check() -> int:
-    ci = (ROOT / CI).read_text("utf-8")
+    job = (ROOT / CI).read_text("utf-8").partition("\n  repo-file-tests:\n")[2]
+    job = re.split(r"^  \w", job, maxsplit=1, flags=re.MULTILINE)[0]
     files = sorted([*(ROOT / "src").rglob("*.rs"), *(ROOT / "tests").rglob("*.rs")])
     faults = 0
     for file in files:
         name = file.relative_to(ROOT).as_posix()
-        for test in unlisted(name, file.read_text("utf-8"), ci):
+        for test in unlisted(name, file.read_text("utf-8"), job):
             print(f"FAIL {name}: {test} reads a repository file, but the job repo-file-tests of {CI} does not run it")
             faults += 1
     if faults or not files:

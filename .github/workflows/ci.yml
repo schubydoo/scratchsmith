@@ -783,7 +783,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # the labels of the PR, for the lock of COMPATIBILITY.md
-      actions: read # the runs of this workflow, for the lock too
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -876,15 +875,14 @@ jobs:
       # Last, so that the maintainer sees the result of the other checks before the label. It reads
       # the label live, so a re-run of this job sees one that was set after the PR's last push.
       # The label stays on the PR after a later push, but it approves only the text that the PR had
-      # when it was set (TASK-943). GitHub does not say which commit that was. Every push starts a
-      # run of this workflow, so the newest run from before the label names it. Those times are
-      # GitHub's own, unlike the dates in a commit.
+      # when it was set (TASK-943). GitHub does not say which commit that was, but its activity
+      # log has every push to the branch, with GitHub's own time. The last one before the label names
+      # the commit. A push in the same second as the label could be on either side of it, so that fails.
       - name: Check the lock of COMPATIBILITY.md
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          PR_CREATED: ${{ github.event.pull_request.created_at }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
@@ -899,29 +897,31 @@ jobs:
             echo "::error::git diff failed with exit $rc, so this job cannot tell whether COMPATIBILITY.md changed."
             exit 1
           fi
-          if ! labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then
-            echo "::error::This PR changes COMPATIBILITY.md, and its labels could not be read. Run this job again."
+          unreadable() {
+            echo "::error::This PR changes COMPATIBILITY.md, and $1 could not be read. Run this job again."
             exit 1
-          fi
+          }
+          labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name') || unreadable "its labels"
           if ! grep -qxF contract-change <<< "$labels"; then
             echo "::error::This PR changes COMPATIBILITY.md, the rules of the contract. The maintainer approves the text and sets the label contract-change. Then run this job again."
             exit 1
           fi
-          LABELED=$(gh api --paginate "repos/$REPO/issues/$PR/events" --jq \
+          labeled=$(gh api --paginate "repos/$REPO/issues/$PR/events" --jq \
             '.[] | select(.event == "labeled" and .label.name == "contract-change") | .created_at' \
-            | sort | tail -n 1)
-          export LABELED
-          approved=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
-            -f event=pull_request -f branch="$HEAD_REF" -f created=">=$PR_CREATED" -f per_page=100 \
-            --jq '.workflow_runs[]
-              | select(.head_repository.full_name == env.HEAD_REPO and .created_at < env.LABELED)
-              | "\(.created_at) \(.head_sha)"' \
-            | sort | tail -n 1 | cut -d ' ' -f 2)
-          if [ -z "$LABELED" ] || [ -z "$approved" ]; then
-            echo "::error::No CI run of this PR is older than its label contract-change, so this job cannot tell which text the label approves. The maintainer removes the label and sets it again. Then run this job again."
+            | sort | tail -n 1) || unreadable "the time of its label"
+          # Newest first. `sed` reads to the end, so gh gets no SIGPIPE.
+          export labeled
+          push=$(gh api --paginate --method GET "repos/$HEAD_REPO/activity" \
+            -f ref="refs/heads/$HEAD_REF" -f direction=desc -f per_page=100 \
+            --jq '.[] | select(.timestamp <= env.labeled) | "\(.timestamp) \(.after)"' \
+            | sed -n 1p) || unreadable "the pushes to its branch"
+          approved=${push#* }
+          if [ -z "$push" ] || [ "${push%% *}" = "$labeled" ]; then
+            echo "::error::This job cannot tell which text the label contract-change approves: GitHub lists no push before the label, or one in the same second. The maintainer removes the label and sets it again. Then run this job again."
             exit 1
           fi
-          text=$(gh api "repos/$REPO/contents/COMPATIBILITY.md?ref=$approved" --jq .sha)
+          text=$(gh api "repos/$REPO/contents/COMPATIBILITY.md?ref=$approved" --jq .sha) \
+            || unreadable "its text in commit $approved"
           if [ "$text" != "$(git rev-parse HEAD:COMPATIBILITY.md)" ]; then
             echo "::error::COMPATIBILITY.md is not the text of commit $approved, which the PR had when the label contract-change was set. If the branch is behind main, update it first. The maintainer approves the new text, removes the label and sets it again. Then run this job again."
             exit 1
