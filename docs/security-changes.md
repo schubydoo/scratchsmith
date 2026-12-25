@@ -171,6 +171,8 @@ The text of a case names the last version with the old behavior, as in "Through 
       bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
 - Changed in 2.7.5:
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory):
+      a warning about a relative path in your own configuration
     - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
 
 </details>
@@ -821,13 +823,16 @@ applies.
 </summary>
 
 If you name a configuration in `GRYPE_CONFIG`, grype starts in the directory where you run `pack`. Through
-2.7.4, it could then read an entry of that directory in place of the files of the image, so
-`--scan-fail-on` could pass without a check of them. The entry is named `dir:` plus the path of the
-output directory, such as `dir:/work/out`. Now a pack with `--scan` or `--scan-fail-on` exits `1` before
-grype starts if there is such an entry of any type, and the message names it.
+2.7.4, if a `--no-build` pack also
+[staged in the output directory itself](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself),
+as with an unusable `$TMPDIR`, grype could read an entry of the project in place of the files of the
+image. So `--scan-fail-on` could pass without a check of them. Now such a pack with `--scan` or
+`--scan-fail-on` exits `1` before grype starts if the directory where you run `pack` holds an entry of any
+type at `dir:` plus the path of the output directory. For the output directory `/work/out`, that is
+`dir:/work/out`, below a folder named `dir:`. The message names the entry.
 
-No tool is known to make an entry with such a name. If it is yours, rename it, run `pack` in another
-directory, or use another output directory.
+No tool is known to make such an entry. If it is yours, rename the folder `dir:`, set `TMPDIR` to a
+writable directory with enough room, or run `pack` in another directory.
 
 </details>
 

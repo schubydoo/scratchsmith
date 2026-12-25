@@ -92,7 +92,8 @@ pub(super) fn refuse_in_place_of(tree: &OsStr, dir: &Path) -> Result<()> {
     }
     bail!(
         "{} holds an entry named {}, which grype can read in place of the files of the image. \
-         Remove it, or run pack in another directory",
+         Rename dir: there, set TMPDIR to a writable directory with enough room, or run pack in \
+         another directory",
         printable(&super::absolute(dir)),
         printable(Path::new(tree))
     );
@@ -118,9 +119,9 @@ pub(crate) fn project_configuration(
             if let Some(why) = why.flatten() {
                 warnings.push(format!(
                     "{name} does not start in {here}, because {why}. A relative path in your own \
-                     configuration of {name}, such as one for a log, then leads to a private folder \
-                     that is gone after the run. Write an absolute path there, or name that \
-                     configuration in {var}"
+                     configuration of {name}, such as one for a log, then does not start \
+                     there, and a file written to it can be lost. Write an absolute path there, or \
+                     name that configuration in {var}"
                 ));
             }
             continue;

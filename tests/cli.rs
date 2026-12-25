@@ -5698,7 +5698,7 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
         ("private-tree", "file", scan, true, ".", 1, found),
         // The tool does not start in the project then.
         ("private-start", "file", scan, false, "missing", 1, found),
-        // syft does not open it.
+        // The real syft (1.51.0, checked with strace) does not open its argument as a path.
         ("sbom", "file", sbom, true, "missing", 0, ""),
     ] {
         for relative in [false, true] {

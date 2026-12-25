@@ -313,7 +313,7 @@ instead (or in `/`, if there can be none) if that directory has an entry whose n
 `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it. That includes your home
 directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
 `.syft/config.yaml` does not. If you set the variable of a tool, that tool starts in the directory where
-you run `pack`. If grype could then read an entry of that directory in place of the image, the pack
+you run `pack`. If grype could then read an entry of that directory in place of the image, a pack with a scan
 [exits `1`](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image).
 
 A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
