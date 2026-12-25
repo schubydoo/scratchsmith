@@ -430,7 +430,7 @@ fn the_path_file_splits_on_colons_and_newlines_and_ends_at_a_nul() {
 
 #[test]
 fn the_path_file_is_named_from_pt_interp_without_its_last_two_parts() {
-    let named = |interp: &str| musl_path_file(interp, musl_arch(interp).unwrap());
+    let named = |interp: &str| musl_path_file(OsStr::new(interp), musl_arch(interp).unwrap());
     assert_eq!(
         named("/lib/ld-musl-x86_64.so.1"),
         Path::new("/etc/ld-musl-x86_64.path")

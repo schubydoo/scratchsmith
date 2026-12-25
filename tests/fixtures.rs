@@ -110,9 +110,10 @@ fn two_copies(dir: &Path, compile: fn(&[String]), dtag_flag: &str) -> PathBuf {
         let lib = at(&format!("{name}/libfoo.so"));
         compile(&args(&["-shared", "-fPIC", "-o", &lib, &source]));
     }
-    // Two names that PT_INTERP can lead the loader to.
+    // Three names that PT_INTERP can lead the loader to. The second is not UTF-8.
     let source = format!(
         "int foo(void);\nconst char needed[] = \"@libfoo.so\";\n\
+         const char bytes[] = \"@\\377foo.so\";\n\
          const char prefix[] = \"@{}/lib/ld-musl-x86_64.so.1\";\n\
          int main(int c, char **v) {{ return c > 9 ? needed[c] + prefix[c] : foo(); }}",
         dir.display()
@@ -148,6 +149,21 @@ fn header_at(bytes: &[u8], kind: u32) -> usize {
         .step_by(56)
         .find(|at| bytes[*at..][..4] == kind.to_le_bytes())
         .unwrap()
+}
+
+// Where this place of the file is in memory.
+fn address_of(bytes: &[u8], at: usize) -> u64 {
+    let count = usize::from(u16::from_le_bytes([bytes[56], bytes[57]]));
+    let headers = usize::try_from(number(bytes, 32)).unwrap();
+    // The place, address and size in the file of each segment.
+    let mut segments = (0..count)
+        .map(|i| headers + i * 56)
+        .filter(|at| bytes[*at..][..4] == 1u32.to_le_bytes())
+        .map(|at| [8, 16, 32].map(|field| number(bytes, at + field)));
+    let at = at as u64;
+    let holder = segments.find(|[offset, _, size]| (*offset..offset + size).contains(&at));
+    let [offset, address, _] = holder.unwrap();
+    at - offset + address
 }
 
 // The file that the program's `libfoo.so` resolves to, and the status that the program exits with.
@@ -190,8 +206,35 @@ fn the_last_of_two_search_path_entries_counts() {
             bytes[spare + 8..][..8].copy_from_slice(&half.to_le_bytes());
             std::fs::write(&app, &bytes).unwrap();
             let info = read_elf_info(&app).unwrap();
-            assert_eq!([info.rpaths, info.runpaths].concat(), ["$ORIGIN/b"]);
+            let lists = [info.rpaths, info.runpaths].concat();
+            assert_eq!(lists, ["$ORIGIN/a", "$ORIGIN/b"]);
             assert_eq!(foo_of(&app), (Some(dir.join("b/libfoo.so")), Some(2)));
+
+            // Only the first list has a copy. glibc finds it through the cache of the image, and
+            // musl has no cache.
+            std::fs::remove_file(dir.join("b/libfoo.so")).unwrap();
+            let (foo, status) = foo_of(&app);
+            assert_eq!(status, Some(127));
+            let musl = info.interpreter.unwrap().contains("musl");
+            assert_eq!(foo, (!musl).then(|| dir.join("a/libfoo.so")));
+            let rootfs = dir.join("rootfs");
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "-n", "-o"]).arg(&rootfs).arg(&app);
+            let out = pack.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(i32::from(musl)), "{stderr}");
+            if musl {
+                continue;
+            }
+            assert_eq!(stderr.matches("note: ").count(), 1, "{stderr}");
+            assert!(stderr.contains("it uses only the last"), "{stderr}");
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                return;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let status = in_rootfs(&rootfs, &app).status().unwrap();
+            assert_eq!(status.code(), Some(1));
         }
     }
 }
@@ -205,21 +248,10 @@ fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
         return;
     }
     // `app` with the address of PT_INTERP at this text of its read-only data.
-    let named = |app: &Path, text: &str| {
+    let named = |app: &Path, text: &[u8]| {
         let mut bytes = std::fs::read(app).unwrap();
-        let text = find(&bytes, format!("@{text}\0").as_bytes()) + 1;
+        let address = address_of(&bytes, find(&bytes, &[b"@", text, b"\0"].concat()) + 1);
         let interp = header_at(&bytes, 3);
-        // The segment that holds the text: its place, address and size in the file.
-        let count = usize::from(u16::from_le_bytes([bytes[56], bytes[57]]));
-        let headers = usize::try_from(number(&bytes, 32)).unwrap();
-        let mut segments = (0..count)
-            .map(|i| headers + i * 56)
-            .filter(|at| bytes[*at..][..4] == 1u32.to_le_bytes())
-            .map(|at| [8, 16, 32].map(|field| number(&bytes, at + field)));
-        let text = text as u64;
-        let holder = segments.find(|[offset, _, size]| (*offset..offset + size).contains(&text));
-        let [offset, address, _] = holder.unwrap();
-        let address = text - offset + address;
         bytes[interp + 16..][..8].copy_from_slice(&address.to_le_bytes());
         std::fs::write(app, bytes).unwrap();
     };
@@ -227,13 +259,27 @@ fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let app = two_copies(&dir, compile, "-Wl,--enable-new-dtags");
-        named(&app, "libfoo.so");
+        named(&app, b"libfoo.so");
         let info = read_elf_info(&app).unwrap();
-        assert_eq!(info.loader_name.as_deref(), Some("libfoo.so"));
+        assert_eq!(info.loader_name.as_deref(), Some("libfoo.so".as_ref()));
         // The loader stands in for the library, and has no `foo`.
         let (foo, status) = foo_of(&app);
         assert!(!foo.is_some_and(|foo| foo.starts_with(&dir)));
         assert_eq!(status, Some(127));
+
+        // The name of this library is what a name that is not UTF-8 is often shown as.
+        let app = two_copies(&dir, compile, "-Wl,--enable-new-dtags");
+        named(&app, b"\xfffoo.so");
+        let lossy = "\u{fffd}foo.so";
+        let mut bytes = std::fs::read(&app).unwrap();
+        let needed = find(&bytes, b"\0libfoo.so\0") + 1;
+        bytes[needed..][..9].copy_from_slice(lossy.as_bytes());
+        std::fs::write(&app, bytes).unwrap();
+        std::fs::rename(dir.join("a/libfoo.so"), dir.join("a").join(lossy)).unwrap();
+        assert_eq!(Command::new(&app).status().unwrap().code(), Some(1));
+        let resolution = resolve(&app, &Sysroot::new("/")).unwrap();
+        let foo = resolution.libs.iter().find(|lib| lib.soname == lossy);
+        assert_eq!(foo.unwrap().path, dir.join("a").join(lossy));
     }
 
     let tmp = tempfile::tempdir().unwrap();
@@ -244,8 +290,55 @@ fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
     std::fs::remove_dir_all(dir.join("a")).unwrap();
     std::fs::rename(dir.join("b"), dir.join("c")).unwrap();
     std::fs::write(&list, dir.join("c").to_str().unwrap()).unwrap();
-    named(&app, &format!("{}/lib/ld-musl-x86_64.so.1", dir.display()));
+    let name = format!("{}/lib/ld-musl-x86_64.so.1", dir.display());
+    named(&app, name.as_bytes());
     assert_eq!(foo_of(&app), (Some(dir.join("c/libfoo.so")), Some(2)));
+}
+
+// musl refuses a library with the two symbols of a libc, which it looks up in the hash table. Here only
+// the names of two other symbols lead to those texts, so musl loads the library.
+#[test]
+fn a_library_whose_names_past_the_string_table_look_like_a_libc_loads() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let app = two_copies(&dir, musl_gcc::<String>, "-Wl,--enable-new-dtags");
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let source = "int one_symbol = 1, two_symbol = 2;\n\
+                  char one_text[] = \"@__libc_start_main\", two_text[] = \"@stdin\";\n\
+                  int foo(void) { return 3; }";
+    std::fs::write(at("a.c"), source).unwrap();
+    let lib = at("a/libfoo.so");
+    musl_gcc(&["-shared", "-fPIC", "-o", &lib, &at("a.c")]);
+    let mut bytes = std::fs::read(&lib).unwrap();
+    let table = usize::try_from(number(&bytes, header_at(&bytes, 2) + 8)).unwrap();
+    let mut entries = (table..).step_by(16);
+    let strings = entries.find(|at| number(&bytes, *at) == 5).unwrap(); // DT_STRTAB
+    let strings = number(&bytes, strings + 8);
+    let mut entries = (table..).step_by(16);
+    let symbols = entries.find(|at| number(&bytes, *at) == 6).unwrap(); // DT_SYMTAB
+    let symbols = usize::try_from(number(&bytes, symbols + 8)).unwrap();
+    for (symbol, text) in [
+        (&b"\0one_symbol\0"[..], &b"@__libc_start_main\0"[..]),
+        (b"\0two_symbol\0", b"@stdin\0"),
+    ] {
+        // The string table is in the first segment, where the address is the offset.
+        let old = u32::try_from(find(&bytes, symbol) as u64 + 1 - strings).unwrap();
+        let mut entries = (symbols..).step_by(24);
+        let entry = entries.find(|at| bytes[*at..][..4] == old.to_le_bytes());
+        let new = address_of(&bytes, find(&bytes, text) + 1) - strings;
+        let new = u32::try_from(new).unwrap().to_le_bytes();
+        bytes[entry.unwrap()..][..4].copy_from_slice(&new);
+    }
+    let elf = scratchsmith::elf::Elf::parse(&bytes).unwrap();
+    for name in [&b"__libc_start_main"[..], b"stdin"] {
+        assert!(elf.symbols().any(|(_, found)| found == name));
+    }
+    std::fs::write(&lib, &bytes).unwrap();
+    assert_eq!(foo_of(&app), (Some(dir.join("a/libfoo.so")), Some(3)));
 }
 
 #[test]

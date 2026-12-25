@@ -71,8 +71,6 @@ fuzz_target!(|data: &[u8]| {
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
         // names, and 1 MiB in all.
-        // Of several search paths of one kind, a loader uses the last.
-        assert!(info.rpaths.len() <= 1 && info.runpaths.len() <= 1);
         let lists = info.rpaths.iter().chain(&info.runpaths);
         assert!(lists.flat_map(|l| l.split(':')).all(|e| e.len() <= 4096));
         let names = info.needed.iter().chain(&info.rpaths).chain(&info.runpaths);
@@ -121,11 +119,7 @@ fn one_reading(data: &[u8]) {
             .iter()
             .filter(move |ph| ph.p_type == kind)
     };
-    // Of a path that is too long for a kernel, the start and the length.
-    let paths: Vec<_> = of(PT_INTERP)
-        .map(|ph| data.get(ph.file_range()))
-        .map(|path| path.map(|path| (path.len(), &path[..path.len().min(4096)])))
-        .collect();
+    let paths: Vec<_> = of(PT_INTERP).map(|ph| data.get(ph.file_range())).collect();
     assert!(paths.windows(2).all(|w| w[0] == w[1]), "{paths:?}");
     let tables: Vec<_> = of(PT_DYNAMIC)
         .map(|ph| (ph.p_offset, ph.p_vaddr, ph.p_filesz))

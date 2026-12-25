@@ -65,8 +65,10 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
 
 - **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
   the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
-  default directories. If an object has several RPATH or several RUNPATH entries, only the last one
-  counts. The closed sections below have the special cases.
+  default directories. An object can hold more than one RPATH list or RUNPATH list. Then the last
+  list counts first, and [the others come after the default
+  directories](#entries-that-only-scratchsmith-searches). The closed sections below have the special
+  cases.
 - **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
   inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
   never inherited.
@@ -142,6 +144,9 @@ Scratchsmith searches these entries as it always did, though `ld.so` does not:
 - A name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`. Scratchsmith expands the token, and
   `ld.so` keeps the name literal.
 - An entry with `$LIB`, read again with [the old value](#the-value-of-lib).
+- An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. `ld.so` uses
+  only the last list. Up to 2.7.4, Scratchsmith searched the lists in order. Now it searches the earlier
+  ones only for a library that nothing else finds, the default directories included.
 - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read again with the `DIR` prefix. An
   added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
@@ -300,7 +305,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    at that path to the staged file.
 2. **libc is the loader.** A needed name of `lib` plus `c.`, `pthread.`, `rt.`, `m.`, `dl.`,
    `util.` or `xnet.`, such as `libc.so`, `libc.musl-x86_64.so.1` or `libm.so`, is the loader
-   itself, found with no search. So is a name equal to the `PT_INTERP` string.
+   itself, found with no search. So is a name equal to the `PT_INTERP` string, as the loader
+   reads it in memory.
 3. **Search order.** A name with no `/` matches an object already loaded under that name first.
    Then come the search path of the object that needs it, of the object that needed that one,
    and so on up to the program, then the system path.

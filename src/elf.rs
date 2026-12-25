@@ -137,21 +137,16 @@ impl<'a> Elf<'a> {
     /// The first of `PT_INTERP` and `PT_DYNAMIC` that the file has twice with another meaning. The
     /// kernel takes the first `PT_INTERP`. The loaders of glibc and musl take the last
     /// `PT_DYNAMIC`, glibc for a library the last that is not empty. A copy that says the same
-    /// changes nothing. Of a path that is too long for a kernel, only the start and the length count,
-    /// so that the time stays linear.
+    /// changes nothing.
     pub(crate) fn ambiguous_entry(&self, bytes: &[u8]) -> Option<&'static str> {
         let differ = |kind: u32, same: &dyn Fn(&ProgramHeader, &ProgramHeader) -> bool| {
             let mut entries = self.program_headers.iter().filter(|ph| ph.p_type == kind);
             let first = entries.next();
             first.is_some_and(|first| !entries.all(|other| same(first, other)))
         };
-        let path = |ph: &ProgramHeader| {
-            let path = part(bytes, ph.p_offset, ph.p_filesz)?;
-            Some((path.len(), &path[..path.len().min(PATH_MAX)]))
-        };
         // The loader finds the table by its address, and this reader by its offset.
         let table = |ph: &ProgramHeader| (ph.p_offset, ph.p_vaddr, ph.p_filesz);
-        if differ(program_header::PT_INTERP, &|a, b| path(a) == path(b)) {
+        if !same_paths(bytes, &self.program_headers) {
             Some("PT_INTERP")
         } else if differ(program_header::PT_DYNAMIC, &|a, b| table(a) == table(b)) {
             Some("PT_DYNAMIC")
@@ -490,6 +485,9 @@ impl<'a> Elf<'a> {
     fn string_at(&self, address: u64) -> Option<&'a [u8]> {
         let run = self.run_at(address)?;
         let (start, stop) = (run.offset_of(address), run.offset_of(run.end));
+        if start >= self.bytes.len() {
+            return None;
+        }
         let nuls = self.nuls.get_or_init(|| nul_index(self.bytes));
         let nul = next_nul(self.bytes, nuls, start);
         // Zeros follow the end of the file, up to the end of its last page.
@@ -568,6 +566,53 @@ impl<'a> Elf<'a> {
             .filter(move |entry| entry.d_tag == tag)
             .filter_map(|entry| self.dynstrtab.get_at(at(entry.d_val)))
     }
+}
+
+// Whether each `PT_INTERP` entry names the same bytes. A file can hold thousands of long paths that
+// overlap, so this reads each byte of the file only a few times.
+fn same_paths(bytes: &[u8], headers: &[ProgramHeader]) -> bool {
+    let entries = headers
+        .iter()
+        .filter(|ph| ph.p_type == program_header::PT_INTERP);
+    let mut paths = entries.map(|ph| (at(ph.p_offset), part(bytes, ph.p_offset, ph.p_filesz)));
+    let Some((first, path)) = paths.next() else {
+        return true;
+    };
+    let len = path.map(<[u8]>::len);
+    let mut offsets = vec![first];
+    for (offset, other) in paths {
+        if other.map(<[u8]>::len) != len {
+            return false;
+        }
+        offsets.push(offset);
+    }
+    // Entries that all lie outside the file name nothing.
+    let Some(len) = len else {
+        return true;
+    };
+    offsets.sort_unstable();
+    offsets.dedup();
+    // Two equal paths that start `shift` bytes apart repeat every `shift` bytes. A path that repeats
+    // every `a` and every `b` bytes, both less than half of it, repeats every gcd(a, b) bytes too. So
+    // few steps compare a whole path, and the others only the bytes that the last path did not hold.
+    let mut period = 0;
+    offsets.windows(2).all(|pair| {
+        let shift = pair[1] - pair[0];
+        let repeats = period != 0 && shift < len && shift.is_multiple_of(period);
+        let known = if repeats { len - shift } else { 0 };
+        let [one, other] = [pair[0], pair[1]].map(|offset| &bytes[offset + known..offset + len]);
+        if shift < len / 2 {
+            period = gcd(period, shift);
+        }
+        one == other
+    })
+}
+
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 // A part of memory that holds bytes of the file.
@@ -840,9 +885,6 @@ fn gnu_hash_len(bytes: &[u8], table: u64, ctx: Ctx) -> Result<usize> {
 // long string costs a small, fixed time for each, and the index 1/32 of the table.
 const BLOCK: usize = 256;
 
-// The longest path that a kernel opens, with its NUL.
-const PATH_MAX: usize = 4096;
-
 /// A string table that is valid UTF-8.
 #[derive(Default)]
 pub struct Strtab<'a> {
@@ -996,10 +1038,11 @@ pub fn assert_loaders_read_the_same(bytes: &[u8]) {
 }
 
 // A byte that a loader has in memory and that `Elf::runs` says is another one. It looks at the ends of
-// each run and at some places between them.
+// each run and at some places between them, and at the first runs only, because the model of a loader
+// goes through all segments for each byte.
 fn runs_differ(elf: &Elf, bytes: &[u8]) -> Option<String> {
     let loads = elf.loads();
-    for run in elf.runs() {
+    for run in elf.runs().into_iter().take(64) {
         let step = ((run.end - run.start) / 8).max(1);
         let places = (0..8).map(|i| run.start.saturating_add(i * step));
         let ends = [run.end - 1, run.end];
@@ -1555,32 +1598,33 @@ mod tests {
         let mut bytes = file(&[HEAD], &[]);
         bytes.resize(table + PATH + COUNT, b'/');
         bytes[56..58].copy_from_slice(&u16::try_from(COUNT).unwrap().to_le_bytes());
-        for last in [b'/', 0xff] {
-            for step in [0, 1] {
-                for i in 0..COUNT {
-                    let mut raw = Vec::new();
-                    let offset = (table + i * step) as u64;
-                    put(&mut raw, true, 4, &[3, 4]);
-                    put(
-                        &mut raw,
-                        true,
-                        8,
-                        &[offset, offset, 0, PATH as u64, PATH as u64, 1],
-                    );
-                    bytes[64 + i * 56..][..56].copy_from_slice(&raw);
-                }
-                bytes[table + PATH - 2] = last;
-                bytes[table + PATH - 1] = 0;
-                let elf = Elf::parse(&bytes).unwrap();
-                let start = std::time::Instant::now();
-                assert_eq!(elf.ambiguous_entry(&bytes), None);
-                let unreadable = elf.unreadable_interpreter(&bytes);
-                assert_eq!(unreadable.is_some(), last == 0xff);
-                let took = start.elapsed();
-                assert!(took.as_secs() < 10, "{took:?}");
+        for (step, last, want) in [
+            (0, b'/', None),
+            (0, 0xff, None),
+            // No path ends at the NUL.
+            (1, b'/', None),
+            // A byte that only the paths before it, and then the ones after it, hold elsewhere.
+            (1, b'a', Some("PT_INTERP")),
+        ] {
+            for i in 0..COUNT {
+                let mut raw = Vec::new();
+                let offset = (table + i * step) as u64;
+                put(&mut raw, true, 4, &[3, 4]);
+                let size = PATH as u64;
+                put(&mut raw, true, 8, &[offset, offset, 0, size, size, 1]);
+                bytes[64 + i * 56..][..56].copy_from_slice(&raw);
             }
+            bytes[table + PATH - 2] = last;
+            bytes[table + PATH - 1] = if step == 0 { 0 } else { b'/' };
+            let elf = Elf::parse(&bytes).unwrap();
+            let start = std::time::Instant::now();
+            assert_eq!(elf.ambiguous_entry(&bytes), want);
+            let unreadable = elf.unreadable_interpreter(&bytes);
+            assert_eq!(unreadable.is_some(), last == 0xff);
+            let took = start.elapsed();
+            assert!(took.as_secs() < 10, "{took:?}");
         }
-        // A short path is compared whole.
+        // One path is compared whole.
         let interp = |offset, size| (3, 4, [offset, 0x300, size, size]);
         for (second, want) in [
             (interp(0x1800, 5), None),
@@ -1592,6 +1636,49 @@ mod tests {
             bytes[0x1900..0x1905].copy_from_slice(b"libb\0");
             let elf = Elf::parse(&bytes).unwrap();
             assert_eq!(elf.ambiguous_entry(&bytes), want);
+        }
+    }
+
+    // Every set of three places of a path in a text that repeats, or nearly.
+    #[test]
+    fn paths_that_differ_in_any_byte_are_told() {
+        let mut texts = vec![b"abaababaabaababa".to_vec(), b"aabaabaabaabaaba".to_vec()];
+        for at in 0..=15 {
+            let mut text = b"aaaaaaaaaaaaaaaa".to_vec();
+            text[at] = if at == 15 { b'a' } else { b'b' };
+            texts.push(text);
+        }
+        let mut same = 0;
+        for text in texts {
+            for len in 0..=text.len() {
+                for places in 0..17_usize.pow(3) {
+                    let places = [places % 17, places / 17 % 17, places / 289];
+                    let entries = places.map(|at| ProgramHeader {
+                        p_type: program_header::PT_INTERP,
+                        p_offset: at as u64,
+                        p_filesz: len as u64,
+                        ..ProgramHeader::default()
+                    });
+                    let paths = places.map(|at| text.get(at..at + len));
+                    let want = paths.iter().all(|path| *path == paths[0]);
+                    assert_eq!(same_paths(&text, &entries), want, "{places:?} {len}");
+                    same += usize::from(want && len > 2 && places[0] != places[1]);
+                }
+            }
+        }
+        assert!(same > 1000);
+    }
+
+    // Segments whose offsets are at the top of the address range.
+    #[test]
+    fn a_name_past_the_end_of_the_file_is_left_out() {
+        for offset in [0x8000, u64::MAX - 0xfff, u64::MAX - 0x1fff] {
+            let far = (1, 4, [offset, 0x2_0000, 0x1000, 0x1000]);
+            let elf_bytes = file(&[HEAD, NAMES, DATA, TABLE, far], &[(0x4100, &ENTRIES)]);
+            let elf = Elf::parse(&elf_bytes).unwrap();
+            for address in [0x2_0000, 0x2_0f80, 0x2_0fff] {
+                assert_eq!(elf.string_at(address), None, "{offset:#x} {address:#x}");
+            }
         }
     }
 

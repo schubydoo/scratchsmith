@@ -74,6 +74,20 @@ rm -f "$elf_seed/s.c"
 # Only headers, with NUL for each space: a PT_GNU_RELRO entry of one page, then an empty one, which decides.
 printf '\177ELF\2\1\1%9s\3%15s@%21s8 \2%7sR\345td%13s0%23s\20%14sR\345td%13s0%38s' '' '' '' '' '' '' '' '' '' |
   tr ' ' '\0' > "$elf_seed/elf-two-relro"
+# A library with a symbol whose name is in a segment with a file offset at the top of the address range.
+put() { printf '%b' "$2" | dd of="$elf_seed/$name" bs=1 seek="$(($1))" conv=notrunc status=none; }
+for far in '\0\360' '\0\340' '\377\377'; do
+  name="elf-far-segment-${far//\\/}"
+  truncate -s 4096 "$elf_seed/$name"
+  put 0 '\177ELF\2\1\1' && put 16 '\3\0\76\0\1' && put 32 '\100' && put 52 '\100\0\70\0\3'
+  put 64 '\1\0\0\0\4' && put 97 '\20' && put 105 '\20' && put 113 '\20'                                 # PT_LOAD, all of the file
+  put 120 '\1\0\0\0\4' && put 128 "$far\377\377\377\377\377\377" && put 138 '\2'                       # PT_LOAD at the top
+  put 153 '\20' && put 161 '\20' && put 169 '\20'
+  put 176 '\2\0\0\0\4' && put 185 '\3' && put 193 '\3' && put 208 '\140' && put 216 '\140'               # PT_DYNAMIC
+  put 768 '\5' && put 777 '\4' && put 784 '\12' && put 792 '\20' && put 800 '\6' && put 809 '\5'          # DT_STRTAB, STRSZ, SYMTAB
+  put 816 '\13' && put 824 '\30' && put 832 '\4' && put 841 '\6'                                        # DT_SYMENT, DT_HASH
+  put 1024 '\0abc\0defg\0hijkl' && put 1304 '\200\13\2\0\22' && put 1536 '\1\0\0\0\2'
+done
 
 # An OCI-archive seed for the raw `unpack` parser: a real layout whose blob digests match, so
 # mutation explores the tar/gzip/index/manifest paths from a valid base instead of bouncing off

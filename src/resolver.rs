@@ -25,7 +25,9 @@ use crate::display::{escape_for_display, printable, quoted};
 use crate::elf::Elf;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How a binary is linked — decides whether it needs dependency staging at all.
@@ -50,15 +52,14 @@ pub struct ElfInfo {
     pub interpreter: Option<String>,
     /// The name that the loader of a program takes for itself, only if it is not `interpreter`: the
     /// kernel and the loader can read `PT_INTERP` at two places. The loader takes a needed name that
-    /// equals it for itself, and musl's finds its search path file by it.
-    pub loader_name: Option<String>,
+    /// equals it for itself, and musl's finds its search path file by it. It can be any bytes.
+    pub loader_name: Option<OsString>,
     /// `DT_NEEDED`: direct shared-library dependencies, by soname.
     pub needed: Vec<String>,
     /// `DT_RPATH`: deprecated search paths; searched transitively, only when no RUNPATH.
-    /// Of several such entries in a file, glibc and musl use the last, so this holds one at most.
+    /// Of several such entries in a file, glibc and musl use only the last (`last_list`).
     pub rpaths: Vec<String>,
     /// `DT_RUNPATH`: object-local search paths; not inherited by this object's deps.
-    /// One at most, as `rpaths`.
     pub runpaths: Vec<String>,
     /// `DT_SONAME`: this object's own soname, if it declares one.
     pub soname: Option<String>,
@@ -112,8 +113,9 @@ impl ElfInfo {
     }
 
     // The name by which the loader knows itself.
-    fn loader_calls_itself(&self) -> Option<&str> {
-        self.loader_name.as_deref().or(self.interpreter.as_deref())
+    fn loader_calls_itself(&self) -> Option<&OsStr> {
+        let interpreter = self.interpreter.as_ref().map(OsStr::new);
+        self.loader_name.as_deref().or(interpreter)
     }
 
     /// True when the interpreter is the musl loader. musl differs from glibc (no NSS, no
@@ -364,13 +366,10 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
         .dynamic_strings(DT_NEEDED)
         .map(|name| copied.take("DT_NEEDED", name))
         .collect::<Result<_>>()?;
-    // Each entry counts for the limit, and the loader uses the last.
     let mut lists = |what: &str, tag: u64| -> Result<Vec<String>> {
-        let mut last = None;
-        for list in elf.dynamic_strings(tag) {
-            last = Some(copied.take_list(what, list)?);
-        }
-        Ok(last.into_iter().collect())
+        elf.dynamic_strings(tag)
+            .map(|list| copied.take_list(what, list))
+            .collect()
     };
     let rpaths = lists("DT_RPATH", DT_RPATH)?;
     let runpaths = lists("DT_RUNPATH", DT_RUNPATH)?;
@@ -390,7 +389,7 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
     // A longer name can equal no needed name and lead to no file.
     let loader_name = elf
         .loader_name()
-        .map(|name| String::from_utf8_lossy(&name[..name.len().min(NAME_MAX + 1)]).into_owned());
+        .map(|name| OsStr::from_bytes(&name[..name.len().min(NAME_MAX + 1)]).to_owned());
     let info = ElfInfo {
         interpreter,
         loader_name,
@@ -408,12 +407,14 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
 }
 
 // musl's loader refuses a second libc by these two symbols, both defined (`dynlink.c`,
-// `load_library`). glibc's libc defines versions named `GLIBC_*`, and musl's defines none.
+// `load_library`). glibc's libc defines versions named `GLIBC_*`, and musl's defines none. A name
+// past the string table does not count, as up to 2.7.4: musl looks the two up in the hash table, where
+// such a library need not list them. It then loads, and the walk leaves a second libc out.
 fn libc_kind(elf: &Elf) -> Option<Libc> {
     let defines = |want: &str| {
-        elf.symbols().any(|(sym, name)| {
+        elf.dynsyms.iter().any(|sym| {
             sym.st_shndx != goblin::elf::section_header::SHN_UNDEF as usize
-                && name == want.as_bytes()
+                && elf.dynstrtab.get_at(sym.st_name) == Some(want)
         })
     };
     if !(defines("__libc_start_main") && defines("stdin")) {
@@ -2504,6 +2505,12 @@ struct SearchDirs {
     /// For each dir in `dirs`, the dirs its entry names under each `$PLATFORM` value of an
     /// `x86_64` CPU, if the entry names `$PLATFORM`.
     cpu: Vec<Option<CpuEntry>>,
+    /// The dirs of the lists before the last one of their file, each with its gap: ld.so uses only
+    /// the last list. They are searched after all that ld.so searches.
+    earlier: Vec<PathBuf>,
+    earlier_gaps: Vec<Option<Gap>>,
+    /// As `literals`, for those lists.
+    earlier_literals: Vec<PathBuf>,
 }
 
 impl SearchDirs {
@@ -2513,7 +2520,18 @@ impl SearchDirs {
         self.literals.extend(more.literals.iter().cloned());
         self.gaps.extend(more.gaps.iter().cloned());
         self.cpu.extend(more.cpu.iter().cloned());
+        self.earlier.extend(more.earlier.iter().cloned());
+        self.earlier_gaps.extend(more.earlier_gaps.iter().cloned());
+        let literals = more.earlier_literals.iter().cloned();
+        self.earlier_literals.extend(literals);
         self
+    }
+
+    fn is_empty(&self) -> bool {
+        self.dirs.is_empty()
+            && self.literals.is_empty()
+            && self.earlier.is_empty()
+            && self.earlier_literals.is_empty()
     }
 }
 
@@ -2758,8 +2776,13 @@ fn walk_glibc(
         if let Some((loader, info)) =
             load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
         {
-            let own = root_info.loader_calls_itself().unwrap_or(interp);
-            loaded.insert(own.to_owned(), loader.clone());
+            let own = root_info
+                .loader_calls_itself()
+                .unwrap_or(OsStr::new(interp));
+            // A name that is not UTF-8 equals no needed name.
+            if let Some(own) = own.to_str() {
+                loaded.insert(own.to_owned(), loader.clone());
+            }
             if let Some(name) = info.soname {
                 loaded.entry(name).or_insert(loader);
             }
@@ -3026,7 +3049,7 @@ impl<'a> GlibcWalk<'a> {
         // not passed on, and glibc agrees. `elf_get_dynamic_info` (elf/get-dynamic-info.h):
         // "If both RUNPATH and RPATH are given, the latter is ignored", and it clears the
         // DT_RPATH entry there, so no later ancestor walk sees it. Measured on glibc 2.41.
-        let for_children = if own.dirs.is_empty() && own.literals.is_empty() {
+        let for_children = if own.is_empty() {
             inherited.clone()
         } else {
             inherited.clone().below(own)
@@ -3105,12 +3128,29 @@ impl<'a> GlibcWalk<'a> {
         } else {
             &[Origin::Image, Origin::Host]
         };
-        let read = readings(raw, libs, origins);
+        let last = last_list(raw);
+        let read = readings(last, libs, origins);
+        let earlier = &raw[..raw.len() - last.len()];
+        let read_earlier = readings(earlier, libs, origins);
+        let mut earlier_gaps =
+            entry_gaps(&read_earlier, tag, owner, origin_dir, root, root_info, libs);
+        for (gap, reading) in earlier_gaps.iter_mut().zip(&read_earlier) {
+            gap.get_or_insert_with(|| Gap {
+                owner: owner.to_path_buf(),
+                tag,
+                entry: reading.entry.to_owned(),
+                kind: GapKind::EarlierList,
+                values: None,
+            });
+        }
         SearchDirs {
             dirs: build_dirs(&read, origin_dir, root, root_info),
-            literals: literal_dirs(raw, origin_dir, root, root_info, &libs[0]),
+            literals: literal_dirs(last, origin_dir, root, root_info, &libs[0]),
             gaps: entry_gaps(&read, tag, owner, origin_dir, root, root_info, libs),
             cpu: cpu_entries(&read, tag, owner, origin_dir, root, root_info),
+            earlier: build_dirs(&read_earlier, origin_dir, root, root_info),
+            earlier_gaps,
+            earlier_literals: literal_dirs(earlier, origin_dir, root, root_info, &libs[0]),
         }
     }
 
@@ -3197,6 +3237,14 @@ impl<'a> GlibcWalk<'a> {
             })
             // After the name as written, which ld.so never opens. `pack` warns when that file won.
             .or_else(|| at_origin(soname, &object.origin_dir).filter(|at| exists_in(root, at)))
+            .or_else(|| {
+                let earlier = &object.search.earlier;
+                find_fitting(soname, earlier, obj_dir, root, &fits, &mut skipped)
+            })
+            .or_else(|| {
+                let literals = &object.search.earlier_literals;
+                self.in_literals(object, declared, soname, literals, &mut not_cached)
+            })
             .or_else(|| skipped.first().cloned());
         Pick {
             found,
@@ -3232,7 +3280,7 @@ impl<'a> GlibcWalk<'a> {
             .found
             .as_ref()
             .filter(|_| !pick.matched)
-            .and_then(|hit| gap_hit(soname, hit, &search.dirs, &search.gaps, default_dirs));
+            .and_then(|hit| gap_hit(soname, hit, search, default_dirs));
         let Some((gap, hit)) = gap else {
             return;
         };
@@ -3686,6 +3734,9 @@ enum GapKind {
     // the host directory after the image's own. Up to 2.6.5 that was its only reading, and the
     // image could load such a library through its ld.so.cache (TASK-744).
     HostOrigin,
+    // An entry of a list that is not the last RPATH or RUNPATH of its file. Up to 2.7.4 it was
+    // searched before the last list.
+    EarlierList,
 }
 
 impl Gap {
@@ -3749,6 +3800,13 @@ impl Gap {
                     ),
                 )
             }
+            GapKind::EarlierList => (
+                format!(
+                    "{tag} entry `{}` of {owner}",
+                    escape_for_display(&self.entry)
+                ),
+                format!("the file has more than one {tag} list and it uses only the last"),
+            ),
         };
         let mut note = format!("{entry}: ld.so does not search this entry, because {why}");
         if !cached.is_empty() {
@@ -3843,19 +3901,20 @@ fn holds_unknown_token(entry: &str) -> bool {
 fn gap_hit<'a>(
     soname: &str,
     found: &Path,
-    search: &[PathBuf],
-    gaps: &'a [Option<Gap>],
+    search: &'a SearchDirs,
     default_dirs: &[PathBuf],
 ) -> Option<(&'a Gap, PathBuf)> {
     if !is_bare(soname) {
         return None;
     }
-    let at = search.iter().position(|dir| dir.join(soname) == found)?;
-    let gap = gaps[at].as_ref()?;
-    let dir = &search[at];
+    let earlier = search.earlier.iter().zip(&search.earlier_gaps);
+    let mut entries = search.dirs.iter().zip(&search.gaps).chain(earlier);
+    let (dir, gap) = entries.find(|(dir, _)| dir.join(soname) == found)?;
+    let gap = gap.as_ref()?;
     let searched = search
+        .dirs
         .iter()
-        .zip(gaps)
+        .zip(&search.gaps)
         .any(|(d, g)| g.is_none() && d == dir)
         || default_dirs.contains(dir);
     (!searched).then(|| (gap, dir.join(soname)))
@@ -4276,6 +4335,11 @@ pub(crate) fn search_entries(raw: &[String]) -> impl Iterator<Item = &str> {
         list.split(':')
             .filter(move |entry| !(is_list && entry.is_empty()))
     })
+}
+
+/// Of the RPATH lists of one file, or of its RUNPATH lists, the one that glibc and musl use.
+pub(crate) fn last_list(raw: &[String]) -> &[String] {
+    &raw[raw.len().saturating_sub(1)..]
 }
 
 // Turn the readings of RPATH/RUNPATH strings into concrete directories: expand tokens, root

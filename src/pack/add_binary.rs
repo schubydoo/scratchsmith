@@ -3,7 +3,7 @@
 
 use super::{object_of, prose, shell_pair};
 use crate::display;
-use crate::resolver::{self, search_entries, StartFile, Sysroot};
+use crate::resolver::{self, last_list, search_entries, StartFile, Sysroot};
 use crate::stager::{self, lexical_image_path, AddFile};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -180,9 +180,11 @@ pub(super) fn loadable_dsts(
         };
         let expand = |text| resolver::loader_paths(text, &at, info, lib);
         // The loader ignores each RPATH for an object with a RUNPATH, and that object's own too.
-        let runpath: BTreeSet<_> = search_entries(&info.runpaths).flat_map(expand).collect();
+        let runpath: BTreeSet<_> = search_entries(last_list(&info.runpaths))
+            .flat_map(expand)
+            .collect();
         if info.runpaths.is_empty() {
-            rpath.extend(search_entries(&info.rpaths).flat_map(expand));
+            rpath.extend(search_entries(last_list(&info.rpaths)).flat_map(expand));
         }
         let search = if info.runpaths.is_empty() {
             &rpath

@@ -3739,6 +3739,63 @@ fn an_rpath_beside_a_runpath_is_ignored_and_not_inherited() {
     assert_eq!(missing, ["libdeep.so", "libown.so"]);
 }
 
+// ld.so uses the last of several lists. The others come after all that it searches, also for a
+// library that inherits them, and each entry that leads to a library earns a note.
+#[test]
+fn an_earlier_search_path_list_is_searched_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let at = |name: &str| root.join(name);
+    let files = ["app/exe", "one/liba.so", "one/libb.so", "one/libc.so"];
+    let last = ["two/liba.so", "lib64/libb.so", "three/libd.so"];
+    for file in files.iter().chain(&last) {
+        touch(&at(file));
+    }
+    touch(&at("lib64/ld-linux-x86-64.so.2"));
+    let needed = ["liba.so", "libb.so", "libc.so"];
+    let interp = Some("/lib64/ld-linux-x86-64.so.2");
+    for by_runpath in [false, true] {
+        // The first list of the program, or of the library that it leads to, names `/three`.
+        let lists = ["/one:/three", "/two"];
+        let (rpaths, runpaths): (&[&str], &[&str]) = if by_runpath {
+            (&[], &lists)
+        } else {
+            (&lists, &[])
+        };
+        let mut infos = HashMap::new();
+        infos.insert(at("app/exe"), elf(&needed, rpaths, runpaths, interp));
+        for file in files.iter().chain(&last).skip(1) {
+            infos.insert(at(file), elf(&[], &[], &[], None));
+        }
+        infos.insert(at("one/libc.so"), elf(&["libd.so"], &[], &[], None));
+        infos.insert(at("lib64/ld-linux-x86-64.so.2"), elf(&[], &[], &[], None));
+        let sysroot = Sysroot::new(&root);
+        let res = resolve_with(&at("app/exe"), &sysroot, &[], &MapSource { infos }).unwrap();
+        let found: Vec<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
+        let mut want = vec![at("two/liba.so"), at("lib64/libb.so"), at("one/libc.so")];
+        let tag = if by_runpath { "RUNPATH" } else { "RPATH" };
+        let why = format!("the file has more than one {tag} list and it uses only the last");
+        let note = |entry: &str, lib: &str| {
+            format!(
+                "{tag} entry `{entry}` of {}: ld.so does not search this entry, because {why}, so \
+                 `{lib}` loads only through the image's ld.so.cache",
+                at("app/exe").display()
+            )
+        };
+        let mut notes = vec![note("/one", "libc.so")];
+        // RUNPATH is not inherited.
+        if by_runpath {
+            assert_eq!(res.missing, ["libd.so"]);
+        } else {
+            assert!(res.missing.is_empty(), "{:?}", res.missing);
+            want.push(at("three/libd.so"));
+            notes.push(note("/three", "libd.so"));
+        }
+        assert_eq!(found, want);
+        assert_eq!(res.notes, notes);
+    }
+}
+
 #[test]
 fn an_object_with_runpath_does_not_search_an_inherited_rpath() {
     // Graph: exe (RPATH app/libs) -> libmid (RUNPATH elsewhere) -> libleaf.
@@ -4879,8 +4936,8 @@ fn links_out_of_a_sysroot_name_and_read_no_host_file_in_hints_or_warnings() {
             ],
             &[],
             &[
-                "$ORIGIN/hw:$ORIGIN/lib:$ORIGIN/$PLATFORM:$ORIGIN/arch",
                 "$ORIGIN/x:y",
+                "$ORIGIN/hw:$ORIGIN/lib:$ORIGIN/$PLATFORM:$ORIGIN/arch",
             ],
             None,
         ),

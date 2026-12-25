@@ -4,7 +4,7 @@
 
 use super::{prose, shell_pair, PackOptions};
 use crate::ldcache;
-use crate::resolver::{self, search_entries, DepEdge, ElfInfo, StartFile};
+use crate::resolver::{self, last_list, search_entries, DepEdge, ElfInfo, StartFile};
 use crate::stager;
 use anyhow::{bail, Context, Result};
 use std::cell::OnceCell;
@@ -231,9 +231,9 @@ impl<'a> Search<'a> {
         }
     }
 
-    // The loader ignores a wholly empty string.
+    // The loader uses only the last list of a file, and ignores a wholly empty string.
     fn entries(&self, raw: &[String], at: &Path, info: &ElfInfo) -> Vec<PathBuf> {
-        let entries = search_entries(raw).filter(|entry| !entry.is_empty());
+        let entries = search_entries(last_list(raw)).filter(|entry| !entry.is_empty());
         entries
             .flat_map(|entry| self.expand(entry, at, info))
             .collect()
