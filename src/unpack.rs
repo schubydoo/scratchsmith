@@ -17,6 +17,7 @@ mod json;
 mod layer;
 mod limits;
 mod scan;
+mod sorted;
 mod tar_guard;
 mod walk;
 

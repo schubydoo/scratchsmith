@@ -4,6 +4,7 @@ use crate::unpack::fixtures::{
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use crate::unpack::limits::META_MAX;
+use crate::unpack::sorted::READ;
 use std::io::Cursor;
 
 // TASK-427 (criterion 1): a layer entry path of exactly MAX_IMAGE_PATH bytes passes the
@@ -30,7 +31,11 @@ fn the_scan_reads_a_directory_by_its_type() {
     layer.extend_from_slice(&raw_entry(tar::EntryType::Directory, "e/", 0, &[]));
     layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "f", 0, &[]));
     let scan = scan_layer(Cursor::new(&ended(layer))).unwrap();
-    let dir = |p: &str| scan.entries[Path::new(p)].dir;
+    let dir = |p: &str| {
+        let mut held = scan.entries.all();
+        held.enter(p.as_bytes());
+        held.here().unwrap().dir
+    };
     assert!(dir("d") && dir("e") && !dir("f"));
 }
 
@@ -63,6 +68,41 @@ fn a_whiteout_beneath_a_path_the_layer_once_adds_as_a_non_directory_is_refused()
         );
         assert_eq!(std::fs::read(tmp.path().join("q/x")).unwrap(), b"x");
     }
+}
+
+// The same with the directory entry first.
+#[test]
+fn a_whiteout_beneath_a_directory_that_the_layer_turns_into_a_link_is_refused() {
+    use tar::EntryType::{Directory, Regular, Symlink};
+    let layer = tar_entries(&[
+        ("q/", Directory, 0o755, ""),
+        ("q/.wh.x", Regular, 0o755, ""),
+        ("q", Symlink, 0o777, "elsewhere"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let err = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("beneath \"q\", which the same layer adds"),
+        "{err}"
+    );
+}
+
+// The checks go through the whiteouts by path, and the error still names the first in the tar.
+#[test]
+fn the_first_refused_whiteout_of_the_tar_is_the_one_in_the_error() {
+    let layer = tar_of(&[
+        ("ok/.wh.x", b""),
+        ("m/.wh.x", b""),
+        ("z/.wh.x", b""),
+        ("a/.wh.x", b""),
+        ("a/x", b""),
+        ("m/x", b""),
+        ("z/x", b""),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let err = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+    assert!(err.to_string().contains("both deletes \"m/x\""), "{err}");
 }
 
 #[test]
@@ -712,16 +752,10 @@ fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath
 #[test]
 fn a_marker_naming_no_file_conflicts_with_no_entry() {
     let tmp = tempfile::tempdir().unwrap();
-    let entry = |dir, first| LayerEntry {
-        dir,
-        first,
-        first_dir: dir,
-    };
-    let entries: HashMap<PathBuf, LayerEntry> = [
-        (PathBuf::from("d"), entry(true, 0)),
-        (PathBuf::from("d/f"), entry(false, 1)),
-    ]
-    .into();
+    let mut entries = Entries::default();
+    entries.push(Path::new("d"), true).unwrap();
+    entries.push(Path::new("d/f"), false).unwrap();
+    entries.sort();
     let scan = LayerScan {
         markers: Vec::new(),
         entries,
@@ -1106,4 +1140,72 @@ fn a_lower_link_is_found_beneath_each_of_several_paths() {
             assert!(err.to_string().contains("beneath \"a/z\""), "{err}");
         }
     }
+}
+
+// A layer of files, whiteouts, and PAX global headers for the names that end in `h`.
+fn layer_of(paths: &[String]) -> Vec<u8> {
+    use tar::EntryType::{GNULongName, Regular, XGlobalHeader};
+    let mut layer = Vec::new();
+    for path in paths {
+        if path.ends_with('h') {
+            let (header, body) = pax(&[("path", path)]);
+            layer.extend(raw_entry(XGlobalHeader, "g", header.size().unwrap(), &body));
+        } else {
+            layer.extend(raw_entry(
+                GNULongName,
+                "x",
+                path.len() as u64,
+                path.as_bytes(),
+            ));
+            layer.extend(raw_entry(Regular, "x", 0, &[]));
+        }
+    }
+    ended(layer)
+}
+
+// TASK-844: 20,000 paths of 1,000 directories took over half a minute, since a look at each part of
+// a path on its own reads the path about 500 times. The checks may read it a few times, plus once
+// for each step of a search. This counts bytes and not time, so a busy machine cannot fail it.
+#[test]
+fn the_checks_read_a_deep_path_only_a_few_times() {
+    let deep = "a/".repeat(500);
+    let one_top =
+        |last: &str| -> Vec<String> { (0..100).map(|i| format!("{deep}{i}/{last}")).collect() };
+    let own_tops =
+        |last: &str| -> Vec<String> { (0..100).map(|i| format!("p{i}/{deep}{last}")).collect() };
+    let lower = tempfile::tempdir().unwrap();
+    // The shared top and some of the others are in the layer below, but not the last directory.
+    for top in ["", "p1/", "p20/", "p21/", "p99/"] {
+        std::fs::create_dir_all(lower.path().join(format!("{top}{deep}"))).unwrap();
+    }
+    let empty = tempfile::tempdir().unwrap();
+    for names in [
+        &["f"][..],
+        &["x/f", "x/.wh.g"],
+        &["x/h"],
+        &["f", "x/.wh.g", "x/h"],
+    ] {
+        for shape in [&one_top as &dyn Fn(&str) -> Vec<String>, &own_tops] {
+            let paths: Vec<String> = names.iter().flat_map(|name| shape(name)).collect();
+            let layer = layer_of(&paths);
+            for dest in [empty.path(), lower.path()] {
+                READ.set(0);
+                let scan = scan_layer(Cursor::new(&layer)).unwrap();
+                read_paths_two_ways(dest, &scan, &scan.markers).unwrap();
+                let times = READ.get() / paths.iter().map(String::len).sum::<usize>();
+                assert!((1..50).contains(&times), "{}: {times} times", paths[0]);
+            }
+        }
+    }
+}
+
+// TASK-845: a layer of 4,000,000 short names took over half a GiB.
+#[test]
+fn a_short_name_takes_little_memory_in_the_scan() {
+    assert!(size_of::<LayerEntry>() <= 16);
+    let names: Vec<String> = (0..4096).map(|i| format!("{i}.")).collect();
+    let scan = scan_layer(Cursor::new(&layer_of(&names))).unwrap();
+    let Entries { bytes, list } = &scan.entries;
+    assert_eq!(list.len(), names.len());
+    assert_eq!(bytes.len(), names.iter().map(String::len).sum::<usize>());
 }

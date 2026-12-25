@@ -8,10 +8,13 @@ use super::headers::{
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
 };
+#[cfg(test)]
+use super::sorted::count_read;
+use super::sorted::{ends_above, ends_part, path_order, shared_len, Beneath};
 use super::walk::{open_dir_handle, open_root};
 use anyhow::{anyhow, bail, Context, Result};
 use rustix::fs::FileType;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -61,7 +64,7 @@ pub(super) fn clean_marker_path(path: &Path) -> Result<PathBuf> {
 // comes in the tar and what it is there, since extraction goes in tar order.
 pub(super) struct LayerScan {
     pub(super) markers: Vec<PathBuf>,
-    pub(super) entries: HashMap<PathBuf, LayerEntry>,
+    pub(super) entries: Entries,
     // The names of its PAX global headers after an entry or whiteout, as `global_name` cleans them.
     pub(super) globals: BTreeSet<PathBuf>,
     // The names of those before every entry and whiteout. A runtime acts on them before it writes
@@ -80,12 +83,76 @@ enum Lower {
     Failed(rustix::io::Errno),
 }
 
+// One path that the layer adds, whose bytes `Entries` holds.
 pub(super) struct LayerEntry {
+    start: u32,
+    len: u32,
+    // Where it first comes among the layer's entries.
+    first: u32,
     // A directory at every point the layer adds the path, so a later directory entry does not
     // hide an earlier file or symlink that a whiteout beneath it would act through (TASK-429).
     dir: bool,
-    first: usize,
     first_dir: bool,
+}
+
+// The paths that a layer adds, each once, sorted by component, so what lies beneath a path comes
+// right after it. They share one buffer: 4,000,000 short names in a map of `PathBuf`s took over
+// half a GiB (TASK-845).
+#[derive(Default)]
+pub(super) struct Entries {
+    bytes: Vec<u8>,
+    list: Vec<LayerEntry>,
+}
+
+impl Entries {
+    // Every entry in tar order, a path that repeats too. `sort` comes after the last.
+    fn push(&mut self, rel: &Path, dir: bool) -> Result<()> {
+        let rel = rel.as_os_str().as_bytes();
+        self.list.push(LayerEntry {
+            start: u32::try_from(self.bytes.len())?,
+            len: u32::try_from(rel.len())?,
+            first: u32::try_from(self.list.len())?,
+            dir,
+            first_dir: dir,
+        });
+        self.bytes.extend_from_slice(rel);
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        let Self { bytes, list } = self;
+        let path = |entry: &LayerEntry| path_in(bytes, entry);
+        list.sort_unstable_by(|a, b| path_order(path(a), path(b)).then(a.first.cmp(&b.first)));
+        list.dedup_by(|later, first| {
+            let same = path(later) == path(first);
+            if same {
+                first.dir &= later.dir;
+            }
+            same
+        });
+    }
+
+    fn path(&self, entry: &LayerEntry) -> &[u8] {
+        path_in(&self.bytes, entry)
+    }
+
+    // All of them, to follow a path down.
+    fn all<'a>(&'a self) -> Beneath<'a, LayerEntry, impl Fn(&LayerEntry) -> &'a [u8]> {
+        Beneath::new(&self.list, |entry: &LayerEntry| self.path(entry))
+    }
+
+    // The number of paths.
+    pub(super) fn len(&self) -> usize {
+        self.list.len()
+    }
+}
+
+fn path_in<'a>(bytes: &'a [u8], entry: &LayerEntry) -> &'a [u8] {
+    &bytes[entry.start as usize..][..entry.len as usize]
+}
+
+fn as_path(bytes: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(bytes))
 }
 
 // A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too
@@ -173,7 +240,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut tar = super::bound_tar_meta(tar, "a layer");
     let mut whiteouts = Vec::new();
     let mut path_bytes = 0;
-    let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
+    let mut entries = Entries::default();
     let mut globals = BTreeSet::new();
     let mut leading = BTreeSet::new();
     for entry in tar::Archive::new(&mut tar).entries()? {
@@ -181,7 +248,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         if read_two_ways(&mut e, "a layer")? {
             for name in global_header_names(&mut e, "a layer")? {
                 charge_path(&name, &mut path_bytes)?;
-                let first = entries.is_empty() && whiteouts.is_empty();
+                let first = entries.len() == 0 && whiteouts.is_empty();
                 let names = if first { &mut leading } else { &mut globals };
                 names.insert(global_name(&name)?);
             }
@@ -221,15 +288,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             }
             // The legacy form of a directory, as tar unpacks it (TASK-324).
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
-            let first = entries.len();
-            entries
-                .entry(rel)
-                .and_modify(|seen| seen.dir &= dir)
-                .or_insert(LayerEntry {
-                    dir,
-                    first,
-                    first_dir: dir,
-                });
+            entries.push(&rel, dir)?;
         }
     }
     // `tar` now stands where tar stopped reading.
@@ -245,6 +304,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             bail!("layer has data after the end of its tar archive; refusing");
         }
     }
+    entries.sort();
     Ok(LayerScan {
         markers: whiteouts,
         entries,
@@ -269,32 +329,75 @@ fn above(rel: &Path) -> Vec<&Path> {
 // every entry could take far more memory than the layer that names them (TASK-807).
 struct LowerAbove<'a> {
     dest: &'a Path,
-    chain: Vec<(&'a Path, Lower)>,
+    path: &'a [u8],
+    // Each with the length of its path.
+    chain: Vec<(usize, Lower)>,
 }
 
 impl<'a> LowerAbove<'a> {
-    // What `part` was, the one at `depth` among the parts above a path. Asked for each shorter
-    // part first, and only after those have passed, so the read never follows a lower link.
-    fn at(&mut self, depth: usize, part: &'a Path) -> Lower {
-        match self.chain.get(depth) {
-            Some((known, lower)) if known.as_os_str() == part.as_os_str() => return *lower,
-            _ => self.chain.truncate(depth),
+    fn new(dest: &'a Path) -> Self {
+        Self {
+            dest,
+            path: b"",
+            chain: Vec::new(),
+        }
+    }
+
+    // Go on with `path`, and keep what is known of the parts that it shares with the last one.
+    fn follow(&mut self, path: &'a [u8]) {
+        let shared = shared_len(self.path, path);
+        let kept = |end: usize| end <= shared && ends_part(path, end);
+        while self.chain.pop_if(|(end, _)| !kept(*end)).is_some() {}
+        self.path = path;
+        if !matches!(self.chain.last(), None | Some((_, Lower::Dir))) {
+            return;
+        }
+        // Find in a few steps how far down the rest are directories. `at` alone would have the
+        // kernel read the path again for each of them (TASK-844).
+        let ends: Vec<usize> = ends_above(path).skip(self.chain.len()).collect();
+        let dirs = ends.partition_point(|&end| self.all_dirs(end));
+        let dirs = ends[..dirs].iter().map(|&end| (end, Lower::Dir));
+        self.chain.extend(dirs);
+    }
+
+    // Whether each part in the first `end` bytes of the path was a directory, and no link. `false`
+    // also where openat2 does not work, and then `at` looks at each part.
+    fn all_dirs(&self, end: usize) -> bool {
+        use rustix::fs::{openat2, Mode, OFlags, ResolveFlags, CWD};
+        #[cfg(test)]
+        count_read(end);
+        let path = self.dest.join(as_path(&self.path[..end]));
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let resolve = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+        openat2(CWD, path, flags, Mode::empty(), resolve).is_ok()
+    }
+
+    // What the first `end` bytes of the path were, which are its part at `depth`. Asked for each
+    // shorter part first, and only after those have passed, so the read never follows a lower link.
+    fn at(&mut self, depth: usize, end: usize) -> Lower {
+        if let Some(&(known, lower)) = self.chain.get(depth) {
+            debug_assert_eq!(known, end);
+            return lower;
         }
         let lower = match self.chain.last() {
             // Nothing lies beneath a path that is no directory.
             Some((_, Lower::Other | Lower::Absent)) => Lower::Absent,
             Some((_, failed @ Lower::Failed(_))) => *failed,
-            _ => match rustix::fs::lstat(self.dest.join(part)) {
-                Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                    FileType::Symlink => Lower::Link,
-                    FileType::Directory => Lower::Dir,
-                    _ => Lower::Other,
-                },
-                Err(rustix::io::Errno::NOENT) => Lower::Absent,
-                Err(e) => Lower::Failed(e),
-            },
+            _ => {
+                #[cfg(test)]
+                count_read(end);
+                match rustix::fs::lstat(self.dest.join(as_path(&self.path[..end]))) {
+                    Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                        FileType::Symlink => Lower::Link,
+                        FileType::Directory => Lower::Dir,
+                        _ => Lower::Other,
+                    },
+                    Err(rustix::io::Errno::NOENT) => Lower::Absent,
+                    Err(e) => Lower::Failed(e),
+                }
+            }
         };
-        self.chain.push((part, lower));
+        self.chain.push((end, lower));
         lower
     }
 }
@@ -363,12 +466,13 @@ fn global_names_two_ways<'a>(
         leading,
         ..
     }: &'a LayerScan,
-    markers: &[PathBuf],
-    held: impl Fn(&Path) -> bool,
+    markers: &[&'a [u8]],
     lower: &mut LowerAbove<'a>,
 ) -> Result<Vec<HeaderDir<'a>>> {
     let mut made = Vec::new();
-    let marked: HashSet<&Path> = markers.iter().map(PathBuf::as_path).collect();
+    let path = |name: &'a PathBuf| name.as_os_str().as_bytes();
+    let mut headers: Vec<&[u8]> = globals.iter().chain(leading).map(path).collect();
+    headers.sort_unstable_by(|a, b| path_order(a, b));
     let names = globals.iter().map(|name| (name, false));
     for (name, leads) in names.chain(leading.iter().map(|name| (name, true))) {
         // Whether a whiteout of this layer deletes what the layers below hold here.
@@ -383,22 +487,29 @@ fn global_names_two_ways<'a>(
                 )
             })
         };
-        let parts = above(name);
-        let depth_of_name = parts.len();
-        for (depth, part) in parts.into_iter().enumerate() {
-            let mut whiteout = OsString::from(".wh.");
-            whiteout.push(part.file_name().unwrap_or_default());
-            deleted |= marked.contains(part.with_file_name(whiteout).as_path());
-            let below = lower.at(depth, part);
+        let bytes = path(name);
+        lower.follow(bytes);
+        let mut held = entries.all();
+        let mut marked = Beneath::new(markers, |marker| *marker);
+        let mut headers = Beneath::new(&headers, |header| *header);
+        let mut depth_of_name = 0;
+        for (depth, end) in ends_above(bytes).enumerate() {
+            depth_of_name = depth + 1;
+            let part = as_path(&bytes[..end]);
+            deleted |= marked.holds(&[b".wh.", part.file_name().unwrap_or_default().as_bytes()]);
+            held.enter(&bytes[..end]);
+            marked.enter(&bytes[..end]);
+            headers.enter(&bytes[..end]);
+            let below = lower.at(depth, end);
             if let Lower::Failed(e) = below {
                 return failed(e, part);
             }
-            let is_header = globals.contains(part) || leading.contains(part);
-            let passes = match entries.get(part) {
+            let is_header = headers.here().is_some();
+            let passes = match held.here() {
                 _ if below == Lower::Link || (below == Lower::Absent && is_header) => false,
                 Some(entry) if entry.dir => true,
                 Some(_) => leads && !deleted && below != Lower::Other,
-                None => !deleted && (below != Lower::Other || held(part)),
+                None => !deleted && (below != Lower::Other || !held.is_empty()),
             };
             if !passes {
                 bail!(
@@ -409,14 +520,15 @@ fn global_names_two_ways<'a>(
                     shown(part.display(), SHOWN_MAX)
                 );
             }
-            if below == Lower::Absent && !held(part) {
+            if below == Lower::Absent && held.is_empty() {
                 absent.get_or_insert(part);
             }
-            deleted |= marked.contains(part.join(".wh..wh..opq").as_path());
+            deleted |= marked.holds(&[b".wh..wh..opq"]);
         }
-        match lower.at(depth_of_name, name) {
+        held.enter(bytes);
+        match lower.at(depth_of_name, bytes.len()) {
             Lower::Failed(e) => return failed(e, name),
-            Lower::Absent if leads || !held(name) => {}
+            Lower::Absent if leads || held.is_empty() => {}
             _ => return Err(global_in_use(name)),
         }
         made.extend(absent.map(|dir| HeaderDir { name, dir }));
@@ -438,95 +550,152 @@ fn global_names_two_ways<'a>(
 //   the walk that makes its parent (TASK-430).
 // - A PAX global header whose name a runtime acts on (`global_names_two_ways`). Returned are those
 //   that only get a warning.
+// Also returned is the count of `entries_two_ways`.
 pub(super) fn read_paths_two_ways<'a>(
     dest: &'a Path,
     scan: &'a LayerScan,
     markers: &'a [PathBuf],
-) -> Result<Vec<HeaderDir<'a>>> {
-    let entries = &scan.entries;
-    // Sorted by component, so what lies beneath a path comes right after it.
-    let mut sorted: Vec<&Path> = entries.keys().map(PathBuf::as_path).collect();
-    sorted.sort_unstable();
-    // Whether the layer holds an entry at `target` or beneath it.
-    let held = |target: &Path| {
-        let at = sorted.partition_point(|path| *path < target);
-        sorted.get(at).is_some_and(|path| path.starts_with(target))
-    };
-    let mut lower = LowerAbove {
-        dest,
-        chain: Vec::new(),
-    };
+) -> Result<(Vec<HeaderDir<'a>>, u64)> {
+    let marker_bytes = |marker: &'a PathBuf| marker.as_os_str().as_bytes();
+    // The markers by path, so that each shares the most with the one before it.
+    let mut by_path: Vec<usize> = (0..markers.len()).collect();
+    by_path.sort_unstable_by(|&a, &b| {
+        path_order(marker_bytes(&markers[a]), marker_bytes(&markers[b]))
+    });
+    let mut lower = LowerAbove::new(dest);
     let made = if scan.globals.is_empty() && scan.leading.is_empty() {
         Vec::new()
     } else {
-        global_names_two_ways(scan, markers, held, &mut lower)?
+        let sorted: Vec<_> = by_path
+            .iter()
+            .map(|&at| marker_bytes(&markers[at]))
+            .collect();
+        global_names_two_ways(scan, &sorted, &mut lower)?
     };
-    for marker in markers {
-        let shown_marker = || shown(marker.display(), SHOWN_MAX);
-        let parent = marker.parent().unwrap_or(Path::new(""));
-        let name = marker.file_name().map_or(&b""[..], |n| n.as_bytes());
-        if name == b".wh..wh..opq" && parent.as_os_str().is_empty() {
-            bail!(
-                "refusing a layer with an opaque whiteout at the image root ({}): runtimes \
-                 disagree on whether it clears the layers below",
-                shown_marker()
-            );
-        }
-        let stripped = &name[b".wh.".len().min(name.len())..];
-        if !stripped.is_empty() && stripped != b"." && stripped != b".." && name != b".wh..wh..opq"
-        {
-            let target = parent.join(OsStr::from_bytes(stripped));
-            if held(&target) {
-                bail!(
-                    "refusing a layer that both deletes {} and holds an entry there: runtimes \
-                     disagree on whether the lower files stay",
-                    shown(target.display(), SHOWN_MAX)
-                );
-            }
-        }
-        for (depth, part) in above(marker).into_iter().enumerate() {
-            if entries.get(part).is_some_and(|e| !e.dir) {
-                bail!(
-                    "refusing whiteout {}: it lies beneath {}, which the same layer adds as a \
-                     file or symlink",
-                    shown_marker(),
-                    shown(part.display(), SHOWN_MAX)
-                );
-            }
-            if lower.at(depth, part) == Lower::Link {
-                bail!(
-                    "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
-                     which runtimes do not all follow",
-                    shown_marker(),
-                    shown(part.display(), SHOWN_MAX)
-                );
+    // The error names the marker that comes first in the tar.
+    let mut refused: Option<(usize, anyhow::Error)> = None;
+    for at in by_path {
+        if refused.as_ref().is_none_or(|(first, _)| at < *first) {
+            if let Err(err) = marker_two_ways(&markers[at], &scan.entries, &mut lower) {
+                refused = Some((at, err));
             }
         }
     }
-    for path in &sorted {
-        let entry = &entries[*path];
-        for (depth, part) in above(path).into_iter().enumerate() {
+    if let Some((_, err)) = refused {
+        return Err(err);
+    }
+    let dirs = entries_two_ways(&scan.entries, &mut lower)?;
+    Ok((made, dirs))
+}
+
+// The part of `read_paths_two_ways` for one marker.
+fn marker_two_ways<'a>(
+    marker: &'a Path,
+    entries: &'a Entries,
+    lower: &mut LowerAbove<'a>,
+) -> Result<()> {
+    let shown_marker = || shown(marker.display(), SHOWN_MAX);
+    let parent = marker.parent().unwrap_or(Path::new(""));
+    let name = marker.file_name().map_or(&b""[..], |n| n.as_bytes());
+    if name == b".wh..wh..opq" && parent.as_os_str().is_empty() {
+        bail!(
+            "refusing a layer with an opaque whiteout at the image root ({}): runtimes \
+             disagree on whether it clears the layers below",
+            shown_marker()
+        );
+    }
+    let stripped = &name[b".wh.".len().min(name.len())..];
+    if !stripped.is_empty() && stripped != b"." && stripped != b".." && name != b".wh..wh..opq" {
+        let target = parent.join(OsStr::from_bytes(stripped));
+        let mut held = entries.all();
+        held.enter(target.as_os_str().as_bytes());
+        if !held.is_empty() {
+            bail!(
+                "refusing a layer that both deletes {} and holds an entry there: runtimes \
+                 disagree on whether the lower files stay",
+                shown(target.display(), SHOWN_MAX)
+            );
+        }
+    }
+    let bytes = marker.as_os_str().as_bytes();
+    lower.follow(bytes);
+    let mut held = entries.all();
+    for (depth, end) in ends_above(bytes).enumerate() {
+        let part = as_path(&bytes[..end]);
+        held.enter(&bytes[..end]);
+        if held.here().is_some_and(|e| !e.dir) {
+            bail!(
+                "refusing whiteout {}: it lies beneath {}, which the same layer adds as a \
+                 file or symlink",
+                shown_marker(),
+                shown(part.display(), SHOWN_MAX)
+            );
+        }
+        if lower.at(depth, end) == Lower::Link {
+            bail!(
+                "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
+                 which runtimes do not all follow",
+                shown_marker(),
+                shown(part.display(), SHOWN_MAX)
+            );
+        }
+    }
+    Ok(())
+}
+
+// The part of `read_paths_two_ways` for the entries. It returns a number of files and directories
+// that the layer is sure to make, so that `apply_layer` can refuse too many before it makes any: the
+// paths beneath a directory that is absent below, each entry's own and those above it. If an entry
+// lies beneath a file or link of the layer, two of the paths can be one place, so it returns 0.
+fn entries_two_ways<'a>(entries: &'a Entries, lower: &mut LowerAbove<'a>) -> Result<u64> {
+    let mut sure = 0;
+    let mut one_place_each = true;
+    let mut last: &[u8] = b"";
+    let mut last_file: Option<&[u8]> = None;
+    for entry in &entries.list {
+        let bytes = entries.path(entry);
+        // What lies beneath a path comes right after it.
+        one_place_each &= !last_file.is_some_and(|file| {
+            bytes.len() > file.len() && bytes.starts_with(file) && ends_part(bytes, file.len())
+        });
+        if !entry.dir {
+            last_file = Some(bytes);
+        }
+        let before = std::mem::replace(&mut last, bytes);
+        let shared = shared_len(before, bytes);
+        lower.follow(bytes);
+        let mut held = entries.all();
+        for (depth, end) in ends_above(bytes).enumerate() {
+            held.enter(&bytes[..end]);
+            let below = lower.at(depth, end);
             // This layer replaces that path itself before the entry, so what lies beneath is
             // its own. Made after it, the lower link is still there when the entry is written.
             // A directory over a lower directory merges with it and keeps what lies beneath,
             // so the deeper parts are checked as if the layer had not made it.
-            let replaced = entries.get(part).is_some_and(|e| {
-                e.first < entry.first && (!e.first_dir || lower.at(depth, part) != Lower::Dir)
-            });
-            if replaced {
-                break;
-            }
-            if lower.at(depth, part) == Lower::Link {
+            let replaced = held
+                .here()
+                .is_some_and(|e| e.first < entry.first && (!e.first_dir || below != Lower::Dir));
+            if below == Lower::Link && !replaced {
+                let part = as_path(&bytes[..end]);
                 bail!(
                     "refusing entry {}: it lies beneath {}, a symlink from a lower layer, which \
                      runtimes do not all follow",
-                    shown(path.display(), SHOWN_MAX),
+                    shown(as_path(bytes).display(), SHOWN_MAX),
                     shown(part.display(), SHOWN_MAX)
                 );
             }
+            if below == Lower::Absent {
+                // The entry before this one counted the parts that both have.
+                let new = |to: &usize| *to >= end && !(*to <= shared && ends_part(before, *to));
+                sure += ends_above(bytes).chain([bytes.len()]).filter(new).count() as u64;
+            }
+            // Nothing lies beneath a path that is no directory.
+            if replaced || below != Lower::Dir {
+                break;
+            }
         }
     }
-    Ok(made)
+    Ok(if one_place_each { sure } else { 0 })
 }
 
 // A hard link entry's link name and its path inside the image. tar refused a target outside

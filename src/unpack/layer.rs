@@ -268,18 +268,20 @@ pub(super) fn apply_layer<R: Read + Seek>(
     // the directory.
     // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
     // was.
-    let scan = scan_layer(&mut tar)?;
+    let mut scan = scan_layer(&mut tar)?;
     // Refuse a layer that holds more entries than the image may make before it changes
     // anything. The walks below count the parent directories that entries make too.
     applied.check_room(scan.entries.len() as u64)?;
-    let markers = scan
-        .markers
-        .iter()
-        .map(|p| clean_marker_path(p))
+    let markers = std::mem::take(&mut scan.markers)
+        .into_iter()
+        .map(|p| clean_marker_path(&p))
         .collect::<Result<Vec<_>>>()?;
-    for header in read_paths_two_ways(dest.canon, &scan, &markers)? {
+    let (headers, sure_to_make) = read_paths_two_ways(dest.canon, &scan, &markers)?;
+    for header in headers {
         applied.mark_header(&header)?;
     }
+    // The directories above the entries too: 20,000 paths can name 20,000,000 (TASK-844).
+    applied.check_room(sure_to_make)?;
     apply_whiteouts(dest, &markers, applied)?;
 
     // Pass 2: real files (skip the whiteout markers themselves).

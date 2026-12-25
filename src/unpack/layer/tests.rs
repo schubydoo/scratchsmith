@@ -2,7 +2,7 @@ use super::*;
 use crate::report::{PrivilegedPath, UnpackReport};
 use crate::unpack::fixtures::{
     archive_of_layers, assert_escaped, file, pax, raw_name, tar_entries, tar_of, tar_of_raw_names,
-    tar_raw, tar_with_modes, EVIL, TAR,
+    tar_raw, tar_shapes, tar_with_modes, EVIL, TAR,
 };
 use crate::unpack::run;
 use std::io::Cursor;
@@ -1178,6 +1178,65 @@ fn the_entries_an_image_makes_stop_at_the_limit() {
     let fresh = tmp.path().join("fresh");
     std::fs::create_dir(&fresh).unwrap();
     apply_layer(Cursor::new(&nested), &fresh, &mut near(4)).unwrap();
+}
+
+// TASK-844: 20,000 paths can name 20,000,000 directories, so those that a layer is sure to make
+// count before it changes anything. A layer that fits is never refused for them.
+#[test]
+fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
+    use tar::EntryType::{Directory, Regular, Symlink};
+    for (layer, sure, made) in [
+        // Each directory counts once, with an entry of its own or without.
+        (
+            &[
+                ("a/b/c", Regular, ""),
+                ("a/b/d", Regular, ""),
+                ("a/x/", Directory, ""),
+            ][..],
+            5,
+            5,
+        ),
+        // `low` is in the layer below. A file there or at the root is left to the extraction.
+        (
+            &[
+                ("low/f", Regular, ""),
+                ("low/new/f", Regular, ""),
+                ("g", Regular, ""),
+            ],
+            2,
+            4,
+        ),
+        // `l/z` makes `z` a link to `t`, so `z/q` is `t/q`, and the paths do not count.
+        (
+            &[
+                ("t/q/f", Regular, ""),
+                ("l", Symlink, "."),
+                ("l/z", Symlink, "t"),
+                ("z/q/g", Regular, ""),
+            ],
+            0,
+            6,
+        ),
+    ] {
+        let tar = tar_shapes(layer);
+        let first = layer[0].0;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("low")).unwrap();
+        let scan = scan_layer(Cursor::new(&tar)).unwrap();
+        let (_, counted) = read_paths_two_ways(tmp.path(), &scan, &[]).unwrap();
+        assert_eq!(counted, sure, "{first}");
+        let near = |left| Applied {
+            made: MAX_IMAGE_ENTRIES - left,
+            ..Applied::default()
+        };
+        if sure > layer.len() as u64 {
+            apply_layer(Cursor::new(&tar), tmp.path(), &mut near(sure - 1)).unwrap_err();
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "{first}");
+        }
+        let mut applied = near(made);
+        apply_layer(Cursor::new(&tar), tmp.path(), &mut applied).unwrap();
+        assert_eq!(applied.made, MAX_IMAGE_ENTRIES, "{first}");
+    }
 }
 
 // TASK-516: the check for room before a layer changes anything only reads the count.
