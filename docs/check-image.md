@@ -180,9 +180,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
 - Findings that your own grype configuration ignores.
-- The packages of a Nix database that grype could not copy to `$TMPDIR`. For any other file that it could
-  not copy or unpack, the gate fails. See
-  [Files that syft and grype copy to `$TMPDIR`](#files-that-syft-and-grype-copy-to-tmpdir).
+- The packages of a Nix database that grype could not copy to `$TMPDIR`, and those in a damaged archive.
+  See [Files that syft and grype copy to `$TMPDIR`](#files-that-syft-and-grype-copy-to-tmpdir).
 
 ## Scan for vulnerabilities
 
@@ -222,6 +221,7 @@ The pack cannot see a loss in these cases:
 - syft or grype could not copy a Nix database (`/nix/var/nix/db/db.sqlite`) to `$TMPDIR`. Their log
   does not show it, so the gate passes without the Nix packages. Only the warning about `$TMPDIR` on
   standard error, before the scan, tells you.
+- An archive is damaged, so syft or grype cannot unpack it.
 
 ### Files without owner read access
 
@@ -612,8 +612,7 @@ The report prints in full before a failing gate exits `1`. The six gates are:
 ends in `_chk` counts, and a static binary reads `false`.
 
 `lint` judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
-RELRO for a static musl program, where nothing applies it. It only reads the file, so it does not prove
-how a file that was made to deceive it runs.
+RELRO for a static musl program, where nothing applies it.
 
 `lint` refuses a binary that [the loader can read in another
 way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.

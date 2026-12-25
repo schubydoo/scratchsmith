@@ -102,6 +102,8 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
         ));
     }
     if let Some(path) = elf.unreadable_interpreter(bytes) {
+        // A kernel takes no path of more than 4096 bytes, so a longer one is not worth its lines.
+        let path = &path[..path.len().min(4096)];
         let path = crate::display::escape_for_display(&String::from_utf8_lossy(path));
         return Some(format!(
             "its loader path (PT_INTERP) `{path}` is not UTF-8. Link it with another path"
