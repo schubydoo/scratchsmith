@@ -9,6 +9,7 @@
 
 mod archive;
 mod blobs;
+mod configs;
 #[cfg(test)]
 mod fixtures;
 mod headers;
@@ -23,14 +24,15 @@ mod walk;
 
 use self::archive::{read_archive, Layout};
 use self::blobs::{
-    blob, copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
+    copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
 };
-pub(crate) use self::headers::is_sparse;
+use self::configs::Configs;
+pub(crate) use self::headers::is_sparse_member;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
-use self::json::{checked_json, Doc};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::escape_tar_err;
-use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
+use self::limits::{gib, shown, Budget, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
+use self::tar_guard::TarGuard;
 use crate::display::printable;
 use crate::platform::Platform;
 use crate::report::{PrivilegedPath, UnpackReport};
@@ -80,7 +82,8 @@ fn run_within(
         hook(archive);
     }
 
-    let mut selected = select_manifest(&blobs, &index, platform)?;
+    let mut configs = Configs::new(&blobs);
+    let mut selected = select_manifest(&blobs, &mut configs, &index, platform)?;
     let manifest = &selected.manifest;
     // A multi-arch index (what `scratchsmith index` composes) has `manifests`, not `layers`.
     let Some(layers) = manifest["layers"].as_array() else {
@@ -93,7 +96,8 @@ fn run_within(
         bail!("image manifest has no layers");
     };
     if let Some(docker_manifest) = &docker_manifest {
-        let warning = docker_manifest_agrees(&blobs, &index, &selected, docker_manifest)?;
+        let warning =
+            docker_manifest_agrees(&blobs, &mut configs, &index, &selected, docker_manifest)?;
         selected.warnings.extend(warning);
     }
 
@@ -106,7 +110,7 @@ fn run_within(
             layers.len()
         );
     }
-    let diff_ids = diff_ids(&blobs, manifest, layers.len())?;
+    let diff_ids = diff_ids(&mut configs, manifest, layers.len())?;
     if diff_ids.is_none() && !layers.is_empty() {
         selected.warnings.push(
             "the image config names no layers in rootfs.diff_ids, so unpack did not compare the \
@@ -170,7 +174,7 @@ fn run_within(
 // Helm chart, which can be other data than a JSON object. That is safe to unpack: Docker does not run
 // it, and podman refuses it or runs the archive's own layers.
 fn diff_ids(
-    blobs: &Blobs,
+    configs: &mut Configs,
     manifest: &serde_json::Value,
     layers: usize,
 ) -> Result<Option<Vec<String>>> {
@@ -179,13 +183,8 @@ fn diff_ids(
             .as_str()
             .context("image manifest has no config descriptor")?,
     )?;
-    let config = blob(blobs, config)?;
-    if config.trim_ascii_start().first() != Some(&b'{') {
-        return Ok(None);
-    }
-    let config = checked_json(&config, Doc::Config).context("parsing image config")?;
     // Docker leaves the key out for an image with no layers, and Go can write null.
-    let ids = &config["rootfs"]["diff_ids"];
+    let ids = configs.diff_ids(config)?;
     if ids.is_null() || ids.as_array().is_some_and(Vec::is_empty) {
         return Ok(None);
     }
@@ -339,15 +338,22 @@ pub(crate) fn shown_archive_text(text: &str) -> String {
     shown(text, SHOWN_MAX)
 }
 
-/// `tar` with its extension entries bounded, for a layer and for another reader of an untrusted tar:
-/// the tar crate reads each long name and PAX header whole into memory. The caller bounds the whole
-/// stream. An error names `place`.
-pub(crate) fn bound_tar_meta<R: Read>(tar: R, place: &'static str) -> impl Read {
-    let budget = limits::Budget {
-        left: u64::MAX,
-        source: Source::File,
-    };
-    tar_guard::TarGuard::new(tar, &budget, place)
+// The most that `TarGuard` reads of a tar whose caller bounds the whole stream.
+const NO_BUDGET: Budget = Budget {
+    left: u64::MAX,
+    source: Source::File,
+};
+
+/// `tar`, a downloaded archive, with its extension entries bounded: the tar crate reads each long name
+/// and PAX header whole into memory. The caller bounds the whole stream.
+pub(crate) fn bound_archive_meta<R: Read>(tar: R) -> impl Read {
+    TarGuard::new(tar, &NO_BUDGET, "the archive")
+}
+
+// As `bound_archive_meta`, for a layer. It also refuses a PAX header that a container runtime reads
+// another way because of a value with a newline. An error names `place`.
+fn bound_tar_meta<R: Read>(tar: R, place: &'static str) -> TarGuard<R> {
+    TarGuard::new(tar, &NO_BUDGET, place).checking_pax()
 }
 
 // Run by `run_within` once `read_archive` has verified every blob, so a test can rewrite the

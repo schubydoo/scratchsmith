@@ -3,6 +3,7 @@ use crate::unpack::fixtures::{
     assert_escaped, blob_path, config_of, digest_of, hex_of, layer_descriptor, loads, oci_archive,
     padded, tar_of, test_image, test_image_with, TestImage, EVIL, TAR,
 };
+use crate::unpack::json::CONFIG_PARSES;
 use crate::unpack::limits::MAX_JSON_BYTES;
 use crate::unpack::{run, run_for};
 use std::path::{Path, PathBuf};
@@ -1522,21 +1523,80 @@ fn an_absent_image_hides_no_other_refusal() {
 }
 
 // TASK-807 (UNPACK-6): manifest.json can name one config in many items, and `unpack` read and
-// parsed it for each. The other read is of the config of the applied image.
+// parsed it for each. The other parse is of the config of the applied image.
 #[test]
-fn a_config_that_many_manifest_json_items_name_is_read_once() {
+fn a_config_that_many_manifest_json_items_name_is_parsed_once() {
     let tmp = tempfile::tempdir().unwrap();
     let (shown, other) = (test_image("amd64", "shown"), test_image("s390x", "other"));
     let mut loaded = vec![loads(&shown)];
     loaded.extend(vec![loads(&other); 50]);
     let loaded = serde_json::json!(loaded);
     let archive = docker_save(tmp.path(), &[&shown, &other], &loaded, &[]);
-    let before = CONFIG_READS.get();
+    let before = CONFIG_PARSES.get();
     let report = run(&archive, &tmp.path().join("out")).unwrap();
-    assert_eq!(CONFIG_READS.get() - before, 2);
+    assert_eq!(CONFIG_PARSES.get() - before, 2);
     // Named once, however many items name it.
     assert_eq!(
         report.warnings[1..],
         [other_image_warning("beside", &[&other])]
     );
+}
+
+// TASK-849: with `--platform` and no platform in the index, each manifest's config decides, and
+// `unpack` parsed a config again for each manifest that names it.
+#[test]
+fn a_config_that_many_manifests_name_is_parsed_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
+    let shared = test_image("s390x", "shared");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&shared.manifest).unwrap();
+    let mut blobs = vec![shown.manifest.clone(), shown.config, shown.layer];
+    blobs.extend([shared.config, shared.layer]);
+    let mut listed = vec![serde_json::json!({ "digest": digest_of(&shown.manifest) })];
+    for n in 0..50 {
+        manifest["annotations"] = serde_json::json!({ "n": n.to_string() });
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        listed.push(serde_json::json!({ "digest": digest_of(&manifest) }));
+        blobs.push(manifest);
+    }
+    let index = serde_json::json!({ "manifests": listed });
+    let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+    let archive = oci_archive(tmp.path(), &index, &refs);
+    let before = CONFIG_PARSES.get();
+    run_for(
+        &archive,
+        &tmp.path().join("out"),
+        Some(&"linux/amd64".parse().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(CONFIG_PARSES.get() - before, 2);
+
+    // Each of the 50 still counts as an image of its own.
+    let err = run_for(
+        &archive,
+        &tmp.path().join("out"),
+        Some(&"linux/s390x".parse().unwrap()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("50 images"), "{err}");
+}
+
+// TASK-849: the platform choice, the manifest.json check and the diff IDs share one parse of the
+// applied image's config. `Configs::platform` names the case in which a run that
+// succeeds parses it twice.
+#[test]
+fn the_config_of_the_applied_image_is_parsed_once() {
+    let amd64 = "linux/amd64".parse().unwrap();
+    let image = test_image("amd64", "shown");
+    for label in [None, Some("linux/amd64")] {
+        for platform in [None, Some(&amd64)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let loaded = serde_json::json!([loads(&image)]);
+            let archive = docker_save_on(tmp.path(), &[(&image, label)], &loaded, &[]);
+            let before = CONFIG_PARSES.get();
+            run_for(&archive, &tmp.path().join("out"), platform).unwrap();
+            assert_eq!(CONFIG_PARSES.get() - before, 1, "{label:?} {platform:?}");
+        }
+    }
 }

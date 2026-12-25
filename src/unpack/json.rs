@@ -31,6 +31,10 @@ const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
 // `annotations`, which it does read: Go puts them in a map, which matches case exactly and keeps the
 // last of a repeated key, as serde_json does.
 pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> {
+    #[cfg(test)]
+    if matches!(doc, Doc::Config) {
+        CONFIG_PARSES.set(CONFIG_PARSES.get() + 1);
+    }
     let raw: RawJson = serde_json::from_slice(bytes)?;
     let descriptors = |obj: &[(String, RawJson)]| -> Result<()> {
         for (key, value) in obj {
@@ -76,6 +80,11 @@ pub(super) fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> 
     }
     Ok(serde_json::from_slice(bytes)?)
 }
+
+// How many image configs `checked_json` has parsed, for a test.
+#[cfg(test)]
+thread_local!(pub(super) static CONFIG_PARSES: std::cell::Cell<usize> =
+    const { std::cell::Cell::new(0) });
 
 // Refuse a repeated key, or a key that Go reads as one of `known` though it is spelled another
 // way.
