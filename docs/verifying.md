@@ -161,8 +161,9 @@ lists them.
 
 ### With `scratchsmith verify`
 
-`scratchsmith verify` runs both checks below with cosign (cosign must be installed). It takes
-cosign's names for the identity and issuer flags:
+`scratchsmith verify` runs both checks below with cosign, which must be installed. Only cosign
+[2.6.3 or newer](#verifying-releases) finds a signature that cosign 3 made. The command takes cosign's
+names for the identity and issuer flags:
 
 ```sh
 scratchsmith verify ghcr.io/you/app@sha256:... \
