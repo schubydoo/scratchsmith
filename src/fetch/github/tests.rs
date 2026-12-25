@@ -436,6 +436,12 @@ fn an_archive_entry_that_is_not_one_plain_file_is_refused() {
         .append_pax_extensions([("GNU.sparse.major", &b"1"[..])])
         .unwrap();
     pax_sparse.append(&sparse, &b"data"[..]).unwrap();
+    // Nothing here compares how Go reads such a value, as `unpack` does for a layer.
+    let mut newline = tar::Builder::new(Vec::new());
+    newline
+        .append_pax_extensions([("SCHILY.xattr.user.a", &b"a\nb"[..])])
+        .unwrap();
+    newline.append(&sparse, &b"data"[..]).unwrap();
     let whole = tool(file, PROGRAM);
     for (tar, says) in [
         (
@@ -452,6 +458,7 @@ fn an_archive_entry_that_is_not_one_plain_file_is_refused() {
             "not a regular file",
         ),
         (pax_sparse.into_inner().unwrap(), "sparse file"),
+        (newline.into_inner().unwrap(), "malformed pax extension"),
         (
             tar_of(&[("bin/tool", file, PROGRAM), ("./bin//tool", file, b"x")]),
             "more than once",

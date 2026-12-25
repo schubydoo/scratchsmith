@@ -213,6 +213,9 @@ honors it.
 as zstd, stops the unpack with exit code `1`, and the message names the media type. The archive
 itself must not be compressed, so decompress an `app.oci.tar.gz` first.
 
+A successful `unpack` does not prove that `docker load` accepts the archive. `unpack` can read some
+malformed archives that `docker load` refuses.
+
 `unpack` creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or empty directory.
@@ -342,6 +345,8 @@ It also refuses an entry that a container runtime reads another way:
 - a file entry whose name ends in `/`
 - a repeated or empty PAX `path`, `linkpath` or `size`
 - a PAX `size` that is not a number or differs from the header's
+- in a layer, a PAX value with a newline that changes which name, link target, size or sparse record
+  `unpack` reads
 - an empty GNU long name or link
 - in a layer, a name with a zero byte, or a link whose target has one
 - a name prefix or mode that Go reads another way

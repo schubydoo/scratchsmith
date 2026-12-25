@@ -180,6 +180,8 @@ struct LayerSpec {
     // Rare on purpose (like `tamper`): an entry with a `..` part, or a hard link whose name climbs
     // above the root, after the others, which unpack must refuse. The unit tests check that
     // the refusal comes before the layer's whiteouts delete anything.
+    // Or a file whose PAX header holds a value with a newline. unpack may read it, but must refuse
+    // it if tar and Go then read another name.
     dotdot: u8,
 }
 
@@ -190,7 +192,8 @@ struct Built {
     extracted: usize,
     // A sparse entry, which unpack must refuse before it writes anything.
     sparse: bool,
-    // An entry with a `..` part, or a hard link above the root, which unpack must refuse.
+    // An entry with a `..` part, a hard link above the root, or a name that a newline in a PAX value
+    // hides from tar, which unpack must refuse.
     dotdot: bool,
 }
 
@@ -381,6 +384,14 @@ fn put_raw_link(ar: &mut tar::Builder<Vec<u8>>, name: &str, target: &str) {
     let _ = ar.append(&h, &b""[..]);
 }
 
+// An empty file after a PAX header of `records`.
+fn put_after_pax(ar: &mut tar::Builder<Vec<u8>>, records: &[u8]) {
+    let mut h = header(records.len() as u64, tar::EntryType::XHeader);
+    h.set_cksum();
+    let _ = ar.append(&h, records);
+    put_raw_name(ar, "cut", b"");
+}
+
 // Build one layer's uncompressed tar from its entries. Best-effort: a rejected entry is
 // skipped, never fatal.
 fn layer_tar(spec: &LayerSpec) -> Built {
@@ -449,11 +460,17 @@ fn layer_tar(spec: &LayerSpec) -> Built {
             extracted += usize::from(!marker);
         }
     }
-    let dotdot = matches!(spec.dotdot % 16, 5 | 6);
-    if spec.dotdot % 16 == 5 {
-        put_raw_name(&mut ar, "a/../../b", b"");
-    } else if dotdot {
-        put_raw_link(&mut ar, "b", "a/../../b");
+    let dotdot = matches!(spec.dotdot % 16, 5 | 6 | 8 | 9);
+    match spec.dotdot % 16 {
+        5 => put_raw_name(&mut ar, "a/../../b", b""),
+        6 => put_raw_link(&mut ar, "b", "a/../../b"),
+        7 => {
+            put_after_pax(&mut ar, b"27 SCHILY.xattr.user.a=a\nb\n12 path=pax\n");
+            extracted += 1;
+        }
+        8 => put_after_pax(&mut ar, b"13 comment=\n\n12 path=pax\n"),
+        9 => put_after_pax(&mut ar, b"25 comment=a\n12 path=pax\n"),
+        _ => {}
     }
     let mut tar = ar.into_inner().unwrap_or_default();
     if spec.trail % 16 == 3 {

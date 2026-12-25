@@ -325,6 +325,93 @@ fn a_malformed_pax_record_fails_the_layer() {
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 }
 
+// TASK-846: tar ends a record at the first newline, Go reads it by its length. Docker 29 loads each of
+// these.
+#[test]
+fn an_attribute_value_with_a_newline_unpacks() {
+    // CAP_DAC_OVERRIDE and CAP_FOWNER, and the same two bits of the next byte.
+    let one = "\u{1}\0\0\u{2}\n\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let two = "\u{1}\0\0\u{2}\n\n\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let capability = "SCHILY.xattr.security.capability";
+    for (records, name) in [
+        (vec![(capability, one)], "f"),
+        (vec![(capability, two)], "f"),
+        (vec![("path", "named"), (capability, two)], "named"),
+        (vec![(capability, one), ("path", "named")], "named"),
+        // The size that the tar header gives too.
+        (vec![(capability, one), ("size", "1")], "f"),
+        (vec![("SCHILY.xattr.user.a", "\n8 uid=0\n")], "f"),
+        (vec![("uname", "a\nb"), ("comment", "\n")], "f"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = raw_layer(vec![pax(&records), file("f", b"x")]);
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default())
+            .unwrap_or_else(|err| panic!("{records:?}: {err:#}"));
+        assert_eq!(std::fs::read(tmp.path().join(name)).unwrap(), b"x");
+        assert_eq!(std::fs::read(tmp.path().join("after")).unwrap(), b"a");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+}
+
+// TASK-846: a newline in a value can hide a record from tar, or show it one that Go does not read.
+#[test]
+fn a_newline_in_a_value_that_changes_what_tar_reads_refuses_the_layer() {
+    let other = "read another name, link target, size or sparse record";
+    for (records, want) in [
+        (vec![("comment", "a\n\nb"), ("path", "evil")], other),
+        (vec![("comment", "a\n13 path=evil")], other),
+        (vec![("comment", "a\n13 path=evil\nb")], other),
+        (
+            vec![("path", "a"), ("comment", "\n\n"), ("path", "b")],
+            other,
+        ),
+        (vec![("comment", "\n\n"), ("linkpath", "evil")], other),
+        (vec![("comment", "a\n17 linkpath=evil")], other),
+        (vec![("comment", "\n\n"), ("size", "512")], other),
+        (vec![("comment", "a\n12 size=512")], other),
+        (vec![("comment", "\n\n"), ("GNU.sparse.major", "1")], other),
+        (vec![("path", "evil\nname")], other),
+        // tar finds this record, but takes the size from the header.
+        (
+            vec![("comment", "a\nb"), ("size", "512")],
+            "read the entry's size as 512, not 0",
+        ),
+        // As without the newline.
+        (
+            vec![("comment", "a\nb"), ("path", "a"), ("path", "b")],
+            "`path` twice",
+        ),
+        (vec![("comment", "a\nb"), ("path", "")], "an empty `path`"),
+        (vec![("comment", "a\nb"), ("size", "x")], "not a number"),
+        (
+            vec![("comment", "a\nb"), ("GNU.sparse.major", "1")],
+            "refusing sparse entry",
+        ),
+    ] {
+        let err = refused(&raw_layer(vec![pax(&records), file("f", b"")]));
+        assert!(err.contains(want), "{records:?}: {err}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+    }
+    // Records that Go cannot split either.
+    let (h, body) = pax(&[("comment", "a\nb")]);
+    for tail in [&b"99 path=evil\n"[..], b"x", b"\n", b"7 =abc\n"] {
+        let mut h = h.clone();
+        let body = [&body[..], tail].concat();
+        h.set_size(body.len() as u64);
+        let err = refused(&raw_layer(vec![(h, body), file("f", b"")]));
+        assert!(err.contains("runtimes cannot read it either"), "{err}");
+    }
+    // The name is the GNU long name, if there is one.
+    let mut long = raw_name(b"././@LongLink", b"long\x1b[2J\0");
+    long.0.set_entry_type(tar::EntryType::GNULongName);
+    let bad = pax(&[("comment", "\n\n"), ("path", "evil")]);
+    let err = refused(&raw_layer(vec![long, bad, file("f", b"")]));
+    assert!(
+        err.contains("refusing entry \"long\\u{1b}[2J\" in a layer"),
+        "{err}"
+    );
+}
+
 // TASK-807 (UNPACK-1): Go cuts a long name at its first zero byte. tar kept the whole of it, so
 // unpack skipped `evil\0/.wh.` as a marker that names no file, where a runtime writes `evil`.
 #[test]

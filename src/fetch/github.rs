@@ -849,7 +849,7 @@ pub fn extract_member(
 ) -> Result<Member> {
     let escape = crate::unpack::escape_tar_err;
     let key = wanted.map(|path| member_key(path.as_bytes()).unwrap_or_default());
-    let mut archive = tar::Archive::new(crate::unpack::bound_tar_meta(tar, "the archive"));
+    let mut archive = tar::Archive::new(crate::unpack::bound_archive_meta(tar));
     let mut found: Option<Result<Member>> = None;
     let mut files = Names::default();
     let mut programs = Names::default();
@@ -917,7 +917,7 @@ fn copy_member<R: Read>(
             Some(Member { path, name })
         })
         .context("the path is absolute, has a `..` part or has no plain name")?;
-    if crate::unpack::is_sparse(entry)? {
+    if crate::unpack::is_sparse_member(entry)? {
         bail!("a sparse file, which scratchsmith does not read");
     }
     let size = entry.size();

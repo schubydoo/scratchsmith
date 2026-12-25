@@ -1,12 +1,13 @@
 //! Bound what the tar crate reads of an untrusted archive before its reader sees an entry.
 
-use super::limits::{gib, Budget, Source, MAX_PIPE_BYTES, META_MAX};
+use super::headers::{pax_records, refuse_misread_pax};
+use super::limits::{gib, shown, Budget, Refusal, Source, MAX_PIPE_BYTES, META_MAX, SHOWN_MAX};
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
 
 // What stands before an entry's data, as stored, for a caller that reads it as Go does
-// (`headers::read_as_go`). tar hands out neither a long name's own bytes nor a PAX header's.
+// (`headers::read_as_go`, `headers::go_owner`). tar hands out neither a long name's own bytes nor a PAX header's.
 #[derive(Default)]
 pub(super) struct Described {
     // The body of the GNU long name before the entry.
@@ -34,6 +35,8 @@ pub(super) struct TarGuard<R> {
     source: Source,
     // What it reads, for an error: "the archive" or "a layer".
     place: &'static str,
+    // Refuse a PAX header that `refuse_misread_pax` refuses.
+    check_pax: bool,
     // Where the next header or sparse extension block starts, while it still follows tar.
     next: Option<u64>,
     at: Block,
@@ -77,6 +80,7 @@ impl<R: Read> TarGuard<R> {
             max: budget.left,
             source: budget.source,
             place,
+            check_pax: false,
             next: Some(0),
             at: Block::Header,
             block: Vec::with_capacity(512),
@@ -84,6 +88,14 @@ impl<R: Read> TarGuard<R> {
             pending: None,
             before: Described::default(),
             entry: Rc::default(),
+        }
+    }
+
+    // For a layer. The outer archive reads each PAX header with `headers::read_as_go`.
+    pub(super) fn checking_pax(self) -> Self {
+        TarGuard {
+            check_pax: true,
+            ..self
         }
     }
 
@@ -188,6 +200,9 @@ impl<R: Read> TarGuard<R> {
             // tar hands this entry to its caller, with any PAX header before it. It refuses a
             // global header that follows a PAX header, long name or long link.
             self.pending = None;
+            if self.check_pax && !kind.is_pax_global_extensions() {
+                self.check_pax(header, size)?;
+            }
             self.entry.replace(Described {
                 size,
                 odd_sparse: kind.is_gnu_sparse()
@@ -221,6 +236,28 @@ impl<R: Read> TarGuard<R> {
         }
         self.after(end, size);
         Ok(())
+    }
+
+    // tar's own checks see only that a line is no record, so this one needs the stored bytes.
+    fn check_pax(&self, header: &tar::Header, size: u64) -> std::io::Result<()> {
+        let Some(body) = &self.before.pax else {
+            return Ok(());
+        };
+        refuse_misread_pax(body, size).map_err(|err| {
+            let name = match &self.before.long_name {
+                Some(name) => name.strip_suffix(b"\0").unwrap_or(name).into(),
+                None => header.path_bytes(),
+            };
+            let what = match pax_records(body) {
+                None => "a malformed PAX record on entry",
+                Some(_) => "entry",
+            };
+            std::io::Error::other(Refusal(format!(
+                "refusing {what} {} in {}: {err}",
+                shown(String::from_utf8_lossy(&name), SHOWN_MAX),
+                self.place
+            )))
+        })
     }
 
     // A sparse extension block that ends at `end`.

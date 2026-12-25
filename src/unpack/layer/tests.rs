@@ -1002,6 +1002,12 @@ fn the_reported_owner_is_the_one_a_runtime_reads() {
         owned("wide", 0o4755, 1000, 1000),
         pax(&[("uid", "")]),
         owned("void", 0o4755, 1000, 1000),
+        // TASK-846: past an empty line in a value, where tar reads no record.
+        pax(&[("comment", "a\n\nb"), ("uid", "3000000")]),
+        owned("hidden", 0o4755, 0, 1000),
+        // tar puts this ID over the header's.
+        pax(&[("comment", "a"), ("uname", "\n8 uid=0\n")]),
+        owned("shown", 0o4755, 1000, 1000),
     ]]);
     let unread = |path| PrivilegedPath {
         uid: None,
@@ -1012,7 +1018,9 @@ fn the_reported_owner_is_the_one_a_runtime_reads() {
         [
             unread("/bad"),
             privileged("/blank", 0o4755, 0, 1000),
+            privileged("/hidden", 0o4755, 3_000_000, 1000),
             unread("/neg256"),
+            unread("/shown"),
             privileged("/twice", 0o4755, 0, 4_000_000_000),
             unread("/under"),
             unread("/void"),

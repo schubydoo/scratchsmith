@@ -209,21 +209,24 @@ fn go_numeric(field: &[u8]) -> Option<i64> {
 // the last one if it is repeated, where tar takes the first. `None` where this cannot tell: the
 // value does not parse, the ID is -1, or the last record is empty, so that Go keeps the header's
 // value, which tar may have overwritten. For the same reason, a header field that Go refuses goes
-// unseen beside a PAX record that parses.
-pub(super) fn go_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<(Option<u32>, Option<u32>)> {
-    let old = e.header().as_old();
-    let (mut uid, mut gid) = (go_numeric(&old.uid), go_numeric(&old.gid));
-    if let Some(exts) = e.pax_extensions().map_err(escape_tar_err)? {
-        for ext in exts.flatten() {
-            let id = match ext.key_bytes() {
-                b"uid" => &mut uid,
-                b"gid" => &mut gid,
-                _ => continue,
-            };
-            *id = ext.value().ok().and_then(|v| v.parse().ok());
-        }
-    }
-    Ok((uid.and_then(chowned_id), gid.and_then(chowned_id)))
+// unseen beside a PAX record that parses, and a record that only tar sees, inside a value with a
+// newline, gives `None`. `read` holds the bytes before the entry.
+pub(super) fn go_owner(header: &tar::Header, read: &Described) -> (Option<u32>, Option<u32>) {
+    let old = header.as_old();
+    let body = read.pax.as_deref().unwrap_or_default();
+    let by_tar: Vec<_> = tar_records(body).collect();
+    // `scan_layer` passes some headers that Go cannot split, which tar reads to the first empty line.
+    let records = pax_records(body).unwrap_or_else(|| by_tar.clone());
+    let id = |key: &[u8], field: &[u8]| {
+        let named = |record: &&(&[u8], &[u8])| record.0 == key;
+        let id = match records.iter().rev().find(named) {
+            Some((_, value)) => std::str::from_utf8(value).ok()?.parse().ok()?,
+            None if by_tar.iter().any(|record| named(&record)) => return None,
+            None => go_numeric(field)?,
+        };
+        chowned_id(id)
+    };
+    (id(b"uid", &old.uid), id(b"gid", &old.gid))
 }
 
 // The ID that a file has after a runtime passes `id` to lchown, which keeps the low 32 bits. All of
@@ -406,7 +409,7 @@ fn go_entry<R: Read>(e: &tar::Entry<'_, R>, read: &Described) -> Result<GoEntry>
 
 // The records of a PAX header as Go splits them, each by its own length, so a value may hold
 // newlines, where tar ends a record at the first one. `None` for a header that Go cannot split.
-fn pax_records(mut body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+pub(super) fn pax_records(mut body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     let mut records = Vec::new();
     while !body.is_empty() {
         let space = body.iter().position(|&b| b == b' ')?;
@@ -427,11 +430,59 @@ fn pax_records(mut body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     Some(records)
 }
 
-// A GNU sparse entry, or a PAX one (formats 0.x and 1.0 mark a regular entry with
+// The records of a PAX header as the tar crate finds a name or a sparse mark in them: one a line, up to
+// the first empty line, without the lines that are no record.
+fn tar_records(body: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    tar::PaxExtensions::new(body)
+        .flatten()
+        .map(|record| (record.key_bytes(), record.value_bytes()))
+}
+
+// Refuse the PAX header `body` of a layer entry if the tar crate finds a line in it that is no record,
+// unless Go can split it and both read the same name, link target, size and sparse records
+// (TASK-846). Such a line is part of a value with a newline, as a binary `security.capability` can
+// hold. `size` is how many bytes tar takes the entry to store: it drops a `size` record that follows
+// such a line.
+pub(super) fn refuse_misread_pax(body: &[u8], size: u64) -> Result<()> {
+    if tar::PaxExtensions::new(body).all(|record| record.is_ok()) {
+        return Ok(());
+    }
+    let records = pax_records(body).context("container runtimes cannot read it either")?;
+    let matters = |(key, _): &(&[u8], &[u8])| {
+        matches!(*key, b"path" | b"linkpath" | b"size") || key.starts_with(b"GNU.sparse.")
+    };
+    let by_go = || records.iter().copied().filter(matters);
+    if !by_go().eq(tar_records(body).filter(matters)) {
+        bail!(
+            "a value with a newline makes container runtimes read another name, link target, size \
+             or sparse record"
+        );
+    }
+    let by_go = by_go()
+        .find(|(key, _)| *key == b"size")
+        .and_then(|(_, value)| std::str::from_utf8(value).ok()?.parse::<u64>().ok());
+    if let Some(by_go) = by_go.filter(|&n| n != size) {
+        bail!("container runtimes read the entry's size as {by_go}, not {size}");
+    }
+    Ok(())
+}
+
+// A GNU sparse entry of a layer, or a PAX one (formats 0.x and 1.0 mark a regular entry with
 // `GNU.sparse.*` records). tar does not expand the PAX kind, so it would write the sparse map
-// under a different name than the runtime does. A record that the tar crate cannot split fails,
-// also one that Go can, such as a value with a newline.
-pub(crate) fn is_sparse<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
+// under a different name than the runtime does. `refuse_misread_pax` has passed the PAX header.
+pub(super) fn is_sparse<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
+    let marked = |mut exts: tar::PaxExtensions<'_>| {
+        exts.any(|ext| ext.is_ok_and(|ext| ext.key_bytes().starts_with(b"GNU.sparse.")))
+    };
+    Ok(e.header().entry_type().is_gnu_sparse()
+        || e.pax_extensions()
+            .map_err(escape_tar_err)?
+            .is_some_and(marked))
+}
+
+// As `is_sparse`, for a file of a downloaded archive, whose PAX header nothing has checked. A record
+// that the tar crate cannot split fails, also one that Go can, such as a value with a newline.
+pub(crate) fn is_sparse_member<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<bool> {
     if e.header().entry_type().is_gnu_sparse() {
         return Ok(true);
     }

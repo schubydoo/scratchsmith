@@ -7,6 +7,7 @@ use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
     scan_layer, still_absent, HeaderDir,
 };
+use super::tar_guard::Described;
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
     stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked,
@@ -32,20 +33,14 @@ pub(super) struct SetId {
 }
 
 impl SetId {
-    // What the entry gives its path, or `None` without a setuid or setgid bit.
-    fn of<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<Option<Self>> {
-        let mode = e.header().mode().unwrap_or(0) & 0o7777;
-        if mode & 0o6000 == 0 {
-            return Ok(None);
-        }
-        let (uid, gid) = go_owner(e)?;
-        let symlink = e.header().entry_type().is_symlink();
-        Ok(Some(Self {
+    // What an entry of `kind` gives its path, or `None` without a setuid or setgid bit.
+    fn of((mode, uid, gid): ModeAndOwner, kind: tar::EntryType) -> Option<Self> {
+        (mode & 0o6000 != 0).then(|| Self {
             mode,
             uid,
             gid,
-            symlink,
-        }))
+            symlink: kind.is_symlink(),
+        })
     }
 }
 
@@ -285,7 +280,9 @@ pub(super) fn apply_layer<R: Read + Seek>(
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
     tar.rewind().context("reading the layer again")?;
-    let mut ar = tar::Archive::new(super::bound_tar_meta(tar, "a layer"));
+    let guard = super::bound_tar_meta(tar, "a layer");
+    let described = guard.entry();
+    let mut ar = tar::Archive::new(guard);
     ar.set_preserve_permissions(true);
     // Never apply setuid/setgid from the archive: extracted files belong to whoever runs
     // unpack, so a kept bit plants a setuid binary owned by that user (root, run as root).
@@ -310,7 +307,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
         if is_marker(&path) {
             continue;
         }
-        pass.extract_entry(&mut e, &path, applied)?;
+        let given = mode_and_owner(e.header(), &described.borrow());
+        pass.extract_entry(&mut e, &path, given, applied)?;
         count += 1;
     }
     Ok(count)
@@ -351,9 +349,9 @@ fn in_aufs_links(rel: &Path) -> bool {
 // The mode, user ID and group ID that an entry gives.
 type ModeAndOwner = (u32, Option<u32>, Option<u32>);
 
-fn mode_and_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<ModeAndOwner> {
-    let (uid, gid) = go_owner(e)?;
-    Ok((e.header().mode().unwrap_or(0) & 0o7777, uid, gid))
+fn mode_and_owner(header: &tar::Header, read: &Described) -> ModeAndOwner {
+    let (uid, gid) = go_owner(header, read);
+    (header.mode().unwrap_or(0) & 0o7777, uid, gid)
 }
 
 // A file that the layer stores in the AUFS link directory (TASK-862). Docker's storage drivers
@@ -409,11 +407,13 @@ struct Extraction<'a> {
 }
 
 impl Extraction<'_> {
-    // Write the entry `e`, which is not a marker, at its `path` in the image.
+    // Write the entry `e`, which is not a marker, at its `path` in the image. `given` is its own mode
+    // and owner.
     fn extract_entry<R: Read>(
         &mut self,
         e: &mut tar::Entry<'_, R>,
         path: &Path,
+        given: ModeAndOwner,
         applied: &mut Applied,
     ) -> Result<()> {
         let rel = entry_rel(path)?;
@@ -456,11 +456,11 @@ impl Extraction<'_> {
             applied,
         )?;
         // The mask clears the bits on disk; remember where, so the report can say so.
-        let setid = SetId::of(e)?;
+        let setid = SetId::of(given, kind);
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
             let target = hard_link_in_root(root, e, path, at)?;
-            self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
+            self.check_aufs_link(e, path, at, &target, given, &applied.aufs_files)?;
             link_mode(e, at, &target, setid, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else {
@@ -489,7 +489,7 @@ impl Extraction<'_> {
             applied.record(&image)?;
             let kept = Kept {
                 image,
-                given: mode_and_owner(e)?,
+                given,
                 replaced: self.kept.contains_key(&name),
             };
             self.kept.insert(name, kept);
@@ -531,6 +531,7 @@ impl Extraction<'_> {
         path: &Path,
         at: Place<'_>,
         target: &Path,
+        given: ModeAndOwner,
         aufs_files: &HashSet<DirId>,
     ) -> Result<()> {
         let (src, parent, name) = hard_link_rel(e, path)?;
@@ -551,7 +552,7 @@ impl Extraction<'_> {
         let Some(kept) = self.kept.get(&name) else {
             return Ok(());
         };
-        if kept.image != target || kept.replaced || kept.given != mode_and_owner(e)? {
+        if kept.image != target || kept.replaced || kept.given != given {
             bail!(
                 "refusing hard link {} to {}: some container runtimes give it the content, mode \
                  and owner of the AUFS file {}, which can differ from the link's",

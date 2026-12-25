@@ -1633,7 +1633,13 @@ entry anyway.
 
 Now `unpack` refuses a layer with a malformed PAX record, and exits `1`. It refuses the layer
 before it writes any file from it, and the error names the entry. Docker's tar reader refuses
-such a record too, so no working image has one.
+such a record too.
+
+Through 2.7.4, `unpack` also took each newline as the end of a record. So it refused a layer with a
+newline in the value of a record, which Docker loads. The binary value of the `security.capability`
+attribute can hold such a byte. Now `unpack` reads that layer too. It still refuses the layer if the
+newline makes `unpack` and Docker read another name, link target, size or sparse record, such as a
+value with an empty line before a `path` record.
 
 Through 2.5.0, `unpack` also read some well-formed records differently from Docker:
 

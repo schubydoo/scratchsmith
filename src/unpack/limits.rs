@@ -87,12 +87,28 @@ pub(super) struct Budget {
 pub(super) const META_MAX: u64 = 1024 * 1024;
 
 // tar quotes archive bytes (entry paths, link names, raw header fields) in its own errors, so
-// escape the whole cause chain before it joins ours. It is a whole message, so no quotes.
+// escape the whole cause chain before it joins ours. It is a whole message, so no quotes. A `Refusal`
+// is ours already.
 pub(crate) fn escape_tar_err(err: std::io::Error) -> anyhow::Error {
+    if let Some(Refusal(text)) = err.get_ref().and_then(|err| err.downcast_ref()) {
+        return anyhow::Error::msg(text.clone());
+    }
     let err = anyhow::Error::from(err);
     let (text, cut) = bounded(format_args!("{err:#}"), TAR_ERR_MAX);
     anyhow::Error::msg(text + &cut)
 }
+
+// An error that passes through the tar crate, its archive text escaped with `shown`.
+#[derive(Debug)]
+pub(super) struct Refusal(pub(super) String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 // Archive text for an error line: escaped, bounded, and quoted. Escaping stops a forged line;
 // the quotes show where the archive's words end, so a name cannot forge words of ours inside

@@ -24,12 +24,13 @@ use self::archive::{read_archive, Layout};
 use self::blobs::{
     blob, copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
 };
-pub(crate) use self::headers::is_sparse;
+pub(crate) use self::headers::is_sparse_member;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
 use self::json::{checked_json, Doc};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::escape_tar_err;
-use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
+use self::limits::{gib, shown, Budget, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
+use self::tar_guard::TarGuard;
 use crate::display::printable;
 use crate::platform::Platform;
 use crate::report::{PrivilegedPath, UnpackReport};
@@ -338,15 +339,22 @@ pub(crate) fn shown_archive_text(text: &str) -> String {
     shown(text, SHOWN_MAX)
 }
 
-/// `tar` with its extension entries bounded, for a layer and for another reader of an untrusted tar:
-/// the tar crate reads each long name and PAX header whole into memory. The caller bounds the whole
-/// stream. An error names `place`.
-pub(crate) fn bound_tar_meta<R: Read>(tar: R, place: &'static str) -> impl Read {
-    let budget = limits::Budget {
-        left: u64::MAX,
-        source: Source::File,
-    };
-    tar_guard::TarGuard::new(tar, &budget, place)
+// The most that `TarGuard` reads of a tar whose caller bounds the whole stream.
+const NO_BUDGET: Budget = Budget {
+    left: u64::MAX,
+    source: Source::File,
+};
+
+/// `tar`, a downloaded archive, with its extension entries bounded: the tar crate reads each long name
+/// and PAX header whole into memory. The caller bounds the whole stream.
+pub(crate) fn bound_archive_meta<R: Read>(tar: R) -> impl Read {
+    TarGuard::new(tar, &NO_BUDGET, "the archive")
+}
+
+// As `bound_archive_meta`, for a layer. It also refuses a PAX header that a container runtime reads
+// another way because of a value with a newline. An error names `place`.
+fn bound_tar_meta<R: Read>(tar: R, place: &'static str) -> TarGuard<R> {
+    TarGuard::new(tar, &NO_BUDGET, place).checking_pax()
 }
 
 // Run by `run_within` once `read_archive` has verified every blob, so a test can rewrite the
