@@ -2729,6 +2729,8 @@ more than one release is under each of them, with the part that changed.</p>
 </li>
 <li>Changed in 2.7.4:<ul>
 <li><a href="#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  a path through a link of your own</li>
 <li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
   a file whose path starts with <code>/gomodule-</code>, and an archive with a name of about 245
   bytes or more</li>
@@ -3016,6 +3018,11 @@ root while <code>pack</code> runs, so no working pack depends on it.</p>
 with no swap. This was the case for a kept link under a directory in the root that links to a
 place the root lacks. Since 2.6.2, such a source fails the pack with exit <code>1</code>. A root is a tree
 of the target system, where such a link is broken anyway.</p>
+<p>A link of your own: through 2.7.3, the path of the binary, an <code>--add-binary</code> or an <code>--add-file</code> could
+go through a link outside the root to a link in the root. If that link led out of the root, <code>pack</code>
+took the host's file, and so did <code>graph</code> for the binary. Since 2.7.4, the root's own file is taken,
+or the command fails with exit <code>1</code> if the root does not have it. If you want the host's file, give
+its own path.</p>
 </details>
 <details id="sysroot-package-database">
 <summary>

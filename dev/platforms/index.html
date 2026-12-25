@@ -1257,10 +1257,11 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   <code>DIR</code>. For <code>pack github</code>, that is <code>DIR/usr/local/bin</code>. For <code>pack go</code>, it is the temporary directory
   of the build <a href="../deprecations/#go-relative-include">until 3.0</a>.</li>
 <li>The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. The binary loses the <code>DIR</code>
-  prefix in the image, and outside <code>DIR</code> it keeps its own path. A link at one of these
-  paths under <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at
-  <code>DIR</code>, and <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a
-  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.</li>
+  prefix in the image, and outside <code>DIR</code> it keeps its own path. A link under <code>DIR</code> on one of these
+  paths is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>, and
+  <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a link, <code>pack</code>
+  or <code>graph</code> fails with exit <code>1</code>. The same holds if your own link leads to a link under <code>DIR</code>, unless
+  your link ends in <code>DIR</code> on the host: then the path goes on from there.</li>
 <li>Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
   directory, a copy for another arch, or one in a directory whose name holds <code>:</code>. The notes,
   hints and warnings about such copies follow links the same way. So a link under <code>DIR</code> that
