@@ -2060,7 +2060,7 @@ another architecture runs under an emulator, as
 </tr>
 <tr>
 <td><code>no-relro</code></td>
-<td>it has no RELRO</td>
+<td>it has no RELRO entry, or one that <a href="../security-changes/#a-binary-whose-relro-entry-protects-no-page">protects no page</a></td>
 </tr>
 <tr>
 <td><code>partial-relro</code></td>
@@ -2072,16 +2072,19 @@ another architecture runs under an emulator, as
 </tr>
 <tr>
 <td><code>no-canary</code></td>
-<td>it imports no stack-protector guard</td>
+<td>it names no stack-protector guard</td>
 </tr>
 <tr>
 <td><code>no-fortify</code></td>
-<td>it imports no <code>*_chk</code> wrapper</td>
+<td>it names no <code>*_chk</code> function</td>
 </tr>
 </tbody>
 </table>
-<p><code>canary</code> and <code>fortify</code> mean the binary imports the guard or a <code>*_chk</code> wrapper, so a static binary
-reads <code>false</code>.</p>
+<p><code>lint</code> reads <code>canary</code> and <code>fortify</code> only from the names in the dynamic symbol table. Any name there that
+ends in <code>_chk</code> counts, and a static binary reads <code>false</code>.</p>
+<p><code>lint</code> judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
+RELRO for a static musl program, where nothing applies it. It only reads the file, so it does not prove
+how a file that was made to deceive it runs.</p>
 <p><code>lint</code> refuses a binary that a kernel can load by <a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">another layout than the binary
 declares</a>: it prints no
 report and exits <code>1</code>.</p>

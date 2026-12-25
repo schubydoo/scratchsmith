@@ -847,6 +847,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-binary-whose-relro-entry-protects-no-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary whose RELRO entry protects no page
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-binary-that-loads-by-another-layout-than-it-declares" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1839,6 +1850,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-binary-whose-relro-entry-protects-no-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary whose RELRO entry protects no page
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-binary-that-loads-by-another-layout-than-it-declares" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2706,6 +2728,7 @@ more than one release is under each of them, with the part that changed.</p>
 </ul>
 </li>
 <li>Changed in 2.7.4:<ul>
+<li><a href="#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
 <li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
   a file whose path starts with <code>/gomodule-</code>, and an archive with a name of about 245
   bytes or more</li>
@@ -2918,6 +2941,16 @@ one executable passed the gate, though its stack is executable when it runs.</p>
 stack executable. Such a binary reports <code>nx: false</code> in <code>--format json</code> and fails
 <code>--fail-on no-nx</code> with exit <code>1</code>. Linkers write a single <code>PT_GNU_STACK</code> entry, so no working gate
 depends on the old reading.</p>
+</details>
+<details>
+<summary>
+<h3 id="a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page<a class="headerlink" href="#a-binary-whose-relro-entry-protects-no-page" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The loaders of glibc and musl make the range of the last <code>PT_GNU_RELRO</code> entry read-only, with both ends
+rounded down to a page. If no page is left, they protect nothing. Through 2.7.3, <code>lint</code> counted any
+entry, so such a binary passed <code>--fail-on no-relro</code> and could pass <code>--fail-on partial-relro</code>. Now <code>lint</code>
+reports <code>RELRO: none</code> for it, and both gates exit <code>1</code>. Linkers write one entry, which leaves at least one
+page of 4 KiB, so no working gate depends on the old reading.</p>
 </details>
 <details>
 <summary>

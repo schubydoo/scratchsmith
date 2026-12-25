@@ -1996,7 +1996,7 @@ around the refusal if there is one. The cases are in eight groups, by what the c
 <tr>
 <td><a href="../security-changes/#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a></td>
 <td><code>pack</code>, <code>graph</code>, <code>lint</code></td>
-<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by</td>
+<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, a library beside the temporary directory of a Go build, an executable stack, a RELRO entry that protects no page, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#a-sysroot">A sysroot</a></td>
@@ -2225,6 +2225,7 @@ starts with <code>ld.so.</code> or <code>ld64.so.</code>. The library's soname m
 <li><a id="a-library-loader-or-included-file-swapped-while-pack-runs"></a><a id="a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs"></a><a href="../security-changes/#a-library-loader-or-included-file-swapped-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a></li>
 <li><a id="library-through-the-directory-of-a-go-build"></a><a id="a-library-found-through-the-temporary-directory-of-a-go-build"></a><a href="../security-changes/#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
 <li><a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a><a href="../security-changes/#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable">A binary whose later <code>PT_GNU_STACK</code> entry makes the stack executable</a></li>
+<li><a id="a-binary-whose-relro-entry-protects-no-page"></a><a href="../security-changes/#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
 <li><a id="a-binary-that-loads-by-another-layout-than-it-declares"></a><a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
 </ul>
 </li>
