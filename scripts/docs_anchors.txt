@@ -197,6 +197,7 @@ docs/deprecations.md#an-output-directory-that-another-user-can-change-the-pack-m
 docs/deprecations.md#an-output-directory-that-cannot-be-listed
 docs/deprecations.md#an-output-directory-that-something-else-changes-while-pack-runs
 docs/deprecations.md#checksums-signed-from-another-branch
+docs/deprecations.md#cosign-variable-in-verify
 docs/deprecations.md#denied-library-under-another-name
 docs/deprecations.md#deprecated-input-shapes
 docs/deprecations.md#deprecations

@@ -161,6 +161,8 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.4:
+    - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
 
 </details>
 
@@ -1109,6 +1111,31 @@ end stays open, as before. To close it, give each alternative its own `$`, or wr
 If you want an alternative to match further in, say so in the pattern. For example, write
 `^https://github\.com/you/|^.*@example\.com$` in place of
 `^https://github\.com/you/|@example\.com$`.
+
+</details>
+
+<details markdown="1" id="cosign-variable-in-verify">
+<summary markdown="block">
+
+### A cosign variable that replaces what `verify` checks
+
+</summary>
+
+cosign reads an option that is not on its command line from an environment variable, such as
+`COSIGN_KEY` for `--key`. Through 2.7.3, `verify` passed all these variables on. Some replace the
+identity, the issuer or the image to check, so `verify` could exit `0` for a signer or an image that
+cosign had not checked.
+
+Now `verify` runs cosign without these variables, for the signature and for the `--sbom` attestation:
+
+- `COSIGN_KEY` and `COSIGN_SK`
+- `COSIGN_CERTIFICATE_IDENTITY`, `COSIGN_CERTIFICATE_IDENTITY_REGEXP` and
+  `COSIGN_CERTIFICATE_OIDC_ISSUER_REGEXP`
+- `COSIGN_CHECK_CLAIMS`, `COSIGN_LOCAL_IMAGE` and `COSIGN_ATTACHMENT`
+
+If the signer that you name did not sign the image, `verify` exits `1`. To check a signature by a key,
+which has no identity, run `cosign verify --key`. All other variables still reach cosign, such as
+`COSIGN_TRUSTED_ROOT` and `SIGSTORE_ROOT_FILE` for a private Sigstore.
 
 </details>
 
