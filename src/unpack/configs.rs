@@ -1,5 +1,6 @@
 //! The image configs that `unpack` reads. Many manifests can name one config, which can hold 4 MiB,
-//! so each is parsed once (TASK-849).
+//! so the platform of each comes from one parse (TASK-849). `diff_ids` can need a second parse, of the
+//! config of the image to apply only.
 
 use super::blobs::{blob, Blobs};
 use super::json::{checked_json, Doc};
@@ -33,7 +34,8 @@ impl Parts {
 pub(super) struct Configs<'a> {
     blobs: &'a Blobs,
     platforms: HashMap<String, Parts>,
-    // The digest and the `rootfs.diff_ids` of the last config that a caller asked to keep.
+    // The digest and the `rootfs.diff_ids` of the last config that a caller asked to keep at its
+    // first parse.
     kept: Option<(String, serde_json::Value)>,
 }
 
@@ -47,8 +49,12 @@ impl<'a> Configs<'a> {
     }
 
     // The platform that the config names. `keep` says whether the image can be the one to apply, so
-    // that `diff_ids` does not parse its config again. A config that was read before is not read
-    // again: its platform comes from bytes that matched the digest.
+    // that `diff_ids` does not parse its config again. It counts only at the first parse of a config.
+    // So `diff_ids` parses again if the index gives the image to apply another platform than its config
+    // does, and gives none for another image with the same config. Holding the diff IDs of every
+    // config would avoid that, but their number has no bound.
+    // A config that was read before is not read again: its platform comes from bytes that matched the
+    // digest.
     pub(super) fn platform(
         &mut self,
         digest: &str,
@@ -60,7 +66,7 @@ impl<'a> Configs<'a> {
         }
     }
 
-    // As `platform`, but always reads the blob and checks its size and digest.
+    // As `platform`, `keep` included, but always reads the blob and checks its size and digest.
     pub(super) fn checked_platform(
         &mut self,
         digest: &str,

@@ -376,7 +376,7 @@ fn many_deep_paths_under_the_limits_do_not_multiply_in_memory() {
 }
 
 // TASK-849: `--platform` keeps the platform of each config that it reads, not the parsed config. The
-// 32 configs are 8 MiB of text, and well over the bound once parsed.
+// 32 configs are over 9 MiB of text, and well over the bound once parsed.
 #[test]
 fn many_different_configs_are_not_held_in_memory() {
     let tmp = scratch();
