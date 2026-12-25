@@ -332,3 +332,5 @@ Scratchsmith follows [Semantic Versioning](https://semver.org/).
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) lists
 what stays stable within a major version, what can change in any release, and how a stable surface
 changes.
+
+<!-- CI trial -->
