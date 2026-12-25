@@ -3762,13 +3762,13 @@ match two images. An example is an <code>armhf</code> image beside an <code>arm/
 library, which matches a key in any case. Through 2.5.0, <code>unpack</code> matched keys exactly, so a
 manifest with both <code>layers</code> and <code>Layers</code> named one list of layers to <code>unpack</code> and another to a
 runtime.</p>
-<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an index, manifest, descriptor, platform, image config or
-<code>manifest.json</code> item that gives a key it reads in another case, or any key twice. Other objects,
-such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
-case. Docker still runs an image from a tool that does not, and <code>unpack</code> has no way around the refusal.
-If you build the image, write each key once, in its spec case.</p>
+<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an index, manifest, descriptor, platform, image config,
+<code>rootfs</code> in an image config or <code>manifest.json</code> item that gives a key it reads in another case, or any
+key twice. Other objects, such as labels and annotations, may hold any keys. Image tools write each key
+once, in its spec case. Docker still runs an image from a tool that does not, and <code>unpack</code> has no way
+around the refusal. If you build the image, write each key once, in its spec case.</p>
 <p>Through 2.7.1, <code>unpack</code> did not read the <code>annotations</code> key of a descriptor, so it accepted that key in
-another case. Now it refuses that too.</p>
+another case. It did not read the <code>rootfs</code> of an image config either. Now it refuses both too.</p>
 </details>
 <details>
 <summary>
