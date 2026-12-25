@@ -261,13 +261,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         refuse_zero_byte(&e, "a layer")?;
         let path = e.path()?.into_owned();
         charge_path(&path, &mut path_bytes)?;
-        let sparse = is_sparse(&mut e).with_context(|| {
-            format!(
-                "refusing a malformed PAX record on entry {} in a layer",
-                shown(path.display(), SHOWN_MAX)
-            )
-        })?;
-        if sparse {
+        if is_sparse(&mut e)? {
             bail!(
                 "refusing sparse entry {} in a layer",
                 shown(path.display(), SHOWN_MAX)

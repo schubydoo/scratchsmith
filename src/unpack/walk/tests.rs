@@ -179,8 +179,9 @@ fn a_root_that_cannot_be_opened_keeps_the_walks_message() {
     assert_eq!(format!("{err}"), want);
 }
 
-// TASK-466: each case that the fast path cannot answer reaches the walk, with the walk's
-// result or error. Without the fallback, each of these fails with the openat2 error.
+// TASK-466: each of these cases reaches the walk, with the walk's result or error. Without the
+// fallback, each fails with the openat2 error. A path with only missing parts at its end does not
+// reach the walk: `make_missing` makes it.
 fn falls_back(layers: &[&[(&str, tar::EntryType, &str)]]) -> (tempfile::TempDir, Result<()>) {
     allow_fast_path();
     let tmp = tempfile::tempdir().unwrap();

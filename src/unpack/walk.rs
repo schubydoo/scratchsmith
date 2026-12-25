@@ -114,6 +114,7 @@ fn open_beneath(at: BorrowedFd<'_>, rel: &Path) -> rustix::io::Result<OwnedFd> {
 // half a minute for 20,000 paths with 1,000 parts each (TASK-844). The rest is made from there as the
 // walk makes it. `None` leaves the path to the walk, with nothing made yet.
 fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
+    let opening = || opening_in(root.path, rel);
     // From the parts, so that a `.` part drops out.
     let rel: PathBuf = rel.components().collect();
     let bytes = rel.as_os_str().as_bytes();
@@ -131,7 +132,6 @@ fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
     if missing.len() > MAX_DIRS_PER_ENTRY {
         return Ok(None);
     }
-    let opening = || opening_in(root.path, &rel);
     let mut made = 0;
     for &end in missing {
         let at = dir.as_ref().map_or(root.fd, |fd| fd.as_fd());
@@ -199,7 +199,8 @@ fn plain_parts(rel: &Path) -> bool {
 }
 
 // Set by SCRATCHSMITH_TEST_FORCE_WALK=1 for a whole test run, so the walk keeps its coverage
-// of paths whose parts all exist. The tests of the fast path itself clear it.
+// of the paths that openat2 answers and of those that `make_missing` makes. The tests of the fast
+// path itself clear it.
 #[cfg(test)]
 thread_local!(static UNPACK_FORCE_WALK: std::cell::Cell<bool> = std::cell::Cell::new(
     std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1")

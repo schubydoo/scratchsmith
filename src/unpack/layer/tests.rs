@@ -1192,7 +1192,7 @@ fn the_entries_an_image_makes_stop_at_the_limit() {
 // count before it changes anything. A layer that fits is never refused for them.
 #[test]
 fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
-    use tar::EntryType::{Directory, Regular, Symlink};
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
     for (layer, sure, made) in [
         // Each directory counts once, with an entry of its own or without.
         (
@@ -1234,6 +1234,42 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
             ],
             0,
             6,
+        ),
+        // `l/a` is a file beneath the link, and what follows it still lies beneath the link.
+        (
+            &[
+                ("l", Symlink, "."),
+                ("l/a", Regular, ""),
+                ("l/p/q/r/s/t", Regular, ""),
+                ("p/q/r/s/u", Regular, ""),
+            ],
+            5,
+            8,
+        ),
+        // A hard link to the link `s` makes `z` a link too.
+        (
+            &[
+                ("s", Symlink, "t"),
+                ("l", Symlink, "."),
+                ("l/z", Link, "s"),
+                ("z/q/r/g", Regular, ""),
+                ("t/q/r/h", Regular, ""),
+            ],
+            0,
+            8,
+        ),
+        // `l/z` is a file first, and the later entry makes it a link.
+        (
+            &[
+                ("s", Symlink, "t"),
+                ("l", Symlink, "."),
+                ("l/z", Regular, ""),
+                ("l/z", Symlink, "t"),
+                ("z/q/r/g", Regular, ""),
+                ("t/q/r/h", Regular, ""),
+            ],
+            0,
+            9,
         ),
     ] {
         let tar = tar_shapes(layer);
