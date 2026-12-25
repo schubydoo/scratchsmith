@@ -66,6 +66,15 @@ fn replay_registry_parse() {
         let _ = scratchsmith::registry::parse_child_config(&b, "fuzz");
         let _ = scratchsmith::registry::manifest_kind(&b);
         let _ = scratchsmith::registry::select_token(&b, "fuzz");
+        let _ = scratchsmith::supplychain::require_signature(&b);
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_registry_text() {
+    for b in corpus("registry_text") {
+        let _ = scratchsmith::registry::shown(&String::from_utf8_lossy(&b));
     }
 }
 
