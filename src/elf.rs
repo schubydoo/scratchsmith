@@ -291,9 +291,10 @@ impl<'a> Elf<'a> {
             || self.is_elsewhere(table.p_vaddr, table.p_offset, to.min(rest.len()) as u64)
     }
 
-    /// Whether the names of these entries lie in the segments, so that a loader can go on with them.
-    /// In a separate debug file, the table can be any bytes, which seldom do. With no `DT_STRTAB`,
-    /// glibc stops, and musl reads the names from address 0. Then they also have to be text.
+    /// Whether the names of these entries lie in the pages of the segments, so that a loader can go
+    /// on with them. In a separate debug file, the table can be any bytes, which seldom do. With no
+    /// `DT_STRTAB`, glibc stops, and musl reads the names from address 0. Then they also have to be
+    /// text.
     fn has_places<I>(&self, bytes: &[u8], entries: impl Fn() -> I) -> bool
     where
         I: Iterator<Item = Dyn>,
@@ -762,6 +763,7 @@ pub fn assert_reads_as_goblin(bytes: &[u8]) {
 
 /// For the tests and the fuzz targets, not a stable API: panics if this reader accepts the dynamic
 /// table of `bytes`, and the kernel with glibc, glibc alone or musl reads other names or flags in it.
+/// It does not check a table with no string table.
 ///
 /// # Panics
 ///
