@@ -575,6 +575,53 @@ fn an_added_library_led_to_a_file_that_is_added_too_packs() {
     }
 }
 
+// The other library needs the added one too, so its walk leads back to the added file.
+#[test]
+fn an_added_library_in_a_cycle_gets_the_copy_that_the_program_leads_it_to() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    // With an RPATH of its own to the other library, or only the program's.
+    for own in [true, false] {
+        let tree = PluginTree::new();
+        let shared = ["-shared", "-fPIC"];
+        let [plugin, other] = ["plugins/plugin.so", "deps/other.so"].map(|name| tree.at(name));
+        let dirs = [tree.at("plugins"), tree.at("deps")];
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}:{}", dirs[0], dirs[1]);
+        let mut args = shared.to_vec();
+        if own {
+            args.push(&rpath);
+        } else {
+            let all = format!("{rpath}:{}", tree.at("priv"));
+            tree.build("app", "int main(void) { return 0; }", &[&all]);
+        }
+        let needs = |soname, file| [&args[..], &[soname, file]].concat();
+        let names = ["-Wl,-soname,plugin.so", "-Wl,-soname,other.so"];
+        tree.build(
+            "plugins/plugin.so",
+            "",
+            &[&shared[..], &names[..1]].concat(),
+        );
+        tree.build("deps/other.so", "", &needs(names[1], &plugin));
+        tree.build_needer("plugins/plugin.so", "", &needs(names[0], &other));
+
+        let copied = |args: &[&str]| {
+            let packed = tree.pack_with(&[], args);
+            assert_eq!(packed, (true, false, String::new()), "{own} {args:?}");
+            for file in [&plugin, &other] {
+                let staged = std::fs::read(format!("{}{file}", tree.at("rootfs"))).unwrap();
+                assert_eq!(staged, std::fs::read(file).unwrap(), "{own} {args:?}");
+            }
+        };
+        copied(&["--add-binary", &plugin]);
+        for flag in ["--add-binary", "--add-file"] {
+            copied(&["--add-binary", &plugin, flag, &other]);
+            copied(&[flag, &other, "--add-binary", &plugin]);
+        }
+    }
+}
+
 // Alone it finds glibc's libm, and the program leads it to one without the symbol versions.
 #[test]
 fn an_added_library_led_to_a_copy_without_its_versions_packs_with_a_warning() {

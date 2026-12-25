@@ -276,7 +276,8 @@ fail `--deny` or `--require`, or one at whose path you add another file with `--
 `--add-binary`. If another program leads the library to copies that `pack` accepts, it stages those,
 with no warning. If the search for the library alone fails too, `pack` fails, with one exception: if
 the library names no loader, and a program leads it to copies that only lack a needed symbol version,
-`pack` stages those and warns.
+`pack` stages those and warns. A library that names a loader must also find all that it needs alone,
+or `pack` fails.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails

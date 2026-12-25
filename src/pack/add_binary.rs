@@ -256,9 +256,18 @@ fn without_placed(
         taken.extend(links.map(|name| at(&lib.path.with_file_name(name))));
         taken.push(at(&lib.path));
     }
+    // In a cycle, an edge leads back to the added library itself, which `libs` does not hold.
+    let is_itself = |path: &Path, to: &Path| {
+        let same = |file: &Placed| file.real.as_deref() == Some(to);
+        let there = |file: &Placed| file.dst == path || file.dst_real == path;
+        !libs.iter().any(|lib| lib.path == to)
+            && placed.iter().any(|file| same(file) && there(file))
+    };
     let opened = walk.opened_paths();
     let opened = opened.filter(|(_, _, to)| !theirs.iter().any(|lib| lib.path == *to));
-    taken.extend(opened.map(|(_, path, _)| at(&path)));
+    let opened = opened.map(|(_, path, to)| (at(&path), to));
+    let opened = opened.filter(|(path, to)| !is_itself(path, to));
+    taken.extend(opened.map(|(path, _)| path));
     let clash = |file: &&Placed| {
         let meets = |dst: &Path| {
             let mut taken = taken.iter();

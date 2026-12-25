@@ -415,6 +415,8 @@ struct Object {
     file: PathBuf,
     // Each an index of `PluginCase::names`.
     needs: Vec<usize>,
+    // It needs the plugin too, so the two form a cycle.
+    needs_plugin: bool,
     runpath: bool,
     paths: Vec<String>,
 }
@@ -426,6 +428,7 @@ struct PluginCase {
     plugin: Object,
     // The plugin has a PT_INTERP, as libcap.so.2 has.
     plugin_starts: bool,
+    plugin_soname: bool,
     app: Object,
     // A second program that opens the plugin.
     tool: Option<Object>,
@@ -493,10 +496,27 @@ fn generate_plugin_case(rng: &mut Rng, root: &Path) -> PluginCase {
             }
         }
     }
+    let plugin_starts = rng.chance(20);
+    let plugin_soname = rng.chance(50);
+    // `pack` refuses to add a plugin that a program links, so no program needs a library that leads
+    // to it.
+    let linked = |program: &Object| program.needs.iter().min().copied();
+    let programs = [Some(&app), tool.as_ref()].into_iter().flatten();
+    let free = programs.filter_map(linked).min().unwrap_or(count);
+    for copy in names[..free].iter_mut().flat_map(|(_, copies)| copies) {
+        copy.needs_plugin = rng.chance(30);
+        if copy.needs_plugin {
+            // `pack` does not see that a loaded DT_SONAME meets the need, so there the path must.
+            let own = plugin_soname || rng.chance(50);
+            let object = if own { copy } else { &mut app };
+            add_entry(rng, root, object, &["plugins".to_string()]);
+        }
+    }
     PluginCase {
         names,
         plugin,
-        plugin_starts: rng.chance(20),
+        plugin_starts,
+        plugin_soname,
         app,
         tool,
     }
@@ -526,6 +546,10 @@ fn compile(case: &PluginCase, object: &Object, body: &str, more: &[String]) {
         args.push(format!("-L{}", s(copies[0].file.parent().unwrap())));
         args.push(format!("-l:{name}"));
     }
+    if object.needs_plugin {
+        args.push(format!("-L{}", s(case.plugin.file.parent().unwrap())));
+        args.push("-l:plugin.so".to_string());
+    }
     text.push_str(body);
     std::fs::write(&src, text).unwrap();
     let tags = if object.runpath {
@@ -549,6 +573,16 @@ fn build_plugin_case(case: &PluginCase) {
         calls.collect()
     };
     let shared = ["-shared", "-fPIC"].map(String::from);
+    let mut plugin_args = shared.to_vec();
+    if case.plugin_soname {
+        plugin_args.push("-Wl,-soname,plugin.so".to_string());
+    }
+    // For the link of a library that needs the plugin, whose own link needs that library.
+    let stub = Object {
+        file: case.plugin.file.clone(),
+        ..Object::default()
+    };
+    compile(case, &stub, "", &plugin_args);
     let programs = || [Some(&case.app), case.tool.as_ref()].into_iter().flatten();
     // What a library needs is compiled before it.
     let mut value = 1;
@@ -583,7 +617,7 @@ fn build_plugin_case(case: &PluginCase) {
         )
         .unwrap();
     }
-    compile(case, &case.plugin, &body, &shared);
+    compile(case, &case.plugin, &body, &plugin_args);
 }
 
 // One case, by --add-binary and, without a second program, by --include too. Each program that the
