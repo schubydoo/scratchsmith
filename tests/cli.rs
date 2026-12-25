@@ -5670,6 +5670,72 @@ cat "$GRYPE_VEX_DOCUMENTS" >> "$ASKED"; echo '{{"matches":[]}}'"#
     }
 }
 
+// TASK-922: grype opens its argument `dir:/tree` as a file first. With a named configuration it starts in
+// the project, and the path of the tree is known if the pack stages in the output directory.
+#[test]
+fn an_entry_in_the_place_of_the_tree_is_refused() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let grype = r#"[ ! -f "$1" ] || exec cat "$1"
+echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
+    let tools = fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
+    let clean = base.join("clean.json");
+    std::fs::write(&clean, r#"{"matches":[]}"#).unwrap();
+    let scan = &["--scan-fail-on", "high"][..];
+    let sbom = &["--sbom"][..];
+    let (found, refused) = ("1 finding(s) at or above", "holds an entry named dir:/");
+    for (name, plant, args, named, tmpdir, code, want) in [
+        ("none", "", scan, true, "missing", 1, found),
+        ("file", "file", scan, true, "missing", 1, refused),
+        ("link", "link", scan, true, "missing", 1, refused),
+        ("folder", "folder", scan, true, "missing", 1, refused),
+        ("other", "other", scan, true, "missing", 1, found),
+        // The path of the tree in the private folder is random.
+        ("private-tree", "file", scan, true, ".", 1, found),
+        // The tool does not start in the project then.
+        ("private-start", "file", scan, false, "missing", 1, found),
+        // syft does not open it.
+        ("sbom", "file", sbom, true, "missing", 0, ""),
+    ] {
+        for relative in [false, true] {
+            let dir = base.join(format!("{name}-{relative}"));
+            let tree = dir.join("out");
+            let entry = dir.join(format!("dir:{}", tree.display()));
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            match plant {
+                "" => std::fs::remove_dir_all(dir.join("dir:")),
+                "file" => std::fs::copy(&clean, entry).map(|_| ()),
+                "link" => std::os::unix::fs::symlink(&clean, entry),
+                "folder" => std::fs::create_dir(entry),
+                _ => std::fs::copy(&clean, entry.with_file_name("other")).map(|_| ()),
+            }
+            .unwrap();
+            let config = if named { "own.yaml" } else { "" };
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "--packages", "none"])
+                .args(args)
+                .arg("-o")
+                .arg(if relative { "out".into() } else { tree })
+                .arg(bin)
+                .current_dir(&dir)
+                .env("PATH", &tools)
+                .env("TMPDIR", tmpdir)
+                .env("SYFT_CONFIG", config)
+                .env("GRYPE_CONFIG", config)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(code), "{name}: {said}");
+            assert!(said.contains(want), "{name}: {said}");
+            assert_eq!(said.contains(refused), want == refused, "{name}: {said}");
+        }
+    }
+}
+
 // A project can set a gate of its own. It still counts, and only as a stricter one.
 #[allow(clippy::too_many_lines)] // One table: each file is a row.
 #[test]
@@ -5899,6 +5965,13 @@ fn a_configuration_beside_the_project_that_is_not_read_warns() {
             format!("warning: {tool} does not read {files} in {here} unless you set {var}_CONFIG={files}")
         });
         assert_eq!(warnings, want.collect::<Vec<_>>(), "{name}: {said}");
+        // grype reads that file, but it does not start beside it.
+        let moved = format!(
+            "warning: grype does not start in {here}, because it holds .grype.toml. A relative path"
+        );
+        let warned = said.matches("does not start in").count();
+        assert_eq!(warned, usize::from(name == "home"), "{name}: {said}");
+        assert_eq!(said.contains(&moved), name == "home", "{name}: {said}");
         assert_eq!(out.status.code(), Some(0), "{name}: {said}");
     }
 }

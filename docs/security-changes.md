@@ -170,6 +170,8 @@ The text of a case names the last version with the old behavior, as in "Through 
       a file whose path starts with `/gomodule-`, and an archive with a name of about 245
       bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
+- Changed in 2.7.5:
+    - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
 
 </details>
 
@@ -799,7 +801,8 @@ your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can
 
 - A relative path inside a configuration file in your home directory or an XDG directory starts at the
   private folder. If the tool can still write there, the pack exits `0`, but a file such as a log is
-  gone after the run, with no message. Write an absolute path there, or name that file in the variable.
+  gone after the run. From 2.7.5, a warning says so if no other warning names a file that the tool does
+  not read. Write an absolute path there, or name that file in the variable.
 - A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
   the variable, or put the real program first in `PATH`.
 - Another script in place of syft or grype starts there too, so it
@@ -807,6 +810,24 @@ your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can
 
 [The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype) says what still
 applies.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A project entry that grype reads in place of the image
+
+</summary>
+
+If you name a configuration in `GRYPE_CONFIG`, grype starts in the directory where you run `pack`. Through
+2.7.4, it could then read an entry of that directory in place of the files of the image, so
+`--scan-fail-on` could pass without a check of them. The entry is named `dir:` plus the path of the
+output directory, such as `dir:/work/out`. Now a pack with `--scan` or `--scan-fail-on` exits `1` before
+grype starts if there is such an entry of any type, and the message names it.
+
+No tool is known to make an entry with such a name. If it is yours, rename it, run `pack` in another
+directory, or use another output directory.
 
 </details>
 

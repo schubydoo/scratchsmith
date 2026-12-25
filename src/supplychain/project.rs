@@ -82,9 +82,25 @@ pub(super) fn keeps_out(tool: &str, tree: &OsStr, dir: &Path) -> Option<String> 
     found.map(|name| format!("it holds {}", printable(Path::new(&name))))
 }
 
-/// A warning for each tool that runs and has a configuration in the working directory, and the
-/// `fail-on-severity` of grype in it. That is an error when a file names the key in a form that is not
-/// read, or cannot be read.
+/// Refuses an entry of `dir`, the directory where grype starts, that has the whole argument `tree`
+/// (`dir:/tree`) as its path. grype opens the argument as a file before it reads the `dir:`, so it
+/// takes a file there for an SBOM and never looks at the tree.
+pub(super) fn refuse_in_place_of(tree: &OsStr, dir: &Path) -> Result<()> {
+    // Of any type: grype follows a link, and a pipe blocks it.
+    if std::fs::symlink_metadata(dir.join(tree)).is_err() {
+        return Ok(());
+    }
+    bail!(
+        "{} holds an entry named {}, which grype can read in place of the files of the image. \
+         Remove it, or run pack in another directory",
+        printable(&super::absolute(dir)),
+        printable(Path::new(tree))
+    );
+}
+
+/// A warning for each tool that runs and does not read a configuration in the working directory, or
+/// does not start there for another reason, and the `fail-on-severity` of grype in it. That is an error
+/// when a file names the key in a form that is not read, or cannot be read.
 pub(crate) fn project_configuration(
     syft: bool,
     grype: bool,
@@ -94,14 +110,25 @@ pub(crate) fn project_configuration(
     for (_, tool) in tools.into_iter().filter(|(runs, _)| *runs) {
         let name = tool.name();
         let unread = unread_configuration(name, Path::new("."));
+        let var = format!("{}_CONFIG", name.to_ascii_uppercase());
+        let here = printable(&super::absolute(Path::new(".")));
         if unread.is_empty() {
+            let named = names_configuration(name);
+            let why = (!named).then(|| keeps_out(name, OsStr::new("dir:"), Path::new(".")));
+            if let Some(why) = why.flatten() {
+                warnings.push(format!(
+                    "{name} does not start in {here}, because {why}. A relative path in your own \
+                     configuration of {name}, such as one for a log, then leads to a private folder \
+                     that is gone after the run. Write an absolute path there, or name that \
+                     configuration in {var}"
+                ));
+            }
             continue;
         }
-        let set = format!("{}_CONFIG={}", name.to_ascii_uppercase(), unread.join(","));
+        let set = format!("{var}={}", unread.join(","));
         let mut warning = format!(
-            "{name} does not read {} in {} unless you set {set}",
-            unread.join(","),
-            printable(&super::absolute(Path::new(".")))
+            "{name} does not read {} in {here} unless you set {set}",
+            unread.join(",")
         );
         // grype lets the variable win, also an empty one.
         if matches!(tool, Tool::Grype) && std::env::var_os("GRYPE_FAIL_ON_SEVERITY").is_none() {
