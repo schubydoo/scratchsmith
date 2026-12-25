@@ -2294,7 +2294,10 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     };
     for musl in [true, false] {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        // Not at the top of the root, where musl's `$ORIGIN` is empty.
+        let dir = root.join("bin");
+        std::fs::create_dir(&dir).unwrap();
         let app = if musl {
             build_musl_app(&dir)
         } else {
@@ -2305,7 +2308,7 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
         // e_machine is the little-endian u16 at offset 18 of the ELF header.
         bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
         std::fs::write(&lib, bytes).unwrap();
-        let (app, root) = (app.to_str().unwrap(), dir.to_str().unwrap());
+        let app = app.to_str().unwrap();
 
         let rootfs = dir.join("rootfs");
         let (_, stderr) = run(&["pack", "-n", "-o", rootfs.to_str().unwrap(), app]);
@@ -2325,10 +2328,10 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
         let mut graphs = vec![vec!["graph", app]];
         if musl {
             let interp = read_elf_info(Path::new(app)).unwrap().interpreter.unwrap();
-            let loader = dir.join(interp.trim_start_matches('/'));
+            let loader = root.join(interp.trim_start_matches('/'));
             std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
             std::fs::copy(&interp, loader).unwrap();
-            graphs.push(vec!["graph", "--sysroot", root, app]);
+            graphs.push(vec!["graph", "--sysroot", root.to_str().unwrap(), app]);
         }
         for args in graphs {
             let (text, _) = run(&args);
