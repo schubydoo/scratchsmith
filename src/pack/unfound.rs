@@ -58,6 +58,38 @@ pub(super) struct Image<'a> {
     pub(super) env: &'a [String],
 }
 
+impl Image<'_> {
+    /// The directories that the loader reads in `LD_LIBRARY_PATH` for the program that the image
+    /// holds at `at`. `lib` is the value of `$LIB`.
+    pub(super) fn library_path(&self, at: &Path, info: &ElfInfo, lib: &str) -> Vec<PathBuf> {
+        // The loader reads a relative path from the working directory.
+        let workdir = Path::new("/").join(self.workdir.unwrap_or("/"));
+        let at = self.program_at(at);
+        let env = self.env.iter();
+        let mut env = env.filter_map(|var| var.strip_prefix("LD_LIBRARY_PATH="));
+        // The image keeps the last one. An empty entry is the working directory, but the loader
+        // ignores an empty list.
+        let env = env.next_back().filter(|list| !list.is_empty());
+        let entries = env.into_iter().flat_map(|list| list.split([':', ';']));
+        entries
+            .flat_map(|entry| resolver::loader_paths(entry, &at, info, lib))
+            .map(|dir| workdir.join(dir))
+            .collect()
+    }
+
+    // The kernel names the program by its path with no link.
+    fn program_at(&self, at: &Path) -> PathBuf {
+        self.plain(at).unwrap_or_else(|| at.to_path_buf())
+    }
+
+    // `at` with each link of the image followed, but for its last part, and with no `..`. `None` if a
+    // `..` leaves a folder that the image does not have.
+    fn plain(&self, at: &Path) -> Option<PathBuf> {
+        let staged = stager::staged_path(self.dest, at, false).ok()?;
+        Some(Path::new("/").join(staged.strip_prefix(self.dest).ok()?))
+    }
+}
+
 impl Loads {
     /// `None` for a pack from the host, which has no prefix to lose.
     pub(super) fn new(
@@ -169,20 +201,11 @@ struct Search<'a> {
 impl<'a> Search<'a> {
     // Walk a program from its start. Returns the process then, and its RPATH directories.
     fn program(&mut self, (real, at): &(PathBuf, PathBuf)) -> (Process, Rc<[PathBuf]>) {
-        // The kernel names the program by its path with no link.
-        let at = self.plain(at).unwrap_or_else(|| at.clone());
         let info = self.loads.objects.get(real);
         let library_path = info.map_or(Vec::new(), |info| {
-            let env = self.image.env.iter();
-            let mut env = env.filter_map(|var| var.strip_prefix("LD_LIBRARY_PATH="));
-            // The image keeps the last one. An empty entry is the working directory, but the loader
-            // ignores an empty list.
-            let env = env.next_back().filter(|list| !list.is_empty());
-            let entries = env.into_iter().flat_map(|list| list.split([':', ';']));
-            entries
-                .flat_map(|entry| self.expand(entry, &at, info))
-                .collect()
+            self.image.library_path(at, info, &self.loads.lib)
         });
+        let at = self.image.program_at(at);
         let mut process = Process {
             names: self.loads.loader.clone(),
             files: HashSet::new(),
@@ -197,13 +220,6 @@ impl<'a> Search<'a> {
         };
         self.walk(program, &mut process, &effect);
         (process, rpath)
-    }
-
-    // `at` with each link of the image followed, but for its last part, and with no `..`. `None` if a
-    // `..` leaves a folder that the image does not have.
-    fn plain(&self, at: &Path) -> Option<PathBuf> {
-        let staged = stager::staged_path(self.image.dest, at, false).ok()?;
-        Some(Path::new("/").join(staged.strip_prefix(self.image.dest).ok()?))
     }
 
     // The loader ignores the RPATH of an object that has a RUNPATH.
@@ -329,7 +345,7 @@ impl<'a> Search<'a> {
         let first = tried.next()?;
         let found = std::iter::once(first.clone())
             .chain(tried)
-            .find_map(|at| Some((self.plain(&at)?, at)));
+            .find_map(|at| Some((self.image.plain(&at)?, at)));
         let (dst, at, folders) = match found {
             Some((dst, at)) => (dst, at, String::new()),
             None => (

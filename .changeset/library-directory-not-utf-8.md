@@ -1,0 +1,7 @@
+---
+default: patch
+---
+
+#### The loader finds a library in a directory whose name is not UTF-8
+
+If a glibc image had a library in such a directory, and the loader looked for it in its cache, the program did not start: "cannot open shared object file". Now the loader cache holds the name of the directory as it is.

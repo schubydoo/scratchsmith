@@ -693,7 +693,7 @@ pub struct DepEdge {
     /// name elsewhere.
     pub searched: Option<PathBuf>,
     /// The place in the image of the packed binary or the `--add-binary` file whose walk found the
-    /// name. Empty for a name that no glibc walk found.
+    /// name. Empty for a name of the packed binary that no glibc walk found.
     pub program: PathBuf,
 }
 

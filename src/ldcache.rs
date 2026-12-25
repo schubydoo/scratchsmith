@@ -883,8 +883,14 @@ pub(crate) fn search_order<'a>(
     let mut order = Vec::with_capacity(dirs.len());
     let mut placed = vec![false; dirs.len()];
     let mut todo: Vec<usize> = (0..dirs.len()).rev().collect();
+    // Each pair adds one, as the pairs hold no cycle.
+    let most = dirs.len() + before.iter().map(BTreeSet::len).sum::<usize>();
     while let Some(&at) = todo.last() {
         let waits = todo.len();
+        assert!(
+            waits <= most,
+            "the wishes for the loader cache hold a cycle"
+        );
         if !placed[at] {
             todo.extend(before[at].iter().rev().filter(|&&first| !placed[first]));
         }

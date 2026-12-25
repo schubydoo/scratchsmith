@@ -550,30 +550,54 @@ mod tests {
         let given = program("app/bin/given", &at("given"));
         let file = format!("{0}/app/lib/libtwo.so:{0}/given/libtwo.so", base.display());
         let moved = PathBuf::from(format!("{}:/moved", other.display()));
-        let warnings = |packed: &Path, out: &str, added: &[&PathBuf], env: &str| {
+        let warnings = |packed: &Path, added: &[&PathBuf], env: &[&str], workdir: Option<&str>| {
             let added = added.iter().map(|path| path.to_str().unwrap());
             let opts = crate::pack::PackOptions {
                 add_files: vec![AddFile::parse(&file).unwrap()],
                 add_binaries: added.map(|path| AddFile::parse(path).unwrap()).collect(),
                 image: crate::image::ImageConfig {
-                    env: vec![env.to_owned()],
+                    env: env.iter().map(ToString::to_string).collect(),
+                    workdir: workdir.map(ToOwned::to_owned),
                     ..Default::default()
                 },
                 ..Default::default()
             };
-            let report = crate::pack::stage_only(packed, &base.join(out), &opts).unwrap();
-            let mut warnings = report.warnings;
+            // Only an image has a working directory.
+            let mut warnings = if workdir.is_some() {
+                crate::pack::stage_for_image(packed, &opts)
+                    .unwrap()
+                    .warnings
+            } else {
+                let out = tempfile::tempdir_in(&base).unwrap();
+                let report = crate::pack::stage_only(packed, &out.path().join("out"), &opts);
+                report.unwrap().warnings
+            };
             warnings.retain(|w| w.contains("one loader cache"));
             warnings
         };
         // `own` comes first, but asks nothing of the cache.
+        assert_eq!(warnings(id, &[&own, &main], &[], None), [] as [String; 0]);
+        // The loader reads the image's LD_LIBRARY_PATH before the cache.
+        let good = format!("LD_LIBRARY_PATH=/no:{}", at("app/lib"));
         assert_eq!(
-            warnings(id, "met", &[&own, &main], "A=b"),
+            warnings(&main, &[&moved], &[&good], None),
             [] as [String; 0]
         );
-        let env = format!("LD_LIBRARY_PATH=/no:{}", at("app/lib"));
-        assert_eq!(warnings(&main, "env", &[&moved], &env), [] as [String; 0]);
-        let warnings = warnings(&main, "out", &[&own, &given, &moved], "A=b");
+        let no = "LD_LIBRARY_PATH=/no";
+        let (top, lib) = (base.to_str(), at("app/lib"));
+        for (env, workdir, warned) in [
+            (&["LD_LIBRARY_PATH=$ORIGIN/../lib"][..], None, 0),
+            (&["LD_LIBRARY_PATH=app/lib"], top, 0),
+            (&["LD_LIBRARY_PATH=app/lib"], None, 1),
+            (&["LD_LIBRARY_PATH=/no:"], Some(&lib), 0),
+            (&["LD_LIBRARY_PATH="], Some(&lib), 1),
+            (&[no, &good], None, 0),
+            (&[&good, no], None, 1),
+        ] {
+            let warnings = warnings(&main, &[&other], env, workdir);
+            assert_eq!(warnings.len(), warned, "{env:?} {workdir:?}: {warnings:?}");
+        }
+        let warnings = warnings(&main, &[&own, &given, &moved], &[], None);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let start = format!(
             "in the image, /moved loads {}/libtwo.so for `libtwo.so`, not {}/libtwo.so, ",

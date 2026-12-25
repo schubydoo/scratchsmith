@@ -1148,6 +1148,8 @@ pub(crate) struct OtherCopy {
     need: (PathBuf, String),
     // The path in the image at which a search entry of the program would have the file.
     searched: Option<PathBuf>,
+    // Of the object that needs the name. Its architecture is that of the program.
+    info: crate::resolver::ElfInfo,
     warning: String,
 }
 
@@ -2469,9 +2471,11 @@ fn other_copies(
     let taken = crate::ldcache::taken(entries, machine);
     let other = |(e, dir): &(&DepEdge, PathBuf)| {
         let path = taken.get(e.soname.as_bytes())?;
+        let info = &resolution.objects.get(&e.from)?.info;
         (path.parent() != Some(dir)).then(|| OtherCopy {
             need: (e.program.clone(), e.soname.clone()),
             searched: e.searched.as_deref().map(|at| resolution.image_path(at)),
+            info: info.clone(),
             warning: format!(
                 "in the image, {} loads {} for `{}`, not {}, which `pack` found for it, because \
                  the programs there share one loader cache. To change that, list {} in the RPATH \
@@ -2489,18 +2493,18 @@ fn other_copies(
 }
 
 /// One warning for each program and name of `copies`, once everything is staged: an `--add-file` can
-/// put the library where the program searches before the cache, and so can an `LD_LIBRARY_PATH` in
-/// `env`.
-pub(crate) fn copy_warnings(dest: &Path, copies: &[OtherCopy], env: &[String]) -> Vec<String> {
+/// put the library where the program searches before the cache, and so can the image's
+/// `LD_LIBRARY_PATH`, whose directories `library_path` gives for a program.
+pub(crate) fn copy_warnings(
+    dest: &Path,
+    copies: &[OtherCopy],
+    library_path: impl Fn(&Path, &crate::resolver::ElfInfo) -> Vec<PathBuf>,
+) -> Vec<String> {
     let mut warned = HashSet::new();
-    let mut lists = env
-        .iter()
-        .filter_map(|var| var.strip_prefix("LD_LIBRARY_PATH="));
-    let dirs = lists.next_back().unwrap_or_default().split([':', ';']);
-    let dirs = dirs.map(Path::new).filter(|dir| dir.is_absolute());
     let from_cache = |c: &&OtherCopy| {
-        let by_env = dirs.clone().map(|dir| dir.join(&c.need.1));
-        let mut before = by_env.chain(c.searched.clone());
+        let (program, soname) = &c.need;
+        let by_env = library_path(program, &c.info).into_iter();
+        let mut before = by_env.map(|dir| dir.join(soname)).chain(c.searched.clone());
         !before.any(|at| opens_file(dest, &at))
     };
     let copies = copies.iter().filter(from_cache);
