@@ -848,28 +848,36 @@ pub(crate) fn search_order<'a>(
         }
     }
     holders.retain(|_, held| held.len() > 1);
-    // The directories that a wish puts before each one.
+    // The directories that a wish puts before each one, and whether it goes before another one.
     let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); dirs.len()];
+    let mut leads = vec![false; dirs.len()];
     for (soname, dir) in wishes {
-        let Some(first) = positions.get(dir) else {
+        let Some(&first) = positions.get(dir) else {
             continue;
         };
         let soname = soname.as_bytes();
-        if !holders.get(soname).is_some_and(|held| held.contains(first)) {
+        if !holders
+            .get(soname)
+            .is_some_and(|held| held.contains(&first))
+        {
             continue;
         }
-        // All that goes before `first` already. A pair that contradicts it would close a cycle.
-        let mut ahead = vec![false; dirs.len()];
-        let mut todo = vec![*first];
-        while let Some(at) = todo.pop() {
-            if !std::mem::replace(&mut ahead[at], true) {
-                todo.extend(&before[at]);
+        let mut held = holders.remove(soname).unwrap_or_default();
+        held.remove(&first);
+        // A directory that goes before `first` already stays there, as the pair would close a cycle.
+        if held.iter().any(|&at| leads[at]) {
+            let mut seen = vec![false; dirs.len()];
+            let mut todo = vec![first];
+            while let Some(at) = todo.pop() {
+                if !std::mem::replace(&mut seen[at], true) {
+                    held.remove(&at);
+                    todo.extend(&before[at]);
+                }
             }
         }
-        for next in holders.remove(soname).into_iter().flatten() {
-            if !ahead[next] {
-                before[next].insert(*first);
-            }
+        leads[first] = true;
+        for next in held {
+            before[next].insert(first);
         }
     }
     let mut order = Vec::with_capacity(dirs.len());

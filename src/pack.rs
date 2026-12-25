@@ -1292,7 +1292,8 @@ fn stage_requested_files(
         root,
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, &added.binaries, root)?;
-    warnings.extend(stager::copy_warnings(dest, &added.other_copies));
+    let env = &opts.image.env;
+    warnings.extend(stager::copy_warnings(dest, &added.other_copies, env));
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which

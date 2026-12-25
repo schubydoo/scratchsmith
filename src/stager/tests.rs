@@ -3522,7 +3522,7 @@ fn a_program_that_gets_another_copy_from_the_cache_is_named() {
                 edges,
                 ..with_interp("/lib/ld.so", &source)
             };
-            copy_warnings(&dest, &generate_ld_cache(&dest, &res).unwrap().1)
+            copy_warnings(&dest, &generate_ld_cache(&dest, &res).unwrap().1, &[])
         };
         let needs = |program: &str, from: &str, to: &str| DepEdge {
             beside_file: true,

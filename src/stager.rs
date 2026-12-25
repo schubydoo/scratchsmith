@@ -2489,10 +2489,20 @@ fn other_copies(
 }
 
 /// One warning for each program and name of `copies`, once everything is staged: an `--add-file` can
-/// put the library where the program searches before the cache.
-pub(crate) fn copy_warnings(dest: &Path, copies: &[OtherCopy]) -> Vec<String> {
+/// put the library where the program searches before the cache, and so can an `LD_LIBRARY_PATH` in
+/// `env`.
+pub(crate) fn copy_warnings(dest: &Path, copies: &[OtherCopy], env: &[String]) -> Vec<String> {
     let mut warned = HashSet::new();
-    let from_cache = |c: &&OtherCopy| !c.searched.as_ref().is_some_and(|at| opens_file(dest, at));
+    let mut lists = env
+        .iter()
+        .filter_map(|var| var.strip_prefix("LD_LIBRARY_PATH="));
+    let dirs = lists.next_back().unwrap_or_default().split([':', ';']);
+    let dirs = dirs.map(Path::new).filter(|dir| dir.is_absolute());
+    let from_cache = |c: &&OtherCopy| {
+        let by_env = dirs.clone().map(|dir| dir.join(&c.need.1));
+        let mut before = by_env.chain(c.searched.clone());
+        !before.any(|at| opens_file(dest, &at))
+    };
     let copies = copies.iter().filter(from_cache);
     copies
         .filter(|c| warned.insert(&c.need))
