@@ -6855,3 +6855,11 @@ fn a_relative_include_leaves_the_build_and_keeps_the_rest_as_written() {
         assert_eq!(path.to_str().unwrap(), at, "{name}");
     }
 }
+
+// One link per library, so the default drop would recurse as deep as the libraries nest.
+#[test]
+fn a_long_chain_of_rpath_views_drops_without_recursion() {
+    let view = (0..200_000).fold(RpathView::default(), RpathView::below);
+    assert_eq!(view.lists().count(), 200_000);
+    drop(view);
+}
