@@ -595,17 +595,46 @@ fn a_dynamic_table_counts_as_moved_only_on_a_page_that_the_machine_has() {
     let table = (PT_DYNAMIC, [0x2100, 0x2100, 64, 64]);
     let holder = (LOAD, [0x2000, 0x2000, 0x800, 0x800]);
     // As the tools that repair a Python wheel write it: a segment that zeroes the end of its last
-    // page, then the one with the table, on the next 4 KiB page.
+    // page, then the one with the table, on the next 4 KiB page. On a larger page, both can be on the
+    // lowest one, which musl does not map again.
     let wheel = [(LOAD, [0x1000, 0x1000, 0x800, 0x900]), holder, table];
+    // The same after a lower segment on a page of its own.
+    let apart = [
+        (LOAD, [0, 0, 0x800, 0x800]),
+        (LOAD, [0x1_1000, 0x1_1000, 0x800, 0x900]),
+        (LOAD, [0x1_2000, 0x1_2000, 0x800, 0x800]),
+        (PT_DYNAMIC, [0x1_2100, 0x1_2100, 64, 64]),
+    ];
     // A later segment with other bytes, on the next 4 KiB page: a conflict only on larger pages.
     let far = [holder, (LOAD, [0x1_3000, 0x3000, 64, 64]), table];
     // One that ends before the table and zeroes the rest of the page.
     let tail = [holder, (LOAD, [0x2000, 0x2000, 0x80, 0x90]), table];
     // One with no bytes in the file, which the kernel zeroes from the start of its page.
     let empty = [holder, (LOAD, [0x2800, 0x2800, 0, 8]), table];
+    // musl maps the page of the lowest address once, for the first entry there. That entry has other
+    // bytes here, and the table is on a later page of its segment.
+    let long = (LOAD, [0x2400, 0x400, 0x1400, 0x1400]);
+    let late = (PT_DYNAMIC, [0x3100, 0x1100, 64, 64]);
+    let lowest = [(LOAD, [0, 0, 0x200, 0x200]), long, late];
+    // The same with an offset that does not fit the page, which musl does not check.
+    let unfit = [
+        (LOAD, [0, 0, 0x200, 0x200]),
+        (LOAD, [0x2000, 0x400, 0x800, 0x800]),
+        (PT_DYNAMIC, [0x2100, 0x500, 64, 64]),
+    ];
+    // An earlier segment that zeroes the end of that page, and one on a later page.
+    let zeroed = [(LOAD, [0x2000, 0x2000, 0x80, 0x90]), holder, table];
+    let long = (LOAD, [0, 0, 0x1800, 0x1800]);
+    let late = (PT_DYNAMIC, [0x1100, 0x1100, 64, 64]);
+    let over = [(LOAD, [0x3000, 0x1000, 0x800, 0x800]), long, late];
     for (name, machine, list, refused) in [
+        ("lowest", X86_64, &lowest[..], true),
+        ("unfit", X86_64, &unfit, true),
+        ("zeroed", X86_64, &zeroed, true),
+        ("over", X86_64, &over, true),
         ("wheel", X86_64, &wheel, false),
-        ("wheel", AARCH64, &wheel, false),
+        ("wheel", AARCH64, &wheel, true),
+        ("apart", AARCH64, &apart, false),
         ("far", X86_64, &far, false),
         ("far", AARCH64, &far, true),
         ("tail", X86_64, &tail, true),

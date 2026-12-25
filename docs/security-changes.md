@@ -477,17 +477,16 @@ as fields of a 32-bit header. If it has debug info or symbols to remove, run `li
 Through 2.7.3, scratchsmith did not check that the kernel and the loader read an ELF as it does. So for
 a crafted file, the image and the report could miss what the program loads, and `lint --fail-on` could
 pass on other data than the loader uses. Now `pack` and `graph` exit `1` for a packed program, an
-`--add-binary` file, a loader or a library, `pack` for an NSS module, and `lint` for its binary, that:
+`--add-binary` file, a loader or a library, `pack` for an NSS module, and `lint` for its binary, where
+they could exit `0`, if the file:
 
 - loads by [another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares),
   which `lint` refuses since 2.7.2
 - has a second loader path (`PT_INTERP`) that differs, or an absolute one that is not UTF-8
-- has a `PT_DYNAMIC` table that the loader can read from another place: a second entry that differs,
-  or an address that does not match the file offset
+- has a second `PT_DYNAMIC` entry that differs, or one that the loader can read from another place
 
-All of them exited `0` before, except `lint` for the first. Two genuine kinds can be refused, both rare.
-Link a program with such a loader path again, with another path. Strip a 64-bit file of about 12 GiB or
-more.
+Two rare genuine files can be refused. For a program with a loader path that is not UTF-8, link it with
+another path. For a 64-bit file of about 12 GiB or more, strip it.
 
 </details>
 

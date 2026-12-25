@@ -162,8 +162,10 @@ impl<'a> Elf<'a> {
     /// Whether the address of `PT_DYNAMIC`, where a loader reads the table, can hold other bytes
     /// than its offset. The kernel and the loaders of glibc and musl map the segments in order, by
     /// whole pages, so only one after the segment that holds the table can change it. It zeroes
-    /// its last page past its bytes, if it is larger in memory. Between segments, musl leaves a
-    /// library's file mapped. A file with no `PT_LOAD` does not load.
+    /// its last page past its bytes, if it is larger in memory. But musl maps a library's file once
+    /// for the first entry with the lowest address, and no segment that starts on that page again.
+    /// If the table's segment does, that entry gives the bytes, and each other segment can change
+    /// them. A file with no `PT_LOAD` does not load.
     pub(crate) fn dynamic_is_elsewhere(&self) -> bool {
         use header::{EM_386, EM_ARM, EM_RISCV, EM_S390, EM_X86_64};
         let of = |kind| {
@@ -183,7 +185,10 @@ impl<'a> Elf<'a> {
         let Some(holder) = loads.iter().rposition(|ph| same(ph) && holds(ph)) else {
             return !loads.is_empty();
         };
-        // The page sizes of the machine's kernels. A file loads only where its segments fit them.
+        let lowest = loads.iter().min_by_key(|ph| ph.p_vaddr);
+        // The page sizes of the machine's kernels. A file loads only where its segments fit them,
+        // but musl does not check that. This counts for 4 KiB pages only, because a genuine file can
+        // be linked for no larger one.
         let pages: &[u64] = match self.header.e_machine {
             EM_386 | EM_ARM | EM_RISCV | EM_S390 | EM_X86_64 => &[0x1000],
             _ => &[0x1000, 0x4000, 0x1_0000],
@@ -198,10 +203,13 @@ impl<'a> Elf<'a> {
                 let zeroes = ph.p_memsz > ph.p_filesz;
                 same(ph) && (!zeroes || ph.p_filesz != 0 && to <= end(ph, ph.p_filesz))
             };
-            loads.iter().all(|ph| shift(ph) % page == 0)
-                && loads[holder + 1..]
-                    .iter()
-                    .any(|ph| shares_a_page(ph) && !keeps(ph))
+            let reused = lowest.filter(|ph| ph.p_vaddr / page == loads[holder].p_vaddr / page);
+            let first = if reused.is_some() { 0 } else { holder + 1 };
+            (*page == 0x1000 || loads.iter().all(|ph| shift(ph) % page == 0))
+                && (reused.is_some_and(|ph| !same(ph))
+                    || loads[first..]
+                        .iter()
+                        .any(|ph| shares_a_page(ph) && !keeps(ph)))
         })
     }
 
