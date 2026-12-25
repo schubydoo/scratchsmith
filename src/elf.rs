@@ -261,8 +261,7 @@ impl<'a> Elf<'a> {
         };
         let filled = end(holder, holder.p_filesz);
         let rest = bytes.get(at(table.p_offset)..).unwrap_or_default();
-        let own = at(filled - table.p_vaddr);
-        let rest = &rest[..rest.len().min(own)];
+        let rest = &rest[..rest.len().min(at(filled - table.p_vaddr))];
         let run = || {
             let entry = |raw: &[u8]| {
                 let mut whole = [0; 16];
@@ -279,14 +278,15 @@ impl<'a> Elf<'a> {
         let zeroes = holder.p_memsz > holder.p_filesz && holder.is_write();
         let is_zero = |page: &u64| {
             let pages = |ph: &ProgramHeader| ph.p_vaddr / page..end(ph, ph.p_memsz).div_ceil(*page);
-            let (first, past) = (filled / page, stop.div_ceil(*page));
+            // The file can end before the bytes of the holder do.
+            let first = end(table, rest.len() as u64) / page;
+            let past = stop.div_ceil(*page);
             let is_there = |ph: &&ProgramHeader| pages(ph).start < past && first < pages(ph).end;
             zeroes
                 && past <= pages(holder).end
                 && loads.iter().filter(|ph| is_there(ph)).count() == 1
         };
-        // A file that ends before its segment does is cut, and not by a linker.
-        to > rest.len() && (rest.len() < own || !self.page_sizes().iter().all(is_zero))
+        to > rest.len() && !self.page_sizes().iter().all(is_zero)
             || count > read && run().any(|entry| counts(&entry)) && self.has_places(bytes, run)
             || self.is_elsewhere(table.p_vaddr, table.p_offset, to.min(rest.len()) as u64)
     }
@@ -1348,6 +1348,10 @@ mod tests {
                                 accepted += usize::from(
                                     Elf::parse(&file).unwrap().tables_differ(&file).is_none(),
                                 );
+                                // The file can end before the segment does.
+                                for cut in [start + 40, 0x5000] {
+                                    assert_loaders_read_the_same(&file[..cut]);
+                                }
                             }
                         }
                     }
