@@ -225,8 +225,6 @@ struct StagedRootfs {
     bundled: Vec<(PathBuf, PathBuf)>,
     /// What `finish_staging` needs of the added files.
     added: Added,
-    /// Every sink checks it once everything is staged.
-    musl: MuslCheck,
     clock: Clock,
 }
 
@@ -371,65 +369,19 @@ fn build_rootfs(
     let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
     clock.timings.stage_ms = millis(staging);
     Ok(StagedRootfs {
-        relative_needs: relative_needs(&resolution),
-        token_needs: token_needs(&resolution),
-        interpreter: resolution.interpreter_path(),
-        libc: resolution.libc(),
-        loads: Loads::new(&start, &added.binaries, &resolution, opts),
-        musl: MuslCheck::new(&start, &added.binaries, resolution, dest, &tree, opts),
         tree,
         size: sizes,
         warnings,
         will_not_start,
+        relative_needs: relative_needs(&resolution),
+        token_needs: token_needs(&resolution),
+        loads: Loads::new(&start, &added.binaries, &resolution, opts),
+        interpreter: resolution.interpreter_path(),
+        libc: resolution.libc(),
         bundled,
         added,
         clock,
     })
-}
-
-// What `resolver::musl_warnings` checks in the staged image, or nothing for a glibc program.
-#[derive(Default)]
-struct MuslCheck {
-    resolution: resolver::Resolution,
-    // The program and each `--add-binary` file, at their places in the image.
-    starts: Vec<resolver::Start>,
-}
-
-impl MuslCheck {
-    fn new(
-        program: &StartFile,
-        added: &[StartFile],
-        mut resolution: resolver::Resolution,
-        dest: &Path,
-        tree: &StagedTree,
-        opts: &PackOptions,
-    ) -> Self {
-        if resolution.musl.is_none() {
-            return Self::default();
-        }
-        // The staged tree has its copies, so the held files close here.
-        resolution.pins = resolver::Pins::default();
-        let start = |file: &StartFile, at: &Path| resolver::Start {
-            from: file.path.clone(),
-            at: at.to_path_buf(),
-            info: file.object.info.clone(),
-        };
-        // The kernel names the program by its real path.
-        let entry = tree.entrypoint.as_path();
-        let staged = dest.join(entry.strip_prefix("/").unwrap_or(entry));
-        let real = resolver::canonical_in(dest, &staged);
-        let real = real.and_then(|real| Some(Path::new("/").join(real.strip_prefix(dest).ok()?)));
-        let mut starts = vec![start(program, real.as_deref().unwrap_or(entry))];
-        let added = opts.add_binaries.iter().zip(added);
-        starts.extend(added.map(|(add, file)| start(file, &add.dst)));
-        Self { resolution, starts }
-    }
-
-    fn warnings(&self, dest: &Path, workdir: Option<&str>) -> Vec<String> {
-        let workdir = Path::new("/").join(workdir.unwrap_or("/"));
-        let place = resolver::Place::Image(dest, &workdir);
-        resolver::musl_warnings(&self.resolution, &self.starts, place)
-    }
 }
 
 // The DT_NEEDED names such as `lib/libx.so`, each with the image path of the object that needs
@@ -1657,7 +1609,6 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         libc,
         bundled,
         added,
-        musl,
         mut clock,
         ..
     } = build_rootfs(binary, dest, opts, false)?;
@@ -1675,7 +1626,6 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     )?;
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(musl.warnings(dest, None));
     warnings.extend(unfound_warnings(loads.as_ref(), dest, None, opts));
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
@@ -1759,7 +1709,6 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         libc,
         bundled,
         added,
-        musl,
         mut clock,
     } = build_rootfs(binary, &dest, opts, true)?;
     // finish_staging generates the SBOM and scan while the staged rootfs still exists (dest is
@@ -1784,7 +1733,6 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
     warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
-    warnings.extend(musl.warnings(&dest, workdir));
     let unopened = token_warnings(&token_needs, &dest, workdir);
     for (warning, everywhere) in unopened {
         // The smoke-run's CPU may be one on which the file starts.
@@ -2547,7 +2495,6 @@ mod tests {
             path_file: PathBuf::from("/etc/ld-musl-x86_64.path"),
             system_dirs: dirs.iter().map(PathBuf::from).collect(),
             links,
-            merged: false,
         };
         let shared = link("/usr/lib64/libz.so.1", "/usr/lib/libz.so.1");
         let mut into = resolver::Resolution {

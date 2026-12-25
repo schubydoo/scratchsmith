@@ -334,7 +334,6 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
                 .into_iter()
                 .collect(),
             links: found.collect(),
-            merged: false,
         }),
         sysroot: Root::new(root),
         ..Resolution::default()

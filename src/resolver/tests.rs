@@ -5915,29 +5915,6 @@ fn a_library_found_the_old_way_keeps_the_old_image() {
     }
 }
 
-// TASK-851. 2.7.3 searched in both orders, so a copy that only musl's `$ORIGIN` finds comes after both.
-#[test]
-fn a_copy_that_only_musl_finds_does_not_change_an_image_with_an_include() {
-    let tree: Tree = &[
-        ("/app/exe", Some(&["liba.so"]), &["/own/"]),
-        ("/own/liba.so", Some(&["libb.so"]), &["$ORIGIN-x"]),
-        ("/own/libb.so", Some(&["libdep.so"]), &[]),
-        ("/own/libdep.so", Some(&["libonly.so"]), &[]),
-        ("/own/-x/libonly.so", Some(&[]), &[]),
-        ("/plug/plugin.so", Some(&["libdep.so"]), &["/plug:/own"]),
-        ("/plug/libonly.so", Some(&[]), &[]),
-    ];
-    let staged = |tree| staged_from(BOTH_LOADERS[1], tree, &["/plug/plugin.so"]).unwrap();
-    let (files, res) = staged(tree);
-    assert!(files.contains(&"/plug/libonly.so".into()), "{files:?}");
-    assert!(!files.contains(&"/own/-x/libonly.so".into()), "{files:?}");
-    assert!(res.missing.is_empty(), "{res:?}");
-    // Without the plugin's copy, musl's is taken.
-    let (files, res) = staged(&tree[..6]);
-    assert!(files.contains(&"/own/-x/libonly.so".into()), "{files:?}");
-    assert!(res.missing.is_empty(), "{res:?}");
-}
-
 // TASK-785. An image of 2.7.0 can start because it lacks a file of the program's own path that needs
 // a library which the loader does not find. Then only what 2.7.0 staged ships.
 #[test]

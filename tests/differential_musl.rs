@@ -12,7 +12,6 @@
 //! - a name that matches an object already loaded needs no search;
 //! - a libc alias (`libpthread.so.0`, `libm.so`, ...) is the loader itself, found with no search;
 //! - a library reached through a directory link, or a file link into another directory;
-//! - `$ORIGIN` is the text of the path that musl opened, so an entry `lib/` changes `$ORIGIN-x`;
 //! - a library the program dlopen's, added with `--add-binary`, which searches its own path,
 //!   then the program's, and answers to whatever the program already loaded (TASK-278).
 //!
@@ -20,10 +19,10 @@
 //! touch, so the layouts never rely on it. For every case:
 //!
 //! - `pack` exits 0 or 1, and `graph` agrees with it on success;
-//! - `pack` succeeds when the host's musl loader runs the program;
-//! - when it does, `graph` warns exactly when `ld-musl --list` does not map the files that it found;
-//! - and the packed rootfs runs the program with exit 0, exactly when `pack` does not warn (in a
-//!   chroot inside an unprivileged user namespace, so neither Docker nor root is needed).
+//! - `pack` succeeds exactly when the host's musl loader runs the program;
+//! - when it does, `graph` resolves exactly the files that `ld-musl --list` maps;
+//! - the packed rootfs runs the program with exit 0 (in a chroot inside an unprivileged user
+//!   namespace, so neither Docker nor root is needed).
 //!
 //! `SCRATCHSMITH_DIFF_SEED` picks the first seed and `SCRATCHSMITH_DIFF_CASES` the number of
 //! cases, as in `tests/differential.rs`. A failure prints the seed of its case, which repeats it
@@ -33,7 +32,6 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -48,9 +46,6 @@ use common::{musl_gcc, skip_required};
 const DEFAULT_SEED: u64 = 0x5eed_3000;
 // About 140 ms a case. The nightly `differential` workflow runs thousands from a fresh seed.
 const DEFAULT_CASES: u64 = 64;
-// A layout where only a directory that musl does not search has a library, about one in 300. It runs
-// after the others, so that the warning is always tested.
-const WARNED_SEED: u64 = 0x5eed_3235;
 const LOADER: &str = "/lib/ld-musl-x86_64.so.1";
 
 #[derive(Clone, Copy, Debug)]
@@ -85,17 +80,11 @@ const DIRS: &[&str] = &[
     "x:y",
     "deps/a",
     "opt/lib64",
-    "lib-x",
-    "lib/-x",
     "real",
     "shadow",
 ];
 const SHADOW: &str = "shadow";
 const LIB_DIRS: &[&str] = &["lib", "lib/sub", "x:y", "deps/a", "opt/lib64"];
-// `$ORIGIN-x` for a library that musl opened as `lib/NAME`, and as `lib//NAME`.
-const GLUED: &[&str] = &["lib-x", "lib/-x"];
-// The part of each warning for a library that musl does not load.
-const GAP: &str = "but musl's loader ";
 const DIR_LINK: &str = "ln";
 const DIR_LINK_TARGET: &str = "lib/sub";
 
@@ -194,21 +183,13 @@ struct Layout {
 }
 
 // A search-path entry from `from` to `to`, both relative to `root`. `lib/sub` is sometimes
-// named through the directory link, and `lib` with a last `/`.
+// named through the directory link.
 fn entry(rng: &mut Rng, root: &Path, from: &str, to: &str) -> String {
     let to = if to == DIR_LINK_TARGET && rng.chance(40) {
         DIR_LINK
     } else {
         to
     };
-    let to = if to == "lib" && rng.chance(40) {
-        "lib/"
-    } else {
-        to
-    };
-    if from == "lib" && GLUED.contains(&to) {
-        return "$ORIGIN-x".to_string();
-    }
     if rng.chance(25) {
         return root.join(to).display().to_string();
     }
@@ -225,12 +206,6 @@ fn entry(rng: &mut Rng, root: &Path, from: &str, to: &str) -> String {
     }
 }
 
-// The directory of a library whose needer is a library in `parent`.
-fn lib_dir(rng: &mut Rng, parent: Option<&str>) -> &'static str {
-    let glued = parent == Some("lib") && rng.chance(60);
-    rng.pick(if glued { GLUED } else { LIB_DIRS })
-}
-
 fn generate(rng: &mut Rng, root: &Path) -> Layout {
     let count = 1 + rng.below(3);
     let names = [
@@ -240,24 +215,23 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
         Name::LinkChain,
         Name::LinkElsewhere,
     ];
-    let mut libs: Vec<Lib> = Vec::new();
+    let mut libs = Vec::new();
     for index in 0..count {
         let soname = match rng.below(10) {
             0..=4 => Soname::Match,
             5 | 6 => Soname::Absent,
             _ => Soname::Differs,
         };
-        let parent = if index == 0 || rng.chance(40) {
-            None
-        } else {
-            Some(rng.below(index))
-        };
         libs.push(Lib {
             index,
             name: rng.pick(&names),
             soname,
-            dir: lib_dir(rng, parent.map(|p| libs[p].dir)),
-            parent,
+            dir: rng.pick(LIB_DIRS),
+            parent: if index == 0 || rng.chance(40) {
+                None
+            } else {
+                Some(rng.below(index))
+            },
             also: None,
         });
     }
@@ -596,7 +570,7 @@ fn graphed(graph: &Output) -> BTreeSet<PathBuf> {
 }
 
 // One case. Returns whether pack succeeded, or a description of the broken invariant.
-fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
+fn check(seed: u64) -> Result<bool, String> {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap().join("case");
     let mut rng = Rng::new(seed);
@@ -637,26 +611,24 @@ fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
     {
         return Err(report("graph and pack disagree", &pack));
     }
-    if !pack.status.success() {
-        if host.status.success() {
-            return Err(report("musl runs it but pack refuses", &pack));
-        }
-        return Ok(false);
+    match (host.status.success(), pack.status.success()) {
+        (true, false) => return Err(report("musl runs it but pack refuses", &pack)),
+        (false, true) => return Err(report("pack exited 0 but musl cannot run it", &host)),
+        (false, false) => return Ok(false),
+        (true, true) => {}
     }
-    let warns = |out: &Output| text(out).contains(GAP);
     let (want, got) = (listed(&list), graphed(&graph));
-    if (list.status.success() && want == got) == warns(&graph) {
+    if want != got {
         return Err(report(
-            &format!("graph resolved {got:?}, and musl --list mapped {want:?}, not as it warns"),
+            &format!("graph resolved {got:?}, but musl --list mapped {want:?}"),
             &graph,
         ));
     }
     std::fs::create_dir_all(rootfs.join("proc")).unwrap();
     let image = run(&mut in_rootfs(&rootfs, &app));
-    if image.status.success() == warns(&pack) {
-        return Err(report("the packed image does not run as pack says", &image));
+    if !image.status.success() {
+        return Err(report("pack exited 0 but the packed image fails", &image));
     }
-    warned.set(warned.get() + u64::from(warns(&pack)));
     Ok(true)
 }
 
@@ -676,16 +648,5 @@ fn every_packed_musl_image_runs_like_the_musl_loader_says() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return;
     }
-    let warned = Cell::new(0);
-    run_cases("musl", DEFAULT_SEED, DEFAULT_CASES, |seed| {
-        check(seed, &warned)
-    });
-    warned.set(0);
-    if let Err(broken) = check(WARNED_SEED, &warned) {
-        panic!("{broken}");
-    }
-    assert!(
-        warned.get() == 1,
-        "seed {WARNED_SEED:#x} no longer reaches the warning: name another one that does"
-    );
+    run_cases("musl", DEFAULT_SEED, DEFAULT_CASES, check);
 }

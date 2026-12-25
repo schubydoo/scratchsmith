@@ -2172,63 +2172,6 @@ fn a_library_added_to_a_musl_image_resolves_by_musl_rules_and_loads() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "9\n");
 }
 
-// TASK-851. The search path entry `deps/` makes musl read the `$ORIGIN-x` of a library there as
-// `deps/-x`. `pack` keeps the copy of `deps-x` and warns, for a rootfs, an archive and what an
-// `--add-binary` library needs.
-#[test]
-fn pack_warns_of_a_library_that_musl_does_not_load_in_the_image() {
-    if !tool_available("musl-gcc") {
-        skip_required("no musl-gcc");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
-    let at = |name: &str| dir.join(name).display().to_string();
-    for made in ["deps", "deps-x"] {
-        std::fs::create_dir(dir.join(made)).unwrap();
-    }
-    std::fs::write(at("lib.c"), "int f(void){return 0;}").unwrap();
-    std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
-    let (dep, mid, plug) = (at("deps-x/libdep.so"), at("deps/libmid.so"), at("plug.so"));
-    let shared = ["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"];
-    let entry = format!("-Wl,-rpath,{}/", at("deps"));
-    let link = |args: &[&str]| musl_gcc(&[&shared[..], args].concat());
-    link(&[&dep, &at("lib.c"), "-Wl,-soname,libdep.so"]);
-    let origin = "-Wl,-rpath,$ORIGIN-x";
-    link(&[&mid, &at("lib.c"), &dep, "-Wl,-soname,libmid.so", origin]);
-    link(&[&plug, &at("lib.c"), &mid, &entry]);
-    let program = |name: &str, more: &[&str]| {
-        let (out, main) = (at(name), at("main.c"));
-        let args = ["-Wl,--no-as-needed", "-Wl,--allow-shlib-undefined", "-o"];
-        musl_gcc(&[&args[..], &[&out, &main], more].concat());
-        out
-    };
-    let (app, plain) = (program("app", &[&mid, &entry]), program("plain", &[]));
-
-    let added = format!("{plug}:/plugins/plug.so");
-    let (rootfs, image, tar) = (at("rootfs"), at("image"), at("app.tar"));
-    let cases: [(&[&str], usize); 4] = [
-        (&["-n", "-o", &rootfs, &app], 1),
-        (&["--oci-archive", &tar, &app], 1),
-        (&["-n", "-o", &image, "--add-binary", &added, &plain], 1),
-        (&["-n", "-o", &at("none"), &plain], 0),
-    ];
-    for (args, warned) in cases {
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .arg("pack")
-            .args(args)
-            .output()
-            .unwrap();
-        let text = [out.stdout, out.stderr].concat();
-        let text = String::from_utf8_lossy(&text);
-        assert_eq!(out.status.code(), Some(0), "{text}");
-        let warning = format!(
-            "{mid} needs `libdep.so`, taken from {dep}, but musl's loader does not find it."
-        );
-        assert_eq!(text.matches(&warning).count(), warned, "{args:?}: {text}");
-    }
-}
-
 // A glibc-only option is a usage refusal (exit 2) for a musl binary, from the command line, the
 // config's base or a selected profile, and each message says where to remove it (plan 025, D5
 // and D6). A musl pack never runs ldconfig: a failing one on PATH does not stop it (D7).
@@ -2352,15 +2295,12 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
     for musl in [true, false] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
-        // Not at the top of the root, where musl's `$ORIGIN` is empty.
-        let bin = dir.join("bin");
-        std::fs::create_dir(&bin).unwrap();
         let app = if musl {
-            build_musl_app(&bin)
+            build_musl_app(&dir)
         } else {
-            build_fixture(&bin, "app", "-Wl,--enable-new-dtags")
+            build_fixture(&dir, "app", "-Wl,--enable-new-dtags")
         };
-        let lib = bin.join("libfoo.so.1");
+        let lib = dir.join("libfoo.so.1");
         let mut bytes = std::fs::read(&lib).unwrap();
         // e_machine is the little-endian u16 at offset 18 of the ELF header.
         bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
@@ -2398,6 +2338,103 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             let report: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");
         }
+    }
+}
+
+// TASK-851. musl's `$ORIGIN` is the text before the last `/` of the path that it opened: empty for
+// `/app`, and `/deps/` for a library that the entry `/deps/` finds.
+#[test]
+fn a_library_through_an_origin_that_musl_reads_as_another_directory_warns() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().display().to_string();
+    let at = |name: &str| format!("{root}/{name}");
+    for dir in ["lib", "deps", "deps-x", "sub"] {
+        std::fs::create_dir(at(dir)).unwrap();
+    }
+    std::fs::copy("/lib/ld-musl-x86_64.so.1", at("lib/ld-musl-x86_64.so.1")).unwrap();
+    std::fs::write(at("lib.c"), "int f(void){return 0;}").unwrap();
+    std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
+    // `out`, which needs the library `needs`.
+    let link = |out: &str, needs: Option<&str>, runpath: &str| {
+        let runpath = format!("-Wl,--no-as-needed,--allow-shlib-undefined,-rpath,{runpath}");
+        let (out, lib, main) = (at(out), at("lib.c"), at("main.c"));
+        let mut args = vec!["-o", &out, &runpath];
+        args.extend(if out.contains(".so") {
+            vec!["-shared", "-fPIC", &lib]
+        } else {
+            vec![&*main]
+        });
+        let soname = format!("-Wl,-soname,{}", out.rsplit('/').next().unwrap());
+        args.push(&soname);
+        let needs = needs.map(at);
+        args.extend(needs.as_deref());
+        musl_gcc(&args);
+        out
+    };
+    for dir in ["", "sub/", "deps-x/"] {
+        link(&format!("{dir}liba.so"), None, "/none");
+    }
+    let mid = link("deps/libmid.so", Some("deps-x/liba.so"), "$ORIGIN-x");
+    let deps = at("deps/");
+    let plug = link("plug.so", Some("deps/libmid.so"), &deps);
+    let chained = link("chained", Some("deps/libmid.so"), &deps);
+    let top = link("top", Some("liba.so"), "$ORIGIN");
+    let twice = link("twice", Some("liba.so"), "$ORIGIN:/");
+    let below = link("sub/below", Some("sub/liba.so"), "$ORIGIN");
+    let plain = link("plain", None, "/none");
+
+    let of = |from: &str, dir: &str, reads: &str| {
+        format!(
+            "warning: {from} needs `liba.so`, found in {dir} through `$ORIGIN`, but musl's loader \
+             {reads}. So the program can fail to start. Write an absolute directory in place of \
+             `$ORIGIN`."
+        )
+    };
+    // The image gets no other link to a library, and no path file for one found through `$ORIGIN`.
+    std::os::unix::fs::symlink("../liba.so", at("lib/liba.so")).unwrap();
+    std::fs::create_dir(at("etc")).unwrap();
+    std::fs::write(at("etc/ld-musl-x86_64.path"), "/").unwrap();
+    let empty = of(
+        &top,
+        &root,
+        "skips that entry, because `$ORIGIN` is empty there",
+    );
+    let text = of(
+        &mid,
+        &at("deps-x"),
+        &format!("reads that entry as {deps}-x"),
+    );
+    let (one, two) = (at("one"), at("two"));
+    let added = format!("{plug}:/plugins/plug.so");
+    let cases: [(&[&str], &[&String]); 7] = [
+        (&["graph", "--sysroot", &root, &top], &[&empty]),
+        (&["graph", "--sysroot", &root, &twice], &[]),
+        (&["graph", "--sysroot", &root, &below], &[]),
+        (&["graph", &below], &[]),
+        (&["graph", &chained], &[&text]),
+        (&["pack", "-n", "-o", &one, &chained], &[&text]),
+        (
+            &["pack", "-n", "-o", &two, "--add-binary", &added, &plain],
+            &[&text],
+        ),
+    ];
+    for (args, want) in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .output()
+            .unwrap();
+        let printed = [out.stdout, out.stderr].concat();
+        let printed = String::from_utf8_lossy(&printed);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {printed}");
+        let warned: Vec<_> = printed
+            .lines()
+            .filter(|l| l.contains("musl's loader"))
+            .collect();
+        assert_eq!(warned, want, "{args:?}");
     }
 }
 

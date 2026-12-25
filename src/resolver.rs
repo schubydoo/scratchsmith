@@ -14,7 +14,6 @@
 
 mod musl;
 
-pub(crate) use self::musl::gaps::{warnings as musl_warnings, Place, Start};
 pub(crate) use self::musl::resolve_musl_library;
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
@@ -739,8 +738,7 @@ pub struct Resolution {
     /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
     /// and stages the library as it did before. `graph` lists them in its report. Also, if only the
     /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
-    /// or the file that it meets and that is refused. For `graph` of a musl program, also each library
-    /// that its loader does not load (`musl::gaps`).
+    /// or the file that it meets and that is refused. For musl, also those of `check_origin`.
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -1268,8 +1266,6 @@ impl Resolution {
                 path_file: _,
                 system_dirs,
                 links,
-                // Only the packed binary's walk takes an `--include`.
-                merged: _,
             } = theirs;
             for dir in system_dirs {
                 if !ours.system_dirs.contains(&dir) {
@@ -1988,14 +1984,8 @@ pub fn resolve_with(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
-    let (mut resolution, start) = walk(binary, sysroot, includes, &once)?;
+    let mut resolution = walk(binary, sysroot, includes, &once)?;
     once.keep_objects(&mut resolution);
-    let root = sysroot.root.path();
-    // A program outside the root is in no chroot of it.
-    if start.from.starts_with(root) {
-        let gaps = musl_warnings(&resolution, &[start], Place::Host(root));
-        resolution.arch_warnings.extend(gaps);
-    }
     Ok(resolution)
 }
 
@@ -2527,13 +2517,12 @@ fn load_interpreter(
     Ok(Some((loader, info)))
 }
 
-// Also returns the binary as `musl_warnings` takes it.
 fn walk(
     binary: &Path,
     sysroot: &Sysroot,
     includes: &[String],
     source: &dyn LinkInfoSource,
-) -> Result<(Resolution, Start)> {
+) -> Result<Resolution> {
     let root_path = locate(sysroot.root.path(), binary)?;
     let root_info = source
         .read_in(sysroot.root.path(), &root_path)
@@ -2545,20 +2534,14 @@ fn walk(
             damaged_binary(&root_path, &cause.join(": "))
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
-    let start = Start {
-        from: root_path.clone(),
-        at: root_path.clone(),
-        info: root_info.clone(),
-    };
-    let resolution = walk_from(
+    walk_from(
         &root_path,
         root_info,
         (false, false),
         sysroot,
         Includes::new(includes, None, sysroot.root.path()),
         source,
-    )?;
-    Ok((resolution, start))
+    )
 }
 
 // The `--include` names for a walk.
@@ -2660,36 +2643,26 @@ fn walk_from(
     let cached = |walk: &Resolution, name: &str| {
         !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
-    let walk = |only_old: bool| {
-        walk_in_order(root_path, has_includes, cached, |order| {
-            let build_includes = includes.from_build.clone();
-            // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
-            // musl walk and none of the glibc one.
-            if root_info.is_musl() {
-                let start = MuslStart::program(build_includes, order, only_old);
-                let walked = resolve_musl(
-                    root_path,
-                    &root_info,
-                    declared_needed,
-                    start,
-                    sysroot,
-                    source,
-                );
-                return walked.map(|(resolution, _)| resolution);
-            }
-            let how = (keeps_host_dir, quiet, order);
-            let root = (root_path, &root_info, declared_needed);
-            walk_glibc(root, how, sysroot, build_includes, source)
-        })
-    };
-    // 2.7.3 tried both orders of the --include libraries, so what musl alone finds comes after both.
-    if root_info.is_musl() && has_includes {
-        let old = walk(true);
-        if old.as_ref().is_ok_and(|walked| walked.missing.is_empty()) {
-            return old;
+    walk_in_order(root_path, has_includes, cached, |order| {
+        let build_includes = includes.from_build.clone();
+        // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
+        // musl walk and none of the glibc one.
+        if root_info.is_musl() {
+            let start = MuslStart::program(build_includes, order);
+            let walked = resolve_musl(
+                root_path,
+                &root_info,
+                declared_needed,
+                start,
+                sysroot,
+                source,
+            );
+            return walked.map(|(resolution, _)| resolution);
         }
-    }
-    walk(false)
+        let how = (keeps_host_dir, quiet, order);
+        let root = (root_path, &root_info, declared_needed);
+        walk_glibc(root, how, sysroot, build_includes, source)
+    })
 }
 
 // `walk_from` for a glibc binary. `root_info.needed` already holds the --include entries after its
