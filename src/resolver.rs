@@ -22,6 +22,7 @@ pub use self::musl::{
 
 use self::musl::{resolve_musl, MuslStart};
 use crate::display::{escape_for_display, printable, quoted};
+use crate::elf::Elf;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
@@ -143,7 +144,7 @@ impl ElfInfo {
 ///
 /// Fails when the file cannot be read, does not parse as an ELF, or is past the [`CopyLimit`].
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", printable(path)))?;
+    let bytes = read_elf(path).with_context(|| format!("reading {}", printable(path)))?;
     elf_info_of(path, &bytes)
 }
 
@@ -153,7 +154,27 @@ pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
 ///
 /// Fails as [`read_elf_info`] and [`read_in_root`] do.
 pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
-    elf_info_of(path, &read_in_root(root, path)?)
+    elf_info_of(path, &read_in_root_as(root, path, true)?)
+}
+
+/// The file at `path`, or only its first bytes if they do not start an ELF. The parse of those
+/// gives the same error as the parse of the whole file.
+pub(crate) fn read_elf(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    if starts_elf(&file, &mut bytes)? {
+        file.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+// Reads the first bytes of `file` into `bytes`, and tells whether they start an ELF.
+fn starts_elf(file: &std::fs::File, bytes: &mut Vec<u8>) -> std::io::Result<bool> {
+    use goblin::elf::header::{ELFMAG, SIZEOF_IDENT};
+    use std::io::Read;
+    file.take(SIZEOF_IDENT as u64).read_to_end(bytes)?;
+    Ok(bytes.starts_with(ELFMAG))
 }
 
 /// The whole regular file at `path`. Under a `--sysroot` root other than `/`, a path in it
@@ -165,10 +186,20 @@ pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
 ///
 /// Fails when the file cannot be read, and under such a root when it is not a regular file.
 pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
+    read_in_root_as(root, path, false)
+}
+
+// `read_in_root`, and with `elf_only` as `read_elf` reads a file.
+fn read_in_root_as(root: &Path, path: &Path, elf_only: bool) -> Result<Vec<u8>> {
     if is_host(root) {
-        return std::fs::read(path).with_context(|| format!("reading {}", printable(path)));
+        let read = if elf_only {
+            read_elf(path)
+        } else {
+            std::fs::read(path)
+        };
+        return read.with_context(|| format!("reading {}", printable(path)));
     }
-    match read_bounded_open(root, path, true, DEVICE_READ_CAP)? {
+    match read_bounded_open(root, path, path, true, DEVICE_READ_CAP, elf_only)? {
         (bytes, Some(_)) => Ok(bytes),
         (_, None) => bail!("{} is not a regular file", printable(path)),
     }
@@ -191,7 +222,7 @@ fn user_elf_of(
     }
 }
 
-// The user's own binary, not a library: keep goblin's cause and advise a rebuild.
+// The user's own binary, not a library: keep the parser's cause and advise a rebuild.
 fn damaged_binary(path: &Path, cause: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "{} starts like an ELF and cannot be parsed (truncated or corrupt). Rebuild the binary \
@@ -289,21 +320,20 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 // `parse_elf_info`, and with `with_versions` the symbol versions from the same parse. A version
 // list that `symbol_versions` refuses reads as none, as pack's own read of it did (TASK-455).
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersions)> {
-    let elf = goblin::elf::Elf::parse(bytes).context("not a valid ELF binary")?;
+    use goblin::elf::dynamic::{DT_NEEDED, DT_RPATH, DT_RUNPATH};
+    let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
     let mut copied = Copied::default();
     let needed = elf
-        .libraries
-        .iter()
+        .dynamic_strings(DT_NEEDED)
         .map(|name| copied.take("DT_NEEDED", name))
         .collect::<Result<_>>()?;
-    let mut lists = |what: &str, lists: &[&str]| -> Result<Vec<String>> {
-        lists
-            .iter()
+    let mut lists = |what: &str, tag: u64| -> Result<Vec<String>> {
+        elf.dynamic_strings(tag)
             .map(|list| copied.take_list(what, list))
             .collect()
     };
-    let rpaths = lists("DT_RPATH", &elf.rpaths)?;
-    let runpaths = lists("DT_RUNPATH", &elf.runpaths)?;
+    let rpaths = lists("DT_RPATH", DT_RPATH)?;
+    let runpaths = lists("DT_RUNPATH", DT_RUNPATH)?;
     let interpreter = elf
         .interpreter
         .map(|i| copied.take("PT_INTERP", i))
@@ -334,7 +364,7 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
 
 // musl's loader refuses a second libc by these two symbols, both defined (`dynlink.c`,
 // `load_library`). glibc's libc defines versions named `GLIBC_*`, and musl's defines none.
-fn libc_kind(elf: &goblin::elf::Elf) -> Option<Libc> {
+fn libc_kind(elf: &Elf) -> Option<Libc> {
     let defines = |want: &str| {
         elf.dynsyms.iter().any(|sym| {
             sym.st_shndx != goblin::elf::section_header::SHN_UNDEF as usize
@@ -356,7 +386,7 @@ fn libc_kind(elf: &goblin::elf::Elf) -> Option<Libc> {
 
 // A binary that calls dlopen imports the symbol, so finding it among the dynamic symbols
 // means the binary loads plugins at run time, which the static graph cannot see.
-fn references_dlopen(elf: &goblin::elf::Elf) -> bool {
+fn references_dlopen(elf: &Elf) -> bool {
     elf.dynsyms
         .iter()
         .filter_map(|sym| elf.dynstrtab.get_at(sym.st_name))
@@ -376,11 +406,11 @@ pub fn has_go_build_info(bytes: &[u8]) -> bool {
     // Go reads a 32-byte header at a 16-byte-aligned address.
     const ALIGN: usize = 16;
     const HEADER: usize = 32;
-    let Ok(elf) = goblin::elf::Elf::parse(bytes) else {
+    let Ok(elf) = Elf::parse(bytes) else {
         return false;
     };
     let section = elf
-        .section_headers
+        .sections
         .iter()
         .find(|s| elf.shdr_strtab.get_at(s.sh_name) == Some(".go.buildinfo"));
     let (addr, offset, size) = match section {
@@ -433,10 +463,10 @@ pub struct SymbolVersions {
 ///
 /// Fails when `bytes` do not parse as an ELF, or the names are past the [`CopyLimit`].
 pub fn symbol_versions(bytes: &[u8]) -> Result<SymbolVersions> {
-    versions_of(&goblin::elf::Elf::parse(bytes).context("not a valid ELF binary")?)
+    versions_of(&Elf::parse(bytes).context("not a valid ELF binary")?)
 }
 
-fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
+fn versions_of(elf: &Elf) -> Result<SymbolVersions> {
     let name = |offset: usize| elf.dynstrtab.get_at(offset);
     let mut copied = Copied::default();
     let mut versions = SymbolVersions::default();
@@ -594,6 +624,13 @@ impl Sysroot {
             default_dirs,
         }
     }
+
+    /// The loader's default search dirs, as the image names them.
+    pub(crate) fn image_default_dirs(&self) -> Vec<PathBuf> {
+        let dirs = self.default_dirs.iter();
+        let dirs = dirs.filter_map(|dir| dir.strip_prefix(self.root.path()).ok());
+        dirs.map(|dir| Path::new("/").join(dir)).collect()
+    }
 }
 
 /// A library located during resolution.
@@ -747,7 +784,7 @@ pub struct ObjectRead {
     pub pin: Option<Pin>,
     /// The symbol versions, empty for a source that reads none.
     pub versions: SymbolVersions,
-    /// Whether the file read was a regular file.
+    /// Whether a regular file was read, and whole if it is no ELF.
     pub regular: bool,
 }
 
@@ -789,7 +826,7 @@ impl StartFile {
 /// the file `shown`. Returns the bytes too, for a check that needs them, as a [`StartFile`] does
 /// not hold them.
 pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(StartFile, Vec<u8>)> {
-    let (bytes, held) = read_bounded_as(root, path, shown, true, DEVICE_READ_CAP)?;
+    let (bytes, held) = read_bounded_open(root, path, shown, true, DEVICE_READ_CAP, true)?;
     let held = held.with_context(|| format!("{} is not a regular file", printable(shown)))?;
     let (info, versions) = user_elf_of(shown, &bytes, true)?;
     let start = StartFile {
@@ -1279,8 +1316,9 @@ pub trait LinkInfoSource {
 
     /// [`LinkInfoSource::read_pinned`] with the open confined to `root`, the `--sysroot` root:
     /// a link swapped in after the in-root walk still resolves inside it. With `regular_only`,
-    /// the same open reads anything but a regular file as `Ok(None)`, and does not wait on a
-    /// FIFO. A scripted source opens nothing, so it reads as [`LinkInfoSource::read_pinned`].
+    /// the same open reads anything but a regular file as `Ok(None)`, keeps nothing of a file that
+    /// is no ELF, and does not wait on a FIFO. A scripted source opens nothing, so it reads as
+    /// [`LinkInfoSource::read_pinned`].
     ///
     /// # Errors
     ///
@@ -1335,7 +1373,7 @@ pub trait LinkInfoSource {
     fn release(&self, _root: &Path, _path: &Path) {}
 }
 
-/// The production source: parse the real file with goblin.
+/// The production source: parse the real file.
 pub struct GoblinSource;
 
 impl GoblinSource {
@@ -1348,7 +1386,8 @@ impl GoblinSource {
     ) -> Result<(Option<ElfInfo>, Vec<u8>, Option<Held>)> {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
-        let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
+        let (bytes, file) =
+            read_bounded_open(root, path, path, regular_only, DEVICE_READ_CAP, true)?;
         Ok((link_info_of(path, &bytes)?, bytes, file))
     }
 }
@@ -1377,11 +1416,17 @@ impl LinkInfoSource for GoblinSource {
     }
 
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
-        let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
+        // A read that is not `regular_only` is of an `--include` file, which ships, ELF or not.
+        let elf_only = regular_only;
+        let (bytes, file) =
+            read_bounded_open(root, path, path, regular_only, DEVICE_READ_CAP, elf_only)?;
         let (info, versions) = match object_of(path, &bytes, true)? {
             Some((info, versions)) => (Some(info), versions),
             None => (None, SymbolVersions::default()),
         };
+        // Only the first bytes of this one were read: nothing to keep, and no answer for a read
+        // that needs them all.
+        let file = file.filter(|_| info.is_some() || !elf_only);
         // A FIFO or a device has nothing left to copy, so only a regular file is kept: held open
         // under the cap, else by the digest of what was read (TASK-410).
         let regular = file.is_some();
@@ -1399,7 +1444,7 @@ impl LinkInfoSource for GoblinSource {
     fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         link_info_of(
             path,
-            &read_bounded_open(root, path, true, DEVICE_READ_CAP)?.0,
+            &read_bounded_open(root, path, path, true, DEVICE_READ_CAP, true)?.0,
         )
     }
 }
@@ -1418,7 +1463,7 @@ fn object_of(
     match parse_elf(bytes, with_versions) {
         Ok(read) => Ok(Some(read)),
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
-        // Keep goblin's cause in the chain for the top-level binary's message.
+        // Keep the parser's cause in the chain for the top-level binary's message.
         Err(e) if bytes.starts_with(b"\x7fELF") => {
             Err(e.context(UnparsableElf(path.to_path_buf())))
         }
@@ -1504,23 +1549,15 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 // ELF resolves to, and PT_INTERP must be a regular file.
 // Returns the file too, still open, when it is a regular file, with the stamp of the read.
 // With `regular_only`, any other file reads as no bytes, and a FIFO is opened without waiting
-// for a writer.
+// for a writer. With `elf_only`, a file that does not start an ELF reads as its first bytes,
+// whatever its size, and the stamp counts only those. The errors call the file `shown`.
 fn read_bounded_open(
-    root: &Path,
-    path: &Path,
-    regular_only: bool,
-    device_cap: u64,
-) -> Result<(Vec<u8>, Option<Held>)> {
-    read_bounded_as(root, path, path, regular_only, device_cap)
-}
-
-// `read_bounded_open`, with errors that call the file `shown`.
-fn read_bounded_as(
     root: &Path,
     path: &Path,
     shown: &Path,
     regular_only: bool,
     device_cap: u64,
+    elf_only: bool,
 ) -> Result<(Vec<u8>, Option<Held>)> {
     use std::io::Read;
 
@@ -1531,6 +1568,10 @@ fn read_bounded_as(
     let mut bytes = Vec::new();
     if regular_only && !meta.is_file() {
         return Ok((bytes, None));
+    }
+    if elf_only && !starts_elf(&file, &mut bytes).with_context(reading)? {
+        let read = ReadStamp::new(bytes.len() as u64, &meta);
+        return Ok((bytes, meta.is_file().then_some((file, read))));
     }
     if meta.is_file() {
         let len = meta.len();
@@ -1901,10 +1942,10 @@ pub fn open_both_ways(
 
 #[cfg(test)]
 fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
-    Ok(read_bounded_open(Path::new("/"), path, false, device_cap)?.0)
+    Ok(read_bounded_open(Path::new("/"), path, path, false, device_cap, false)?.0)
 }
 
-/// Resolve a binary's transitive dependencies against a sysroot, using goblin.
+/// Resolve a binary's transitive dependencies against a sysroot.
 ///
 /// # Errors
 ///
@@ -2068,8 +2109,8 @@ impl<'a> OnceSource<'a> {
         let Some(key) = canonical_in(root, path) else {
             return Ok(self.inner.read_object_in(root, path, regular_only)?.into());
         };
-        // A read of a regular file answers any read. A read of another file answers only a read
-        // as strict as it was: one that must refuse all but a regular file reads again.
+        // A whole read of a regular file answers any read. A read of another file, or of only the
+        // first bytes of one that is no ELF, answers only a read as strict as it was.
         let hit = self.reads.borrow().get(&key).cloned();
         let answers = |(strict, read): &(bool, std::rc::Rc<ObjectRead>)| {
             read.regular || *strict == regular_only
@@ -2139,7 +2180,8 @@ impl LinkInfoSource for OnceSource<'_> {
 }
 
 /// One object on a library walk's queue, glibc's or musl's. `I` is what it inherits from the
-/// objects above it: `SearchDirs` for glibc, the musl `needed_by` search path for musl.
+/// objects above it: its `RpathView`, which for musl is the
+/// `needed_by` search path.
 struct WalkItem<I> {
     /// The object's real path.
     obj_path: PathBuf,
@@ -2379,9 +2421,8 @@ fn keep_new<T: Clone + Eq + std::hash::Hash>(
     items.extend(new.into_iter().filter(|item| seen.insert(item.clone())));
 }
 
-/// The search dirs of a glibc object's RPATH or RUNPATH entries, in order. An object hands its
-/// RPATH view to its children in this shape: RPATH is inherited down the tree, RUNPATH is not.
-/// The walk holds one tag's own entries, and the whole list an object searches, the same way.
+/// The search dirs of a glibc object's RPATH or RUNPATH entries, in order. The walk holds one
+/// tag's own entries, and the whole list an object searches, the same way.
 ///
 /// `dirs`, `gaps` and `cpu` are index-aligned: entry `i` of each describes the same dir, so a
 /// hit in the search names its entry. `literals` is a separate list.
@@ -2406,6 +2447,41 @@ impl SearchDirs {
         self.gaps.extend(more.gaps.iter().cloned());
         self.cpu.extend(more.cpu.iter().cloned());
         self
+    }
+}
+
+// The search path an object hands to its children: its own entries (for glibc those of RPATH only,
+// because RUNPATH is not inherited), then the view it inherits. Each list `L` is held once, however
+// many objects inherit it: a copy per object is gigabytes for a long RPATH over many libraries.
+#[derive(Clone, Default)]
+struct RpathView<L>(Option<std::rc::Rc<RpathLink<L>>>);
+
+struct RpathLink<L> {
+    own: L,
+    above: RpathView<L>,
+}
+
+impl<L> RpathView<L> {
+    // This view behind the entries of `own`.
+    fn below(self, own: L) -> Self {
+        Self(Some(std::rc::Rc::new(RpathLink { own, above: self })))
+    }
+
+    // Each list of the view, the nearest object's first.
+    fn lists(&self) -> impl Iterator<Item = &L> {
+        let links = std::iter::successors(self.0.as_deref(), |link| link.above.0.as_deref());
+        links.map(|link| &link.own)
+    }
+}
+
+// A loop, because the default drop recurses once per link, and a long chain of libraries would
+// overflow the stack.
+impl<L> Drop for RpathView<L> {
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(mut link) = next.and_then(std::rc::Rc::into_inner) {
+            next = link.above.0.take();
+        }
     }
 }
 
@@ -2623,8 +2699,7 @@ fn walk_glibc(
             }
         }
     }
-    // Breadth-first walk. Each item carries the RPATH state it inherits (`SearchDirs`): RPATH
-    // is inherited down the tree, RUNPATH is not.
+    // Breadth-first walk. Each item carries the RPATH state it inherits (`RpathView`).
     let mut walk = GlibcWalk {
         sysroot,
         source,
@@ -2654,7 +2729,7 @@ fn walk_glibc(
         obj_path: root_path.to_path_buf(),
         found_at: root_path.to_path_buf(),
         obj: root_info.clone(),
-        inherited: SearchDirs::default(),
+        inherited: RpathView::default(),
         declared: declared_needed,
         loaded: true,
     })?;
@@ -2683,7 +2758,7 @@ struct GlibcWalk<'a> {
     // holds the names of the loader too, and with `Order::Merged` only those of what the program
     // loads at its start.
     loaded: HashMap<String, PathBuf>,
-    queue: VecDeque<WalkItem<SearchDirs>>,
+    queue: VecDeque<WalkItem<RpathView<SearchDirs>>>,
     // Each entry that ld.so does not search, with the sonames found only through it, in the
     // order they were found, and why ldconfig would not cache one. One note per entry
     // (decision-019: no behavior change).
@@ -2715,13 +2790,13 @@ struct GlibcObject {
     // False when the object declares RUNPATH, so it searches no RPATH (see `search_list`).
     searches_rpath: bool,
     // The RPATH view it inherits from its ancestors.
-    inherited: SearchDirs,
+    inherited: RpathView<SearchDirs>,
     // The directory `$ORIGIN` names for it.
     origin_dir: PathBuf,
     // What it searches before the default dirs, in order.
     search: SearchDirs,
     // The RPATH view its children inherit.
-    for_children: SearchDirs,
+    for_children: RpathView<SearchDirs>,
 }
 
 impl GlibcObject {
@@ -2750,7 +2825,8 @@ impl GlibcObject {
             return;
         }
         crate::verbose::line(|| {
-            let hidden = !self.obj.rpaths.is_empty() || !self.inherited.dirs.is_empty();
+            let hidden = !self.obj.rpaths.is_empty()
+                || self.inherited.lists().any(|list| !list.dirs.is_empty());
             let skipped = if !self.searches_rpath && hidden {
                 ", and no RPATH, because it has RUNPATH"
             } else {
@@ -2807,7 +2883,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // The whole walk, from the program or the added library at its root.
-    fn program(&mut self, root: WalkItem<SearchDirs>) -> Result<()> {
+    fn program(&mut self, root: WalkItem<RpathView<SearchDirs>>) -> Result<()> {
         let object = self.search_list(root)?;
         let (declared, includes) = object.obj.needed.split_at(object.declared);
         for (i, soname) in declared.iter().enumerate() {
@@ -2840,7 +2916,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // One object off the queue: its search list, then each name it needs, in order.
-    fn object(&mut self, item: WalkItem<SearchDirs>) -> Result<()> {
+    fn object(&mut self, item: WalkItem<RpathView<SearchDirs>>) -> Result<()> {
         let object = self.search_list(item)?;
         for (i, soname) in object.obj.needed.iter().enumerate() {
             self.needed(&object, i, soname)?;
@@ -2850,7 +2926,7 @@ impl<'a> GlibcWalk<'a> {
 
     // The dirs the object searches for its names, in ld.so's order, and the RPATH view its
     // children inherit.
-    fn search_list(&self, item: WalkItem<SearchDirs>) -> Result<GlibcObject> {
+    fn search_list(&self, item: WalkItem<RpathView<SearchDirs>>) -> Result<GlibcObject> {
         let WalkItem {
             obj_path,
             found_at,
@@ -2875,7 +2951,7 @@ impl<'a> GlibcWalk<'a> {
         // resolution never trusts the host's loader state.
         let mut search = own.clone();
         if searches_rpath {
-            search = search.then(&inherited);
+            search = inherited.lists().fold(search, SearchDirs::then);
         }
         let search = search.then(&runpath);
         // Children inherit the RPATH view this object searched (own + ancestors'), never its
@@ -2884,7 +2960,11 @@ impl<'a> GlibcWalk<'a> {
         // not passed on, and glibc agrees. `elf_get_dynamic_info` (elf/get-dynamic-info.h):
         // "If both RUNPATH and RPATH are given, the latter is ignored", and it clears the
         // DT_RPATH entry there, so no later ancestor walk sees it. Measured on glibc 2.41.
-        let for_children = own.then(&inherited);
+        let for_children = if own.dirs.is_empty() && own.literals.is_empty() {
+            inherited.clone()
+        } else {
+            inherited.clone().below(own)
+        };
         let object = GlibcObject {
             obj_path,
             obj,
@@ -3218,7 +3298,8 @@ impl<'a> GlibcWalk<'a> {
         // names the cause and nothing more: the soname stays missing. An inherited
         // whole-string dir counts only as a RUNPATH entry of this object would count.
         if !object.searches_rpath && built.is_none() {
-            let inherited = &object.inherited;
+            let lists = object.inherited.lists();
+            let inherited = lists.fold(SearchDirs::default(), SearchDirs::then);
             let probe = find_lib(soname, &inherited.dirs, object.obj_dir(), root).or_else(|| {
                 let literals = &inherited.literals;
                 self.in_literals(object, declared, soname, literals, &mut Vec::new())
