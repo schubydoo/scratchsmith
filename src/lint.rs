@@ -1,9 +1,10 @@
-//! ELF hardening checks (PIE/RELRO/NX/canary/fortify) read from goblin.
+//! ELF hardening checks (PIE/RELRO/NX/canary/fortify) read through [`crate::elf`].
 //!
 //! Each property is derived from the exact ELF structure that encodes it.
 
+use crate::elf::Elf;
 use anyhow::{bail, Context, Result};
-use goblin::elf::{dynamic, header, program_header, Elf};
+use goblin::elf::{dynamic, header, program_header};
 use std::path::Path;
 
 /// A hardening weakness that can gate a build (`--fail-on`). Each variant fails when
@@ -69,7 +70,8 @@ pub fn analyze(path: &Path) -> Result<Hardening> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).with_context(|| format!("reading {}", crate::display::printable(path)))
+    crate::resolver::read_elf(path)
+        .with_context(|| format!("reading {}", crate::display::printable(path)))
 }
 
 // `path` only names the file in the error.
@@ -97,7 +99,7 @@ pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
 }
 
 /// Whether a kernel could load the file by a layout other than the declared one, which is the one
-/// goblin reads. A layout is (64-bit, little-endian). A kernel need not read `EI_CLASS` and
+/// `Elf` reads. A layout is (64-bit, little-endian). A kernel need not read `EI_CLASS` and
 /// `EI_DATA`, and on x86 and arm64 it does not. `e_machine` is left out on purpose: an x32 program
 /// is a true 32-bit `EM_X86_64` file, and without it the check covers every architecture.
 fn loads_by_another_layout(declared: (bool, bool), bytes: &[u8]) -> bool {
@@ -298,7 +300,7 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
     let hardening = analyze_read(binary, &bytes)?;
-    // The libc only decides whether fortify can be read. A file goblin parses that the
+    // The libc only decides whether fortify can be read. A file that parses and that the
     // resolver cannot classify keeps the glibc report, as before. The resolver parses again,
     // so its copy limits still apply.
     let libc = crate::resolver::parse_elf_info(&bytes)

@@ -173,6 +173,10 @@ component_management:
       name: stdout (writes to stdout)
       paths:
         - src/stdout.rs
+    - component_id: elf
+      name: elf (ELF reader)
+      paths:
+        - src/elf.rs
     - component_id: ldcache
       name: ldcache (ld.so.cache writer)
       paths:
