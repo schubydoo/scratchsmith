@@ -548,10 +548,15 @@ fn a_dynamic_table_that_can_load_from_another_place_is_refused() {
     check("unmapped-dynamic", &moved, elsewhere);
     let mut covered = good.clone();
     let field = |i: usize| u64::from_le_bytes(good[first + i..][..8].try_into().unwrap());
-    let page = field(16) & !0xffff;
-    put_entry(&mut covered, second, 1, page + 0x1_0000, 0x1_0000);
+    let page = field(16) & !0xfff;
+    put_entry(&mut covered, second, 1, page + 0x1_0000, 0x1000);
     covered[second + 16..][..8].copy_from_slice(&page.to_le_bytes());
     check("covered-dynamic", &covered, elsewhere);
+    // The same on the page of the program headers.
+    put_entry(&mut covered, second, 1, 0x1_0000, 0x1000);
+    covered[second + 16..][..8].fill(0);
+    let headers = Some("can read its program headers from another place");
+    check("covered-headers", &covered, headers);
     // One that ends before the table and zeroes the rest of the page.
     let mut zeroed = good.clone();
     let start = field(16) & !0xfff;
