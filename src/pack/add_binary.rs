@@ -1,19 +1,21 @@
 //! The `--add-binary` policy: what may join the packed binary in one image (libc, machine,
 //! loader, `$ORIGIN`), and how its libraries join the resolution.
 
-use super::{object_of, prose, shell_pair};
+use super::glibc::symbol_version_warnings;
+use super::{library_names, object_of, prose, shell_pair, PackOptions};
 use crate::display;
-use crate::resolver::{self, last_list, search_entries, StartFile, Sysroot};
-use crate::stager::{self, lexical_image_path, AddFile};
+use crate::resolver::{self, is_bare, last_list, search_entries, Opener, StartFile, Sysroot};
+use crate::stager::{self, lexical_image_path, AddFile, SymlinkMode};
 use anyhow::{anyhow, bail, Context, Result};
+use goblin::elf::header::ET_DYN;
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-// `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
-// a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
-// naming the added file's own directory. Its libraries join the resolution. So a library both
-// need stages once, and everything that reads the resolution
-// covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
+// `--add-binary`: each added ELF has its own walk, a program by its own loader's rules and a library
+// by the `dlopen` rules of the packed binary's libc, with `$ORIGIN` naming the added file's own
+// directory. Its libraries join the resolution. So a library both need stages once, and everything
+// that reads the resolution covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
 // records. One image has one loader, so an ELF for another loader or machine is refused.
 // Returns the names of each added shared library, for `--deny`/`--require`: the resolver keeps
 // the added file itself out of `libs`, so the policy would not see it (TASK-385). And the one
@@ -22,13 +24,98 @@ pub(super) fn add_binary_libs(
     binary: &Path,
     program: &StartFile,
     resolution: &mut resolver::Resolution,
-    added: &[AddFile],
-    sysroot: &Sysroot,
+    opts: &PackOptions,
 ) -> Result<(Vec<String>, Vec<StartFile>)> {
     let main = &program.object.info;
+    let (added, sysroot) = (&opts.add_binaries, &opts.sysroot());
     let root = sysroot.root().path();
-    let mut names = Vec::new();
-    let mut files_read = Vec::new();
+    // All are read before the first walk, because a library loads as a program among them opens it.
+    let files = read_added(binary, main, added, sysroot)?;
+    let openers = Openers::new(program, added, &files, sysroot);
+    let placed = placed_files(opts, &files, root);
+    let mut walks = Vec::new();
+    for (i, (add, (start, kind))) in added.iter().zip(&files).enumerate() {
+        let shown = display::printable(&add.src);
+        let real = &start.path;
+        let info = &start.object.info;
+        let image_place = resolution.image_path(real);
+        let there = OnceCell::new();
+        // Whether the file needs its host directory, or why the image cannot take the walk.
+        let fits = |theirs: &resolver::Resolution| -> Result<bool> {
+            let needs_host_dir = needs_host_dir(start, theirs, sysroot, &there);
+            let hint = if needs_host_dir && image_place != *real {
+                ", but the program can still fail to start there"
+            } else {
+                ""
+            };
+            let place = if needs_host_dir { real } else { &image_place };
+            origin_fits(info, add, real, place, hint)?;
+            added_libs_fit(binary, main, start, theirs, &shown)?;
+            Ok(needs_host_dir)
+        };
+        // A library names no loader, so it loads through the packed binary's: in a musl image
+        // its dependencies follow musl's rules, as the program that dlopen's it sees them
+        // (decision-045, Option A).
+        let (theirs, alone) = if !main.is_musl() {
+            openers.resolve(i, start, *kind, &shown, |walk| {
+                refuse_climbing_soname(&walk)?;
+                refuse_denied(&walk, &opts.deny)?;
+                fits(&walk)?;
+                without_placed(walk, &placed)
+            })
+        } else if *kind == Kind::Library {
+            resolver::resolve_musl_library(start, program, sysroot).map(|walk| (walk, None))
+        } else {
+            resolver::resolve_start(start, sysroot, &[]).map(|walk| (walk, None))
+        }
+        // Without the resolver's own error, whose hint is to rebuild the library.
+        .map_err(|e| match needs_musl(binary, main, &info.needed, &shown) {
+            Some(refusal) => anyhow!(refusal),
+            None => e.context(format!("--add-binary {shown}")),
+        })?;
+        let theirs = (fits(&theirs)?, theirs);
+        let alone = alone.and_then(|alone| Some((fits(&alone).ok()?, alone)));
+        walks.push((theirs, alone));
+    }
+    let own_names = added.iter().zip(&files);
+    let own_names: Vec<_> = own_names
+        .flat_map(|(a, (f, _))| own_names_of(a, f))
+        .collect();
+    let shipped = library_names(resolution).into_iter();
+    let shipped = shipped.chain(own_names.iter().cloned()).collect();
+    keep_required(&mut walks, &shipped, added, &opts.require);
+    let mut starts = Vec::new();
+    for ((add, (start, _)), ((needs_host_dir, mut theirs), _)) in added.iter().zip(files).zip(walks)
+    {
+        let real = &start.path;
+        let keeps_place = add.dst.parent() == resolution.image_path(real).parent();
+        for edge in &mut theirs.edges {
+            edge.program.clone_from(&add.dst);
+            if edge.as_written && edge.from == *real {
+                edge.placed = Some(add.dst.clone());
+            }
+            if let Some(at) = edge.searched.as_mut().filter(|_| keeps_place) {
+                *at = without_climb(at, real, root);
+            }
+        }
+        resolution.merge(theirs);
+        starts.push(StartFile {
+            needs_host_dir,
+            ..start
+        });
+    }
+    Ok((own_names, starts))
+}
+
+// The one read of each added file, and how the image can use it.
+fn read_added(
+    binary: &Path,
+    main: &resolver::ElfInfo,
+    added: &[AddFile],
+    sysroot: &Sysroot,
+) -> Result<Vec<(StartFile, Kind)>> {
+    let root = sysroot.root().path();
+    let mut files = Vec::new();
     for add in added {
         let shown = display::printable(&add.src);
         // Found as the root sees it, like the packed binary (TASK-331). Its real path.
@@ -58,59 +145,403 @@ pub(super) fn add_binary_libs(
         start.keeps_host_dir = add.dst.parent() == real.parent();
         let info = &start.object.info;
         added_binary_fits(binary, main, info, &shown)?;
-        // A library names no loader, so it loads through the packed binary's: in a musl image
-        // its dependencies follow musl's rules, as the program that dlopen's it sees them
-        // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
-        let mut theirs = if main.is_musl() && info.interpreter.is_none() {
-            resolver::resolve_musl_library(&start, program, sysroot)
-        } else {
-            resolver::resolve_start(&start, sysroot, &[])
-        }
-        // Without the resolver's own error, whose hint is to rebuild the library.
-        .map_err(|e| match needs_musl(binary, main, &info.needed, &shown) {
-            Some(refusal) => anyhow!(refusal),
-            None => e.context(format!("--add-binary {shown}")),
-        })?;
-        let needs_host_dir = needs_host_dir(&start, &theirs, sysroot);
-        let image_place = resolution.image_path(&real);
-        let hint = if needs_host_dir && image_place != real {
-            ", but the program can still fail to start there"
-        } else {
-            ""
-        };
-        let place = if needs_host_dir { &real } else { &image_place };
-        origin_fits(info, add, &real, place, hint)?;
-        added_libs_fit(binary, main, &start, &theirs, &shown)?;
-        let keeps_place = add.dst.parent() == image_place.parent();
-        for edge in &mut theirs.edges {
-            edge.program.clone_from(&add.dst);
-            if edge.as_written && edge.from == real {
-                edge.placed = Some(add.dst.clone());
-            }
-            if let Some(at) = edge.searched.as_mut().filter(|_| keeps_place) {
-                *at = without_climb(at, &real, root);
-            }
-        }
-        resolution.merge(theirs);
-        // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
-        let files = [add.dst.file_name(), real.file_name()];
-        let files: Vec<String> = files
-            .into_iter()
-            .flatten()
-            .map(|f| f.to_string_lossy().into_owned())
-            .collect();
-        if info.soname.is_some()
-            || files
-                .iter()
-                .any(|f| stager::is_shared_object_name(Path::new(f)))
-        {
-            names.extend(files);
-            names.extend(info.soname.clone());
-        }
-        start.needs_host_dir = needs_host_dir;
-        files_read.push(start);
+        let kind = Kind::of(info);
+        files.push((start, kind));
     }
-    Ok((names, files_read))
+    Ok(files)
+}
+
+// A walk, and whether its file needs its host directory.
+type Judged = (bool, resolver::Resolution);
+
+// `--require` judges what ships, once each walk is known. A name that only the walk of a library alone
+// has, and not the one that a program leads it to, brings the first one back.
+fn keep_required(
+    walks: &mut [(Judged, Option<Judged>)],
+    shipped: &HashSet<String>,
+    added: &[AddFile],
+    require: &[String],
+) {
+    let has = |walk: &Judged, name: &String| library_names(&walk.1).contains(name);
+    // One that comes back can take a name away, so ask again. Each comes back once.
+    while let Some((i, name)) = require
+        .iter()
+        .filter(|name| !shipped.contains(*name) && !walks.iter().any(|(walk, _)| has(walk, name)))
+        .find_map(|name| {
+            let brings = |alone: &Judged| has(alone, name);
+            let at = |(_, alone): &(_, Option<Judged>)| alone.as_ref().is_some_and(brings);
+            Some((walks.iter().position(at)?, name))
+        })
+    {
+        let (walk, alone) = &mut walks[i];
+        let Some((needs_host_dir, alone)) = alone.take() else {
+            return;
+        };
+        let name = display::escape_if_line_breaking(name);
+        let why = format!("it does not lead to the required {name}");
+        let shown = display::printable(&added[i].src);
+        *walk = (needs_host_dir, not_opened(alone, &shown, &why));
+    }
+}
+
+// A file that `--add-file` or `--add-binary` puts in the image.
+struct Placed {
+    // The file that it copies. `None` for an `--add-file` link that can stay a link.
+    real: Option<PathBuf>,
+    dst: PathBuf,
+    // `dst` with the links of the host's directories followed.
+    dst_real: PathBuf,
+}
+
+fn placed_files(opts: &PackOptions, binaries: &[(StartFile, Kind)], root: &Path) -> Vec<Placed> {
+    let copies = |add: &AddFile| opts.symlinks == SymlinkMode::CopyAll || !add.src.is_symlink();
+    let files = opts.add_files.iter().map(|add| {
+        let real = copies(add).then(|| resolver::locate(root, &add.src).ok());
+        (add, real.flatten())
+    });
+    let binaries = opts.add_binaries.iter().zip(binaries);
+    let binaries = binaries.map(|(add, (start, _))| (add, Some(start.path.clone())));
+    files
+        .chain(binaries)
+        .map(|(add, real)| {
+            let dst = lexical_image_path(Path::new("/"), &add.dst);
+            let dir = dst.parent().unwrap_or(Path::new("/"));
+            let dir = root.join(dir.strip_prefix("/").unwrap_or(dir));
+            let dir = resolver::canonical_in(root, &dir).unwrap_or(dir);
+            let dir = Path::new("/").join(dir.strip_prefix(root).unwrap_or(&dir));
+            let dst_real = dst.file_name().map_or(dst.clone(), |name| dir.join(name));
+            Placed {
+                real,
+                dst,
+                dst_real,
+            }
+        })
+        .collect()
+}
+
+// The walk of an added library without the libraries that the user puts in the image, each at the path
+// where the loader looks for it. Another file at the place of a library, or of a link to it, refuses
+// the walk.
+fn without_placed(
+    mut walk: resolver::Resolution,
+    placed: &[Placed],
+) -> Result<resolver::Resolution> {
+    let at = |path: &Path| lexical_image_path(Path::new("/"), &walk.image_path(path));
+    // The loader must find the library on a search path, because ld.so.cache does not list it.
+    let is_placed = |lib: &Path| {
+        let mut edges = walk.edges.iter().filter(|e| e.to.as_deref() == Some(lib));
+        let mut found = false;
+        edges.all(|edge| {
+            let Some(searched) = &edge.searched else {
+                return is_bare(&edge.soname) && !edge.beside_file;
+            };
+            found = true;
+            let searched = at(searched);
+            placed
+                .iter()
+                .any(|file| file.dst == searched && file.real.as_deref() == Some(lib))
+        }) && found
+    };
+    let (theirs, libs): (Vec<_>, Vec<_>) = walk
+        .libs
+        .iter()
+        .cloned()
+        .partition(|lib| is_placed(&lib.path));
+    let mut taken = Vec::new();
+    for lib in &libs {
+        let own = object_of(&walk, &lib.path).and_then(|object| object.info.soname.as_deref());
+        let names = [Some(lib.soname.as_str()), own].into_iter().flatten();
+        let names = names.map(|name| name.strip_prefix("./").unwrap_or(name));
+        let links = names.filter(|name| is_bare(name));
+        taken.extend(links.map(|name| at(&lib.path.with_file_name(name))));
+        taken.push(at(&lib.path));
+    }
+    // In a cycle, an edge leads back to the added library itself, which `libs` does not hold.
+    let is_itself = |path: &Path, to: &Path| {
+        let same = |file: &Placed| file.real.as_deref() == Some(to);
+        let there = |file: &Placed| file.dst == path || file.dst_real == path;
+        !libs.iter().any(|lib| lib.path == to)
+            && placed.iter().any(|file| same(file) && there(file))
+    };
+    let opened = walk.opened_paths();
+    let opened = opened.filter(|(_, _, to)| !theirs.iter().any(|lib| lib.path == *to));
+    let opened = opened.map(|(_, path, to)| (at(&path), to));
+    let opened = opened.filter(|(path, to)| !is_itself(path, to));
+    taken.extend(opened.map(|(path, _)| path));
+    let clash = |file: &&Placed| {
+        let meets = |dst: &Path| {
+            let mut taken = taken.iter();
+            taken.any(|at| at.starts_with(dst) || dst.starts_with(at))
+        };
+        meets(&file.dst) || meets(&file.dst_real)
+    };
+    if let Some(file) = placed.iter().find(clash) {
+        bail!(
+            "--add-file or --add-binary puts a file at {}",
+            display::printable(&file.dst)
+        );
+    }
+    walk.libs = libs;
+    Ok(walk)
+}
+
+// The names of an added shared library, by its DT_SONAME or by a `.so` name, as the NSS modules count.
+fn own_names_of(add: &AddFile, start: &StartFile) -> Vec<String> {
+    let soname = &start.object.info.soname;
+    let files = [add.dst.file_name(), start.path.file_name()];
+    let files = files.into_iter().flatten();
+    let mut names: Vec<_> = files.map(|f| f.to_string_lossy().into_owned()).collect();
+    let is_library = |name: &String| stager::is_shared_object_name(Path::new(name));
+    if soname.is_none() && !names.iter().any(is_library) {
+        return Vec::new();
+    }
+    names.extend(soname.clone());
+    names
+}
+
+// How the image can use an added file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    // It starts. glibc's `dlopen` refuses it.
+    Program,
+    // It has no PT_INTERP, so a program opens it. Or it is static and needs no library.
+    Library,
+    // A library with a PT_INTERP, such as libcap.so.2, which starts and which a program can open.
+    Both,
+}
+
+impl Kind {
+    fn of(info: &resolver::ElfInfo) -> Self {
+        match &info.interpreter {
+            None => Self::Library,
+            Some(_) if info.e_type == ET_DYN && !info.pie => Self::Both,
+            Some(_) => Self::Program,
+        }
+    }
+}
+
+// The programs of a glibc image, each of which can open an added library. The library then takes a
+// name that the program has loaded, and searches the program's RPATH after its own.
+struct Openers<'a> {
+    // The packed binary first.
+    programs: Vec<Program<'a>>,
+    sysroot: &'a Sysroot,
+}
+
+struct Program<'a> {
+    // The index of an added file.
+    added: Option<usize>,
+    start: &'a StartFile,
+    // Whether the image has it in its directory of the host, less the root.
+    keeps_place: bool,
+    // Walked for the first library that needs it.
+    opener: OnceCell<Result<Opener>>,
+}
+
+impl Program<'_> {
+    fn open(&self, library: &StartFile, sysroot: &Sysroot) -> Result<resolver::Resolution> {
+        let opener = self.opener.get_or_init(|| Opener::new(self.start, sysroot));
+        let opener = opener.as_ref().map_err(|e| anyhow!("{e:#}"))?;
+        let mut walk = opener.resolve(library, sysroot)?;
+        if self.keeps_place {
+            for at in walk.edges.iter_mut().filter_map(|e| e.searched.as_mut()) {
+                *at = without_climb(at, &self.start.path, sysroot.root().path());
+            }
+        }
+        Ok(walk)
+    }
+}
+
+impl<'a> Openers<'a> {
+    fn new(
+        packed: &'a StartFile,
+        added: &[AddFile],
+        files: &'a [(StartFile, Kind)],
+        sysroot: &'a Sysroot,
+    ) -> Self {
+        let root = sysroot.root().path();
+        let packed = Program {
+            added: None,
+            start: packed,
+            // It is in the image before the search of the cache's names.
+            keeps_place: false,
+            opener: OnceCell::new(),
+        };
+        let files = added.iter().zip(files).enumerate();
+        let programs = files.filter(|(_, (_, (_, kind)))| *kind != Kind::Library);
+        let programs = programs.map(|(i, (add, (start, _)))| {
+            let place = start.path.strip_prefix(root).unwrap_or(&start.path);
+            Program {
+                added: Some(i),
+                start,
+                keeps_place: add.dst.parent() == Path::new("/").join(place).parent(),
+                opener: OnceCell::new(),
+            }
+        });
+        Self {
+            programs: std::iter::once(packed).chain(programs).collect(),
+            sysroot,
+        }
+    }
+
+    // The libraries of the added file `i`. If each program leads it to what a search for the file alone
+    // finds, that walk is the answer, so the image stays as it was before 2.7.5. `accept` refuses a walk
+    // whose libraries cannot join the image. If the answer lacks libraries of the walk for the file alone,
+    // that one comes too, for `keep_required`.
+    fn resolve(
+        &self,
+        i: usize,
+        file: &StartFile,
+        kind: Kind,
+        shown: &str,
+        accept: impl Fn(resolver::Resolution) -> Result<resolver::Resolution>,
+    ) -> Result<(resolver::Resolution, Option<resolver::Resolution>)> {
+        if kind == Kind::Program || file.object.info.needed.is_empty() {
+            return Ok((resolver::resolve_start(file, self.sysroot, &[])?, None));
+        }
+        let programs = self.programs.iter().filter(|p| p.added != Some(i));
+        let walks = programs.map(|p| {
+            let walk = p.open(file, self.sysroot)?;
+            if found_all(&walk) {
+                accept(walk)
+            } else {
+                Ok(walk)
+            }
+        });
+        let opens = |walk: &resolver::Resolution| {
+            found_all(walk) && symbol_version_warnings(&[(&file.path, file)], walk).is_empty()
+        };
+        let opened = opened_libs(walks.collect(), opens);
+        let alone = if kind == Kind::Both {
+            // It must start, as before.
+            resolver::resolve_start(file, self.sysroot, &[])
+        } else {
+            resolver::resolve_library_alone(file, self.sysroot)
+        };
+        let alone = match alone {
+            Ok(alone) if found_all(&alone) => alone,
+            alone if kind == Kind::Both => return Ok((alone?, None)),
+            alone => return Ok((opened.or(alone)?, None)),
+        };
+        // If no program can load it: a file that packed before must pack until 3.0
+        // (COMPATIBILITY.md).
+        let opened = match opened {
+            Ok(opened) if found_all(&opened) => opened,
+            Ok(opened) => {
+                let why = format!("it does not find {}", opened.missing_for_display());
+                return Ok((not_opened(alone, shown, &why), None));
+            }
+            Err(e) => {
+                let e = format!("{e:#}");
+                let why = format!("pack refuses what it finds ({})", e.trim_end_matches('.'));
+                return Ok((not_opened(alone, shown, &why), None));
+            }
+        };
+        let both = kind == Kind::Both;
+        if finds(&opened) == finds(&alone) || both && finds(&opened).is_subset(&finds(&alone)) {
+            return Ok((alone, None));
+        }
+        if !opens(&opened) {
+            // The version warning says it if this walk has the same fault.
+            if !opens(&alone) {
+                return Ok((alone, None));
+            }
+            let why = "it finds a library without a symbol version that is needed";
+            return Ok((not_opened(alone, shown, why), None));
+        }
+        Ok(if both {
+            (join(alone, std::iter::once(opened)), None)
+        } else {
+            (opened, Some(alone))
+        })
+    }
+}
+
+// The stager refuses each ELF of the image with such a name.
+fn refuse_climbing_soname(walk: &resolver::Resolution) -> Result<()> {
+    let climbs = |name: &str| name.split('/').any(|part| part == "..");
+    for lib in &walk.libs {
+        let own = object_of(walk, &lib.path).and_then(|object| object.info.soname.as_deref());
+        if let Some(name) = own.filter(|name| climbs(name)) {
+            bail!(
+                "{} has the DT_SONAME `{}`, which has a `..` part",
+                display::printable(&lib.path),
+                display::escape_for_display(name)
+            );
+        }
+    }
+    Ok(())
+}
+
+// `--deny` judges what ships. A walk that brings a denied library must not fail a pack that the walk
+// for the file alone passes.
+fn refuse_denied(walk: &resolver::Resolution, deny: &[String]) -> Result<()> {
+    let names = library_names(walk);
+    if let Some(name) = deny.iter().find(|name| names.contains(*name)) {
+        bail!(
+            "denied library present: {}",
+            display::escape_if_line_breaking(name)
+        );
+    }
+    Ok(())
+}
+
+fn found_all(walk: &resolver::Resolution) -> bool {
+    walk.missing.is_empty()
+}
+
+fn finds(walk: &resolver::Resolution) -> HashSet<(&Path, &str, Option<&Path>)> {
+    let edges = walk.edges.iter();
+    edges
+        .map(|e| (e.from.as_path(), e.soname.as_str(), e.to.as_deref()))
+        .collect()
+}
+
+// The libraries of a file that each program of `walks` opens, the packed one first. Two programs can
+// lead it to two copies of one, and the image then holds both. A program with which it cannot load
+// does not count, if there is another.
+fn opened_libs(
+    walks: Vec<Result<resolver::Resolution>>,
+    opens: impl Fn(&resolver::Resolution) -> bool,
+) -> Result<resolver::Resolution> {
+    let is = |walk: &Result<_>, test: &dyn Fn(&resolver::Resolution) -> bool| {
+        walk.as_ref().is_ok_and(test)
+    };
+    if !walks.iter().any(|walk| is(walk, &opens)) {
+        let best = walks.iter().position(|walk| is(walk, &found_all));
+        let mut walks = walks;
+        return walks.swap_remove(best.unwrap_or(0));
+    }
+    let mut usable = walks.into_iter().filter_map(Result::ok).filter(opens);
+    let first = usable.next().unwrap_or_default();
+    Ok(join(first, usable))
+}
+
+fn not_opened(mut alone: resolver::Resolution, shown: &str, why: &str) -> resolver::Resolution {
+    alone.arch_warnings.push(format!(
+        "when a program in the image opens {shown}, the loader can fail to load a library that it \
+         needs: {why}. The image holds the libraries that a search for this file alone finds. Put a \
+         usable copy in a directory that the loader searches first"
+    ));
+    alone
+}
+
+// The walks of one added file as one, with what they share only once.
+fn join(
+    mut first: resolver::Resolution,
+    more: impl Iterator<Item = resolver::Resolution>,
+) -> resolver::Resolution {
+    for mut walk in more {
+        let known: HashSet<_> = first.edges.iter().collect();
+        walk.edges.retain(|edge| !known.contains(edge));
+        walk.notes.retain(|note| !first.notes.contains(note));
+        let warned = &first.arch_warnings;
+        walk.arch_warnings
+            .retain(|warning| !warned.contains(warning));
+        first.needs_host_dir |= walk.needs_host_dir;
+        first.merge(walk);
+    }
+    first
 }
 
 // `at` with no `..` right after the directory of `real`, such as from an RPATH `$ORIGIN/../lib`. The
@@ -133,8 +564,14 @@ fn without_climb(at: &Path, real: &Path, root: &Path) -> PathBuf {
 // Whether the `$ORIGIN` check takes an added file only in its host directory, a `--sysroot` prefix
 // included: a library loads only from there, or the walk leaves a needed name as written. The walk
 // `theirs` of a file that keeps this directory reads its entries only that way, so another one tells
-// whether the place without the prefix works too.
-fn needs_host_dir(start: &StartFile, theirs: &resolver::Resolution, sysroot: &Sysroot) -> bool {
+// whether the place without the prefix works too. That one is the same for each walk, so `there` keeps
+// its result.
+fn needs_host_dir(
+    start: &StartFile,
+    theirs: &resolver::Resolution,
+    sysroot: &Sysroot,
+    there: &OnceCell<bool>,
+) -> bool {
     let info = &start.object.info;
     if !resolver::origin_leads(info) {
         return true;
@@ -142,7 +579,7 @@ fn needs_host_dir(start: &StartFile, theirs: &resolver::Resolution, sysroot: &Sy
     if sysroot.root().is_host() || !start.keeps_host_dir || !resolver::origin_in_an_entry(info) {
         return theirs.needs_host_dir;
     }
-    resolver::needs_host_dir_there(start, sysroot)
+    *there.get_or_init(|| resolver::needs_host_dir_there(start, sysroot))
 }
 
 // The paths of `dsts` at which the loader can open a library, by a search entry or by a needed name,
@@ -413,7 +850,7 @@ fn origin_fits(
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping, and the lib build without cfg(test) still checks production code.
 #[allow(clippy::disallowed_methods)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::pack::tests::{
         glibc_id, glibc_program, program, read_object, swapped_after_locate, with_read_libs,
@@ -753,7 +1190,7 @@ mod tests {
     }
 
     // What was read of a file that is not at its path.
-    fn start(object: resolver::Object) -> StartFile {
+    pub(in crate::pack) fn start(object: resolver::Object) -> StartFile {
         StartFile {
             path: PathBuf::from("/nonexistent/added"),
             object,
@@ -779,20 +1216,18 @@ mod tests {
         std::fs::create_dir_all(base.join("host")).unwrap();
         std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
         let (main, _) = resolver::read_start(Path::new("/"), id, id).unwrap();
-        let added = [AddFile {
-            src: root.join("app/tool"),
-            dst: PathBuf::from("/tool"),
-            bare: false,
-        }];
+        let opts = PackOptions {
+            sysroot: resolver::Root::new(root.clone()),
+            add_binaries: vec![AddFile {
+                src: root.join("app/tool"),
+                dst: PathBuf::from("/tool"),
+                bare: false,
+            }],
+            ..Default::default()
+        };
         let mut resolution = resolver::Resolution::default();
         let result = swapped_after_locate(root.join("app"), base.join("host"), || {
-            add_binary_libs(
-                Path::new("/app"),
-                &main,
-                &mut resolution,
-                &added,
-                &Sysroot::new(&root),
-            )
+            add_binary_libs(Path::new("/app"), &main, &mut resolution, &opts)
         });
         let err = result.unwrap_err();
         assert_not_found(&err);
