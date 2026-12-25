@@ -2760,6 +2760,11 @@ more than one release is under each of them, with the part that changed.</p>
 <li><a href="#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
 </ul>
 </li>
+<li>Changed in 2.7.5:<ul>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  a relative <code>--include</code>, or a library beside a program outside the root</li>
+</ul>
+</li>
 </ul>
 </details>
 <h2 id="the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules<a class="headerlink" href="#the-binary-its-libraries-and-the-nss-modules" title="Permanent link">&para;</a></h2>
@@ -3067,6 +3072,15 @@ go through a link outside the root to a link in the root. If that link led out o
 took the host's file, and so did <code>graph</code> for the binary. Since 2.7.4, the root's own file is taken,
 or the command fails with exit <code>1</code> if the root does not have it. If you want the host's file, give
 its own path.</p>
+<p>Beside a program outside the root: through 2.7.4, a relative <code>--include</code>, or a library that a program
+finds through <code>$ORIGIN</code> or needs by a relative path, could go through a link in the root to a host file.
+Then <code>pack</code> (also <code>pack go</code>) and <code>graph</code> took that file. Since 2.7.5, such a path is followed from that
+link on as in a chroot of the root. If the root has no file there, a relative <code>--include</code> or a needed
+relative path fails the command with exit <code>1</code>. A search through <code>$ORIGIN</code> goes on to the next directory,
+and fails with exit <code>1</code> if it finds the library nowhere. This also changes a rare valid path: one where
+the link stays in the root and a later <code>..</code> leads out, such as <code>../root/link/../../host/libfoo.so</code> with
+a <code>link</code> that leads to <code>usr</code>. If you want the host's file, use a path that goes through no link in the
+root.</p>
 </details>
 <details id="sysroot-package-database">
 <summary>
