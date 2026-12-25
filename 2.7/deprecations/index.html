@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
   
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../assets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1564,6 +1564,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </thead>
 <tbody>
 <tr>
+<td>2.7.4</td>
+<td><code>verify</code> ignores <a href="../security-changes/#cosign-variable-in-verify">cosign variables that replace what it checks</a>, such as <code>COSIGN_KEY</code>. A job that set it to check a signature by a key now fails</td>
+<td>Run <code>cosign verify --key</code> for that image</td>
+</tr>
+<tr>
 <td>2.7.3</td>
 <td><code>pack --sbom --sign</code> fails after the push if cosign <a href="../security-changes/#sign-with-a-private-sbom">cannot read a private folder</a> in <code>$TMPDIR</code>. This can happen if your <code>cosign</code> is a script that starts a container</td>
 <td>Mount <code>$TMPDIR</code> in that container at the same path</td>
@@ -1717,8 +1722,6 @@ has all of them.</p>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
 standard error, and exits with the same code as before. The table says what 3.0 does instead.</p>
-<p>Version 2.0.0 removed the 1.x deprecations, and the list <a href="#removed-in-200">Removed in 2.0.0</a>
-names each one. This table shows the input shapes that are deprecated now.</p>
 <table>
 <thead>
 <tr>
@@ -1984,49 +1987,40 @@ around the refusal if there is one. The cases are in eight groups, by what the c
 <tr>
 <th>Group</th>
 <th>Commands</th>
-<th>The cases are about</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><a href="../security-changes/#the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules</a></td>
 <td><code>pack</code>, <code>graph</code>, <code>lint</code></td>
-<td>The file at a library, loader or NSS module name, a FIFO named with <code>--include</code>, the names in an ELF, a soname, a file that changes while <code>pack</code> runs, a library beside the temporary directory of a Go build, an executable stack, a line break in the name of a library directory, a binary whose first bytes declare another layout than the one it loads by</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#a-sysroot">A sysroot</a></td>
 <td><code>pack</code>, <code>graph</code></td>
-<td>A path under <code>--sysroot</code> that leads out of the root, and for <code>pack</code> a package database that does so, cannot be listed or cannot be copied</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#other-flags-of-pack">Other flags of <code>pack</code></a></td>
 <td><code>pack</code></td>
-<td><code>--smoke</code>, the names that <code>--deny</code> and <code>--require</code> match, <code>--upx</code> with <code>--scan-fail-on</code>, <code>--scan-fail-on</code> with a file that grype could not unpack, copy or read, or could miss behind a kept link, a configuration of syft or grype in the directory where <code>pack</code> runs, a link at the default SBOM path, <code>--sign</code> with a cosign that cannot read the private folder, <code>--oci-archive</code> to a stream in GitHub Actions, an <code>--output</code> directory that changes while <code>pack</code> runs, and a setuid, setgid or sticky file in a <code>--no-build</code> rootfs</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#a-registry-login">A registry login</a></td>
 <td><code>pack --push</code>, <code>index</code>, <code>verify</code></td>
-<td>The realm (the token server of a registry) that gets an identity token or a password, a redirect to another address, and with <code>--sign</code>, a registry that reports another digest than the one pushed</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#the-checks-of-verify">The checks of <code>verify</code></a></td>
 <td><code>verify</code></td>
-<td>An image with an attestation and no signature, an identity pattern with an alternative that is not anchored</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
 <td><code>unpack</code></td>
-<td><code>index.json</code>, <code>manifest.json</code>, <code>repositories</code>, two images for one platform, one name for two images, JSON keys, tar headers, links, a compressed archive, size limits, an archive that changes</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
 <td><code>unpack</code></td>
-<td>Compression, the diff IDs in the image config, tar entries, PAX records, whiteouts, limits on size and count</td>
 </tr>
 <tr>
 <td><a href="../security-changes/#a-scratchsmith-release">A scratchsmith release</a></td>
 <td>The GitHub Action, <code>install.sh</code></td>
-<td>The signature on <code>checksums.txt</code></td>
 </tr>
 </tbody>
 </table>
@@ -2035,16 +2029,7 @@ around the refusal if there is one. The cases are in eight groups, by what the c
 <h2 id="removed-in-200">Removed in 2.0.0<a class="headerlink" href="#removed-in-200" title="Permanent link">&para;</a></h2>
 <p>This list shows what version 2.0.0 changed. Most inputs in it now fail, and one gets a new
 default.</p>
-<p>The list also shows five changes in 2.0.0 with no warning first:</p>
-<ul>
-<li>the <a href="#a-command-line-refused-after-the-parse-exits-2">exit code of a refused command line</a></li>
-<li>an <a href="#an-output-directory-that-cannot-be-listed">output directory that cannot be listed</a></li>
-<li>an <code>--include</code> file that is not a regular file</li>
-<li>a program or a library at a package record path</li>
-<li>a <code>DT_NEEDED</code> library (a library that an ELF lists as needed) in a directory whose name holds <code>:</code></li>
-</ul>
-<p>Four of the five have "Not warned" in the column "Warned since". The <code>--include</code> file is in the
-row of the library that cannot be parsed.</p>
+<p>A row with "Not warned" changed with no warning first.</p>
 <table>
 <thead>
 <tr>
@@ -2148,11 +2133,8 @@ row of the library that cannot be parsed.</p>
 </summary>
 <p>Scratchsmith refuses some command lines only after the parse, because the refusal needs a
 second flag or the config. Examples are <code>--watch --format json</code>, <code>pack</code> with no binary, and one
-<code>--add-file</code> image path given twice. In 1.x these refusals exited <code>1</code>, the code for a failed
-pack, and printed no warning about a change. In 2.0.0 they exit <code>2</code>, the same code as an
-argument-parse error. This change had no deprecation cycle, because the 1.x contract promised
-only a non-zero code for these refusals. A script that tests for exactly <code>1</code> must also accept
-<code>2</code>.</p>
+<code>--add-file</code> image path given twice. The 1.x contract promised only a non-zero code for these
+refusals.</p>
 </details>
 <details>
 <summary>
@@ -2197,11 +2179,9 @@ directory name in the search path and do not use the token:</p>
 <summary>
 <h3 id="a-needed-library-in-a-directory-whose-name-holds-a-colon">A needed library in a directory whose name holds a colon<a class="headerlink" href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" title="Permanent link">&para;</a></h3>
 </summary>
-<p>A library that the program or a library needs (<code>DT_NEEDED</code>) can sit only in a directory whose name
-holds <code>:</code>, such as <code>x:y</code> from <code>RUNPATH</code> <code>$ORIGIN/x:y</code>. If <code>ldconfig</code> does not cache it under the needed
-name, it is missing.</p>
-<p><code>ldconfig</code> caches a name that starts with <code>lib</code> or <code>ld-</code> and holds <code>.so</code>. It also caches a name that
-starts with <code>ld.so.</code> or <code>ld64.so.</code>. The library's soname must be that name, or absent.</p>
+<p>A library that sits only in such a directory, for example in <code>x:y</code> from <code>RUNPATH</code> <code>$ORIGIN/x:y</code>, is
+missing if <code>ldconfig</code> does not cache it under the needed name. Architecture has
+<a href="../architecture/#empty-entries-and-a-directory-whose-name-holds-a-colon">the rules of <code>ldconfig</code></a>.</p>
 </details>
 <h2 id="all-cases">All cases<a class="headerlink" href="#all-cases" title="Permanent link">&para;</a></h2>
 <p>This list has one line for each group and each case of
@@ -2220,7 +2200,9 @@ starts with <code>ld.so.</code> or <code>ld64.so.</code>. The library's soname m
 <li><a id="a-library-loader-or-included-file-swapped-while-pack-runs"></a><a id="a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs"></a><a href="../security-changes/#a-library-loader-or-included-file-swapped-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a></li>
 <li><a id="library-through-the-directory-of-a-go-build"></a><a id="a-library-found-through-the-temporary-directory-of-a-go-build"></a><a href="../security-changes/#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
 <li><a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a><a href="../security-changes/#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable">A binary whose later <code>PT_GNU_STACK</code> entry makes the stack executable</a></li>
+<li><a id="a-binary-whose-relro-entry-protects-no-page"></a><a href="../security-changes/#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
 <li><a id="a-binary-that-loads-by-another-layout-than-it-declares"></a><a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
+<li><a id="an-elf-that-the-loader-can-read-in-another-way"></a><a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
 </ul>
 </li>
 <li><a id="a-sysroot"></a><a href="../security-changes/#a-sysroot">A sysroot</a><ul>
@@ -2254,6 +2236,7 @@ starts with <code>ld.so.</code> or <code>ld64.so.</code>. The library's soname m
 <li><a id="the-checks-of-verify"></a><a href="../security-changes/#the-checks-of-verify">The checks of <code>verify</code></a><ul>
 <li><a id="an-image-with-an-attestation-and-no-signature"></a><a href="../security-changes/#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
 <li><a id="an-identity-pattern-with-an-alternative-that-is-not-anchored"></a><a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
+<li><a id="cosign-variable-in-verify"></a><a href="../security-changes/#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
 </ul>
 </li>
 <li><a id="the-archive-that-unpack-reads"></a><a href="../security-changes/#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a><ul>

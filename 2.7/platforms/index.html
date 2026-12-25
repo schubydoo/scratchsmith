@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
   
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../assets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1200,6 +1200,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   in the image: <code>--add-file DIR/etc/app.conf:/etc/app.conf</code>.
   <a href="#how-scratchsmith-reads-paths-under-the-root">How scratchsmith reads paths under the root</a> has
   the rule for each kind of path.</li>
+<li><strong>A library that the loader misses.</strong> A program can name a library or its directory by a path with
+  the <code>DIR</code> prefix, which the image does not have. If the image's loader then finds no copy of the
+  library, <code>pack</code> warns and names the <code>--add-file</code> to add.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
@@ -1244,7 +1247,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
   is a relative path, and <code>graph</code> does not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, <code>graph</code>
   still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
-  same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read.</p>
+  same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read. For a musl
+  program, <code>graph</code> warns if no other entry and no default system directory leads to a library found there.</p>
 </li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>
@@ -1254,10 +1258,11 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   <code>DIR</code>. For <code>pack github</code>, that is <code>DIR/usr/local/bin</code>. For <code>pack go</code>, it is the temporary directory
   of the build <a href="../deprecations/#go-relative-include">until 3.0</a>.</li>
 <li>The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. The binary loses the <code>DIR</code>
-  prefix in the image, and outside <code>DIR</code> it keeps its own path. A link at one of these
-  paths under <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at
-  <code>DIR</code>, and <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a
-  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.</li>
+  prefix in the image, and outside <code>DIR</code> it keeps its own path. A link under <code>DIR</code> on one of these
+  paths is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>, and
+  <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a link, <code>pack</code>
+  or <code>graph</code> fails with exit <code>1</code>. The same holds if your own link leads to a link under <code>DIR</code>, unless
+  your link ends in <code>DIR</code> on the host: then the path goes on from there.</li>
 <li>Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
   directory, a copy for another arch, or one in a directory whose name holds <code>:</code>. The notes,
   hints and warnings about such copies follow links the same way. So a link under <code>DIR</code> that

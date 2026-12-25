@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
   
@@ -59,7 +59,7 @@
     
       <link rel="stylesheet" href="../assets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1459,7 +1459,9 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   <a href="../configure-image/#trim-the-nss-modules">check</a> is stricter than that of a library.</li>
 <li><strong>The loader cache</strong>, <code>ld.so.cache</code>, is regenerated. For a binary of the host's architecture, the
   host's <code>ldconfig</code> writes it. For <a href="../platforms/#pack-for-another-architecture">another architecture</a>,
-  Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load.</li>
+  Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. If the image holds
+  two copies of a library, the cache leads each program that takes the library from it to the copy that
+  Scratchsmith found. If one cache cannot give each program its own copy, <code>pack</code> warns.</li>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
@@ -1571,8 +1573,9 @@ other differences in the image.</p>
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
-   <code>$ORIGIN</code> included. Under <code>--sysroot</code>, <code>graph</code> also searches
-   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>.</li>
+   <code>$ORIGIN</code> included. For <code>$ORIGIN</code>, <code>pack</code> and <code>graph</code> can also search
+   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>, such as <code>/</code>
+   for a program at the top of <code>/</code>, and warn.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its
    last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
@@ -1589,39 +1592,10 @@ other differences in the image.</p>
 </ol>
 </details>
 <h2 id="stability">Stability<a class="headerlink" href="#stability" title="Permanent link">&para;</a></h2>
-<p>Scratchsmith follows <a href="https://semver.org/">Semantic Versioning</a>. As of <strong>1.0</strong>, these surfaces are a
-stable contract. A breaking change to any of them requires a new major version:</p>
-<ul>
-<li><strong>CLI flags and positionals</strong>: the names and meaning of <code>pack</code> / <code>lint</code> / <code>doctor</code> / <code>index</code> /
-  <code>graph</code> / <code>diff</code> / <code>unpack</code> / <code>verify</code> flags and positional arguments, and the top-level
-  <code>--completions</code> and <code>--verbose</code>. New flags arrive in minor releases. A removed or renamed
-  flag, or a changed default, is a major change.</li>
-<li><strong><code>scratchsmith.toml</code></strong>: the configuration keys and their types (the <a href="../configuration/">Configuration</a> reference).</li>
-<li><strong><code>--format json</code></strong>: the field names and types of the <code>pack</code>, <code>index</code>, <code>verify</code>, <code>graph</code>, <code>diff</code>,
-  <code>unpack</code>, and <code>lint</code> reports (the schema CI gates consume). Each is pinned by a golden test, so a
-  change is always deliberate.</li>
-<li><strong>Hook environment</strong>: <code>SCRATCHSMITH_BINARY</code> and <code>SCRATCHSMITH_REPORT</code>, the two variables a
-  <code>[hooks]</code> command gets, and what they hold.</li>
-<li><strong>GitHub Action</strong> (from v2.7): the inputs and outputs of the <a href="../github-action/">action</a>, the
-  defaults of the inputs, and what the outputs hold.</li>
-<li><strong>Exit codes</strong>: <code>0</code> on success, <code>2</code> on a usage error and <code>1</code> on any other failure.
-  <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
-  full rule, and <a href="../reference/#exit-codes">Reference</a> has the special cases and the history.</li>
-</ul>
-<p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
-exceptions, the
-<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
-and the
-<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix of a wrong exit <code>0</code></a>.</p>
-<p><strong>Not</strong> frozen (these can change in any release): human-readable text and warning wording, log
-output, the text reports (<code>--format text</code>) such as the <code>graph</code> tree, <code>doctor</code>'s exact phrasing, the Rust <strong>library API</strong>, and the exact bytes of the produced
-image. The crate's <code>pub</code> items exist for its own tests, not as a supported API. Layers stay
-reproducible for identical inputs, but that is a property, not a frozen API.</p>
-<p><strong><a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a></strong> covers
-how the contract changes over time. It describes the deprecation cycle (keep it working, warn on
-stderr, remove only in the next major).
-<a href="https://github.com/schubydoo/scratchsmith/blob/main/CONTRIBUTING.md#what-guards-the-contract">What guards the contract</a>
-in CONTRIBUTING.md names the tests and CI jobs for each surface, and their gaps.</p>
+<p>Scratchsmith follows <a href="https://semver.org/">Semantic Versioning</a>.
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> lists
+what stays stable within a major version, what can change in any release, and how a stable surface
+changes.</p>
 
 
 

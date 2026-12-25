@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
   
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../assets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1612,9 +1612,10 @@ as in <code>--add-binary DIR/opt/tool:/opt/tool</code>. It is the path with the 
 library only from there, which can happen with an entry such as <code>/x/$ORIGIN/lib</code>. It is also that
 path if a needed name with <code>$ORIGIN</code> does not start with <code>$ORIGIN/</code> or has another token.</p>
 <p>This check accepts the path with the prefix for every such file, and a bare <code>SRC</code> gives that path
-<a href="../deprecations/#sysroot-source-no-dst">until 3.0</a>. But there a program can fail to start,
-often with no warning that says so, or its pack can fail with <code>unresolved dependencies</code>, because its
-libraries belong at paths without the prefix.</p>
+<a href="../deprecations/#sysroot-source-no-dst">until 3.0</a>. But there a program can fail to start, or its
+pack can fail with <code>unresolved dependencies</code>, because its libraries belong at paths without the
+prefix. If the loader there finds no copy of one, <code>pack</code>
+<a href="../platforms/#pack-against-a-sysroot">warns</a>.</p>
 <details>
 <summary>
 <h3 id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run<a class="headerlink" href="#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run" title="Permanent link">&para;</a></h3>
@@ -1780,10 +1781,10 @@ soname links it needs. A soname is the name that a library records for itself, a
 looks for a library by that name.</p>
 <p>Preserving a link never pulls its target into the image. You add the target yourself, with
 <code>--add-file</code>, or you accept a link that dangles. The packed binary is the exception: its real
-file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so list the target of a link before the link. If the target comes later,
-<code>copy-unsafe</code> and <code>skip-unsafe</code> treat it as outside the image. <code>preserve</code> keeps the link, which then
-works, but the pack still warns that it will dangle.</p>
+file is always staged, so a preserved link to it always resolves. With <code>--sysroot</code>, your own link
+outside the root to a file in it becomes that file in every mode. Added files are staged in
+the order you list them, <code>--add-binary</code> files last. With <code>copy-unsafe</code> or <code>skip-unsafe</code>, a target
+that comes after its link counts as outside the image. With <code>preserve</code>, it can come later.</p>
 <h2 id="stage-a-locale">Stage a locale<a class="headerlink" href="#stage-a-locale" title="Permanent link">&para;</a></h2>
 <p>A scratch image carries no locale data, so a glibc program runs in the C locale and <code>setlocale</code>
 fails for any other. <code>--locale</code> stages one compiled locale at <code>/usr/lib/locale/&lt;name&gt;</code>. With no

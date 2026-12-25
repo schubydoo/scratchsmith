@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
   
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../assets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1577,9 +1577,8 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
   <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
 <li>Findings that your own grype configuration ignores.</li>
-<li>The packages of a Nix database that grype could not copy to <code>$TMPDIR</code>. For any other file that it could
-  not copy or unpack, the gate fails. See
-  <a href="#files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code></a>.</li>
+<li>The packages of a Nix database that grype could not copy to <code>$TMPDIR</code>, and those in a damaged archive.
+  See <a href="#files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code></a>.</li>
 </ul>
 <h2 id="scan-for-vulnerabilities">Scan for vulnerabilities<a class="headerlink" href="#scan-for-vulnerabilities" title="Permanent link">&para;</a></h2>
 <p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
@@ -1611,6 +1610,7 @@ module that syft downloads for its license.</p>
 <li>syft or grype could not copy a Nix database (<code>/nix/var/nix/db/db.sqlite</code>) to <code>$TMPDIR</code>. Their log
   does not show it, so the gate passes without the Nix packages. Only the warning about <code>$TMPDIR</code> on
   standard error, before the scan, tells you.</li>
+<li>An archive is damaged, so syft or grype cannot unpack it.</li>
 </ul>
 <h3 id="files-without-owner-read-access">Files without owner read access<a class="headerlink" href="#files-without-owner-read-access" title="Permanent link">&para;</a></h3>
 <p>A staged file keeps the read, write and execute bits of its source. If they give the owner no read
@@ -1886,19 +1886,13 @@ Without it, a scanner cannot match a package to an advisory.</p>
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
 <li>If <code>rpmdb --exportdb</code> ends its output but has not exited 5 seconds later, scratchsmith stops
-  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
-  default <code>sbom</code> turns off with a warning (see below).</li>
+  it, and the records fail.</li>
 <li>If <code>rpmdb --exportdb</code> exits but a process that it started keeps its output or its messages
-  open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
-  with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
-  more for each pipe it holds. If it still holds the output, the records fail as above.</li>
-<li>Only when <code>rpmdb</code> prints no header, prints rpm 4.11's line
-  <code>rpmdb: --exportdb: unknown option</code> and exits with code 1, the default <code>sbom</code> turns off
-  quietly. If the records fail for any other reason, the default <code>sbom</code> turns off with a
-  warning that names the cause. On an rpm host, such reasons include the stop after 5 seconds, an
-  output still held after the kill, a failed <code>rpmdb</code>, or a header list that scratchsmith cannot
-  parse. On a dpkg host, a failed <code>dpkg-query -s</code> is such a reason. The SBOM then has no package
-  records, and the scan does not see the packages. The pack does not fail.</li>
+  open, scratchsmith waits 2 seconds, kills rpmdb's process group, and goes on with what rpmdb
+  printed. If a process that left the group still holds the output, the records fail.</li>
+<li>If the records fail for another reason than rpm 4.11, <code>image</code> or a <code>sbom</code> that you set fails the pack.
+  The default <code>sbom</code> turns off with a warning that names the cause, and the pack goes on. The SBOM then
+  has no package records, and the scan does not see the packages.</li>
 <li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.</li>
@@ -2060,7 +2054,7 @@ another architecture runs under an emulator, as
 </tr>
 <tr>
 <td><code>no-relro</code></td>
-<td>it has no RELRO</td>
+<td>it has no RELRO entry, or one that <a href="../security-changes/#a-binary-whose-relro-entry-protects-no-page">protects no page</a></td>
 </tr>
 <tr>
 <td><code>partial-relro</code></td>
@@ -2072,19 +2066,20 @@ another architecture runs under an emulator, as
 </tr>
 <tr>
 <td><code>no-canary</code></td>
-<td>it imports no stack-protector guard</td>
+<td>it names no stack-protector guard</td>
 </tr>
 <tr>
 <td><code>no-fortify</code></td>
-<td>it imports no <code>*_chk</code> wrapper</td>
+<td>it names no <code>*_chk</code> function</td>
 </tr>
 </tbody>
 </table>
-<p><code>canary</code> and <code>fortify</code> mean the binary imports the guard or a <code>*_chk</code> wrapper, so a static binary
-reads <code>false</code>.</p>
-<p><code>lint</code> refuses a binary that a kernel can load by <a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">another layout than the binary
-declares</a>: it prints no
-report and exits <code>1</code>.</p>
+<p><code>lint</code> reads <code>canary</code> and <code>fortify</code> only from the names in the dynamic symbol table. Any name there that
+ends in <code>_chk</code> counts, and a static binary reads <code>false</code>.</p>
+<p><code>lint</code> judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
+RELRO for a static musl program, where nothing applies it.</p>
+<p><code>lint</code> refuses a binary that <a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">the loader can read in another
+way</a>: it prints no report and exits <code>1</code>.</p>
 <p>musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol, so for a musl binary the
 text report shows <code>Fortify: unknown (musl's fortify-headers leave no symbol)</code>, <code>fortify</code> is <code>false</code> and <code>fortify_detectable</code> is <code>false</code>. <code>--fail-on no-fortify</code> cannot
 be checked there, so it fails every musl binary: <code>lint</code> warns on standard error that the gate

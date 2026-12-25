@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
   
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../assets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -837,6 +837,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#271-to-273-a-fifo-that-graph-refuses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.7.1 to 2.7.3: a FIFO that graph refuses
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1387,6 +1398,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#271-to-273-a-fifo-that-graph-refuses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.7.1 to 2.7.3: a FIFO that graph refuses
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1809,12 +1831,10 @@ notes in <a href="../deprecations/#removed-in-200">Removed in 2.0.0</a> list it.
 </summary>
 <p>In 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to standard output did
 not fail the run. When scratchsmith wrote nothing more, the run exited <code>0</code>, and the output was lost.
-When it wrote again, the run aborted (SIGABRT, which a shell reports as <code>134</code>). That abort was a
-crash, not an exit code the contract promises. From 2.6.4 both cases exit <code>1</code>. That covers a closed
-pipe too. In a step with <code>pipefail</code>, such as <code>shell: bash</code>, <code>scratchsmith ... | head</code> or <code>| grep -q</code>
-passed before when scratchsmith wrote nothing after the failed write, as with an output small enough
-to fit in the pipe of scratchsmith's own output filter. Such a step now fails. Only the exit-<code>0</code> case
-shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
+When it wrote again, the run crashed (SIGABRT, which a shell reports as <code>134</code>). From 2.6.4 both cases
+exit <code>1</code>, also for a closed pipe. So a step with <code>pipefail</code>, such as <code>shell: bash</code>, that pipes
+scratchsmith into <code>head</code> or <code>grep -q</code> can now fail. Only the exit-<code>0</code> case shipped as a fix under the
+wrong-exit-<code>0</code> rule.</p>
 </details>
 <details>
 <summary>
@@ -1852,6 +1872,13 @@ nerdctl never started the container, as with <code>--user</code> and a name that
 nerdctl exits <code>1</code> for its own failure, and scratchsmith read that as the program's exit code. From
 2.7.0, <a href="#a-smoke-run-that-nerdctl-ends-with-exit-code-1">the rule above</a> holds, and such a run exits <code>1</code>.
 This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
+</details>
+<details>
+<summary>
+<h3 id="271-to-273-a-fifo-that-graph-refuses">2.7.1 to 2.7.3: a FIFO that <code>graph</code> refuses<a class="headerlink" href="#271-to-273-a-fifo-that-graph-refuses" title="Permanent link">&para;</a></h3>
+</summary>
+<p>In 2.7.1 to 2.7.3, <code>graph</code> warned and exited <code>0</code> when a FIFO named with <code>--include</code> gave more than
+256 MiB or a damaged ELF. From 2.7.4 it exits <code>1</code>, as in 2.0.0 to 2.7.0.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
@@ -2131,8 +2158,10 @@ error that quotes a registry's answer, from <code>--push</code>, <code>index</co
 way.</p>
 <p>These errors and warnings show a full URL, such as <code>https://…</code>, without its query, its fragment and its
 user info. The query of a signed storage address is a short-lived credential. An address without a
-scheme, such as <code>host/path?query</code>, that a registry writes in its own text keeps its query. This covers scratchsmith's own messages. A
-message of cosign that scratchsmith passes on keeps its URLs as cosign wrote them.</p>
+scheme, such as <code>host/path?key=value</code>, or a percent-encoded one loses only its query. The query starts
+at a <code>?</code> with a <code>=</code> after it in the same word, and ends before the next space, <code>"</code>, <code>&lt;</code> or <code>&gt;</code>. This
+covers scratchsmith's own messages. A message of cosign that scratchsmith passes on keeps its URLs as
+cosign wrote them.</p>
 <p>scratchsmith reads at most 1 MiB of a token server's answer. With a larger answer, the token exchange
 fails.</p>
 </details>
