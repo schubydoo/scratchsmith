@@ -624,6 +624,13 @@ impl Sysroot {
             default_dirs,
         }
     }
+
+    /// The loader's default search dirs, as the image names them.
+    pub(crate) fn image_default_dirs(&self) -> Vec<PathBuf> {
+        let dirs = self.default_dirs.iter();
+        let dirs = dirs.filter_map(|dir| dir.strip_prefix(self.root.path()).ok());
+        dirs.map(|dir| Path::new("/").join(dir)).collect()
+    }
 }
 
 /// A library located during resolution.

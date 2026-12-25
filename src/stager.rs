@@ -2435,7 +2435,12 @@ fn is_staged(dest: &Path, image: &Path) -> bool {
 
 /// Whether the image opens a regular file at `image`, each staged link read inside the image.
 pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
-    end_of_links(dest, image).is_some_and(|end| end.is_file())
+    opened_file(dest, image).is_some()
+}
+
+/// The regular file that the image opens at `image`, on the host and with no link on its path.
+pub(crate) fn opened_file(dest: &Path, image: &Path) -> Option<PathBuf> {
+    end_of_links(dest, image).filter(|end| end.is_file())
 }
 
 // The host path of what `image` leads to, each staged link read inside the image. It is no link, and
