@@ -585,10 +585,12 @@ or the command fails with exit `1` if the root does not have it. If you want the
 its own path.
 
 Beside a program outside the root: through 2.7.4, a relative `--include`, or a library that a program
-finds through `$ORIGIN`, could still reach such a link in the root. Then `pack` (also `pack go`) and
-`graph` took the host's file. Since 2.7.5, they take the root's own file. If the root does
-not have it, the search goes on, and a library that is found nowhere fails the command with exit `1`.
-If you want the host's file, put it beside the program, or make your link lead straight to it.
+finds through `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file.
+Then `pack` (also `pack go`) and `graph` took that file. Since 2.7.5, such a path is followed inside the
+root from that link on. If the root has no file there, the search goes on, and a library that is found
+nowhere fails the command with exit `1`. This also changes a rare valid path: one where the link stays
+in the root and a later `..` leads out, such as `../root/link/../../host/libfoo.so`. If you want the
+host's file, use a path that goes through no link in the root.
 
 </details>
 

@@ -1082,10 +1082,14 @@ fn the_walk_from_outside_the_sysroot_takes_no_link_of_the_root_to_a_host_file() 
     symlink(&host, root.join("lib/dir")).unwrap();
     symlink("/opt/y.so", root.join("lib/y.so")).unwrap();
     symlink(root.join("lib/x.so"), root.join("lib/full.so")).unwrap();
+    symlink("../opt", root.join("lib/opt")).unwrap();
     symlink(root.join("lib"), app.join("lib")).unwrap();
     symlink(root.join("lib/abs.so"), app.join("mine.so")).unwrap();
     symlink(&host, app.join("host")).unwrap();
-    for out in ["mine.so", "lib/abs.so", "lib/up.so", "lib/dir/x.so"] {
+    // In the last one, the link stays in the root, and the `..` after it lead out.
+    let climbs = "lib/opt/../../host/x.so";
+    assert!(app.join(climbs).exists());
+    for out in ["mine.so", "lib/abs.so", "lib/up.so", "lib/dir/x.so", climbs] {
         assert_eq!(canonical_in(&root, &app.join(out)), None, "{out}");
         assert!(!exists_in(&root, &app.join(out)), "{out}");
     }
@@ -6869,7 +6873,7 @@ fn canonical_in_walks_links_inside_the_root() {
     assert_eq!(canonical_in(&root, &escape), Some(root.join("etc/passwd")));
     assert!(exists_in(&root, &lib.join("host")));
     assert_eq!(canonical_in(&root, &lib.join("loop1")), None);
-    // At `/`, or outside the root, it is the host's own canonical path.
+    // At `/`, or outside the root with no link of the root on the way, it is the host's own canonical path.
     assert_eq!(
         canonical_in(Path::new("/"), &lib.join("libz.so.1.3")),
         Some(real)

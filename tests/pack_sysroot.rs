@@ -1111,6 +1111,16 @@ fn a_link_in_the_root_leads_nothing_beside_the_program_to_a_host_file() {
         let err = String::from_utf8_lossy(&run.stderr).into_owned();
         (run.status.code(), shipped, err)
     };
+    let graph = |program: &str, extra: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg("graph")
+            .arg(app.join(program))
+            .args([Path::new("--sysroot"), &root])
+            .args(extra)
+            .output()
+            .unwrap();
+        run.status.code()
+    };
     let added = app.join("prog").display().to_string();
     let cases: [(&str, &[&str], &str); 3] = [
         (
@@ -1130,13 +1140,35 @@ fn a_link_in_the_root_leads_nothing_beside_the_program_to_a_host_file() {
             "{program} {extra:?}: {err}"
         );
         assert!(err.contains(why), "{err}");
+        // `graph` has no --add-binary.
+        let graphed = !extra.contains(&"--add-binary");
+        if graphed {
+            assert_eq!(graph(program, extra), Some(1), "{program} {extra:?}");
+        }
         link(&host, &app.join("lib"));
+        if graphed {
+            assert_eq!(graph(program, extra), Some(0), "{program} {extra:?}");
+        }
         let (code, shipped, err) = pack(program, extra);
         assert_eq!(
             (code, shipped),
             (Some(0), true),
             "{program} {extra:?}: {err}"
         );
+    }
+
+    // The root's own file ships where it has one at that path.
+    let mut own = std::fs::read(host.join("libf.so")).unwrap();
+    own.push(0);
+    let place = host.strip_prefix("/").unwrap().join("libf.so");
+    std::fs::create_dir_all(root.join(&place).parent().unwrap()).unwrap();
+    std::fs::write(root.join(&place), &own).unwrap();
+    link(&root.join("opt/out"), &app.join("lib"));
+    for (program, extra, _) in cases {
+        let (code, _, err) = pack(program, extra);
+        assert_eq!(code, Some(0), "{program} {extra:?}: {err}");
+        let staged = std::fs::read(base.join("out").join(&place)).unwrap();
+        assert!(staged == own, "{program} {extra:?}");
     }
 }
 
