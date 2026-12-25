@@ -83,6 +83,7 @@ pub(super) fn add_binary_libs(
         added_libs_fit(binary, main, &start, &theirs, &shown)?;
         let keeps_place = add.dst.parent() == image_place.parent();
         for edge in &mut theirs.edges {
+            edge.program.clone_from(&add.dst);
             if edge.as_written && edge.from == real {
                 edge.placed = Some(add.dst.clone());
             }
@@ -548,6 +549,7 @@ mod tests {
         // `--add-file` puts the library at the path of the link.
         let given = program("app/bin/given", &at("given"));
         let file = format!("{0}/app/lib/libtwo.so:{0}/given/libtwo.so", base.display());
+        let moved = PathBuf::from(format!("{}:/moved", other.display()));
         let warnings = |packed: &Path, out: &str, added: &[&PathBuf]| {
             let added = added.iter().map(|path| path.to_str().unwrap());
             let opts = crate::pack::PackOptions {
@@ -562,11 +564,10 @@ mod tests {
         };
         // `own` comes first, but asks nothing of the cache.
         assert_eq!(warnings(id, "met", &[&own, &main]), [] as [String; 0]);
-        let warnings = warnings(&main, "out", &[&own, &given, &other]);
+        let warnings = warnings(&main, "out", &[&own, &given, &moved]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let start = format!(
-            "in the image, {} loads {}/libtwo.so for `libtwo.so`, not {}/libtwo.so, ",
-            other.display(),
+            "in the image, /moved loads {}/libtwo.so for `libtwo.so`, not {}/libtwo.so, ",
             at("zz"),
             at("app/lib")
         );

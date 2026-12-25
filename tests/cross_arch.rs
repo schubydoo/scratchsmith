@@ -134,7 +134,7 @@ fn an_arm64_binary_packed_from_an_arm64_root_runs_under_qemu() {
 // image lacks, so through the cache, and the added program finds the other one by RUNPATH. Each loads
 // the copy that it resolved to, whichever directory sorts first.
 #[test]
-fn each_program_loads_the_copy_it_resolved_to_from_the_arm64_cache() {
+fn each_program_loads_the_copy_it_resolved_to_in_an_arm64_image() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let Some(built) = build(&dir) else { return };

@@ -7,14 +7,14 @@
 //! `search_order` picks the order of the directories for both.
 
 use crate::display::printable;
-use crate::resolver::{canonical_in, is_dso, DEFAULT_DIRS};
+use crate::resolver::{canonical_in, is_dso};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_386, EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
 use goblin::elf::Elf;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -35,7 +35,19 @@ const FLAG_AARCH64_LIB64: i32 = 0x0a00;
 pub struct Entry {
     pub soname: Vec<u8>,
     pub path: Vec<u8>,
+    /// The type of the library. ld.so passes over an entry of another type than its own.
     pub flags: i32,
+}
+
+impl Entry {
+    fn dir(&self) -> Option<&Path> {
+        Path::new(std::ffi::OsStr::from_bytes(&self.path)).parent()
+    }
+
+    // Whether a loader for `machine` takes the entry. Only a scan for x86_64 tells types apart.
+    fn fits(&self, machine: u16) -> bool {
+        machine != EM_X86_64 || self.flags == FLAG_ELF_LIBC6 | FLAG_X8664_LIB64
+    }
 }
 
 // The flags ld.so accepts on this target (`_DL_CACHE_DEFAULT_ID`), its multiarch triplet,
@@ -53,8 +65,9 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 }
 
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
-/// that lists `conf_dirs`, in its file format. Like `ldconfig`, it creates a missing soname
-/// link, or replaces a wrong one, next to a library whose file name is not its soname.
+/// that lists `conf_dirs`, in its file format, less an entry that leads to a file of another type,
+/// which ld.so refuses. Like `ldconfig`, it creates a missing soname link, or replaces a wrong
+/// one, next to a library whose file name is not its soname.
 ///
 /// # Errors
 ///
@@ -86,7 +99,7 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
         (None, std::ffi::c_char::MIN != 0),
         |(_, triplet, signed)| (Some(triplet), signed),
     );
-    scan_with(
+    let mut scan = scan_with(
         root,
         conf_dirs,
         triplet,
@@ -108,11 +121,13 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
             }
             made => made,
         },
-    )
+    )?;
+    scan.mixed &= machine == EM_X86_64;
+    Ok(scan)
 }
 
-/// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
-/// replaces a wrong one.
+/// The entries of `build`, in cache order. Like `build`, it leaves out an entry that leads to a file
+/// of another type, and creates a missing soname link or replaces a wrong one.
 pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<Entry>> {
     let (flags, triplet, signed) = target(machine).with_context(|| {
         format!(
@@ -129,20 +144,42 @@ pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<V
         link_soname,
     )?
     .entries;
-    // The path leads to a file that ld.so refuses, so the entry would only hide another directory's.
     entries.retain(|e| e.flags == flags);
-    // `compare` in cache.c: descending by soname. All entries share one flags value and no
-    // hwcaps, and the sort is stable, as ldconfig's insertion is.
-    entries.sort_by(|a, b| libcmp(&b.soname, &a.soname, signed));
+    sort(&mut entries, signed);
     Ok(entries)
+}
+
+// `compare` in cache.c: descending by soname. All entries that `encode` gets share one flags value
+// and no hwcaps, and the sort is stable, as ldconfig's insertion is.
+fn sort(entries: &mut [Entry], signed: bool) {
+    entries.sort_by(|a, b| libcmp(&b.soname, &a.soname, signed));
+}
+
+/// Put `entries` of a scan for `machine` in the cache order that a scan of `dirs` gives.
+pub(crate) fn reorder(entries: &mut [Entry], dirs: &[PathBuf], machine: u16) {
+    let index = index(dirs);
+    entries.sort_by_key(|e| {
+        e.dir()
+            .and_then(|dir| index.get(dir))
+            .map_or(dirs.len(), |at| *at)
+    });
+    sort(
+        entries,
+        target(machine).map_or(std::ffi::c_char::MIN != 0, |(_, _, signed)| signed),
+    );
+}
+
+fn index(dirs: &[PathBuf]) -> HashMap<&Path, usize> {
+    dirs.iter().map(PathBuf::as_path).zip(0..).collect()
 }
 
 /// The libraries that a scan found.
 pub(crate) struct Scan {
     /// In the order of the directories. The flags are those of the file that the path leads to, or 0
-    /// for a file that the scan does not take.
+    /// for a file that the scan does not take. For a host other than `x86_64`, they name no type.
     pub(crate) entries: Vec<Entry>,
-    /// Whether libraries of two types share a soname in one directory.
+    /// Whether a soname in one directory has files of two types, or its name is held by a file of
+    /// another kind. False if the flags name no type.
     pub(crate) mixed: bool,
 }
 
@@ -211,7 +248,7 @@ struct Dlib {
     is_link: bool,
     // Of the library at `name`.
     flags: i32,
-    // Whether another library of the soname has other flags.
+    // As in `Scan`, for this soname.
     mixed: bool,
 }
 
@@ -793,94 +830,75 @@ fn dso_soname(
     Some((soname, flags))
 }
 
-/// `dirs` in an order in which the cache leads to the right copy of each soname that two of them
-/// hold: ld.so takes the entry of the first one. `entries` are what a scan of `dirs` found. A `wish`
-/// names the directory from which a program must get a soname, and an earlier one goes first where two
-/// conflict. With no wish, a default directory wins, as in ld.so's own search. `dirs` that are right
-/// already stay as they are, so that the image does too.
-pub(crate) fn search_order(
+/// `dirs` in an order in which the cache leads to the right copy of each soname of `wishes`: ld.so
+/// for `machine` takes the entry of the first directory that has one. `entries` are what a scan of
+/// `dirs` found. A wish names the directory from which a program must get a soname, and an earlier
+/// one wins where two conflict. A directory moves only to go before one that must follow it.
+pub(crate) fn search_order<'a>(
     dirs: &[PathBuf],
     entries: &[Entry],
-    wishes: &[(&str, PathBuf)],
+    machine: u16,
+    wishes: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Vec<PathBuf> {
-    let index: HashMap<&Path, usize> = dirs.iter().map(PathBuf::as_path).zip(0..).collect();
-    // ld.so passes over an entry of another type, so only libraries of one type compete.
-    let mut holders: BTreeMap<(&[u8], i32), BTreeSet<usize>> = BTreeMap::new();
-    for e in entries {
-        let dir = Path::new(std::ffi::OsStr::from_bytes(&e.path)).parent();
-        if let Some(&at) = dir.and_then(|dir| index.get(dir)) {
-            holders.entry((&e.soname, e.flags)).or_default().insert(at);
+    let index = index(dirs);
+    let mut holders: HashMap<&[u8], BTreeSet<usize>> = HashMap::new();
+    for e in entries.iter().filter(|e| e.fits(machine)) {
+        if let Some(&at) = e.dir().and_then(|dir| index.get(dir)) {
+            holders.entry(&e.soname).or_default().insert(at);
         }
     }
-    holders.retain(|_, at| at.len() > 1);
-    // For each such soname, the directory that goes first, then all that hold it.
-    let mut firsts: Vec<(usize, BTreeSet<usize>)> = Vec::new();
+    holders.retain(|_, held| held.len() > 1);
+    // The directories that a wish puts before each one.
+    let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); dirs.len()];
     for (soname, dir) in wishes {
-        let Some(&at) = index.get(dir.as_path()) else {
+        let Some(first) = index.get(dir) else {
             continue;
         };
-        let of_soname =
-            holders.range((soname.as_bytes(), i32::MIN)..=(soname.as_bytes(), i32::MAX));
-        let held = of_soname
-            .filter(|(_, held)| held.contains(&at))
-            .map(|(key, _)| *key)
-            .next();
-        firsts.extend(held.and_then(|key| Some((at, holders.remove(&key)?))));
-    }
-    for held in holders.into_values() {
-        let default = DEFAULT_DIRS.iter().find_map(|dir| {
-            let at = index.get(Path::new("/").join(dir).as_path())?;
-            held.contains(at).then_some(*at)
-        });
-        firsts.extend(default.or(held.first().copied()).map(|at| (at, held)));
-    }
-    if firsts.iter().all(|(at, held)| held.first() == Some(at)) {
-        return dirs.to_vec();
-    }
-    // All that must go before each directory. One with a smaller set never has to follow one with a
-    // larger set, so the sizes give an order.
-    let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); dirs.len()];
-    for (first, held) in firsts {
-        for next in held {
-            if next == first || before[next].contains(&first) || before[first].contains(&next) {
-                continue;
+        let soname = soname.as_bytes();
+        if !holders.get(soname).is_some_and(|held| held.contains(first)) {
+            continue;
+        }
+        // All that goes before `first` already. A pair that contradicts it would close a cycle.
+        let mut ahead = vec![false; dirs.len()];
+        let mut todo = vec![*first];
+        while let Some(at) = todo.pop() {
+            if !std::mem::replace(&mut ahead[at], true) {
+                todo.extend(&before[at]);
             }
-            let mut head = before[first].clone();
-            head.insert(first);
-            for (at, set) in before.iter_mut().enumerate() {
-                if at == next || set.contains(&next) {
-                    set.extend(&head);
-                }
+        }
+        for next in holders.remove(soname).into_iter().flatten() {
+            if !ahead[next] {
+                before[next].insert(*first);
             }
         }
     }
-    let mut order: Vec<usize> = (0..dirs.len()).collect();
-    order.sort_by_key(|&at| before[at].len());
-    order.into_iter().map(|at| dirs[at].clone()).collect()
+    let mut order = Vec::with_capacity(dirs.len());
+    let mut placed = vec![false; dirs.len()];
+    let mut todo: Vec<usize> = (0..dirs.len()).rev().collect();
+    while let Some(&at) = todo.last() {
+        let waits = todo.len();
+        if !placed[at] {
+            todo.extend(before[at].iter().rev().filter(|&&first| !placed[first]));
+        }
+        if todo.len() == waits {
+            todo.pop();
+            if !std::mem::replace(&mut placed[at], true) {
+                order.push(dirs[at].clone());
+            }
+        }
+    }
+    order
 }
 
-/// The path that a loader for `machine` takes for each soname of `entries`, if the cache lists the
-/// directories as in `dirs`.
-pub(crate) fn taken<'a>(
-    dirs: &[PathBuf],
-    entries: &'a [Entry],
-    machine: u16,
-) -> HashMap<&'a [u8], &'a Path> {
-    let index: HashMap<&Path, usize> = dirs.iter().map(PathBuf::as_path).zip(0..).collect();
-    // Only a scan for x86_64 can hold another type, which the loader passes over.
-    let fits = |e: &&Entry| machine != EM_X86_64 || e.flags == FLAG_ELF_LIBC6 | FLAG_X8664_LIB64;
-    let mut first: HashMap<&[u8], (usize, &Path)> = HashMap::new();
-    for e in entries.iter().filter(fits) {
+/// The path that a loader for `machine` takes for each soname of `entries`, which are in the order
+/// of the cache.
+pub(crate) fn taken(entries: &[Entry], machine: u16) -> HashMap<&[u8], &Path> {
+    let mut taken = HashMap::new();
+    for e in entries.iter().filter(|e| e.fits(machine)) {
         let path = Path::new(std::ffi::OsStr::from_bytes(&e.path));
-        if let Some(&at) = path.parent().and_then(|dir| index.get(dir)) {
-            let hit = first.entry(&e.soname).or_insert((at, path));
-            *hit = (*hit).min((at, path));
-        }
+        taken.entry(&e.soname[..]).or_insert(path);
     }
-    first
-        .into_iter()
-        .map(|(name, (_, path))| (name, path))
-        .collect()
+    taken
 }
 
 /// Set the type of each entry of `cache`, which the host's `ldconfig` wrote, to that of the file its
@@ -1410,8 +1428,8 @@ pub(crate) mod tests {
                 .collect()
         };
         let order = |entries: &[Entry], wishes: &[(&str, &str)]| {
-            let wishes: Vec<_> = wishes.iter().map(|(s, dir)| (*s, dir.into())).collect();
-            let order = search_order(&dirs, entries, &wishes);
+            let wishes = wishes.iter().map(|(s, dir)| (*s, Path::new(dir)));
+            let order = search_order(&dirs, entries, EM_X86_64, wishes);
             order
                 .iter()
                 .map(|d| d.display().to_string())
@@ -1426,11 +1444,10 @@ pub(crate) mod tests {
         );
         let two = both(&["/opt/lib", "/usr/lib"]);
         assert_eq!(order(&two, &[("libz.so.1", "/opt/lib")]), sorted);
-        assert_eq!(order(&both(&["/opt/lib", "/zz"]), &[]), sorted);
-        // The wish, else the default directory.
-        let moved = "/lib64 /usr/lib /zz /opt/lib";
+        // No program takes the name from the cache.
+        assert_eq!(order(&two, &[]), sorted);
+        let moved = "/lib64 /usr/lib /opt/lib /zz";
         assert_eq!(order(&two, &[("libz.so.1", "/usr/lib")]), moved);
-        assert_eq!(order(&two, &[]), moved);
         let three = both(&["/opt/lib", "/usr/lib", "/zz"]);
         assert_eq!(
             order(&three, &[("libz.so.1", "/zz")]),
@@ -1463,6 +1480,63 @@ pub(crate) mod tests {
             entry("libz.so.1", "/usr/lib", 0x0303),
         ];
         assert_eq!(order(&types, &[("libz.so.1", "/usr/lib")]), sorted);
+        let path = taken(&types, EM_X86_64)[&b"libz.so.1"[..]];
+        assert_eq!(path, Path::new("/usr/lib/libz.so.1"));
+    }
+
+    // Each directory must go before the one that sorts before it, so the order turns around, whichever
+    // wish comes first. The last wish would close the circle.
+    #[test]
+    fn search_order_follows_a_long_chain_of_wishes() {
+        const DIRS: usize = 2000;
+        let dirs: Vec<_> = (0..DIRS).map(|i| format!("/{i:04}")).collect();
+        let paths: Vec<_> = dirs.iter().map(PathBuf::from).collect();
+        let sonames: Vec<_> = (0..DIRS).map(|i| format!("lib{i}.so.1")).collect();
+        let both = |i: usize| [i, (i + 1) % DIRS].map(|at| entry(&sonames[i], &dirs[at], 0x0303));
+        let entries: Vec<_> = (0..DIRS).flat_map(both).collect();
+        let wish = |i: usize| (&sonames[i][..], paths[(i + 1) % DIRS].as_path());
+        let turned: Vec<_> = paths.iter().rev().cloned().collect();
+        let (up, last) = (0..DIRS - 1, DIRS - 1);
+        let order = |wishes: Vec<usize>| {
+            search_order(&paths, &entries, EM_X86_64, wishes.into_iter().map(wish))
+        };
+        assert_eq!(order(up.clone().chain([last]).collect()), turned);
+        assert_eq!(order(up.rev().chain([last]).collect()), turned);
+    }
+
+    // The ldconfig of another host writes types that this scan does not know, so they must stay.
+    #[test]
+    fn only_a_scan_for_x86_64_corrects_the_types_of_ldconfig() {
+        for (machine, mixed) in [(EM_X86_64, true), (EM_AARCH64, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            put(root, "/a/libz.so.1", b"\x7fELF of another kind");
+            put(
+                root,
+                "/a/libz.so.1.2",
+                &tiny_dso(machine, Some("libz.so.1")),
+            );
+            put(root, "/a/libq.so.1", &tiny_dso(machine, Some("libq.so.1")));
+            let scan = link_sonames(root, &["/a".into()], machine).unwrap();
+            assert_eq!(scan.mixed, mixed, "{machine}");
+        }
+    }
+
+    #[test]
+    fn reorder_gives_the_entries_of_a_scan_in_the_new_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        // ldconfig's order takes `libq.so.1` and `libq.so.01` for one name.
+        for dir in ["/a", "/b", "/usr/lib"] {
+            for soname in ["libq.so.01", "libq.so.1", "libz.so.1"] {
+                let bytes = tiny_dso(EM_AARCH64, Some(soname));
+                put(tmp.path(), &format!("{dir}/{soname}"), &bytes);
+            }
+        }
+        let scan = |dirs: &[PathBuf]| scan(tmp.path(), dirs, EM_AARCH64).unwrap();
+        let mut entries = scan(&["/a", "/b"].map(PathBuf::from));
+        let turned = ["/b", "/a"].map(PathBuf::from);
+        reorder(&mut entries, &turned, EM_AARCH64);
+        assert_eq!(entries, scan(&turned));
     }
 
     // ldconfig checks the machine only on x86. The links need no cache format, so a host without one

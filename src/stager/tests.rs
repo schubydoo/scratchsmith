@@ -3496,8 +3496,8 @@ fn a_program_that_gets_another_copy_from_the_cache_is_named() {
     let warning = |program: &str, soname: &str, got: &str, found: &str, from: &str| {
         format!(
             "in the image, {program} loads {got}/{soname} for `{soname}`, not {found}/{soname}, \
-             which `pack` found for it, because the programs there share one loader cache. Give \
-             {from} a RUNPATH that lists {found}."
+             which `pack` found for it, because the programs there share one loader cache. To \
+             change that, list {found} in the RPATH of {from}, or in its RUNPATH if it has one."
         )
     };
     for machine in [host, foreign_machine()] {
@@ -3594,10 +3594,25 @@ fn the_cache_names_the_type_that_the_soname_link_leads_to() {
             }
         }
     }
+    // A program needs a copy in a directory that sorts later, so its entry goes first.
+    let system = Path::new("/usr/lib/liba0.so.1");
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(62, Some(b"liba0.so.1"));
+    make_file(&under(&dest, system), &bytes);
+    res.libs.push(ResolvedLib {
+        soname: "liba0.so.1".into(),
+        path: system.into(),
+    });
+    res.edges.push(DepEdge {
+        beside_file: true,
+        declared: true,
+        ..edge(Path::new("/app"), "liba0.so.1", system)
+    });
     generate_ld_cache(&dest, &res).unwrap();
     let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
     let entries = crate::ldcache::parse(&cache).unwrap();
-    assert_eq!(entries.len(), 20);
+    assert_eq!(entries.len(), 21);
+    let first = entries.iter().find(|e| e.soname == b"liba0.so.1").unwrap();
+    assert_eq!(first.path, system.as_os_str().as_bytes());
     for e in &entries {
         let want = if e.soname.starts_with(b"liba") {
             0x0303

@@ -2365,7 +2365,7 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<Vec<String>>
 }
 
 // Regenerate /etc/ld.so.cache inside the staged root. A fresh root has no
-// ld.so.conf, so write one listing every dir we staged into, make the soname links, then let
+// ld.so.conf, so make the soname links, write one listing every dir we staged into, then let
 // ldconfig (which knows the glibc cache format) build the cache against that root. The host's
 // ldconfig skips libraries of another architecture, so for a loader of another
 // architecture the cache is built in Rust instead (`ldcache`). The dirs are sorted, unless the
@@ -2387,40 +2387,31 @@ fn generate_ld_cache(
     }
 
     let needs = cache_needs(dest, resolution);
-    let wishes: Vec<_> = needs
-        .iter()
-        .map(|(e, dir)| (&e.soname[..], dir.clone()))
-        .collect();
+    let wishes = needs.iter().map(|(e, dir)| (&e.soname[..], dir.as_path()));
     let conf = Path::new("/etc/ld.so.conf");
     let cache = Path::new("/etc/ld.so.cache");
     let (cached, warnings, copies) = if let Some(machine) = foreign_loader(resolution) {
         let all: Vec<PathBuf> = dirs.into_iter().collect();
-        let entries = crate::ldcache::scan(dest, &all, machine)?;
-        let ordered = crate::ldcache::search_order(&all, &entries, &wishes);
+        let mut entries = crate::ldcache::scan(dest, &all, machine)?;
+        let ordered = crate::ldcache::search_order(&all, &entries, machine, wishes);
+        crate::ldcache::reorder(&mut entries, &ordered, machine);
         // This cache takes a directory of any name, so the loader misses nothing.
         let (listed, _) = listable(ordered.clone(), conf);
         write_into(dest, conf, &lines(&listed))?;
-        let body = if ordered == all {
-            crate::ldcache::encode(&entries)?
-        } else {
-            crate::ldcache::build(dest, &ordered, machine)?
-        };
-        write_into(dest, cache, &body)?;
-        let copies = other_copies(&needs, resolution, &ordered, &entries, machine);
+        write_into(dest, cache, &crate::ldcache::encode(&entries)?)?;
+        let copies = other_copies(&needs, resolution, &entries, machine);
         (ordered, Vec::new(), copies)
     } else {
         let (listed, warnings) = listable(dirs, conf);
         refuse_climbing_sonames(dest)?;
         let host = crate::resolver::host_machine();
         let mut scan = crate::ldcache::link_sonames(dest, &listed, host)?;
-        let ordered = crate::ldcache::search_order(&listed, &scan.entries, &wishes);
+        let ordered = crate::ldcache::search_order(&listed, &scan.entries, host, wishes);
+        crate::ldcache::reorder(&mut scan.entries, &ordered, host);
         write_into(dest, conf, &lines(&ordered))?;
         if scan.mixed {
             // The types are set in the new format only, which is not the default before glibc 2.32.
             run_ldconfig(dest, &["-c", "new"], LDCONFIG_LIMIT)?;
-            if ordered != listed {
-                scan = crate::ldcache::link_sonames(dest, &ordered, host)?;
-            }
             let at = staged_path(dest, cache, false)?;
             let mut body =
                 std::fs::read(&at).with_context(|| format!("reading {}", printable(&at)))?;
@@ -2429,7 +2420,7 @@ fn generate_ld_cache(
         } else {
             run_ldconfig(dest, &[], LDCONFIG_LIMIT)?;
         }
-        let copies = other_copies(&needs, resolution, &ordered, &scan.entries, host);
+        let copies = other_copies(&needs, resolution, &scan.entries, host);
         (ordered, warnings, copies)
     };
 
@@ -2472,11 +2463,10 @@ fn cache_needs<'a>(dest: &Path, resolution: &'a Resolution) -> Vec<(&'a DepEdge,
 fn other_copies(
     needs: &[(&DepEdge, PathBuf)],
     resolution: &Resolution,
-    dirs: &[PathBuf],
     entries: &[crate::ldcache::Entry],
     machine: u16,
 ) -> Vec<OtherCopy> {
-    let taken = crate::ldcache::taken(dirs, entries, machine);
+    let taken = crate::ldcache::taken(entries, machine);
     let other = |(e, dir): &(&DepEdge, PathBuf)| {
         let path = taken.get(e.soname.as_bytes())?;
         (path.parent() != Some(dir)).then(|| OtherCopy {
@@ -2484,13 +2474,14 @@ fn other_copies(
             searched: e.searched.as_deref().map(|at| resolution.image_path(at)),
             warning: format!(
                 "in the image, {} loads {} for `{}`, not {}, which `pack` found for it, because \
-                 the programs there share one loader cache. Give {} a RUNPATH that lists {}.",
+                 the programs there share one loader cache. To change that, list {} in the RPATH \
+                 of {}, or in its RUNPATH if it has one.",
                 printable(&e.program),
                 printable(path),
                 escape_for_display(&e.soname),
                 printable(&dir.join(&e.soname)),
-                printable(&e.from),
-                printable(dir)
+                printable(dir),
+                printable(&e.from)
             ),
         })
     };

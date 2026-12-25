@@ -559,18 +559,6 @@ pub(crate) fn is_host(root: &Path) -> bool {
     root == Path::new("/")
 }
 
-/// The default library dirs of a glibc root, in search order, relative to it.
-pub(crate) const DEFAULT_DIRS: [&str; 8] = [
-    "lib64",
-    "usr/lib64",
-    "lib",
-    "usr/lib",
-    "lib/x86_64-linux-gnu",
-    "usr/lib/x86_64-linux-gnu",
-    "lib/aarch64-linux-gnu",
-    "usr/lib/aarch64-linux-gnu",
-];
-
 /// A pinned root filesystem to resolve against, plus the loader's default search
 /// dirs under it. Pinning the root (rather than trusting the host) is what makes
 /// resolution reproducible; the host environment is never consulted.
@@ -590,7 +578,17 @@ impl Sysroot {
     /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        let default_dirs = DEFAULT_DIRS.iter().map(|d| root.join(d)).collect();
+        let rel = [
+            "lib64",
+            "usr/lib64",
+            "lib",
+            "usr/lib",
+            "lib/x86_64-linux-gnu",
+            "usr/lib/x86_64-linux-gnu",
+            "lib/aarch64-linux-gnu",
+            "usr/lib/aarch64-linux-gnu",
+        ];
+        let default_dirs = rel.iter().map(|d| root.join(d)).collect();
         Sysroot {
             root: Root::new(root),
             default_dirs,
@@ -652,12 +650,13 @@ pub struct DepEdge {
     pub as_written: bool,
     /// The `DST` of `from`, when that is an `--add-binary` file and this edge is `as_written`.
     pub placed: Option<PathBuf>,
-    /// For a bare name of a glibc object: the path on the host at which an RPATH or RUNPATH entry
-    /// that the loader searches has the file. With `None`, the image's loader takes it from its
-    /// cache.
+    /// The path on the host, links not followed, at which the walk of a glibc object found a bare
+    /// name in a directory of an RPATH or RUNPATH that the loader searches. For an
+    /// `--add-binary` file, without a `..` right after its directory. `None` if the walk found the
+    /// name elsewhere.
     pub searched: Option<PathBuf>,
-    /// The real path of the packed binary or the `--add-binary` file whose walk found a file of
-    /// a glibc image under the name.
+    /// The place in the image of the packed binary or the `--add-binary` file whose walk found the
+    /// name. Empty for a name that no glibc walk found.
     pub program: PathBuf,
 }
 
@@ -3374,7 +3373,7 @@ impl<'a> GlibcWalk<'a> {
             expanded,
             placed: None,
             searched: searched.then(|| found.clone()),
-            program: self.root_path.to_path_buf(),
+            program: self.resolution.image_path(self.root_path),
         });
         if !self.visited.insert(real.clone()) {
             return false;
