@@ -117,7 +117,41 @@ pub fn check_cosign_to_verify() -> Result<()> {
 }
 
 fn cosign_runs() -> Result<()> {
-    run_tool(Tool::Cosign, &["version".into()], Io::Captured)
+    run_cosign(&["version".into()], &[], Io::Captured).map(|_| ())
+}
+
+// cosign reads each option that its command line does not set from `COSIGN_<OPTION>`. These would make
+// a check or a signature something else than scratchsmith reports. Settings for roots, logs and
+// registries stay the user's, and for a signature its key too.
+//
+// Another signer than the identity and issuer on the command line (a pattern wins over an exact value),
+// another image, or no comparison with the digest.
+const NOT_FOR_VERIFY: [&str; 8] = [
+    "attachment",
+    "certificate-identity",
+    "certificate-identity-regexp",
+    "certificate-oidc-issuer-regexp",
+    "check-claims",
+    "key",
+    "local-image",
+    "sk",
+];
+// A signature for something else than the pushed digest, or one that stays out of the registry.
+const NOT_FOR_SIGN: [&str; 3] = ["attachment", "payload", "upload"];
+const NOT_FOR_ATTEST: [&str; 1] = ["no-upload"];
+
+// Run cosign without the variables of the options in `ignored`.
+fn run_cosign(args: &[OsString], ignored: &[&str], io: Io) -> Result<Vec<u8>> {
+    let tool = Tool::Cosign;
+    let mut command = Command::new(tool.name());
+    command.args(args);
+    for option in ignored {
+        // cosign reads the name with `-` too.
+        let name = format!("COSIGN_{}", option.to_ascii_uppercase());
+        command.env_remove(name.replace('-', "_")).env_remove(name);
+    }
+    let hint = tool.install_hint();
+    run_command_within(command, tool.name(), &hint, io, limit_for(tool))
 }
 
 // `prefix` then `path`, byte for byte. A path's `display()` replaces a byte that is not UTF-8,
@@ -135,7 +169,7 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 ///
 /// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn cosign_sign(image_ref: &str) -> Result<()> {
-    run_tool(Tool::Cosign, &cosign_sign_args(image_ref), Io::Terminal)
+    run_cosign(&cosign_sign_args(image_ref), &NOT_FOR_SIGN, Io::Terminal).map(|_| ())
 }
 
 fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
@@ -148,11 +182,12 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
 ///
 /// As [`cosign_sign`].
 pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
-    run_tool(
-        Tool::Cosign,
+    run_cosign(
         &cosign_attest_args(image_ref, sbom, predicate_type),
+        &NOT_FOR_ATTEST,
         Io::Terminal,
     )
+    .map(|_| ())
 }
 
 fn cosign_attest_args(image_ref: &str, sbom: &Path, predicate_type: &str) -> Vec<OsString> {
@@ -203,13 +238,10 @@ impl CertificateIdentity {
 /// what it checked, and when cosign is missing, fails for another reason, or runs past its time
 /// limit.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
-    let tool = Tool::Cosign;
-    let stdout = run_tool_within(
-        tool.name(),
+    let stdout = run_cosign(
         &cosign_verify_args(image_ref, identity, issuer),
-        &tool.install_hint(),
+        &NOT_FOR_VERIFY,
         Io::Captured,
-        limit_for(tool),
     )?;
     require_signature(&stdout)
 }
@@ -281,6 +313,8 @@ fn cosign_verify_args(
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["verify".into(), image_ref.into()];
     args.extend(identity_args(identity, issuer));
+    // `COSIGN_OUTPUT` can ask for text, which `require_signature` cannot read.
+    args.extend(["--output".into(), "json".into()]);
     args
 }
 
@@ -296,11 +330,12 @@ pub fn cosign_verify_attestation(
     identity: &CertificateIdentity,
     issuer: &str,
 ) -> Result<()> {
-    run_tool(
-        Tool::Cosign,
+    run_cosign(
         &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer),
+        &NOT_FOR_VERIFY,
         Io::Captured,
     )
+    .map(|_| ())
 }
 
 fn cosign_verify_attestation_args(
@@ -464,12 +499,6 @@ enum Io {
     Terminal,
 }
 
-// Run an external tool, turning a not-found into a clear install hint and a non-zero
-// exit into a reported failure — never a silent skip.
-fn run_tool(tool: Tool, args: &[OsString], io: Io) -> Result<()> {
-    run_tool_within(tool.name(), args, &tool.install_hint(), io, limit_for(tool)).map(|_| ())
-}
-
 // Where to get syft, grype and cosign; `doctor` names them too.
 pub(crate) const SYFT_URL: &str = "https://github.com/anchore/syft";
 pub(crate) const GRYPE_URL: &str = "https://github.com/anchore/grype";
@@ -536,13 +565,15 @@ pub struct Loss {
 const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
 const WRITABLE: &str = ". Set TMPDIR to a writable directory";
 // The errors of a write, wherever it is below `$TMPDIR`.
-const WRITE_ERRORS: [(&str, &str); 6] = [
+const WRITE_ERRORS: [(&str, &str); 7] = [
     ("no space left on device", MORE_ROOM),
     ("disk quota exceeded", MORE_ROOM),
     ("read-only file system", WRITABLE),
     ("file too large", ""),
     ("too many open files", ""),
     ("input/output error", ""),
+    // Of a copy, whose name is longer than that of the file in the image.
+    ("file name too long", ". Give the archive a shorter name"),
 ];
 // The errors that count only for `$TMPDIR` itself, the tool's folder in it and grype's database.
 // Deeper, a damaged archive can cause them too.
@@ -735,7 +766,7 @@ impl<R> TraceLog<R> {
     // The longest rest of an error after `temp`: a path, and the reason.
     const REST: usize = 8192;
     // More than `[0012] DEBUG`, also behind the time that a wrapper can put before it.
-    const HEAD: usize = 64;
+    const HEAD: usize = 1024;
 
     fn new(log: R, temp: &Path) -> Self {
         let temp = temp.as_os_str().as_bytes();
@@ -777,13 +808,18 @@ impl<R> TraceLog<R> {
     fn pass(&mut self, new: &[u8]) {
         for part in new.split_inclusive(|b| *b == b'\n') {
             let ends = part.ends_with(b"\n");
-            if self.in_line {
-                self.emit(part);
-            } else {
-                self.head.extend_from_slice(part);
-                if ends || self.head.len() >= Self::HEAD {
+            let mut rest = part;
+            if !self.in_line {
+                // Never more than `HEAD`, or the verdict depends on how the log was cut.
+                let head = part.len().min(Self::HEAD - self.head.len());
+                self.head.extend_from_slice(&part[..head]);
+                rest = &part[head..];
+                if self.head.len() == Self::HEAD || (ends && rest.is_empty()) {
                     self.settle();
                 }
+            }
+            if !rest.is_empty() {
+                self.emit(rest);
             }
             self.in_line = self.head.is_empty() && !ends;
         }
@@ -800,6 +836,18 @@ impl<R> TraceLog<R> {
             self.out.extend_from_slice(text);
         }
     }
+}
+
+/// What scratchsmith finds in the trace log of syft or grype whose `$TMPDIR` was `temp`: a file that
+/// the tool could not write, and the text that scratchsmith quotes in an error. The log holds names
+/// from the image, so it is untrusted. Public for the `trace_log` fuzz target.
+pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
+    let mut log = TraceLog::new(log, temp);
+    let (mut buf, mut passed) = (vec![0; 1 << 16], Vec::new());
+    while let Ok(n @ 1..) = log.read(&mut buf) {
+        passed.extend_from_slice(&buf[..n]);
+    }
+    (log.loss, passed)
 }
 
 // The loss that the log tells of, with ` DIR` between `before` and `rest`.
@@ -823,27 +871,30 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     // `write DIR/syft-cataloger-1/archive-contents-2/archive-app.jar: no space left on device`
     let path = text.strip_prefix('/')?;
     // A Go module that syft downloads for its license is no file of the image.
-    let module = |p: &str| p.starts_with("gomodule-");
-    let (what, unusable) =
-        if path.starts_with("syft-") && !path.split('/').nth(1).is_some_and(module) {
-            (Unwritten::ImageFile, &[][..])
-        } else if path.starts_with("getter") || path.starts_with("grype-") {
-            // `getter1/archive` or `grype-db-listing1`
-            (Unwritten::Database, &UNUSABLE[..])
-        } else {
-            (Unwritten::Other, &[][..])
-        };
-    let told = |(reason, _): &&(&str, &str)| {
-        let failed = path.split_once(&format!(": {reason}"));
-        // Only the last part of the path has a name from the image. A space before it means that
-        // the error belongs to a later entry of the log, about another file.
-        failed.is_some_and(|(path, _)| {
-            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            !folder.contains(char::is_whitespace)
-        })
+    // Only up to the first `:`, because an image path can follow the error.
+    let own = path.split(':').next().unwrap_or_default();
+    let module = own
+        .split('/')
+        .nth(1)
+        .is_some_and(|p| p.starts_with("gomodule-"));
+    let (what, unusable) = if path.starts_with("syft-") && !module {
+        (Unwritten::ImageFile, &[][..])
+    } else if path.starts_with("getter") || path.starts_with("grype-") {
+        // `getter1/archive` or `grype-db-listing1`
+        (Unwritten::Database, &UNUSABLE[..])
+    } else {
+        (Unwritten::Other, &[][..])
     };
-    let error = WRITE_ERRORS.iter().chain(unusable).find(told)?;
-    Some(loss(what, error))
+    let errors = WRITE_ERRORS.iter().chain(unusable);
+    let told = errors.filter_map(|error| Some((path.find(&format!(": {}", error.0))?, error)));
+    // The first one in the text, so that the result does not depend on how the log was cut. It can
+    // stand in the name of a file whose real error is another one. That counts as a loss too,
+    // because the two cannot be told apart.
+    let (at, error) = told.min_by_key(|(at, _)| *at)?;
+    // Only the last part of the path has a name from the image. A space before it means that
+    // the error belongs to a later entry of the log, about another file.
+    let folder = path[..at].rsplit_once('/').map_or("", |(folder, _)| folder);
+    (!folder.contains(char::is_whitespace)).then(|| loss(what, error))
 }
 
 // `TraceLog::quoted` for the line that starts with `head`, after `before`.
@@ -901,20 +952,6 @@ impl<R: Read> Read for TraceLog<R> {
     }
 }
 
-// As `run_tool`, but returns captured stdout. A run past `limit` is killed and reported, naming the
-// tool and the limit. A stalled tool otherwise blocks the pack with no output at all.
-fn run_tool_within(
-    tool: &str,
-    args: &[OsString],
-    hint: &str,
-    io: Io,
-    limit: Duration,
-) -> Result<Vec<u8>> {
-    let mut command = Command::new(tool);
-    command.args(args);
-    run_command_within(command, tool, hint, io, limit)
-}
-
 /// Run `command` with its output captured and quoted in the error on a failure. `tool` names it
 /// there. A run past `limit` is killed.
 pub(crate) fn run_captured(
@@ -926,6 +963,8 @@ pub(crate) fn run_captured(
     run_command_within(command, tool, hint, Io::Captured, limit)
 }
 
+// Returns captured stdout. A run past `limit` is killed and reported, naming the tool and the limit.
+// A stalled tool otherwise blocks the pack with no output at all.
 fn run_command_within(
     command: Command,
     tool: &str,
@@ -1253,6 +1292,8 @@ mod tests {
                 "me@example.com",
                 "--certificate-oidc-issuer",
                 "https://accounts.example.com",
+                "--output",
+                "json",
             ]
         );
         let pattern = CertificateIdentity::Regexp("^https://github\\.com/you/".into());
@@ -1362,6 +1403,18 @@ mod tests {
         assert!(parse_grype(b"not json").is_err());
     }
 
+    fn run_tool_within(
+        tool: &str,
+        args: &[OsString],
+        hint: &str,
+        io: Io,
+        limit: Duration,
+    ) -> Result<Vec<u8>> {
+        let mut command = Command::new(tool);
+        command.args(args);
+        run_command_within(command, tool, hint, io, limit)
+    }
+
     // `run_tool_within` for any program, with a limit no test reaches.
     fn run_program(program: &str, args: &[OsString], io: Io) -> Result<Vec<u8>> {
         run_tool_within(program, args, "hint", io, Duration::from_secs(60))
@@ -1457,6 +1510,27 @@ mod tests {
             (
                 "dir: stat /t/.tmpAb: no such file or directory location=/app/a",
                 "no such file or directory",
+            ),
+            // What follows the error does not change what was lost.
+            (
+                "error=open /t/.tmpAb/syft-1: too many open files location=/gomodule-1/a",
+                "too many open files",
+            ),
+            // Two reasons, in an order that `WRITE_ERRORS` does not have.
+            (
+                "error=write /t/.tmpAb/syft-1/a: file too large: no space left on device",
+                "file too large",
+            ),
+            // `archive-` and a name of 248 bytes or more, or for an archive in an archive, a name of
+            // about 245 bytes or more and a random number.
+            (
+                "error=unable to process java archive: unable to create archive: open \
+                 /t/.tmpAb/syft-1/archive-contents-2/archive-a.jar: file name too long from=syft",
+                "file name too long",
+            ),
+            (
+                "open /t/.tmpAb/syft-1/a.jar-1038607288: file name too long location=/outer.jar",
+                "file name too long",
             ),
         ] {
             let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));
@@ -1565,6 +1639,14 @@ mod tests {
         let log = kept.join(&format!("{config}{color}[0001] TRACE hunter2 {filler}\n"));
         for step in [1, 7, 63, 64, 8192] {
             assert_eq!(read_log(log.as_bytes(), step).1, kept.concat(), "{step}");
+        }
+        // The verdict on a line does not depend on how it was cut.
+        for (before, passes) in [(200, false), (1100, true)] {
+            let line = format!("{} DEBUG x\n", "x".repeat(before));
+            for step in [1, 100, 8192] {
+                let passed = read_log(line.as_bytes(), step).1;
+                assert_eq!(passed == line, passes, "{before} {step}");
+            }
         }
         // Forms that syft and grype do not use here.
         for first in [

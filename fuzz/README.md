@@ -21,12 +21,13 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 |---|---|---|
 | `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl`, `ldcache::raw_sonames`, `ldcache::climbing_soname`, `ldcache::climbing_soname_read`, `has_go_build_info`, `symbol_versions` | ELF header and dynamic-section parse, compared with goblin's (`elf::assert_reads_as_goblin`), and the byte-level DT_SONAME check that runs before the host's `ldconfig`. Also the search for Go build info and the symbol-version read. Asserts that the musl loader and arch refusals hold no character that breaks a line, and that the names it copies stay within their limits. It also compares the one-pass check with the plain read of every name, for an input of up to 64 KiB. The check must refuse a name if, and only if, the plain read finds one with a `..` part. The name it refuses is one of those. A block read finds the same name as a whole read: its first 256 bytes and its length. Only the block read refuses a file with more than 65536 `DT_SONAME` entries to check. |
 | `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the library version warning, and the `GLIBC_x.y` parse. Asserts that the number of names it copies stays within its limit. |
-| `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify), with the same comparison. |
+| `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify), with the same comparison. Asserts that RELRO is reported if, and only if, the last `PT_GNU_RELRO` entry leaves a page to protect. |
 | `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Some `DT_NEEDED` and `--include` names start with `$ORIGIN`. Asserts that no hint, no `$PLATFORM` error and no text that names the missing libraries (`Resolution::missing_for_display`) holds a character that breaks a line, and that no link in the root resolves outside it. With `musl` set, the same graph runs the musl walk (see below). Structured input. |
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. Also the archive's name cleaning, the JSON key checks, the compression sniff, and the guard that follows tar's reading to bound its meta entries and count every byte read. |
 | `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, the check of each layer against the diff IDs of the image config, media dispatch, and the check of a `docker save` manifest.json against the index. Also the `--platform` pick among the images of the index and of a nested index. The platform comes from the descriptor or from the image config. The pick skips an absent image of another platform. It fails on no match, on several matches, and on an absent image that matches or names no platform. Asserts that a pick applies the one image that matches, and fails when none or several do. For the first image, any error passes, and after a success it compares only the number of files. Which platform names mean the same comes from scratchsmith's own table (`Platform::matches`), so a wrong alias there goes unseen. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. An archive can hold a second index.json, also under a name beneath a link, or a `repositories` file without a manifest.json, and the target asserts that `unpack` refuses it. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token`, `supplychain::require_signature` | Registry manifest, config blob and token-response JSON, and the output of `cosign verify`. Asserts that no error quotes a token, and that only an image signature passes. |
 | `registry_text` | `registry::shown` | The text from a registry or token host in an error or a warning. Asserts that it holds no secret planted in a URL and no character that breaks a line, and that its length is bounded. |
+| `trace_log` | `supplychain::read_trace_log` | The trace log of syft and grype. Asserts that the cut of the log does not change the result, and that a file name in it cannot hide a lost file. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers, the check against rpm's header limits, and the field reads. |
 | `rpm_rows` | `rpm::row_fields` | The reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. Asserts that a line is a row if, and only if, it has six fields and a number as the epoch. Also asserts that each value equals its field, with the epoch compared as a number. The source package name must be the last field without the version, the release and the suffix, or the whole field when it has another form. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
@@ -84,11 +85,12 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
 
 - `parse_elf_info`, `glibc_versions` and `analyze_hardening`: a real dynamic executable plus link-variant ELFs
   (RPATH, RUNPATH with `$ORIGIN`, a shared object, a static PIE, and a full-RELRO build), plus
-  two musl-shaped ELFs (x86_64 and aarch64).
+  two musl-shaped ELFs (x86_64 and aarch64) and one with two `PT_GNU_RELRO` entries.
 - `unpack`: a real OCI-layout archive whose blob digests match.
 - `registry_parse` and `workflow_commands`: a valid child manifest, config blob, token response, an
   index with no `mediaType`, and a `cosign verify` list.
 - `registry_text`: a URL in a JSON answer and in an error of reqwest.
+- `trace_log`: a log with a lost file of the image, and one with a failed update of grype's database.
 - `rpm_headers`: one small valid header with a name, a version, a release and an architecture.
 - `rpm_rows`: two owner rows, and the line rpm prints for a file with no owner.
 - `dpkg_output`: one text for each `dpkg-query` mode: owner rows with a diversion, package
@@ -138,6 +140,7 @@ cargo +nightly fuzz run analyze_hardening -- -max_total_time=60
 cargo +nightly fuzz run unpack -- -max_total_time=60
 cargo +nightly fuzz run registry_parse -- -max_total_time=60
 cargo +nightly fuzz run registry_text -- -max_total_time=60
+cargo +nightly fuzz run trace_log -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run rpm_rows -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
