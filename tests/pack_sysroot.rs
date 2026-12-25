@@ -1348,6 +1348,62 @@ fn a_sysroot_pack_warns_of_a_library_that_the_images_loader_does_not_find() {
     assert_eq!(unfound(&base, &args, bin).0, Vec::<String>::new());
 }
 
+// The search path and the names under the root can come from a crafted file. The warning gives an
+// option to paste only for a path that no shell reads as more than text.
+#[test]
+fn a_warning_of_a_library_gives_no_command_for_a_path_that_a_shell_would_run() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    for (n, (dir, first)) in [
+        ("a;id", ""),
+        ("$(id)", ""),
+        ("`id`", ""),
+        ("plain", "/x;id;"),
+        ("a b", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lib = format!("/opt/{n}/{dir}/f.so");
+        let (host, host_lib) = (format!("{r}/opt/{n}/prog"), format!("{r}{lib}"));
+        // This entry holds the root's prefix, so the loader does not find it in the image.
+        let own = format!("{r}/opt/{n}/{dir}");
+        let (search, dst) = match first {
+            "" => (own.clone(), format!("{own}/f.so")),
+            first => (format!("{first}:{own}"), format!("{first}/f.so")),
+        };
+        let link = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        link_with(Path::new(&host), Path::new(&host_lib), "f.so", &link);
+        let at = format!("/opt/{n}/prog");
+        let (warnings, ran) = unfound(&base, &[host], &at);
+        assert_eq!(ran, Some(127), "{warnings:?}");
+        let fix = if dir == "a b" {
+            format!("--add-file '{host_lib}:{dst}'")
+        } else {
+            format!(
+                "add {host_lib} with --add-file SRC:DST, where DST is {dst}. A path holds \
+                 characters that cannot be pasted safely, so no command is given"
+            )
+        };
+        let want = format!(
+            "{at} needs `f.so`. The image has it at {lib}, where the loader does not look for it, \
+             so {at} cannot start. Put it where the loader looks: {fix}"
+        );
+        assert_eq!(warnings, [want]);
+    }
+}
+
 // As above, for what a library needs: one that the program loads at its start, and one that a
 // program can open later (`--include`, `--add-binary`).
 #[test]

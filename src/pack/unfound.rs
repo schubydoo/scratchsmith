@@ -2,7 +2,7 @@
 //! root. The resolver searches the root, and a search entry can lead elsewhere in the image: the
 //! root's prefix in it is no directory there, and `$ORIGIN` follows the place of an added file.
 
-use super::PackOptions;
+use super::{shell_pair, PackOptions};
 use crate::display::{escape_for_display, printable};
 use crate::ldcache;
 use crate::resolver::{self, search_entries, DepEdge, ElfInfo, StartFile};
@@ -357,14 +357,22 @@ impl<'a> Search<'a> {
                 ),
             ),
         };
+        // Both paths can hold text from a crafted file, and the option is there to be pasted.
+        let fix = match shell_pair(&to, &dst) {
+            Some(pair) => format!("--add-file {pair}{folders}"),
+            None => format!(
+                "add {} with --add-file SRC:DST, where DST is {}{folders}. A path holds characters \
+                 that cannot be pasted safely, so no command is given",
+                printable(&to),
+                printable(&dst),
+            ),
+        };
         let warning = format!(
             "{} needs `{}`. The image has it at {}, where the loader does not look for it, so \
-             {effect}. Put it where the loader looks: --add-file {}:{}{folders}",
+             {effect}. Put it where the loader looks: {fix}",
             printable(&object.at),
             escape_for_display(name),
             printable(staged),
-            printable(&to),
-            printable(&dst),
         );
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
