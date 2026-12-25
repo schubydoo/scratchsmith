@@ -869,7 +869,7 @@ impl<'a> MuslWalk<'a> {
             };
             let warning = format!(
                 "{} needs `{}`, found in {} through `$ORIGIN`, but musl's loader {reads}. So the \
-                 program can fail to start. Write an absolute directory in place of `$ORIGIN` \
+                 program can fail to load it. Write an absolute directory in place of `$ORIGIN` \
                  in the search path that has it.",
                 printable(&object.obj_path),
                 escape_for_display(name),

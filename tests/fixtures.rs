@@ -2405,7 +2405,7 @@ fn a_library_through_an_origin_that_musl_reads_as_another_directory_warns() {
     let of = |from: &str, dir: &str, reads: &str| {
         format!(
             "warning: {from} needs `liba.so`, found in {dir} through `$ORIGIN`, but musl's loader \
-             {reads}. So the program can fail to start. Write an absolute directory in place of \
+             {reads}. So the program can fail to load it. Write an absolute directory in place of \
              `$ORIGIN` in the search path that has it."
         )
     };
