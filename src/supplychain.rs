@@ -530,13 +530,15 @@ pub struct Loss {
 const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
 const WRITABLE: &str = ". Set TMPDIR to a writable directory";
 // The errors of a write, wherever it is below `$TMPDIR`.
-const WRITE_ERRORS: [(&str, &str); 6] = [
+const WRITE_ERRORS: [(&str, &str); 7] = [
     ("no space left on device", MORE_ROOM),
     ("disk quota exceeded", MORE_ROOM),
     ("read-only file system", WRITABLE),
     ("file too large", ""),
     ("too many open files", ""),
     ("input/output error", ""),
+    // Of a copy, whose name is longer than that of the file in the image.
+    ("file name too long", ""),
 ];
 // The errors that count only for `$TMPDIR` itself, the tool's folder in it and grype's database.
 // Deeper, a damaged archive can cause them too.
@@ -802,7 +804,7 @@ impl<R> TraceLog<R> {
 }
 
 /// What scratchsmith finds in the trace log of syft or grype whose `$TMPDIR` was `temp`: a file that
-/// the tool could not write, and the text that it quotes in an error. The log holds names from the
+/// the tool could not write, and the text that scratchsmith quotes in an error. The log holds names from the
 /// image, so it is untrusted. Public for the `trace_log` fuzz target.
 pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
     let mut log = TraceLog::new(log, temp);
@@ -1481,6 +1483,12 @@ mod tests {
             (
                 "error=write /t/.tmpAb/syft-1/a: file too large: no space left on device",
                 "file too large",
+            ),
+            // `archive-` and a name of 248 bytes or more.
+            (
+                "error=unable to process java archive: unable to create archive: open \
+                 /t/.tmpAb/syft-1/archive-contents-2/archive-a.jar: file name too long from=syft",
+                "file name too long",
             ),
         ] {
             let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));

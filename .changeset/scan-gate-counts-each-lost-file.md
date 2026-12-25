@@ -2,6 +2,6 @@
 default: security
 ---
 
-#### The scan gate counts a file that grype lost in one more case
+#### The scan gate counts a file that grype lost in two more cases
 
-If grype cannot copy a file of the image to `$TMPDIR`, a pack with `--scan-fail-on` fails with exit `1`. In 2.7.3, one form of that error in grype's log could count as the loss of another temporary file, so the pack only warned and exited `0`. Now, as a security exception, it fails there too, with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#scan-fail-on-file-not-checked).
+Through 2.7.3, a pack with `--scan-fail-on` could exit `0` although grype had not checked each file: when it failed on its own folder in `$TMPDIR` for a file whose path in the image starts with `/gomodule-` (only a warning), or when it could not copy an archive with a name of 248 bytes or more (no message). Now, as a security exception, it exits `1`. Give such an archive a shorter name. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#scan-fail-on-file-not-checked).

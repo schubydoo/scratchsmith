@@ -1,7 +1,7 @@
 #![no_main]
 //! Fuzz the reader of the trace log of syft and grype (`supplychain::read_trace_log`), which finds
 //! a file of the image that the tool could not write. The log holds names from the image. The first
-//! byte picks the size of the chunks, and the rest is the log. The result must not depend on the
+//! four bytes are the sizes of the chunks, and the rest is the log. The result must not depend on the
 //! chunks.
 //!
 //! The rest is also the name of a file in the image. It must not hide a lost file, and it fakes
@@ -14,17 +14,17 @@ use std::path::Path;
 
 const TEMP: &str = "/t/.tmpAb";
 
-// Gives `log` out in chunks of 1 to `most` bytes.
+// Gives `log` out in chunks of `sizes` in turn, each plus 1.
 struct Chunks<'a> {
     log: &'a [u8],
-    most: usize,
+    sizes: &'a [u8; 4],
     given: usize,
 }
 
 impl Read for Chunks<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let size = usize::from(self.sizes[self.given % 4]) + 1;
         self.given += 1;
-        let size = (self.given * 7) % self.most + 1;
         let size = size.min(buf.len());
         self.log.read(&mut buf[..size])
     }
@@ -35,12 +35,12 @@ fn read(log: &[u8]) -> (Option<Loss>, Vec<u8>) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Some((&most, log)) = data.split_first() else {
+    let Some((sizes, log)) = data.split_first_chunk() else {
         return;
     };
     let chunks = Chunks {
         log,
-        most: usize::from(most) + 1,
+        sizes,
         given: 0,
     };
     let whole = read(log);
@@ -52,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
     let path = format!("{TEMP}/syft-1/archive-contents-2/archive-{name}-3");
     for full in [
         format!("[0001] TRACE error=write {path}: no space left on device location=/app/{name}"),
+        format!("[0001] TRACE error=open {path}: file name too long location=/app/{name}"),
         format!("[0001] TRACE {name}\nerror=mkdir {TEMP}/syft-1: permission denied"),
         format!("[0001] TRACE error=open {TEMP}/syft-1: too many open files location=/{name}/x"),
     ] {

@@ -168,11 +168,11 @@ release_seed="$(mktemp -d)"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
 printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"a.tar.gz","size":1,"digest":"sha256:%s"},{"id":8,"name":"b.txt","size":2,"digest":null}]}' "$zero" > "$release_seed/others.json"
 
-# Text seeds for trace_log: a byte for the chunk size, then a log with a lost file of the image, and
+# Text seeds for trace_log: four bytes for the chunk sizes, then a log with a lost file of the image, and
 # one with a failed update of grype's database and a crash.
 trace_seed="$(mktemp -d)"
-printf '\007[0000] DEBUG config:\n  key: x\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: no space left on device location=/app/a.jar\n' > "$trace_seed/image-file.bin"
-printf '\100[0000]  WARN error=write /t/.tmpAb/getter1/archive: no space left on device\npanic: x\n' > "$trace_seed/database.bin"
+printf '\007\001\100\377[0000] DEBUG config:\n  key: x\n[0001] TRACE error=write /t/.tmpAb/syft-1/c/archive-a.jar: no space left on device location=/app/a.jar\n' > "$trace_seed/image-file.bin"
+printf '\100\100\100\100[0000]  WARN error=write /t/.tmpAb/getter1/archive: no space left on device\npanic: x\n' > "$trace_seed/database.bin"
 
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {

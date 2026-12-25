@@ -73,8 +73,8 @@ fn replay_registry_parse() {
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_trace_log() {
     for b in corpus("trace_log") {
-        // The first byte is the target's chunk size.
-        let log = b.get(1..).unwrap_or_default();
+        // The first four bytes are the target's chunk sizes.
+        let log = b.get(4..).unwrap_or_default();
         let _ = scratchsmith::supplychain::read_trace_log(log, Path::new("/t/.tmpAb"));
     }
 }
