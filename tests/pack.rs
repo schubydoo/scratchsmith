@@ -22,7 +22,7 @@ mod common;
 use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
     skip_optional, skip_required, small_fixture, small_program, strip_available, syft_available,
-    tool_available, unique_name, upx_available, DockerCleanup, FAKE_SYFT,
+    tool_available, unique_name, upx_available, walk_contains, DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -280,6 +280,130 @@ fn tmp_stages_an_empty_sticky_tmp_without_docker() {
     let bare = tmp.path().join("bare");
     scratchsmith::pack::stage_only(bin, &bare, &PackOptions::default()).unwrap();
     assert!(!bare.join("tmp").exists());
+}
+
+// A program that opens libraries, `priv/libutil.so.1`, which only its RPATH leads to, and what a
+// test adds. glibc has a library of that name too, which defines no `ssplug`.
+struct PluginTree {
+    dir: tempfile::TempDir,
+}
+
+impl PluginTree {
+    fn new() -> Self {
+        let tree = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        tree.build(
+            "priv/libutil.so.1",
+            "int ssplug(void) { return 7; }",
+            &["-shared", "-fPIC", "-Wl,-soname,libutil.so.1"],
+        );
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", tree.at("priv"));
+        tree.build("app", "int main(void) { return 0; }", &[&rpath]);
+        tree
+    }
+
+    fn at(&self, name: &str) -> String {
+        let dir = self.dir.path().canonicalize().unwrap();
+        dir.join(name).display().to_string()
+    }
+
+    fn build(&self, name: &str, code: &str, args: &[&str]) {
+        let out = self.at(name);
+        std::fs::create_dir_all(Path::new(&out).parent().unwrap()).unwrap();
+        let src = format!("{out}.c");
+        std::fs::write(&src, code).unwrap();
+        cc(&[&["-o", &out, &src, "-Wl,--no-as-needed"], args].concat());
+    }
+
+    // An object that needs `libutil.so.1`.
+    fn build_needer(&self, name: &str, code: &str, args: &[&str]) {
+        let code = format!("int ssplug(void); int plugin(void) {{ return ssplug(); }} {code}");
+        let util = self.at("priv/libutil.so.1");
+        self.build(name, &code, &[args, &[&util]].concat());
+    }
+
+    // Whether the image of the program with `added` has the private copy and glibc's, and what the
+    // pack writes on stderr.
+    fn pack(&self, added: &[&str]) -> (bool, bool, String) {
+        let rootfs = self.at("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", "-n", "-o", &rootfs]);
+        for name in added {
+            pack.args(["--add-binary", &self.at(name)]);
+        }
+        let out = pack.arg(self.at("app")).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        let private = format!("{rootfs}{}", self.at("priv/libutil.so.1"));
+        // Gone from the tree, so any other one is glibc's.
+        let private = std::fs::remove_file(private).is_ok();
+        let glibcs = walk_contains(Path::new(&rootfs), "libutil.so.1");
+        (private, glibcs, stderr)
+    }
+}
+
+// TASK-838. The loader searches the RPATH of the program that opens a library.
+#[test]
+fn an_added_library_gets_the_copy_that_each_program_leads_it_to() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    tree.build_needer("plugin.so", "", &["-shared", "-fPIC"]);
+    let staged = |added: &[&str]| {
+        let (private, glibcs, stderr) = tree.pack(added);
+        assert_eq!(stderr, "");
+        (private, glibcs)
+    };
+    assert_eq!(staged(&["plugin.so"]), (true, false));
+    // A second program can open it too, and that one has no RPATH.
+    tree.build("tool", "int main(void) { return 0; }", &[]);
+    assert_eq!(staged(&["plugin.so", "tool"]), (true, true));
+    assert_eq!(staged(&["tool", "plugin.so"]), (true, true));
+    // A program starts by itself, so the RPATH of the packed one is not for it.
+    let program = "int main(void) { return plugin(); }";
+    tree.build_needer("program", program, &["-pie", "-fPIE"]);
+    assert_eq!(staged(&["program"]), (false, true));
+    // A library with a PT_INTERP does both.
+    let app = scratchsmith::resolver::read_elf_info(Path::new(&tree.at("app"))).unwrap();
+    let loader = format!(
+        "const char loader[] __attribute__((section(\".interp\"))) = \"{}\";",
+        app.interpreter.unwrap()
+    );
+    tree.build_needer("both.so", &loader, &["-shared", "-fPIC"]);
+    assert_eq!(staged(&["both.so"]), (true, true));
+}
+
+// It packed before 2.7.5, so it packs until 3.0.
+#[test]
+fn an_added_library_that_no_program_can_open_packs_with_a_warning() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    tree.build_needer("plugin.so", "", &["-shared", "-fPIC"]);
+    // The private copy now needs a library that is nowhere.
+    let shared = ["-shared", "-fPIC", "-Wl,-soname,libssgone.so.1"];
+    tree.build("gone/libssgone.so.1", "", &shared);
+    let gone = tree.at("gone/libssgone.so.1");
+    let shared = ["-shared", "-fPIC", "-Wl,-soname,libutil.so.1", &gone];
+    tree.build(
+        "priv/libutil.so.1",
+        "int ssplug(void) { return 7; }",
+        &shared,
+    );
+    let (private, glibcs, stderr) = tree.pack(&["plugin.so"]);
+    assert_eq!((private, glibcs), (false, true));
+    let start = format!(
+        "warning: when a program in the image opens {}, the loader can fail to load a library that \
+         it needs: it does not find \"libssgone.so.1\".",
+        tree.at("plugin.so")
+    );
+    assert!(stderr.starts_with(&start), "{stderr}");
 }
 
 #[test]

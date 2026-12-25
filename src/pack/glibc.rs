@@ -3,7 +3,7 @@
 
 use super::object_of;
 use crate::display;
-use crate::resolver::{self, release_after};
+use crate::resolver::{self, release_after, StartFile};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -13,31 +13,81 @@ use std::path::Path;
 // is libgcc_s (TASK-728). Read the versions that the binary and each staged library need, and
 // warn for each one the staged object it names does not define. A warning, not a failure:
 // failing would change the exit code, which the v2 line keeps.
-// `objects` is the binary and each added file, as named to the user, with the versions from the
-// one read of it. Nothing is read here: a library's versions, and the loader's, are the ones the
-// resolver read (TASK-455, TASK-614).
+// `starts` is the binary and each added file, as named to the user, with the one read of it.
+// Nothing is read here: a library's versions, and the loader's, are the ones the resolver read
+// (TASK-455, TASK-614).
+// An image can hold two copies of one soname. So each object is judged against the copy that the
+// walk found for it, and against each one if it gets another copy in another program.
 pub(super) fn symbol_version_warnings(
-    objects: &[(&Path, &resolver::SymbolVersions)],
+    starts: &[(&Path, &StartFile)],
     resolution: &resolver::Resolution,
 ) -> Vec<String> {
     let none = resolver::SymbolVersions::default();
     let kept = |path: &Path| object_of(resolution, path).map_or(&none, |o| &o.versions);
-    let mut objects = objects.to_vec();
-    let mut provided = HashMap::new();
+    let mut objects: Vec<_> = starts
+        .iter()
+        .map(|(shown, start)| Needer {
+            shown,
+            real: &start.path,
+            needed: &start.object.versions.needed,
+        })
+        .collect();
+    let mut provided = Provided::default();
     for lib in &resolution.libs {
         let versions = kept(&lib.path);
-        provided.insert(lib.soname.clone(), versions.defined.as_slice());
-        objects.push((&lib.path, versions));
+        let copies = provided.by_name.entry(&lib.soname).or_default();
+        copies.push((&lib.path, &versions.defined));
+        objects.push(Needer {
+            shown: &lib.path,
+            real: &lib.path,
+            needed: &versions.needed,
+        });
+    }
+    for edge in resolution.edges.iter().filter(|e| e.declared) {
+        let Some(to) = &edge.to else { continue };
+        let found = provided.found.entry(&edge.from).or_default();
+        let copies = found.entry(&edge.soname).or_default();
+        if !copies.iter().any(|(path, _)| path == to) {
+            copies.push((to, &kept(to).defined));
+        }
     }
     // The loader is a DT_NEEDED entry too (`__tls_get_addr` is in GLIBC_2.3 of
     // ld-linux-x86-64.so.2), named by the file name that PT_INTERP gives it.
     if let Some(interp) = &resolution.interpreter {
-        if let Some(name) = interp.image_path.file_name() {
-            let name = name.to_string_lossy().into_owned();
-            provided.insert(name, kept(&interp.source).defined.as_slice());
+        if let Some(name) = interp.image_path.file_name().and_then(|name| name.to_str()) {
+            let copy: Copy = (&interp.source, &kept(&interp.source).defined);
+            provided.by_name.insert(name, vec![copy]);
         }
     }
     symbol_version_gaps(&objects, &provided)
+}
+
+// An object as a message names it, its real path, and the versions it needs, each with its file.
+struct Needer<'a> {
+    shown: &'a Path,
+    real: &'a Path,
+    needed: &'a [(String, String)],
+}
+
+// A staged file and the versions that it defines.
+type Copy<'a> = (&'a Path, &'a [String]);
+
+#[derive(Default)]
+struct Provided<'a> {
+    by_name: HashMap<&'a str, Vec<Copy<'a>>>,
+    // What the walk found for a name that the object at a real path needs.
+    found: HashMap<&'a Path, HashMap<&'a str, Vec<Copy<'a>>>>,
+}
+
+impl<'a> Provided<'a> {
+    // The copies of `file` that the object at `real` can get. For an object that has the name only in
+    // its version list, that is the one copy in the image: with more, which one it gets is not known.
+    fn copies(&self, real: &Path, file: &str) -> &[Copy<'a>] {
+        let named = || self.by_name.get(file).filter(|copies| copies.len() == 1);
+        let found = self.found.get(real).and_then(|names| names.get(file));
+        let copies = found.or_else(named);
+        copies.map_or(&[], Vec::as_slice)
+    }
 }
 
 const GLIBC: &str = "GLIBC_";
@@ -50,16 +100,10 @@ const FAMILIES: [&str; 4] = [GLIBC, "GLIBCXX_", "CXXABI_", "GCC_"];
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
 // is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
 // accepts any version from it.
-fn symbol_version_gaps(
-    objects: &[(&Path, &resolver::SymbolVersions)],
-    provided: &HashMap<String, &[String]>,
-) -> Vec<String> {
-    let newest = |file: &str, family: &str| {
-        let defined = provided.get(file)?;
-        defined
-            .iter()
-            .filter_map(|v| release_after(family, v))
-            .max()
+fn symbol_version_gaps(objects: &[Needer], provided: &Provided) -> Vec<String> {
+    let newest = |(_, defined): Copy, family: &str| {
+        let releases = defined.iter().filter_map(|v| release_after(family, v));
+        releases.max()
     };
     let dotted = |release: &[u32]| {
         release
@@ -71,25 +115,42 @@ fn symbol_version_gaps(
     let mut warnings = Vec::new();
     let checks = objects
         .iter()
-        .flat_map(|(path, versions)| FAMILIES.map(|family| (path, versions, family)));
-    for (path, versions, family) in checks {
-        let missing = versions.needed.iter().filter(|(file, version)| {
-            version.starts_with(family)
-                && provided
-                    .get(file)
-                    .is_some_and(|defined| !defined.is_empty() && !defined.contains(version))
+        .flat_map(|object| FAMILIES.map(|family| (object, family)));
+    for (object, family) in checks {
+        let needed = object.needed.iter();
+        let missing = needed.filter_map(|(file, version)| {
+            if !version.starts_with(family) {
+                return None;
+            }
+            let mut copies = provided.copies(object.real, file).iter();
+            let lacks = |(_, defined): &&Copy| !defined.is_empty() && !defined.contains(version);
+            Some((file, version, *copies.find(lacks)?))
         });
         // The highest numbered version names the library to pack with. A name with no number
         // (`GLIBC_ABI_DT_RELR`) is reported only when it is the only one missing.
-        let Some((file, version)) =
-            missing.max_by_key(|(_, version)| release_after(family, version))
+        let Some((file, version, copy)) =
+            missing.max_by_key(|(_, version, _)| release_after(family, version))
         else {
             continue;
         };
         let number = release_after(family, version);
         // libc.so.6 names glibc's release, whichever of its files lacks the version.
-        let holder = if family == GLIBC { "libc.so.6" } else { file };
-        let newest = newest(holder, family);
+        let (holder, newest) = if family == GLIBC && file != "libc.so.6" {
+            let libc = provided.copies(object.real, "libc.so.6").first();
+            ("libc.so.6", libc.and_then(|libc| newest(*libc, family)))
+        } else {
+            (file.as_str(), newest(copy, family))
+        };
+        // With two copies in the image, the name alone does not tell which one.
+        let two = provided
+            .by_name
+            .get(file.as_str())
+            .is_some_and(|copies| copies.len() > 1);
+        let place = if two {
+            format!(" ({})", display::printable(copy.0))
+        } else {
+            String::new()
+        };
         let version = display::escape_for_display(version);
         let file = display::escape_for_display(file);
         let staged_note = newest
@@ -107,9 +168,9 @@ fn symbol_version_gaps(
             None => "Pack on a host with a newer glibc".to_string(),
         };
         warnings.push(format!(
-            "{} needs {version} from {file}, which the staged {file} does not define{staged_note}, \
-             so it will not start. {fix}",
-            display::printable(path),
+            "{} needs {version} from {file}, which the staged {file}{place} does not \
+             define{staged_note}, so it will not start. {fix}",
+            display::printable(object.shown),
         ));
     }
     warnings
@@ -121,6 +182,7 @@ fn symbol_version_gaps(
 #[allow(clippy::disallowed_methods)]
 pub(super) mod tests {
     use super::*;
+    use crate::pack::add_binary::tests::start;
     use crate::pack::tests::{glibc_id, read_object, with_read_libs, NO_GLIBC_ID};
     use crate::resolver::Sysroot;
     use crate::test_support::required;
@@ -181,11 +243,24 @@ pub(super) mod tests {
                 versions(&[("libc.so.6", "GLIBC_ABI_DT_RELR")]),
             ),
         ];
-        let objects: Vec<_> = objects.iter().map(|(p, v)| (p.as_path(), v)).collect();
-        let provided = provided
-            .iter()
-            .map(|(name, defined)| (name.clone(), defined.as_slice()))
-            .collect();
+        let needer = |(path, versions): &'_ (PathBuf, resolver::SymbolVersions)| {
+            (path.clone(), versions.needed.clone())
+        };
+        let objects: Vec<_> = objects.iter().map(needer).collect();
+        let objects = objects.iter().map(|(path, needed)| Needer {
+            shown: path,
+            real: path,
+            needed,
+        });
+        let objects: Vec<_> = objects.collect();
+        let copies = provided.iter().map(|(name, defined)| {
+            let copy: Copy = (Path::new("/lib"), defined);
+            (name.as_str(), vec![copy])
+        });
+        let provided = Provided {
+            by_name: copies.collect(),
+            found: HashMap::new(),
+        };
         let warnings = symbol_version_gaps(&objects, &provided);
         assert_eq!(
             warnings,
@@ -200,8 +275,12 @@ pub(super) mod tests {
         );
         // A path is escaped: the text report prints warnings as they are.
         let odd_versions = versions(&[("libc.so.6", "GLIBC_2.99")]);
-        let odd = vec![(Path::new("/app/a\nb"), &odd_versions)];
-        let warnings = symbol_version_gaps(&odd, &provided);
+        let odd = Needer {
+            shown: Path::new("/app/a\nb"),
+            real: Path::new("/app/a\nb"),
+            needed: &odd_versions.needed,
+        };
+        let warnings = symbol_version_gaps(&[odd], &provided);
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
     }
 
@@ -223,7 +302,7 @@ pub(super) mod tests {
         let warn = |needed: &[&str]| {
             let needed: Vec<_> = needed.iter().map(|v| (cxx, *v)).collect();
             let read = read_object(None, &needed, &[]);
-            symbol_version_warnings(&[(Path::new("/app"), &read.versions)], &res)
+            symbol_version_warnings(&[(Path::new("/app"), &start(read))], &res)
         };
         // Every version is there, the names with no number too.
         assert_eq!(warn(&staged[1..]), Vec::<String>::new());
@@ -272,7 +351,7 @@ pub(super) mod tests {
             ];
             let app = read_object(None, &[(gcc, app_needs)], &[]);
             let res = with_read_libs(dir.path(), libs);
-            symbol_version_warnings(&[(Path::new("/app"), &app.versions)], &res)
+            symbol_version_warnings(&[(Path::new("/app"), &start(app))], &res)
         };
         assert_eq!(warn("GCC_4.8.0", "GCC_7.0.0"), Vec::<String>::new());
         let why = |object: &str| {
@@ -296,7 +375,7 @@ pub(super) mod tests {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
         assert_eq!(
-            symbol_version_warnings(&[(id, &versions_of(id))], &resolution),
+            symbol_version_warnings(&[(id, &read(id))], &resolution),
             Vec::<String>::new()
         );
     }
@@ -311,7 +390,7 @@ pub(super) mod tests {
         let binary = dir.path().join("id");
         std::fs::write(&binary, &bytes).unwrap();
         let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
-        let warnings = symbol_version_warnings(&[(&binary, &versions_of(&binary))], &resolution);
+        let warnings = symbol_version_warnings(&[(&binary, &read(&binary))], &resolution);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         // From libc.so.6 on most hosts, but the loader is the other glibc object it can name.
         let expected = format!("{} needs GLIBC_2.99 from ", binary.display());
@@ -346,9 +425,48 @@ pub(super) mod tests {
         bytes
     }
 
-    // The versions of the one read a pack makes of `path`.
-    fn versions_of(path: &Path) -> resolver::SymbolVersions {
-        let (read, _) = resolver::read_start(Path::new("/"), path, path).unwrap();
-        read.object.versions
+    // The one read that a pack makes of `path`.
+    fn read(path: &Path) -> StartFile {
+        resolver::read_start(Path::new("/"), path, path).unwrap().0
+    }
+
+    // TASK-837. Each object is judged against the copy that the walk found for it.
+    #[test]
+    fn two_copies_of_one_soname_are_judged_for_the_object_that_gets_each() {
+        let cxx = "libstdc++.so.6";
+        let app = start(read_object(None, &[(cxx, "GLIBCXX_3.4.32")], &[]));
+        let mut res = with_read_libs(Path::new("/old"), vec![]);
+        for (dir, newest) in [("/new", "GLIBCXX_3.4.32"), ("/old", "GLIBCXX_3.4.30")] {
+            let object = read_object(None, &[], &["GLIBCXX_3.4", newest]);
+            let mut one = with_read_libs(Path::new(dir), vec![(cxx, object)]);
+            res.libs.append(&mut one.libs);
+            res.objects.append(&mut one.objects);
+        }
+        let gets = |dirs: &[&str]| {
+            let mut res = res.clone();
+            res.edges = dirs
+                .iter()
+                .map(|dir| resolver::DepEdge {
+                    from: app.path.clone(),
+                    soname: cxx.into(),
+                    to: Some(Path::new(dir).join(cxx)),
+                    declared: true,
+                    ..resolver::DepEdge::default()
+                })
+                .collect();
+            symbol_version_warnings(&[(Path::new("/app"), &app)], &res)
+        };
+        assert_eq!(gets(&["/new"]), Vec::<String>::new());
+        let old = [
+            "/app needs GLIBCXX_3.4.32 from libstdc++.so.6, which the staged libstdc++.so.6 \
+             (/old/libstdc++.so.6) does not define (the newest version the staged libstdc++.so.6 \
+             defines is GLIBCXX_3.4.30), so it will not start. Pack on a host whose libstdc++.so.6 \
+             defines GLIBCXX_3.4.32",
+        ];
+        assert_eq!(gets(&["/old"]), old);
+        // Another program leads it to the old copy.
+        assert_eq!(gets(&["/new", "/old"]), old);
+        // Which copy it gets is not known.
+        assert_eq!(gets(&[]), Vec::<String>::new());
     }
 }

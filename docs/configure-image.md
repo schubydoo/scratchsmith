@@ -254,14 +254,22 @@ prefix. If the loader there finds no copy of one, `pack`
 
 </summary>
 
-An added shared library names no loader, so it follows the packed binary's libc. In a musl image,
-musl finds the libraries of an added library as it does when the packed program `dlopen`s it, in
-this order:
+An added shared library names no loader, so it follows the packed binary's libc. `pack` finds the
+libraries of an added library as the loader does when the packed program `dlopen`s it, in this order:
 
 - a name the program already loaded, with no search
 - the library's own search path
-- the program's search path
-- musl's system path
+- the program's search path. For glibc that is its RPATH, unless the program or the library has a
+  RUNPATH.
+- the system path of the loader
+
+In a glibc image, a program that you add with `--add-binary` can open the library too. If that program
+leads the library to another copy of one that it needs, the image gets both copies. A library that
+also names a loader, such as `libcap.so.2`, can start as a program. So the image has what it needs
+to start, and what it needs when a program opens it.
+
+If no program in the image can load all that a glibc library needs, `pack` still stages what a
+search for the library alone finds, and warns.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails

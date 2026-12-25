@@ -696,7 +696,6 @@ fn version_gaps(
     let objects: Vec<_> = std::iter::once(binary)
         .chain(names)
         .zip(std::iter::once(start).chain(added))
-        .map(|(name, read)| (name, &read.object.versions))
         .collect();
     symbol_version_warnings(&objects, resolution)
 }

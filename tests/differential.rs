@@ -15,6 +15,9 @@
 //! - a failing `pack` must exit 1, not crash;
 //! - if the host loader runs the program, `pack` must succeed.
 //!
+//! A second test does the same for a library that a program opens with `dlopen`, added with
+//! `--include` or `--add-binary`. See the plugin cases below.
+//!
 //! `SCRATCHSMITH_DIFF_SEED` picks the first seed and `SCRATCHSMITH_DIFF_CASES` the number of
 //! cases. A failure prints the seed of its case, which repeats it alone with CASES=1.
 
@@ -393,4 +396,273 @@ fn every_packed_image_runs_like_the_real_loader_says() {
         return;
     }
     run_cases("glibc", DEFAULT_SEED, DEFAULT_CASES, check);
+}
+
+// The plugin cases: a program opens a library with `dlopen`, which `pack` gets by --include or by
+// --add-binary. A name can have two copies, and each returns another value, so the output of the
+// program shows which copies the loader took.
+
+// Libraries that each glibc host has in a default directory, and that no case needs from there. The
+// private copy of a case defines another function.
+const HOST_NAMES: &[&str] = &["libutil.so.1", "libanl.so.1", "libBrokenLocale.so.1"];
+
+// No ':' here: the base cases cover it, and it hides most copies.
+const COPY_DIRS: &[&str] = &["lib", "lib/sub", "deps/c", "opt/lib64"];
+
+#[derive(Debug, Default)]
+struct Object {
+    file: PathBuf,
+    // Each an index of `PluginCase::names`.
+    needs: Vec<usize>,
+    runpath: bool,
+    paths: Vec<String>,
+}
+
+#[derive(Debug)]
+struct PluginCase {
+    // Each name with its copies. What a library needs has a later index.
+    names: Vec<(String, Vec<Object>)>,
+    plugin: Object,
+    // The plugin has a PT_INTERP, as libcap.so.2 has.
+    plugin_starts: bool,
+    app: Object,
+    // A second program that opens the plugin.
+    tool: Option<Object>,
+}
+
+fn generate_plugin_case(rng: &mut Rng, root: &Path) -> PluginCase {
+    let count = 1 + rng.below(3);
+    let mut names: Vec<(String, Vec<Object>)> = Vec::new();
+    for (index, host_name) in HOST_NAMES.iter().enumerate().take(count) {
+        let needs: Vec<usize> = (index + 1..count).filter(|_| rng.chance(50)).collect();
+        let (name, copies) = if rng.chance(35) {
+            ((*host_name).to_string(), 1)
+        } else {
+            (format!("libssplug{index}.so.1"), 1 + rng.below(2))
+        };
+        let first = rng.below(COPY_DIRS.len());
+        let copies = (0..copies).map(|copy| Object {
+            file: root
+                .join(COPY_DIRS[(first + copy) % COPY_DIRS.len()])
+                .join(&name),
+            needs: needs.clone(),
+            ..Object::default()
+        });
+        let copies = copies.collect();
+        names.push((name, copies));
+    }
+    let program = |rng: &mut Rng, file: &str| Object {
+        file: root.join(file),
+        needs: (0..count).filter(|_| rng.chance(25)).collect(),
+        ..Object::default()
+    };
+    let mut app = program(rng, "bin/app");
+    let mut tool = rng.chance(30).then(|| program(rng, "tools/tool"));
+    let mut plugin = Object {
+        file: root.join("plugins/plugin.so"),
+        needs: (0..count).filter(|i| *i == 0 || rng.chance(30)).collect(),
+        ..Object::default()
+    };
+
+    // Each object names a directory for what it needs, or leaves that to a program.
+    let dirs: Vec<Vec<String>> = names
+        .iter()
+        .map(|(_, copies)| {
+            let dir = |copy: &Object| relative_dir(root, &copy.file);
+            copies.iter().map(dir).collect()
+        })
+        .collect();
+    let mut left = Vec::new();
+    let copies = names.iter_mut().flat_map(|(_, copies)| copies);
+    for object in copies.chain([&mut plugin]) {
+        object.runpath = rng.chance(40);
+        for need in object.needs.clone() {
+            if rng.chance(50) {
+                add_entry(rng, root, object, &dirs[need]);
+            } else {
+                left.push(need);
+            }
+        }
+    }
+    for object in [Some(&mut app), tool.as_mut()].into_iter().flatten() {
+        object.runpath = rng.chance(10);
+        for need in object.needs.clone().iter().chain(&left) {
+            if rng.chance(95) {
+                add_entry(rng, root, object, &dirs[*need]);
+            }
+        }
+    }
+    PluginCase {
+        names,
+        plugin,
+        plugin_starts: rng.chance(20),
+        app,
+        tool,
+    }
+}
+
+fn relative_dir(root: &Path, file: &Path) -> String {
+    s(file.parent().unwrap().strip_prefix(root).unwrap())
+}
+
+fn add_entry(rng: &mut Rng, root: &Path, object: &mut Object, dirs: &[String]) {
+    let to = &dirs[rng.below(dirs.len())];
+    let from = relative_dir(root, &object.file);
+    object.paths.push(entry(rng, root, &from, to));
+}
+
+// Compile `object` from `body`, after the declaration of each function that it needs.
+fn compile(case: &PluginCase, object: &Object, body: &str, more: &[String]) {
+    std::fs::create_dir_all(object.file.parent().unwrap()).unwrap();
+    let src = object.file.with_extension("c");
+    let mut text = String::new();
+    let mut args = more.to_vec();
+    args.extend(["-o".to_string(), s(&object.file), s(&src)]);
+    args.push("-Wl,--no-as-needed,--allow-shlib-undefined,-z,now".to_string());
+    for need in &object.needs {
+        writeln!(text, "extern int f{need}(void);").unwrap();
+        let (name, copies) = &case.names[*need];
+        args.push(format!("-L{}", s(copies[0].file.parent().unwrap())));
+        args.push(format!("-l:{name}"));
+    }
+    text.push_str(body);
+    std::fs::write(&src, text).unwrap();
+    let tags = if object.runpath {
+        Tags::Runpath
+    } else {
+        Tags::Rpath
+    };
+    args.push(tags.flag().to_string());
+    args.extend(object.paths.iter().map(|e| format!("-Wl,-rpath,{e}")));
+    cc(&args);
+}
+
+fn loader_of(program: &Path) -> String {
+    let info = scratchsmith::resolver::read_elf_info(program).unwrap();
+    info.interpreter.unwrap()
+}
+
+fn build_plugin_case(case: &PluginCase) {
+    let sum = |object: &Object| -> String {
+        let calls = object.needs.iter().map(|need| format!(" + f{need}()"));
+        calls.collect()
+    };
+    let shared = ["-shared", "-fPIC"].map(String::from);
+    let programs = || [Some(&case.app), case.tool.as_ref()].into_iter().flatten();
+    // What a library needs is compiled before it.
+    let mut value = 1;
+    for (index, (name, copies)) in case.names.iter().enumerate().rev() {
+        for copy in copies {
+            let body = format!("int f{index}(void){{ return {value}{}; }}\n", sum(copy));
+            let soname = format!("-Wl,-soname,{name}");
+            compile(case, copy, &body, &[&shared[..], &[soname]].concat());
+            value *= 10;
+        }
+    }
+    for program in programs() {
+        let body = format!(
+            "#include <dlfcn.h>\n#include <stdio.h>\n\
+             int main(void){{\n\
+             printf(\"%d\\n\", 0{});\n\
+             void *plugin = dlopen(\"{}\", RTLD_NOW);\n\
+             if (!plugin) {{ puts(dlerror()); return 3; }}\n\
+             printf(\"%d\\n\", ((int (*)(void))dlsym(plugin, \"plugin\"))());\n\
+             return 0; }}\n",
+            sum(program),
+            s(&case.plugin.file)
+        );
+        compile(case, program, &body, &["-ldl".to_string()]);
+    }
+    let mut body = format!("int plugin(void){{ return 0{}; }}\n", sum(&case.plugin));
+    if case.plugin_starts {
+        writeln!(
+            body,
+            "const char loader[] __attribute__((section(\".interp\"))) = \"{}\";",
+            loader_of(&case.app.file)
+        )
+        .unwrap();
+    }
+    compile(case, &case.plugin, &body, &shared);
+}
+
+// One case, by --add-binary and, without a second program, by --include too. Each program that the
+// host's loader runs must print the same in the image.
+fn check_plugin_case(seed: u64) -> Result<bool, String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("case");
+    let mut rng = Rng::new(seed);
+    let case = generate_plugin_case(&mut rng, &root);
+    build_plugin_case(&case);
+
+    let plugin = s(&case.plugin.file);
+    let mut specs = vec![vec!["--add-binary".to_string(), plugin.clone()]];
+    let mut programs = vec![(&case.app.file, run(&mut Command::new(&case.app.file)))];
+    if let Some(tool) = &case.tool {
+        let at = 2 * rng.below(2);
+        let tool_args = ["--add-binary".to_string(), s(&tool.file)];
+        specs[0].splice(at..at, tool_args);
+        programs.push((&tool.file, run(&mut Command::new(&tool.file))));
+    } else {
+        specs.push(vec!["--include".to_string(), plugin]);
+    }
+    let mut must_pack = programs.iter().all(|(_, host)| host.status.success());
+    if case.plugin_starts {
+        // Such a file is also a program, so `--add-binary` refuses one that cannot start.
+        let list = run(Command::new(loader_of(&case.app.file))
+            .arg("--list")
+            .arg(&case.plugin.file));
+        must_pack &= list.status.success();
+    }
+
+    let mut packed = true;
+    for spec in &specs {
+        let rootfs = tmp.path().join(format!("rootfs{}", spec[0]));
+        let pack = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(&rootfs)
+            .args(spec)
+            .arg(&case.app.file));
+        let report = |why: &str, host: &Output, extra: &Output| {
+            format!(
+                "seed {seed:#x}: {why}\nargs: {spec:?}\ncase: {case:#?}\nhost: {}\npack: {}\n{}",
+                text(host),
+                text(&pack),
+                text(extra)
+            )
+        };
+        if !matches!(pack.status.code(), Some(0 | 1)) {
+            let why = "pack crashed instead of exit 0 or 1";
+            return Err(report(why, &programs[0].1, &pack));
+        }
+        if !pack.status.success() {
+            if must_pack {
+                let why = "the host loader runs it but pack refuses";
+                return Err(report(why, &programs[0].1, &pack));
+            }
+            packed = false;
+            continue;
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        for (program, host) in programs.iter().filter(|(_, host)| host.status.success()) {
+            let image = run(&mut in_rootfs(&rootfs, program));
+            if (image.status.code(), &image.stdout) != (Some(0), &host.stdout) {
+                let why = "pack exited 0 but a program does not run as on the host";
+                return Err(report(why, host, &image));
+            }
+        }
+    }
+    Ok(packed && must_pack)
+}
+
+#[test]
+fn every_packed_plugin_loads_like_the_real_loader_says() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    run_cases("plugin", DEFAULT_SEED, DEFAULT_CASES, check_plugin_case);
 }

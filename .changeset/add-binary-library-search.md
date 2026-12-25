@@ -1,0 +1,7 @@
+---
+default: patch
+---
+
+# Find the libraries of an `--add-binary` library as glibc does
+
+When a program opens a library, glibc also searches the program's RPATH for what the library needs. `pack` did not do that for a library added with `--add-binary`, so the image could hold the wrong copy of a library, or the pack failed with `unresolved dependencies`. Now it finds the copy that the loader takes. If that is another copy than before, the image has other files.

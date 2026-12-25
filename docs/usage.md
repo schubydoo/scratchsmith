@@ -503,8 +503,9 @@ loader refuses the program.
 For a glibc program, `pack` reads the versions that the program, each `--add-binary` file and each
 library need. It reads four kinds: `GLIBC_`, `GLIBCXX_` and `CXXABI_` (both of libstdc++), and `GCC_`
 (of libgcc_s). When the library in the image does not define a needed version, `pack` prints one
-warning for each object and each kind, with the highest missing version. A version that is needed
-only weakly does not count, because the program starts without it.
+warning for each object and each kind, with the highest missing version. If the image holds two copies
+of a library, `pack` checks each object against the copy that the loader gives it. A version that is
+needed only weakly does not count, because the program starts without it.
 
 </details>
 

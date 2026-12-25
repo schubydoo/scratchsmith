@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         test: [differential, differential_musl]
-    # About 85 ms a glibc case and 140 ms a musl case, plus the build.
+    # About 85 ms a glibc case, 270 ms a plugin case beside it and 140 ms a musl case, plus the build.
     timeout-minutes: 30
     permissions:
       contents: read
