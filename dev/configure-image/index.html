@@ -1612,9 +1612,10 @@ as in <code>--add-binary DIR/opt/tool:/opt/tool</code>. It is the path with the 
 library only from there, which can happen with an entry such as <code>/x/$ORIGIN/lib</code>. It is also that
 path if a needed name with <code>$ORIGIN</code> does not start with <code>$ORIGIN/</code> or has another token.</p>
 <p>This check accepts the path with the prefix for every such file, and a bare <code>SRC</code> gives that path
-<a href="../deprecations/#sysroot-source-no-dst">until 3.0</a>. But there a program can fail to start,
-often with no warning that says so, or its pack can fail with <code>unresolved dependencies</code>, because its
-libraries belong at paths without the prefix.</p>
+<a href="../deprecations/#sysroot-source-no-dst">until 3.0</a>. But there a program can fail to start, or its
+pack can fail with <code>unresolved dependencies</code>, because its libraries belong at paths without the
+prefix. If the loader there finds no copy of one, <code>pack</code>
+<a href="../platforms/#pack-against-a-sysroot">warns</a>.</p>
 <details>
 <summary>
 <h3 id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run<a class="headerlink" href="#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run" title="Permanent link">&para;</a></h3>

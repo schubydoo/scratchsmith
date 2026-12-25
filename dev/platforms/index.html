@@ -1200,6 +1200,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   in the image: <code>--add-file DIR/etc/app.conf:/etc/app.conf</code>.
   <a href="#how-scratchsmith-reads-paths-under-the-root">How scratchsmith reads paths under the root</a> has
   the rule for each kind of path.</li>
+<li><strong>A library that the loader misses.</strong> A program can name a library or its directory by a path with
+  the <code>DIR</code> prefix, which the image does not have. If the image's loader then finds no copy of the
+  library, <code>pack</code> warns and names the <code>--add-file</code> to add.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
