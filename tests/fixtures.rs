@@ -2352,13 +2352,18 @@ fn a_library_through_an_origin_that_musl_reads_as_another_directory_warns() {
         skip_required("no musl-gcc");
         return;
     }
+    let loader = "/lib/ld-musl-x86_64.so.1";
+    if !Path::new(loader).exists() {
+        skip_required("no musl loader at /lib/ld-musl-x86_64.so.1");
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap().display().to_string();
     let at = |name: &str| format!("{root}/{name}");
-    for dir in ["lib", "deps", "deps-x", "sub"] {
+    for dir in ["lib", "deps", "deps-x", "sub", "s"] {
         std::fs::create_dir(at(dir)).unwrap();
     }
-    std::fs::copy("/lib/ld-musl-x86_64.so.1", at("lib/ld-musl-x86_64.so.1")).unwrap();
+    std::fs::copy(loader, at("lib/ld-musl-x86_64.so.1")).unwrap();
     std::fs::write(at("lib.c"), "int f(void){return 0;}").unwrap();
     std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
     // `out`, which needs the library `needs`.
@@ -2388,35 +2393,43 @@ fn a_library_through_an_origin_that_musl_reads_as_another_directory_warns() {
     let top = link("top", Some("liba.so"), "$ORIGIN");
     let twice = link("twice", Some("liba.so"), "$ORIGIN:/");
     let below = link("sub/below", Some("sub/liba.so"), "$ORIGIN");
+    let heir = link("s/libheir.so", Some("liba.so"), "/none");
+    let inherited = link("inherited", Some("s/libheir.so"), "/s:$ORIGIN");
     let plain = link("plain", None, "/none");
+    // Read with the prefix of the root, which its loader does not do.
+    let prefixed = at(&format!("x/{root}/sub"));
+    std::fs::create_dir_all(&prefixed).unwrap();
+    std::fs::copy(at("sub/liba.so"), format!("{prefixed}/liba.so")).unwrap();
+    let second = link("sub/second", Some("sub/liba.so"), "/x/$ORIGIN");
 
     let of = |from: &str, dir: &str, reads: &str| {
         format!(
             "warning: {from} needs `liba.so`, found in {dir} through `$ORIGIN`, but musl's loader \
              {reads}. So the program can fail to start. Write an absolute directory in place of \
-             `$ORIGIN`."
+             `$ORIGIN` in the search path that has it."
         )
     };
     // The image gets no other link to a library, and no path file for one found through `$ORIGIN`.
     std::os::unix::fs::symlink("../liba.so", at("lib/liba.so")).unwrap();
     std::fs::create_dir(at("etc")).unwrap();
     std::fs::write(at("etc/ld-musl-x86_64.path"), "/").unwrap();
-    let empty = of(
-        &top,
-        &root,
-        "skips that entry, because `$ORIGIN` is empty there",
-    );
+    let skips = "skips that entry, because `$ORIGIN` is empty there";
+    let empty = of(&top, &root, skips);
+    let from_program = of(&heir, &root, skips);
     let text = of(
         &mid,
         &at("deps-x"),
         &format!("reads that entry as {deps}-x"),
     );
+    let prefix = of(&second, &prefixed, "reads that entry as /x//sub");
     let (one, two) = (at("one"), at("two"));
     let added = format!("{plug}:/plugins/plug.so");
-    let cases: [(&[&str], &[&String]); 7] = [
+    let cases: [(&[&str], &[&String]); 9] = [
         (&["graph", "--sysroot", &root, &top], &[&empty]),
         (&["graph", "--sysroot", &root, &twice], &[]),
+        (&["graph", "--sysroot", &root, &inherited], &[&from_program]),
         (&["graph", "--sysroot", &root, &below], &[]),
+        (&["graph", "--sysroot", &root, &second], &[&prefix]),
         (&["graph", &below], &[]),
         (&["graph", &chained], &[&text]),
         (&["pack", "-n", "-o", &one, &chained], &[&text]),

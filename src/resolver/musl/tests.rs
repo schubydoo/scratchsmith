@@ -749,6 +749,20 @@ fn origin_expands_in_one_pass() {
     );
 }
 
+// TASK-851. The walk searches `/` for `/app`, and musl's text of the entry is empty.
+#[test]
+fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
+    let root = Path::new("/");
+    for (app, opened) in [("/app", ""), ("/b/app", "/b")] {
+        let app = Path::new(app);
+        let (dir, origin) = (app.parent().unwrap(), program_origin(root, app));
+        let obj = bin(&[], &[], &["$ORIGIN"]);
+        let path = musl_object_dirs(&obj, app, dir, &origin, root, &mut Vec::new());
+        assert_eq!(path.dirs, [dir], "{app:?}");
+        assert_eq!(expand(&path.raw, &path.opened).unwrap(), opened);
+    }
+}
+
 #[test]
 fn the_path_file_sets_the_system_dirs_and_records_the_ones_used() {
     let tmp = tempfile::tempdir().unwrap();

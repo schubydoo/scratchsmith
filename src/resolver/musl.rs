@@ -155,18 +155,12 @@ fn musl_object_dirs(
             return OwnPath::default();
         }
     };
-    let entry = |raw: &str| Entry {
-        // A program outside the root is in no chroot of it.
-        dirs: if raw.contains('$') && origin_dir.starts_with(root) {
-            text_dirs(raw, origin_dir, opened, root).unwrap_or_default()
-        } else {
-            Vec::new()
-        },
-        text: expand(raw, opened).unwrap_or_default().into(),
-    };
-    let entries = raw.split([':', '\n']).filter(|raw| !raw.is_empty());
-    let entries = entries.map(entry).collect();
-    OwnPath { dirs, entries }
+    OwnPath {
+        dirs,
+        raw: raw.clone(),
+        origin_dir: origin_dir.to_path_buf(),
+        opened: opened.to_path_buf(),
+    }
 }
 
 // The directories of a search path's text, or its first token other than `$ORIGIN`.
@@ -211,16 +205,11 @@ fn text_dirs<'a>(
 struct OwnPath {
     // The directories that the walk searches.
     dirs: Vec<PathBuf>,
-    // For `MuslWalk::check_origin`.
-    entries: Vec<Entry>,
-}
-
-#[derive(Clone)]
-struct Entry {
-    // The directories that the walk searches for it, if it holds `$ORIGIN`.
-    dirs: Vec<PathBuf>,
-    // How musl reads it.
-    text: PathBuf,
+    // For `MuslWalk::check_origin`, which expands one entry at a time: `$ORIGIN` can make the text
+    // of a search path far longer.
+    raw: String,
+    origin_dir: PathBuf,
+    opened: PathBuf,
 }
 
 // `dir` as a chroot of the root names it.
@@ -719,7 +708,7 @@ impl<'a> MuslWalk<'a> {
         let root = self.sysroot.root.path();
         let notes = &mut self.resolution.notes;
         let path = musl_object_dirs(&obj, &obj_path, origin_dir, opened, root, notes);
-        let for_children = if path.entries.is_empty() {
+        let for_children = if path.raw.is_empty() {
             inherited
         } else {
             inherited.below(path)
@@ -835,8 +824,8 @@ impl<'a> MuslWalk<'a> {
     }
 
     // Warns if the walk found the library through a `$ORIGIN` that musl reads as another directory,
-    // and no other entry leads musl to it. The walk keeps its own reading until 3.0 (TASK-948),
-    // because another one changes images. Returns `opened` for the library.
+    // and no other entry leads musl to it. The walk keeps its own reading in 2.x (TASK-948).
+    // Returns `opened` for the library.
     fn check_origin(&mut self, object: &MuslObject, name: &str, hit: &Hit) -> PathBuf {
         let root = self.root();
         let dir = hit.found.parent().unwrap_or(root);
@@ -844,31 +833,44 @@ impl<'a> MuslWalk<'a> {
             let absolute = name.rsplit_once('/').filter(|_| name.starts_with('/'));
             return absolute.map_or_else(|| in_chroot(root, dir), |(dir, _)| dir.into());
         }
-        let entries = || object.for_children.lists().flat_map(|path| &path.entries);
+        let entries = || {
+            let lists = object.for_children.lists();
+            let split = lists.flat_map(|p| p.raw.split([':', '\n']).map(move |entry| (p, entry)));
+            split.filter(|(_, entry)| !entry.is_empty())
+        };
+        let read = |(path, entry): (&OwnPath, &str)| -> PathBuf {
+            expand(entry, &path.opened).unwrap_or_default().into()
+        };
         // The image can lack every other system dir.
         let default = |dir: &&Path| MUSL_DEFAULT_DIRS.iter().any(|d| Path::new(d) == *dir);
         let system = self.system.iter().map(|(_, image)| &**image);
-        let system = system.filter(default);
-        let mut texts = entries().map(|entry| &*entry.text).chain(system);
+        let system = system.filter(default).map(Path::to_path_buf);
         // Of all links to the file, the image has only the one that the walk took.
-        let leads = |text: &&Path| {
+        let leads = |text: &PathBuf| {
             let inside = text.strip_prefix("/").ok();
             let at = inside.map(|dir| root.join(dir).join(name));
             at.is_some_and(|at| at == hit.found || at == hit.real)
         };
-        if let Some(text) = texts.find(leads) {
-            return text.to_path_buf();
+        if let Some(text) = entries().map(read).chain(system).find(leads) {
+            return text;
         }
-        let mut entries = entries().filter(|entry| entry.dirs.iter().any(|d| d == dir));
-        if let Some(Entry { text, .. }) = entries.next() {
+        // A program outside the root is in no chroot of it.
+        let through = |(path, entry): &(&OwnPath, &str)| {
+            entry.contains('$')
+                && path.origin_dir.starts_with(root)
+                && text_dirs(entry, &path.origin_dir, &path.opened, root)
+                    .is_ok_and(|dirs| dirs.iter().any(|d| d == dir))
+        };
+        if let Some(text) = entries().find(through).map(read) {
             let reads = if text.as_os_str().is_empty() {
                 "skips that entry, because `$ORIGIN` is empty there".to_owned()
             } else {
-                format!("reads that entry as {}", printable(text))
+                format!("reads that entry as {}", printable(&text))
             };
             let warning = format!(
                 "{} needs `{}`, found in {} through `$ORIGIN`, but musl's loader {reads}. So the \
-                 program can fail to start. Write an absolute directory in place of `$ORIGIN`.",
+                 program can fail to start. Write an absolute directory in place of `$ORIGIN` \
+                 in the search path that has it.",
                 printable(&object.obj_path),
                 escape_for_display(name),
                 printable(dir),

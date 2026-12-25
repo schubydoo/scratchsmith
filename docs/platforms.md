@@ -102,8 +102,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `DIR` reads `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a musl program at the
   top of `DIR`, or a library there that is needed as `/liba.so`, `$ORIGIN` is empty. So `$ORIGIN-x`
   is a relative path, and `graph` does not search `DIR/-x`. For a bare `$ORIGIN` there, `graph`
-  still searches `DIR`, which the loader does not, and warns. An entry such as `/x/$ORIGIN/lib` is
-  read the same way first, and then with the `DIR` prefix. The loader does not do that second read.
+  still searches `DIR`. An entry such as `/x/$ORIGIN/lib` is read the same way first, and then with
+  the `DIR` prefix. The loader does neither, and `graph` warns if only that finds a library.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The

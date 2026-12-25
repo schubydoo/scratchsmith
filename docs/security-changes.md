@@ -493,7 +493,7 @@ Now each one stays in the root, as `--include` already did:
   names a file that the root does not have fails the pack with exit `1`, and so does such a
   binary in `graph`.
 - A relative `PT_INTERP` is an unresolved dependency (exit `1`).
-- `$ORIGIN` reads the root's own directory.
+- For a glibc program, `$ORIGIN` reads the root's own directory.
 
 A root is a tree of the target system, where a link that names a host file is broken anyway. But a link
 that you made by its host path, such as `/srv/root/app -> /srv/root/bin/app`, did pack before. Make it
