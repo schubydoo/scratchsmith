@@ -233,7 +233,7 @@ impl<'a> Elf<'a> {
         };
         !loads[holder + 1..].iter().any(|ph| {
             let on_its_page = |page: &u64| {
-                let last = end(ph, ph.p_memsz.max(ph.p_filesz)).saturating_sub(1);
+                let last = mapped_to(ph).saturating_sub(1);
                 (ph.p_vaddr / page..=last / page).contains(&(address / page))
             };
             self.page_sizes().iter().any(on_its_page)
@@ -277,7 +277,7 @@ impl<'a> Elf<'a> {
         let stop = end(table, to as u64);
         let zeroes = holder.p_memsz > holder.p_filesz && holder.is_write();
         let is_zero = |page: &u64| {
-            let pages = |ph: &ProgramHeader| ph.p_vaddr / page..end(ph, ph.p_memsz).div_ceil(*page);
+            let pages = |ph: &ProgramHeader| ph.p_vaddr / page..mapped_to(ph).div_ceil(*page);
             // The file can end before the bytes of the holder do.
             let first = end(table, rest.len() as u64) / page;
             let past = stop.div_ceil(*page);
@@ -303,7 +303,7 @@ impl<'a> Elf<'a> {
         // A loader maps whole pages, of 64 KiB at most.
         let page = |address: u64| address / 0x1_0000;
         let lowest = loads.iter().map(|ph| page(ph.p_vaddr)).min();
-        let highest = loads.iter().map(|ph| page(end(ph, ph.p_memsz))).max();
+        let highest = loads.iter().map(|ph| page(mapped_to(ph))).max();
         let pages = lowest.unwrap_or(1)..=highest.unwrap_or(0);
         let is = |tag| move |entry: &Dyn| entry.d_tag == tag;
         let table = entries().filter(is(dynamic::DT_STRTAB)).last();
@@ -378,7 +378,7 @@ impl<'a> Elf<'a> {
         // arm64 file can look like that on a larger page.
         self.page_sizes().iter().any(|page| {
             let shares_a_page = |ph: &ProgramHeader| {
-                let last = end(ph, ph.p_memsz.max(ph.p_filesz)).saturating_add(page - 1);
+                let last = mapped_to(ph).saturating_add(page - 1);
                 ph.p_vaddr / page * page < to && from < last / page * page
             };
             // The kernel zeroes the whole first page of a segment with no bytes in the file.
@@ -535,6 +535,11 @@ impl<'a> Dynamic<'a> {
             .map(move |raw| dynamic_entry(raw, ctx))
             .take_while(|entry| entry.d_tag != dynamic::DT_NULL)
     }
+}
+
+// Where the memory of a segment ends. glibc maps all its bytes, even if it is smaller in memory.
+fn mapped_to(ph: &ProgramHeader) -> u64 {
+    end(ph, ph.p_memsz.max(ph.p_filesz))
 }
 
 // Whether the entry's value is the place of a name that this reader takes.
@@ -1275,6 +1280,15 @@ mod tests {
         // A name past the size of the last segment, but on its page.
         let past = [[0x7123_4567, 3], [5, 0x1ffc], [1, 0x4a00 - 0x1ffc], [0, 0]];
         assert!(told(&[HEAD, NAMES, DATA, sized(16)], &past));
+        // The same in a segment that is smaller in memory than in the file.
+        let small = (1, 6, [0x5000, 0xf000, 0x1800, 0]);
+        let past = [
+            [0x7123_4567, 3],
+            [5, 0x1ffc],
+            [1, out + 0x100 - 0x1ffc],
+            [0, 0],
+        ];
+        assert!(told(&[HEAD, NAMES, DATA, small, sized(16)], &past));
         // Without an entry that counts, it can be a separate debug file.
         let entries = [[0x7123_4567, 3], [5, 0x1ffc], [12, 0x1000], [0, 0]];
         assert!(!told(&[HEAD, NAMES, DATA, sized(16)], &entries));
@@ -1322,16 +1336,18 @@ mod tests {
                     (0x6000 + shift, &more),
                     (0x7000 + shift, &more),
                 ];
-                for (other, offset, len) in [
-                    (0, 0, 0),
-                    (0x4000, 0x6000, 0x800),
-                    (0x4fe0, 0x6fe0, 0x10),
-                    (0x4fe0, 0x4fe0, 0x10),
-                    (0x5000, 0x6000, 0x800),
-                    (0x5000, 0x5000, 8),
-                    (0x6000, 0x6000, 0x800),
+                // glibc maps the bytes of a segment that is smaller in memory too.
+                for (other, offset, len, memory) in [
+                    (0, 0, 0, 0),
+                    (0x4000, 0x6000, 0x800, 0x800),
+                    (0x4fe0, 0x6fe0, 0x10, 0x10),
+                    (0x4fe0, 0x4fe0, 0x10, 0x10),
+                    (0x5000, 0x6000, 0x800, 0x800),
+                    (0x5000, 0x6000, 0x800, 0),
+                    (0x5000, 0x5000, 8, 8),
+                    (0x6000, 0x6000, 0x800, 0x800),
                 ] {
-                    let other = (1, 6, [offset, other, len, len]);
+                    let other = (1, 6, [offset, other, len, memory]);
                     for (filled, more) in (start as u64 + 16..0x5014)
                         .flat_map(|n| [0, 1, 8, 16, 0x1000].map(|m| (n, m)))
                     {
