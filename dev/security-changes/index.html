@@ -4156,8 +4156,9 @@ layer could make those records many times its size.</p>
   names of PAX global headers to warn about, with their directories and 160 bytes for each, over
   64 MiB in all</li>
 </ul>
-<p>A layer whose entries alone pass the first limit is refused before it changes anything. <code>unpack</code> has no
-way around these limits, also for a valid image that goes over one.</p>
+<p>A layer whose entries alone pass the first limit is refused before it changes anything. From 2.7.5,
+this normally also holds for a layer that passes it with the directories above its entries. <code>unpack</code>
+has no way around these limits, also for a valid image that goes over one.</p>
 <p>Through 2.7.0, the limit of 1,024 counted only the directories that <code>unpack</code> had to make, after a
 check that copied the path of each directory above an entry. So an archive of 10 KiB with one very
 deep path took more than 1 GiB of memory. Now <code>unpack</code> also refuses a layer in which the path of an
