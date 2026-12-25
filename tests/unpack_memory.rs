@@ -435,15 +435,12 @@ fn many_different_configs_are_not_held_in_memory() {
     );
 }
 
-// TASK-849: an image config can hold a platform string of almost 4 MiB, and an archive any number of
-// configs. Neither the check of manifest.json nor `--platform` holds those strings for each config.
-// The archive is written one config at a time, so it does not count in the child's peak.
-#[test]
-fn long_platform_strings_of_many_configs_are_not_held_in_memory() {
-    let tmp = scratch();
-    let archive = tmp.path().join("img.tar");
+// Write an archive of one plain linux/amd64 image and 24 images for `arch`, whose configs differ but
+// hold the same variant of 3 MiB. The index gives no platform. The archive is written one config at a
+// time, so it does not count in the child's peak.
+fn write_long_variants(archive: &Path, arch: &str) {
     let mut ar = tar::Builder::new(std::io::BufWriter::new(
-        std::fs::File::create(&archive).unwrap(),
+        std::fs::File::create(archive).unwrap(),
     ));
     let mut add = |name: &str, bytes: &[u8]| {
         let mut h = tar::Header::new_gnu();
@@ -460,7 +457,7 @@ fn long_platform_strings_of_many_configs_are_not_held_in_memory() {
         let (arch, variant) = if n == 0 {
             ("amd64", 0)
         } else {
-            ("s390x", 3 << 20)
+            (arch, 3 << 20)
         };
         let config = json_blob(&serde_json::json!({
             "os": "linux",
@@ -489,7 +486,16 @@ fn long_platform_strings_of_many_configs_are_not_held_in_memory() {
     add("index.json", &serde_json::to_vec(&index).unwrap());
     add("manifest.json", &serde_json::to_vec(&loaded).unwrap());
     ar.into_inner().unwrap().flush().unwrap();
+}
 
+// TASK-849: a config can hold a platform string of almost 4 MiB, and an archive any number of configs.
+// The check of manifest.json holds none of them. `--platform` holds each different one, for its
+// error, so configs that do not match and share one cost its memory only once.
+#[test]
+fn a_long_platform_string_that_many_configs_share_is_not_held_for_each() {
+    let tmp = scratch();
+    let archive = tmp.path().join("img.tar");
+    write_long_variants(&archive, "s390x");
     let mut peaks = Vec::new();
     for (dest, platform) in [
         ("first", &[][..]),
@@ -505,4 +511,28 @@ fn long_platform_strings_of_many_configs_are_not_held_in_memory() {
         peaks.iter().all(|rss| *rss < RSS_BOUND_KIB),
         "peak RSS {peaks:?} KiB without and with --platform, bound {RSS_BOUND_KIB} KiB"
     );
+}
+
+// TASK-849: each image that `--platform` matches keeps its platform for the error, 72 MiB here. A
+// second copy of each would pass the bound.
+#[test]
+fn the_long_platform_string_of_a_match_is_held_once() {
+    const BOUND_KIB: i64 = 128 << 10;
+    let tmp = scratch();
+    let archive = tmp.path().join("img.tar");
+    write_long_variants(&archive, "amd64");
+    let dest = tmp.path().join("out");
+    let args = [
+        "--platform",
+        "linux/amd64",
+        archive.to_str().unwrap(),
+        dest.to_str().unwrap(),
+    ];
+    let (rss, code, stderr) = measured_unpack(&args, tmp.path(), &[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("25 images in the archive match"),
+        "{stderr}"
+    );
+    assert!(rss < BOUND_KIB, "peak RSS {rss} KiB, bound {BOUND_KIB} KiB");
 }

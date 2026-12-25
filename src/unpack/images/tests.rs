@@ -1583,7 +1583,8 @@ fn a_config_that_many_manifests_name_is_parsed_once() {
 }
 
 // TASK-849: the platform choice, the manifest.json check and the diff IDs share one parse of the
-// applied image's config. `Configs::platform` names the one case that needs a second parse.
+// applied image's config. `Configs::platform` names the case in which a run that
+// succeeds parses it twice.
 #[test]
 fn the_config_of_the_applied_image_is_parsed_once() {
     let amd64 = "linux/amd64".parse().unwrap();

@@ -6,9 +6,9 @@ use super::blobs::{blob, Blobs};
 use super::json::{checked_json, Doc};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 // An image's `os`, `architecture` and `variant` as its config or its descriptor writes them.
-#[derive(Clone)]
 pub(super) struct Parts {
     pub(super) os: Option<String>,
     pub(super) architecture: Option<String>,
@@ -30,14 +30,13 @@ impl Parts {
 }
 
 // What the parsed configs said. An archive can hold any number of configs, each with a platform
-// string of almost 4 MiB. So this keeps the platform only of those that `--platform` matches, and the
-// diff IDs of one.
+// string of almost 4 MiB. So this keeps the platform only of those that `--platform` matches, shared
+// with the list of matches, and the diff IDs of one.
 pub(super) struct Configs<'a> {
     blobs: &'a Blobs,
     // By the digest of each config that `platform` has read: its platform, or `None` if `keep` said no.
-    platforms: HashMap<String, Option<Parts>>,
-    // The digest and the `rootfs.diff_ids` of the last config that a caller asked to keep at its
-    // first parse.
+    platforms: HashMap<String, Option<Rc<Parts>>>,
+    // The digest and the `rootfs.diff_ids` of the last config that a caller asked to keep.
     kept: Option<(String, serde_json::Value)>,
 }
 
@@ -63,7 +62,7 @@ impl<'a> Configs<'a> {
         &mut self,
         digest: &str,
         keep: impl FnOnce(&Parts) -> bool,
-    ) -> Result<Option<Parts>> {
+    ) -> Result<Option<Rc<Parts>>> {
         if let Some(known) = self.platforms.get(digest) {
             return Ok(known.clone());
         }
@@ -73,7 +72,7 @@ impl<'a> Configs<'a> {
             kept
         })?;
         self.platforms
-            .insert(digest.to_owned(), kept.then(|| parts.clone()));
+            .insert(digest.to_owned(), kept.then(|| Rc::clone(&parts)));
         Ok(Some(parts))
     }
 
@@ -83,18 +82,18 @@ impl<'a> Configs<'a> {
         &mut self,
         digest: &str,
         keep: impl FnOnce(&Parts) -> bool,
-    ) -> Result<Parts> {
+    ) -> Result<Rc<Parts>> {
         let bytes = blob(self.blobs, digest)?;
         if let Some(Some(parts)) = self.platforms.get(digest) {
-            return Ok(parts.clone());
+            return Ok(Rc::clone(parts));
         }
         let mut config = parse(&bytes)?;
         let field = |key: &str| config[key].as_str().map(str::to_owned);
-        let parts = Parts {
+        let parts = Rc::new(Parts {
             os: field("os"),
             architecture: field("architecture"),
             variant: field("variant"),
-        };
+        });
         if keep(&parts) {
             self.kept = Some((digest.to_owned(), take_diff_ids(&mut config)));
         }

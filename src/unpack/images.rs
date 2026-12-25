@@ -10,6 +10,7 @@ use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 // The image to apply.
 pub(super) struct Selected {
@@ -30,10 +31,10 @@ pub(super) fn select_manifest(
     one_image_per_name(index)?;
     let mut warnings = Vec::new();
     if let Some(platform) = platform {
-        let (_, manifest, image) = manifest_for(blobs, configs, index, platform)?;
+        let (_, manifest, parts) = manifest_for(blobs, configs, index, platform)?;
         return Ok(Selected {
             manifest,
-            listed_as: Some(HostPlatform {
+            listed_as: parts.read_as().map(|image| HostPlatform {
                 os: image.os,
                 architecture: image.architecture,
             }),
@@ -102,9 +103,9 @@ fn one_image_per_name(index: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-// An image that `--platform` matches: its digest, its manifest, and its platform as Docker reads
-// it, so an arm64 image with no variant counts as v8 (`platform::normalized`).
-type Match = (String, serde_json::Value, crate::platform::Normalized);
+// An image that `--platform` matches: its digest, its manifest, and its platform as the archive writes
+// it, which `Configs` can hold too. `Parts::read_as` gives Docker's reading.
+type Match = (String, serde_json::Value, Rc<Parts>);
 
 // The image manifest for `platform` among the index's manifests, and one level down in an image
 // index that one of them names, as skopeo writes a multi-arch image. A descriptor's own
@@ -160,14 +161,14 @@ fn manifest_for(
                 next.extend(children.iter().cloned());
                 continue;
             }
-            // `None`: another manifest named the same config, whose label is in `seen` and which does
-            // not match.
+            // `None`: another manifest named the same config, whose label, if it has one, is in
+            // `seen` and which does not match.
             let Some(parts) = platform_parts(configs, descriptor, &manifest, &wanted)? else {
                 continue;
             };
             let image = parts.read_as();
-            let (os, arch, variant) = (parts.os, parts.architecture, parts.variant);
-            let label = [&os, &arch, &variant]
+            let (os, arch, variant) = (&parts.os, &parts.architecture, &parts.variant);
+            let label = [os, arch, variant]
                 .into_iter()
                 .flatten()
                 .map(String::as_str)
@@ -177,7 +178,7 @@ fn manifest_for(
                 let read_as = image.as_ref().filter(|i| {
                     os.as_ref() != Some(&i.os)
                         || arch.as_ref() != Some(&i.architecture)
-                        || match &variant {
+                        || match variant {
                             Some(v) => Some(v) != i.variant.as_ref(),
                             // A default filled in decides a match only when the flag names a
                             // variant.
@@ -186,10 +187,8 @@ fn manifest_for(
                 });
                 seen.push((label, read_as.map(ToString::to_string)));
             }
-            if let Some(image) = image {
-                if wanted.matches(&image) {
-                    found.push((digest.to_owned(), manifest, image));
-                }
+            if image.is_some_and(|image| wanted.matches(&image)) {
+                found.push((digest.to_owned(), manifest, parts));
             }
         }
         if next.is_empty() {
@@ -287,14 +286,14 @@ fn platform_parts(
     descriptor: &serde_json::Value,
     manifest: &serde_json::Value,
     wanted: &crate::platform::Wanted,
-) -> Result<Option<Parts>> {
+) -> Result<Option<Rc<Parts>>> {
     if let Some(p) = descriptor["platform"].as_object() {
         let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-        return Ok(Some(Parts {
+        return Ok(Some(Rc::new(Parts {
             os: field("os"),
             architecture: field("architecture"),
             variant: field("variant"),
-        }));
+        })));
     }
     let config_digest = strip_sha256(
         manifest["config"]["digest"]
@@ -312,10 +311,12 @@ fn several_match(platform: &Platform, found: &[Match]) -> String {
     let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
     // The variant tells them apart only when they name different ones. Otherwise they
     // are one platform, under its name or an alias.
-    let first = &found[0].2.variant;
-    if found.iter().any(|(.., image)| image.variant != *first) {
+    let mut images = found.iter().filter_map(|(.., parts)| parts.read_as());
+    let first = images.next().and_then(|image| image.variant);
+    if images.any(|image| image.variant != first) {
         // Each match as Docker reads it, so they see which variant to give.
-        let read_as = first_few(found.iter().map(|(.., image)| shown(image, SHOWN_MAX)));
+        let images = found.iter().filter_map(|(.., parts)| parts.read_as());
+        let read_as = first_few(images.map(|image| shown(image, SHOWN_MAX)));
         return format!(
             "{n} images in the archive match {platform}: {digests}, read as {read_as}. \
              Give the variant too, or unpack an archive of one image"
@@ -355,8 +356,8 @@ pub(super) fn docker_manifest_agrees(
         }
         let parts = configs.checked_platform(&image.config, |_| applied)?;
         Ok(Some(HostPlatform {
-            os: parts.os.unwrap_or_default(),
-            architecture: parts.architecture.unwrap_or_default(),
+            os: parts.os.clone().unwrap_or_default(),
+            architecture: parts.architecture.clone().unwrap_or_default(),
         }))
     };
     let applied_platform = config_platform(&applied, true)?;
