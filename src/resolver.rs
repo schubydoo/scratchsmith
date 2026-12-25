@@ -687,6 +687,14 @@ pub struct DepEdge {
     pub as_written: bool,
     /// The `DST` of `from`, when that is an `--add-binary` file and this edge is `as_written`.
     pub placed: Option<PathBuf>,
+    /// The path on the host, links not followed, at which the walk of a glibc object found a bare
+    /// name in a directory of an RPATH or RUNPATH that the loader searches. For an
+    /// `--add-binary` file, without a `..` right after its directory. `None` if the walk found the
+    /// name elsewhere.
+    pub searched: Option<PathBuf>,
+    /// The place in the image of the packed binary or the `--add-binary` file whose walk found the
+    /// name. Empty for a name of the packed binary that no glibc walk found.
+    pub program: PathBuf,
 }
 
 impl DepEdge {
@@ -3390,6 +3398,9 @@ impl<'a> GlibcWalk<'a> {
         } else {
             Vec::new()
         };
+        let mut entries = object.search.dirs.iter().zip(&object.search.gaps);
+        let searched = is_bare(soname)
+            && entries.any(|(dir, gap)| gap.is_none() && dir.join(soname) == *found);
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
@@ -3402,6 +3413,8 @@ impl<'a> GlibcWalk<'a> {
             opened,
             expanded,
             placed: None,
+            searched: searched.then(|| found.clone()),
+            program: self.resolution.image_path(self.root_path),
         });
         if !self.visited.insert(real.clone()) {
             return false;
