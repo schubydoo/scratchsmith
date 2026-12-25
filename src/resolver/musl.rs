@@ -7,7 +7,7 @@ use super::{
     find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
     names_token, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
     DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution,
-    ResolvedLib, StartFile, Sysroot, WalkItem,
+    ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -473,7 +473,7 @@ pub(super) fn resolve_musl(
         obj_path: root_path.to_path_buf(),
         found_at: root_path.to_path_buf(),
         obj: root_info.clone(),
-        inherited,
+        inherited: RpathView::default().below(inherited),
         declared: declared_needed,
         loaded: true,
     })?;
@@ -515,8 +515,11 @@ struct MuslWalk<'a> {
     dlopened: bool,
     order: Order,
     // Each with `double_slash` as in `musl_object_dirs`.
-    queue: VecDeque<(WalkItem<Vec<PathBuf>>, bool)>,
+    queue: VecDeque<(WalkItem<MuslView>, bool)>,
 }
+
+// The search path that an object's children inherit.
+type MuslView = RpathView<Vec<PathBuf>>;
 
 // One musl object off the walk's queue, with the search path it searches for its names.
 struct MuslObject {
@@ -527,6 +530,8 @@ struct MuslObject {
     obj: ElfInfo,
     // Its own search path, then each one inherited from the objects above it.
     own: Vec<PathBuf>,
+    // The same list, as its children inherit it.
+    for_children: MuslView,
 }
 
 impl MuslObject {
@@ -584,7 +589,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // As `GlibcWalk::program`.
-    fn program(&mut self, root: WalkItem<Vec<PathBuf>>) -> Result<()> {
+    fn program(&mut self, root: WalkItem<MuslView>) -> Result<()> {
         let object = self.search_list(root, false);
         let (declared, includes) = object.obj.needed.split_at(object.declared);
         for (i, name) in declared.iter().enumerate() {
@@ -617,7 +622,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // One object off the queue: its search path, then each name it needs, in order.
-    fn object(&mut self, item: WalkItem<Vec<PathBuf>>, double_slash: bool) -> Result<()> {
+    fn object(&mut self, item: WalkItem<MuslView>, double_slash: bool) -> Result<()> {
         let object = self.search_list(item, double_slash);
         for (i, name) in object.obj.needed.iter().enumerate() {
             self.name(&object, i, name)?;
@@ -637,7 +642,7 @@ impl<'a> MuslWalk<'a> {
 
     // The search path the object searches before the system dirs: its own, then the one it
     // inherits. A path note of its own goes to the resolution's notes.
-    fn search_list(&mut self, item: WalkItem<Vec<PathBuf>>, double_slash: bool) -> MuslObject {
+    fn search_list(&mut self, item: WalkItem<MuslView>, double_slash: bool) -> MuslObject {
         let WalkItem {
             obj_path,
             found_at,
@@ -649,14 +654,20 @@ impl<'a> MuslWalk<'a> {
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         let root = self.sysroot.root.path();
         let notes = &mut self.resolution.notes;
-        let mut own = musl_object_dirs(&obj, &obj_path, origin_dir, double_slash, root, notes);
-        own.extend(inherited);
+        let dirs = musl_object_dirs(&obj, &obj_path, origin_dir, double_slash, root, notes);
+        let for_children = if dirs.is_empty() {
+            inherited
+        } else {
+            inherited.below(dirs)
+        };
+        let own = for_children.lists().flatten().cloned().collect();
         let object = MuslObject {
             obj_path,
             declared,
             loaded,
             obj,
             own,
+            for_children,
         };
         object.log_search();
         object
@@ -1001,7 +1012,13 @@ impl<'a> MuslWalk<'a> {
         child: ElfInfo,
         loaded: bool,
     ) {
-        let item = WalkItem::child_of(hit.real, hit.found, child, object.own.clone(), loaded);
+        let item = WalkItem::child_of(
+            hit.real,
+            hit.found,
+            child,
+            object.for_children.clone(),
+            loaded,
+        );
         // At the top of the root, only a name such as `/liba.so` is opened with one `/`.
         self.queue.push_back((item, name.rfind('/') != Some(0)));
     }
