@@ -171,6 +171,8 @@ The text of a case names the last version with the old behavior, as in "Through 
       bytes or more
     - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
 - Changed in 2.7.5:
+    - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
+      a search path entry of a musl program that `$ORIGIN` makes too long
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a relative `--include`, or a library beside a program outside the root
 
@@ -285,6 +287,13 @@ Now `pack` and `graph` refuse an ELF, and exit `1`, when it has:
 A `DT_RPATH` or `DT_RUNPATH` value is a list of paths separated by `:`, so the 4096-byte limit
 applies to each path in it, not to the whole list. No loader opens a library name or a path over
 `PATH_MAX` (4096 bytes), and a real binary holds tens of names, so no working binary is refused.
+
+`$ORIGIN` can make a path in the list longer. Through 2.7.4, the search for the libraries of a musl
+program had no limit on the expanded path, so `graph --sysroot` could take minutes and over 1 GB of
+memory for a crafted program, and `pack` hundreds of megabytes. Now `pack` and `graph` skip a path that
+expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such a path
+leads to a library, `graph --sysroot` reports the library as missing and exits `1`, where it exited `0`
+before. musl cannot start such a program. To fix the program, link it with a shorter `RUNPATH`.
 
 The library version warning reads the version names under the same limits, and skips a file past
 them. `lint` does not fail on such a file. It cannot tell the libc, so it reports the hardening

@@ -1,7 +1,7 @@
 ---
-default: patch
+default: security
 ---
 
-#### A crafted search path in a musl program no longer takes much memory
+#### A search path entry of a musl program that expands past 4096 bytes is skipped
 
-`$ORIGIN` in the search path of a musl program or library can expand to a text that is far longer than any path that Linux opens. Through 2.7.4, scratchsmith kept such a text whole, so a crafted program could take `pack` and `graph` over 1 GB of memory, and `graph --sysroot` minutes. Now both skip an entry that expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such an entry leads to a library, `graph --sysroot` now reports the library as missing and exits `1` instead of `0`: musl cannot start that program.
+`$ORIGIN` in the search path of a musl program or library can expand to a text far longer than any path that Linux opens. Through 2.7.4, scratchsmith kept that text whole, so for a crafted program `graph --sysroot` could take minutes and over 1 GB of memory, and `pack` hundreds of megabytes. Now, as a security exception, both skip an entry that expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such an entry leads to a library, `graph --sysroot` reports it as missing and exits `1`, where it exited `0` before. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-elf-whose-names-exceed-what-any-loader-opens).
