@@ -292,11 +292,12 @@ applies to each path in it, not to the whole list. No loader opens a library nam
 `PATH_MAX` (4096 bytes), and a real binary holds tens of names, so no working binary is refused.
 
 `$ORIGIN` can make a path in the list longer. Through 2.7.4, the search for the libraries of a musl
-program had no limit on the expanded path, so `graph --sysroot` could take minutes and over 1 GB of
-memory for a crafted program, and `pack` hundreds of megabytes. Now `pack` and `graph` skip a path that
+program had no limit on the expanded path, so a crafted program could make `graph` and `pack` use over
+1 GB of memory, and `graph --sysroot` could also take minutes. Now `pack` and `graph` skip a path that
 expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such a path
 leads to a library, `graph --sysroot` reports the library as missing and exits `1`, where it exited `0`
-before. musl cannot start such a program. To fix the program, link it with a shorter `RUNPATH`.
+before. musl cannot start such a program. To fix it, link the program or library
+that has the path with a shorter `RUNPATH`.
 
 The library version warning reads the version names under the same limits, and skips a file past
 them. `lint` does not fail on such a file. It cannot tell the libc, so it reports the hardening

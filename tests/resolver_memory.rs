@@ -1,6 +1,7 @@
 //! A library shares the RPATH list that it inherits with every other library below the same
 //! object, so the memory of a walk does not grow with the RPATH entries times the libraries
-//! (TASK-819). A counting allocator measures the peak of the bytes held during the walk.
+//! (TASK-819). Nor does it grow with the length that `$ORIGIN` gives the entries of a musl program
+//! (TASK-953). A counting allocator measures the peak of the bytes held during the walk.
 //!
 //! The counters are global to this test binary, so this file must keep a single test: another
 //! one running beside it would add its own allocations to the peak.
@@ -74,6 +75,56 @@ impl LinkInfoSource for Tree {
     }
 }
 
+// A musl program at `exe` in a deep directory, with the search path `runpath`, that needs `l`.
+struct Deep(String);
+
+impl LinkInfoSource for Deep {
+    fn read(&self, path: &Path) -> anyhow::Result<Option<ElfInfo>> {
+        let program = path.ends_with("exe");
+        let tree = Tree("/l/ld-musl-x86_64.so.1").read(Path::new("/b"))?;
+        Ok(tree.map(|info| ElfInfo {
+            interpreter: program.then(|| "/l/ld-musl-x86_64.so.1".to_owned()),
+            needed: program.then(|| "l".to_owned()).into_iter().collect(),
+            runpaths: program.then(|| self.0.clone()).into_iter().collect(),
+            ..info
+        }))
+    }
+}
+
+// Each search path is about 1 MiB, and expands to 250 MiB or more. Its last entry has the library.
+fn a_long_search_path_is_expanded_an_entry_at_a_time(root: &Path) {
+    let dir = (0..18).fold(root.to_path_buf(), |dir, _| dir.join("d".repeat(200)));
+    std::fs::create_dir_all(dir.join("x")).unwrap();
+    std::fs::write(dir.join("exe"), "").unwrap();
+    std::fs::write(dir.join("x/l"), "").unwrap();
+    let shapes = [
+        ("one entry again and again", "$ORIGIN:".repeat(124_000)),
+        (
+            "long entries",
+            (0..250).fold(String::new(), |list, i| {
+                list + &"$ORIGIN".repeat(584) + &format!("{i}:")
+            }),
+        ),
+        (
+            "different short entries",
+            (0..74_000).fold(String::new(), |list, i| list + &format!("$ORIGIN/{i:05}:")),
+        ),
+    ];
+    for (shape, list) in shapes {
+        let source = Deep(list + "$ORIGIN/x");
+        let before = HELD.load(Relaxed);
+        PEAK.store(before, Relaxed);
+        let started = std::time::Instant::now();
+        let walked = resolve_with(&dir.join("exe"), &Sysroot::new(root), &[], &source).unwrap();
+        let peak = PEAK.load(Relaxed) - before;
+        assert_eq!((walked.libs.len(), walked.missing.len()), (1, 0), "{shape}");
+        assert!(peak < 32 << 20, "{shape}: peak {peak}");
+        // About 2 s in all. A scan of the list for each entry takes many minutes.
+        let took = started.elapsed().as_secs();
+        assert!(took < 60, "{shape}: {took} s");
+    }
+}
+
 // The one list is under 1 MiB, and the object being searched holds a few copies of it. A copy per
 // library in the queue held over 20 MiB.
 #[test]
@@ -98,4 +149,5 @@ fn libraries_share_the_rpath_list_they_inherit() {
         assert_eq!(walked.musl.is_some(), loader.contains("musl"));
         assert!(peak < 8 << 20, "{loader}: peak {peak}");
     }
+    a_long_search_path_is_expanded_an_entry_at_a_time(&root);
 }

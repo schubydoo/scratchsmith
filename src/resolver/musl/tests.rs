@@ -740,7 +740,7 @@ fn origin_expands_in_one_pass() {
     );
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(
-        dirs.dirs,
+        dirs.dirs(Path::new("/")).collect::<Vec<_>>(),
         [
             PathBuf::from("/srv/$ORIGIN/a"),
             PathBuf::from("/srv/$ORIGINx"),
@@ -752,16 +752,27 @@ fn origin_expands_in_one_pass() {
 // TASK-953. musl opens no path past PATH_MAX, and goes on with the next entry.
 #[test]
 fn an_entry_that_expands_past_path_max_is_skipped() {
-    let read = |raw: &str, origin: &str| expand_origin(raw, Path::new(origin)).unwrap();
+    let root = Path::new("/");
+    let read = |raw: &str, origin: &str| -> Vec<PathBuf> {
+        let path = OwnPath::new(raw, Path::new(origin), Path::new(""), root);
+        path.dirs(root).collect()
+    };
     // 4096 bytes stay, and one more is too long, wherever in the entry it is.
     let origin = format!("/{}", "o".repeat(2045));
     let fits = format!("{origin}/../{origin}");
     assert_eq!(fits.len(), 4096);
     let raw =
-        "/a:$ORIGIN/../$ORIGIN:$ORIGIN/../${ORIGIN}x\nx$ORIGIN/../$ORIGIN:$ORIGIN$ORIGIN$ORIGIN:/b";
+        "/a:$ORIGIN/../$ORIGIN:$ORIGIN/../${ORIGIN}x\n/x$ORIGIN/../$ORIGIN:$ORIGIN$ORIGIN$ORIGIN:/b";
     assert_eq!(read(raw, &origin), ["/a", &fits, "/b"].map(PathBuf::from));
-    // The limit is on an entry, not on the list.
-    assert_eq!(read(&"$ORIGIN:".repeat(9), &origin).len(), 9);
+    // The limit is on an entry, not on the list, and a repeat is searched once.
+    let raw = (0..9).fold(String::new(), |raw, i| {
+        raw + "$ORIGIN/" + &i.to_string() + ":"
+    });
+    assert_eq!(read(&raw, &origin).len(), 9);
+    assert_eq!(
+        read("/b:$ORIGIN:/b:\n:$ORIGIN:/a", "/o"),
+        ["/b", "/o", "/a"].map(PathBuf::from)
+    );
     // musl splits after it expands, so a `:` in the origin ends an entry.
     let long = "l".repeat(4096);
     assert_eq!(
@@ -770,7 +781,8 @@ fn an_entry_that_expands_past_path_max_is_skipped() {
     );
     // Any other token still drops the whole string.
     let raw = "$ORIGIN$ORIGIN$ORIGIN:/a/$LIB";
-    assert_eq!(expand_origin(raw, Path::new(&origin)), Err("$LIB"));
+    assert_eq!(other_token(raw), Some("$LIB"));
+    assert_eq!(other_token("$ORIGIN:${ORIGIN}x"), None);
 }
 
 // TASK-953. Each library doubles the text of its origin, so 30 of them would need gigabytes.
@@ -791,7 +803,9 @@ fn origins_that_double_with_each_library_stay_short() {
     let res = resolve(&exe, root, infos);
     assert!(res.missing.is_empty(), "{:?}", res.missing);
     assert_eq!(res.libs.len(), 31);
-    for (found, _) in &res.musl.unwrap().links {
+    let links = res.musl.unwrap().links;
+    assert_ne!(links, [] as [(PathBuf, PathBuf); 0]);
+    for (found, _) in &links {
         assert!(found.as_os_str().len() < 3 * 4096, "{}", found.display());
     }
 }
@@ -821,6 +835,32 @@ fn an_entry_that_only_musl_reads_as_too_long_warns() {
     );
 }
 
+// TASK-953. A miss says that an entry was skipped, and only then.
+#[test]
+fn a_miss_names_an_entry_that_was_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let dir = root.join("app").join("d".repeat(200));
+    let deep = dir.join("exe");
+    touch(&deep);
+    touch(&dir.join("liba.so"));
+    touch(&exe);
+    let long = "$ORIGIN/../".repeat(30);
+    let hints = |needed: &str, runpath: &str| {
+        let infos = HashMap::from([(deep.clone(), bin(&[needed], &[], &[runpath]))]);
+        resolve(&deep, root, infos).hints
+    };
+    let hint = format!(
+        "musl skips an entry of the search path that {} uses, because `$ORIGIN` makes it longer \
+         than 4096 bytes.",
+        deep.display()
+    );
+    assert_eq!(hints("liba.so", &long), [hint]);
+    assert_eq!(hints("liba.so", &format!("{long}:$ORIGIN")), [""; 0]);
+    assert_eq!(hints("liba.so", "/no"), [""; 0]);
+}
+
 // TASK-851. The walk searches `/` for `/app`, and musl's text of the entry is empty.
 #[test]
 fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
@@ -830,8 +870,8 @@ fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
         let (dir, origin) = (app.parent().unwrap(), program_origin(root, app));
         let obj = bin(&[], &[], &["$ORIGIN"]);
         let path = musl_object_dirs(&obj, app, dir, &origin, root, &mut Vec::new());
-        assert_eq!(path.dirs, [dir], "{app:?}");
-        assert_eq!(expand(&path.raw, &path.opened).unwrap(), opened);
+        assert_eq!(path.dirs(root).collect::<Vec<_>>(), [dir], "{app:?}");
+        assert_eq!(path.opened.expand(&path.raw).unwrap(), opened);
     }
 }
 
