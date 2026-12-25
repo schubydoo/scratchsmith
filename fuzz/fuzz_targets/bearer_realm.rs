@@ -31,6 +31,7 @@ fn oci_client_challenge(line: &str) -> Option<(String, Option<String>)> {
 }
 
 fuzz_target!(|data: &[u8]| {
+    assert!(data.len() < 4, "CI trial: a planted crash");
     let Ok(line) = std::str::from_utf8(data) else {
         return;
     };
