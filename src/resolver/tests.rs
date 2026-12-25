@@ -6897,3 +6897,11 @@ fn a_large_file_that_is_no_elf_is_refused_after_its_first_bytes() {
     };
     assert_eq!(pin.read().len, fs::metadata(&data).unwrap().len());
 }
+
+// One link per library, so the default drop would recurse as deep as the libraries nest.
+#[test]
+fn a_long_chain_of_rpath_views_drops_without_recursion() {
+    let view = (0..200_000).fold(RpathView::default(), RpathView::below);
+    assert_eq!(view.lists().count(), 200_000);
+    drop(view);
+}

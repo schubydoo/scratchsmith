@@ -2173,7 +2173,8 @@ impl LinkInfoSource for OnceSource<'_> {
 }
 
 /// One object on a library walk's queue, glibc's or musl's. `I` is what it inherits from the
-/// objects above it: `SearchDirs` for glibc, the musl `needed_by` search path for musl.
+/// objects above it: its `RpathView`, which for musl is the
+/// `needed_by` search path.
 struct WalkItem<I> {
     /// The object's real path.
     obj_path: PathBuf,
@@ -2413,9 +2414,8 @@ fn keep_new<T: Clone + Eq + std::hash::Hash>(
     items.extend(new.into_iter().filter(|item| seen.insert(item.clone())));
 }
 
-/// The search dirs of a glibc object's RPATH or RUNPATH entries, in order. An object hands its
-/// RPATH view to its children in this shape: RPATH is inherited down the tree, RUNPATH is not.
-/// The walk holds one tag's own entries, and the whole list an object searches, the same way.
+/// The search dirs of a glibc object's RPATH or RUNPATH entries, in order. The walk holds one
+/// tag's own entries, and the whole list an object searches, the same way.
 ///
 /// `dirs`, `gaps` and `cpu` are index-aligned: entry `i` of each describes the same dir, so a
 /// hit in the search names its entry. `literals` is a separate list.
@@ -2440,6 +2440,41 @@ impl SearchDirs {
         self.gaps.extend(more.gaps.iter().cloned());
         self.cpu.extend(more.cpu.iter().cloned());
         self
+    }
+}
+
+// The search path an object hands to its children: its own entries (for glibc those of RPATH only,
+// because RUNPATH is not inherited), then the view it inherits. Each list `L` is held once, however
+// many objects inherit it: a copy per object is gigabytes for a long RPATH over many libraries.
+#[derive(Clone, Default)]
+struct RpathView<L>(Option<std::rc::Rc<RpathLink<L>>>);
+
+struct RpathLink<L> {
+    own: L,
+    above: RpathView<L>,
+}
+
+impl<L> RpathView<L> {
+    // This view behind the entries of `own`.
+    fn below(self, own: L) -> Self {
+        Self(Some(std::rc::Rc::new(RpathLink { own, above: self })))
+    }
+
+    // Each list of the view, the nearest object's first.
+    fn lists(&self) -> impl Iterator<Item = &L> {
+        let links = std::iter::successors(self.0.as_deref(), |link| link.above.0.as_deref());
+        links.map(|link| &link.own)
+    }
+}
+
+// A loop, because the default drop recurses once per link, and a long chain of libraries would
+// overflow the stack.
+impl<L> Drop for RpathView<L> {
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(mut link) = next.and_then(std::rc::Rc::into_inner) {
+            next = link.above.0.take();
+        }
     }
 }
 
@@ -2657,8 +2692,7 @@ fn walk_glibc(
             }
         }
     }
-    // Breadth-first walk. Each item carries the RPATH state it inherits (`SearchDirs`): RPATH
-    // is inherited down the tree, RUNPATH is not.
+    // Breadth-first walk. Each item carries the RPATH state it inherits (`RpathView`).
     let mut walk = GlibcWalk {
         sysroot,
         source,
@@ -2688,7 +2722,7 @@ fn walk_glibc(
         obj_path: root_path.to_path_buf(),
         found_at: root_path.to_path_buf(),
         obj: root_info.clone(),
-        inherited: SearchDirs::default(),
+        inherited: RpathView::default(),
         declared: declared_needed,
         loaded: true,
     })?;
@@ -2717,7 +2751,7 @@ struct GlibcWalk<'a> {
     // holds the names of the loader too, and with `Order::Merged` only those of what the program
     // loads at its start.
     loaded: HashMap<String, PathBuf>,
-    queue: VecDeque<WalkItem<SearchDirs>>,
+    queue: VecDeque<WalkItem<RpathView<SearchDirs>>>,
     // Each entry that ld.so does not search, with the sonames found only through it, in the
     // order they were found, and why ldconfig would not cache one. One note per entry
     // (decision-019: no behavior change).
@@ -2749,13 +2783,13 @@ struct GlibcObject {
     // False when the object declares RUNPATH, so it searches no RPATH (see `search_list`).
     searches_rpath: bool,
     // The RPATH view it inherits from its ancestors.
-    inherited: SearchDirs,
+    inherited: RpathView<SearchDirs>,
     // The directory `$ORIGIN` names for it.
     origin_dir: PathBuf,
     // What it searches before the default dirs, in order.
     search: SearchDirs,
     // The RPATH view its children inherit.
-    for_children: SearchDirs,
+    for_children: RpathView<SearchDirs>,
 }
 
 impl GlibcObject {
@@ -2784,7 +2818,8 @@ impl GlibcObject {
             return;
         }
         crate::verbose::line(|| {
-            let hidden = !self.obj.rpaths.is_empty() || !self.inherited.dirs.is_empty();
+            let hidden = !self.obj.rpaths.is_empty()
+                || self.inherited.lists().any(|list| !list.dirs.is_empty());
             let skipped = if !self.searches_rpath && hidden {
                 ", and no RPATH, because it has RUNPATH"
             } else {
@@ -2841,7 +2876,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // The whole walk, from the program or the added library at its root.
-    fn program(&mut self, root: WalkItem<SearchDirs>) -> Result<()> {
+    fn program(&mut self, root: WalkItem<RpathView<SearchDirs>>) -> Result<()> {
         let object = self.search_list(root)?;
         let (declared, includes) = object.obj.needed.split_at(object.declared);
         for (i, soname) in declared.iter().enumerate() {
@@ -2874,7 +2909,7 @@ impl<'a> GlibcWalk<'a> {
     }
 
     // One object off the queue: its search list, then each name it needs, in order.
-    fn object(&mut self, item: WalkItem<SearchDirs>) -> Result<()> {
+    fn object(&mut self, item: WalkItem<RpathView<SearchDirs>>) -> Result<()> {
         let object = self.search_list(item)?;
         for (i, soname) in object.obj.needed.iter().enumerate() {
             self.needed(&object, i, soname)?;
@@ -2884,7 +2919,7 @@ impl<'a> GlibcWalk<'a> {
 
     // The dirs the object searches for its names, in ld.so's order, and the RPATH view its
     // children inherit.
-    fn search_list(&self, item: WalkItem<SearchDirs>) -> Result<GlibcObject> {
+    fn search_list(&self, item: WalkItem<RpathView<SearchDirs>>) -> Result<GlibcObject> {
         let WalkItem {
             obj_path,
             found_at,
@@ -2909,7 +2944,7 @@ impl<'a> GlibcWalk<'a> {
         // resolution never trusts the host's loader state.
         let mut search = own.clone();
         if searches_rpath {
-            search = search.then(&inherited);
+            search = inherited.lists().fold(search, SearchDirs::then);
         }
         let search = search.then(&runpath);
         // Children inherit the RPATH view this object searched (own + ancestors'), never its
@@ -2918,7 +2953,11 @@ impl<'a> GlibcWalk<'a> {
         // not passed on, and glibc agrees. `elf_get_dynamic_info` (elf/get-dynamic-info.h):
         // "If both RUNPATH and RPATH are given, the latter is ignored", and it clears the
         // DT_RPATH entry there, so no later ancestor walk sees it. Measured on glibc 2.41.
-        let for_children = own.then(&inherited);
+        let for_children = if own.dirs.is_empty() && own.literals.is_empty() {
+            inherited.clone()
+        } else {
+            inherited.clone().below(own)
+        };
         let object = GlibcObject {
             obj_path,
             obj,
@@ -3252,7 +3291,8 @@ impl<'a> GlibcWalk<'a> {
         // names the cause and nothing more: the soname stays missing. An inherited
         // whole-string dir counts only as a RUNPATH entry of this object would count.
         if !object.searches_rpath && built.is_none() {
-            let inherited = &object.inherited;
+            let lists = object.inherited.lists();
+            let inherited = lists.fold(SearchDirs::default(), SearchDirs::then);
             let probe = find_lib(soname, &inherited.dirs, object.obj_dir(), root).or_else(|| {
                 let literals = &inherited.literals;
                 self.in_literals(object, declared, soname, literals, &mut Vec::new())
