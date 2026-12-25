@@ -251,12 +251,10 @@ notes in [Removed in 2.0.0](deprecations.md#removed-in-200) list it.
 
 In 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to standard output did
 not fail the run. When scratchsmith wrote nothing more, the run exited `0`, and the output was lost.
-When it wrote again, the run aborted (SIGABRT, which a shell reports as `134`). That abort was a
-crash, not an exit code the contract promises. From 2.6.4 both cases exit `1`. That covers a closed
-pipe too. In a step with `pipefail`, such as `shell: bash`, `scratchsmith ... | head` or `| grep -q`
-passed before when scratchsmith wrote nothing after the failed write, as with an output small enough
-to fit in the pipe of scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case
-shipped as a fix under the wrong-exit-`0` rule.
+When it wrote again, the run crashed (SIGABRT, which a shell reports as `134`). From 2.6.4 both cases
+exit `1`, also for a closed pipe. So a step with `pipefail`, such as `shell: bash`, that pipes
+scratchsmith into `head` or `grep -q` can now fail. Only the exit-`0` case shipped as a fix under the
+wrong-exit-`0` rule.
 
 </details>
 

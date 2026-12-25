@@ -6,8 +6,9 @@ name: Publish to crates.io
 # released version. Idempotent: it skips when that version is already on crates.io, so a second
 # start is a safe no-op rather than a hard error.
 #
-# It starts on the `release` event and not on the push of the tag, so that an Actions policy can allow
-# that event only, as for release.yml. A copy of this file in an old tag then cannot start on a push.
+# It starts on the `release` event and not on the push of the tag, because the Actions policy
+# release-yml-release-event-only allows only that event, as for release.yml. So a copy of this file in
+# an old tag cannot start on a push.
 # To recover a failed publish, see the header of release.yml: the same steps apply here.
 #
 # Auth is OIDC Trusted Publishing — no long-lived CARGO_REGISTRY_TOKEN secret. The job mints a
@@ -27,7 +28,7 @@ name: Publish to crates.io
 on:
   release:
     types: [published] # also fires for a pre-release
-  workflow_dispatch: # a fallback, refused if the Actions policy covers this file; see above
+  workflow_dispatch: # refused while the Actions policy is on; see above
 
 permissions:
   contents: read
@@ -48,8 +49,8 @@ jobs:
     # it is refused.
     # An unapproved run waits, and GitHub cancels it after 30 days without a red run, so the
     # release ships everywhere but crates.io. Recover by starting this workflow from the tag, with
-    # the Actions policy off if it covers this file (see the header of release.yml): the version
-    # check below makes that a no-op once the version is live.
+    # the Actions policy off (see the header of release.yml): the version check below makes that a
+    # no-op once the version is live.
     environment: crates-io
     permissions:
       contents: read # checkout
