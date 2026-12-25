@@ -561,6 +561,46 @@ fn a_dynamic_table_that_can_load_from_another_place_is_refused() {
     check("zeroed-dynamic", &zeroed, elsewhere);
 }
 
+// The loader starts each of these programs, and reads the entries and names that the file hides.
+#[test]
+fn entries_and_names_past_their_declared_sizes_are_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &[]);
+    let good = std::fs::read(&app).unwrap();
+    let field = |at: usize| u64::from_le_bytes(good[at..][..8].try_into().unwrap());
+    let header = entry(&good, PT_DYNAMIC);
+    let table = usize::try_from(field(header + 8)).unwrap();
+    let names = (table..).step_by(16).find(|at| field(*at) == 10).unwrap(); // DT_STRSZ
+    let more = "can read more dynamic entries than the size";
+    for (name, at, size, why) in [
+        ("cut-dynamic", header + 32, 16, more), // p_filesz
+        ("empty-dynamic", header + 32, 0, more),
+        (
+            "cut-names",
+            names + 8,
+            1,
+            "does not end in its string table",
+        ),
+    ] {
+        let mut bytes = good.clone();
+        bytes[at..][..8].copy_from_slice(&u64::to_le_bytes(size));
+        check(&app, name, &bytes, Some(why));
+        let path = tmp.path().join(name);
+        let permissions = std::fs::metadata(&app).unwrap().permissions();
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(
+            Command::new(&path)
+                .output()
+                .is_ok_and(|out| out.status.success()),
+            "{name}"
+        );
+    }
+}
+
 // A 64-bit little-endian file with these segments: p_type, p_offset, p_vaddr, p_filesz, p_memsz.
 fn segments(machine: u16, list: &[(u32, [u64; 4])]) -> Vec<u8> {
     let mut b = b"\x7fELF\x02\x01\x01".to_vec();

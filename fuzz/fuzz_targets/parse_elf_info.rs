@@ -58,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
     // run on the same input here.
     let _ = scratchsmith::resolver::symbol_versions(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
-        one_reading(data);
+        one_reading(data, info.needed.len());
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
         // names, and 1 MiB in all.
@@ -96,7 +96,9 @@ fuzz_target!(|data: &[u8]| {
 
 // A file that `parse_elf_info` accepts names one interpreter and one dynamic table, whichever of
 // several entries the kernel or a loader takes, and `lint` accepts it too.
-fn one_reading(data: &[u8]) {
+fn one_reading(data: &[u8], needed: usize) {
+    const DT_NEEDED: u64 = 1;
+    const DT_STRTAB: u64 = 5;
     const PT_LOAD: u32 = 1;
     const PT_DYNAMIC: u32 = 2;
     const PT_INTERP: u32 = 3;
@@ -121,16 +123,65 @@ fn one_reading(data: &[u8]) {
         kept.all(|path| !path.starts_with(b"/") || std::str::from_utf8(path).is_ok()),
         "{paths:?}"
     );
-    // A segment maps the table from its own offset.
-    let (offset, address, size) = tables.first().copied().unwrap_or_default();
-    let shift = address.wrapping_sub(offset);
-    let held = of(PT_LOAD).any(|ph| {
-        ph.p_vaddr.wrapping_sub(ph.p_offset) == shift
-            && ph.p_vaddr <= address
-            && address.saturating_add(size) <= ph.p_vaddr.saturating_add(ph.p_filesz)
-    });
-    assert!(
-        size == 0 || held || of(PT_LOAD).next().is_none(),
-        "{tables:?}"
-    );
+    // Of each segment: the place in the file, and in memory the start, the end of the bytes from the
+    // file and the end.
+    let loads: Vec<_> = of(PT_LOAD)
+        .map(|ph| {
+            let end = |size: u64| ph.p_vaddr.saturating_add(size);
+            (ph.p_offset, ph.p_vaddr, end(ph.p_filesz), end(ph.p_memsz))
+        })
+        .collect();
+    let Some(&(offset, address, size)) = tables.first().filter(|_| !loads.is_empty()) else {
+        return;
+    };
+    let last = loads
+        .iter()
+        .rfind(|(_, from, _, to)| (*from..*to).contains(&address));
+    if size == 0 {
+        assert!(last.is_some_and(|(_, from, filled, _)| from == filled));
+        return;
+    }
+    // Segments map both ends of the dynamic table and of the string table from their own offsets.
+    let held = |at: u64, offset: u64, size: u64| {
+        [0, size - 1].iter().all(|i| {
+            loads.iter().any(|(start, from, filled, _)| {
+                from.wrapping_sub(*start) == at.wrapping_sub(offset)
+                    && (*from..*filled).contains(&at.wrapping_add(*i))
+            })
+        })
+    };
+    assert!(held(address, offset, size), "{tables:?}");
+    let dynamic = elf.dynamic.as_ref().expect("a table");
+    let info = &dynamic.info;
+    let entry = dynamic.entries().filter(|e| e.d_tag == DT_STRTAB).last();
+    let strtab = entry.map_or(0, |e| e.d_val);
+    let names = info.strsz as u64;
+    assert!(names == 0 || held(strtab, info.strtab as u64, names));
+    // The table as a loader reads it, up to its DT_NULL or the end of the segment's bytes. If the
+    // names lie in the segments, none is missing.
+    if !(elf.is_64 && elf.little_endian) {
+        return;
+    }
+    let left = last.map_or(0, |(_, _, filled, _)| filled.saturating_sub(address));
+    let in_file = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).min(data.len());
+    let rest = &data[in_file(offset)..in_file(offset.saturating_add(left))];
+    let word = |raw: &[u8]| u64::from_le_bytes(raw.try_into().expect("8 bytes"));
+    let run: Vec<(u64, u64)> = rest
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|raw| (word(&raw[..8]), word(&raw[8..])))
+        .take_while(|(tag, _)| *tag != 0)
+        .collect();
+    let Some((_, strtab)) = run.iter().rfind(|(tag, _)| *tag == DT_STRTAB) else {
+        return;
+    };
+    let lowest = loads.iter().map(|(_, from, _, _)| *from).min();
+    let highest = loads.iter().map(|(_, _, _, to)| *to).max();
+    let places = lowest.unwrap_or(0)..highest.unwrap_or(0);
+    let wanted = || run.iter().filter(|(tag, _)| *tag == DT_NEEDED);
+    let lies_inside = |(_, at): &(u64, u64)| places.contains(&strtab.wrapping_add(*at));
+    if places.contains(strtab) && wanted().all(lies_inside) {
+        assert!(needed >= wanted().count(), "{needed} of {run:?}");
+    }
 }

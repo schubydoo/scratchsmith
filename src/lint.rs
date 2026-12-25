@@ -107,11 +107,7 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
             "its loader path (PT_INTERP) `{path}` is not UTF-8. Link it with another path"
         ));
     }
-    elf.dynamic_is_elsewhere().then(|| {
-        "the address and the file offset of its PT_DYNAMIC program header can lead to different \
-         bytes"
-            .into()
-    })
+    elf.tables_differ(bytes)
 }
 
 /// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF, or
