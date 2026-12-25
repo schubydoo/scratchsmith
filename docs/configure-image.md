@@ -242,9 +242,10 @@ library only from there, which can happen with an entry such as `/x/$ORIGIN/lib`
 path if a needed name with `$ORIGIN` does not start with `$ORIGIN/` or has another token.
 
 This check accepts the path with the prefix for every such file, and a bare `SRC` gives that path
-[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start,
-often with no warning that says so, or its pack can fail with `unresolved dependencies`, because its
-libraries belong at paths without the prefix.
+[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start, or its
+pack can fail with `unresolved dependencies`, because its libraries belong at paths without the
+prefix. If the loader there finds no copy of one, `pack`
+[warns](platforms.md#pack-against-a-sysroot).
 
 <details markdown="1">
 <summary markdown="block">
@@ -420,9 +421,8 @@ looks for a library by that name.
 Preserving a link never pulls its target into the image. You add the target yourself, with
 `--add-file`, or you accept a link that dangles. The packed binary is the exception: its real
 file is always staged, so a preserved link to it always resolves. Added files are staged in
-the order you list them, so list the target of a link before the link. If the target comes later,
-`copy-unsafe` and `skip-unsafe` treat it as outside the image. `preserve` keeps the link, which then
-works, but the pack still warns that it will dangle.
+the order you list them, `--add-binary` files last. With `copy-unsafe` or `skip-unsafe`, a target
+that comes after its link counts as outside the image. With `preserve`, it can come later.
 
 ## Stage a locale
 

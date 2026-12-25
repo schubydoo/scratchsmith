@@ -9,6 +9,7 @@ mod package_lookup;
 mod readable;
 mod tag;
 mod target;
+mod unfound;
 mod view;
 
 use self::add_binary::{add_binary_libs, loadable_dsts};
@@ -19,6 +20,7 @@ use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, repor
 use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
+use self::unfound::{Image, Loads};
 use self::view::View;
 use crate::display;
 use crate::image::{self, ImageConfig};
@@ -213,6 +215,8 @@ struct StagedRootfs {
     relative_needs: Vec<(PathBuf, String)>,
     /// See `token_needs`. Every sink checks them once everything is staged.
     token_needs: Vec<TokenNeed>,
+    /// See `Loads`.
+    loads: Option<Loads>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -362,8 +366,6 @@ fn build_rootfs(
         },
     )?;
     warnings.extend(warn_of_linked_name(&tree, opts, builds_image));
-    let interpreter = resolution.interpreter_path();
-    let libc = resolution.libc();
     let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
     clock.timings.stage_ms = millis(staging);
     Ok(StagedRootfs {
@@ -373,8 +375,9 @@ fn build_rootfs(
         will_not_start,
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
-        interpreter,
-        libc,
+        loads: Loads::new(&start, &added.binaries, &resolution, opts),
+        interpreter: resolution.interpreter_path(),
+        libc: resolution.libc(),
         bundled,
         added,
         clock,
@@ -510,6 +513,17 @@ fn workdir_warnings<'a>(
             display::printable(from.parent().unwrap_or(Path::new("/"))),
         ))
     })
+}
+
+fn unfound_warnings(
+    loads: Option<&Loads>,
+    dest: &Path,
+    workdir: Option<&str>,
+    opts: &PackOptions,
+) -> Vec<String> {
+    let env = &opts.image.env;
+    let image = Image { dest, workdir, env };
+    loads.map_or(Vec::new(), |loads| loads.warnings(&image))
 }
 
 // A warning when the kernel cannot open a relative PT_INTERP, which is staged under `/`.
@@ -1122,7 +1136,7 @@ enum Goes<'a> {
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
 // added files, locales, the locale warning, the package lookup, the `--packages image`
-// records, the max-size gate, then the SBOM and the scan --
+// records, the check for dangling links, the max-size gate, then the SBOM and the scan --
 // those two last because they read the staged tree, which is temporary for an image sink.
 //
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
@@ -1196,12 +1210,9 @@ fn finish_staging(
     if let (true, Some(owners)) = (selection.image, owners) {
         warnings.extend(keep_image_records(stage_records(owners), selection)?);
     }
+    warnings.extend(stager::dangling_links(dest, &opts.add_files));
     enforce_max_size(dest, opts.max_size)?;
-    let output = match goes {
-        Goes::To(output) => Some(output),
-        Goes::Stays { .. } => None,
-    };
-    if let Some(output) = output {
+    if let Goes::To(output) = goes {
         output.copy(dest, reads_tree, opts.sbom.as_ref())?;
     }
     timings.stage_ms += millis(staging);
@@ -1593,6 +1604,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         size,
         mut warnings,
         token_needs,
+        loads,
         interpreter,
         libc,
         bundled,
@@ -1614,6 +1626,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     )?;
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
+    warnings.extend(unfound_warnings(loads.as_ref(), dest, None, opts));
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -1691,6 +1704,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut will_not_start,
         relative_needs,
         token_needs,
+        loads,
         interpreter,
         libc,
         bundled,
@@ -1727,6 +1741,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
+    warnings.extend(unfound_warnings(loads.as_ref(), &dest, workdir, opts));
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -1984,23 +1999,42 @@ fn warn_of_linked_name(
     if !opts.image.entrypoint.is_empty() {
         return None;
     }
-    let warning = linked_name_warning(named, &tree.entrypoint, tree.named_linked, builds_image)?;
+    let keep = if tree.named_linked {
+        KeepLink::Kept
+    } else if opts.add_files.iter().any(|add| add.dst == *named) {
+        KeepLink::Taken("--add-file")
+    } else if opts.add_binaries.iter().any(|add| add.dst == *named) {
+        KeepLink::Taken("--add-binary")
+    } else {
+        KeepLink::Free
+    };
+    let warning = linked_name_warning(named, &tree.entrypoint, keep, builds_image)?;
     let line = linked_name_deprecation(named, &tree.entrypoint, builds_image);
     crate::stderr::line(format_args!("warning: {line}"));
     Some(warning)
+}
+
+// What `linked_name_warning` must advise so that the image has the named path, for `--entrypoint`.
+#[derive(Clone, Copy)]
+enum KeepLink {
+    // The tree has it: a link, or what was staged there.
+    Kept,
+    // `--symlinks` can keep the link.
+    Free,
+    // So it can, but only without the entry of this flag that lands there.
+    Taken(&'static str),
 }
 
 // A binary named by a link to a file of another name, such as `/usr/bin/id` to busybox. The
 // default entrypoint is the real path, so a program that acts on the name it runs as (busybox,
 // toybox, a single-binary coreutils) runs as itself there. A versioned name, such as `python3` for
 // `python3.13` or `clang` for `clang-18`, is the real name up to a digit, `.` or `-`, and is
-// no such program. `cc` for `ccache` is. `keeps_link` says the tree keeps the named path (a
-// link, or what was staged there), which `--entrypoint` can then name. With no image built
-// (`--no-build`), `--entrypoint` sets nothing, so the fix is for the image built from the tree.
+// no such program. `cc` for `ccache` is. With no image built (`--no-build`), `--entrypoint` sets
+// nothing, so the fix is for the image built from the tree.
 fn linked_name_warning(
     named: &Path,
     entrypoint: &Path,
-    keeps_link: bool,
+    keep: KeepLink,
     builds_image: bool,
 ) -> Option<String> {
     let (Some(name), Some(real)) = (named.file_name(), entrypoint.file_name()) else {
@@ -2020,19 +2054,22 @@ fn linked_name_warning(
     // would run when pasted.
     let fix = match (shell_word(named), builds_image) {
         (Some(word), true) => {
-            let flag = if keeps_link {
-                ""
-            } else {
-                "--symlinks copy-unsafe "
+            let (leave_out, flag) = match keep {
+                KeepLink::Kept => (String::new(), ""),
+                KeepLink::Free => (String::new(), "--symlinks copy-unsafe "),
+                KeepLink::Taken(by) => (
+                    format!("leave out the {by} entry for that path and "),
+                    "--symlinks copy-unsafe ",
+                ),
             };
-            format!("add `{flag}--entrypoint {word}`.")
+            format!("{leave_out}add `{flag}--entrypoint {word}`.")
         }
         // The entrypoint goes into an image config, not a shell, so the prose names the path
         // escaped, and only the command holds the shell word.
         (Some(word), false) => format!(
             "{}make {shown} the entrypoint of the image you build from this tree. \
              `--entrypoint {word}` stops this warning.",
-            keep_the_link(keeps_link)
+            keep_the_link(keep)
         ),
         (None, _) => {
             // An entrypoint is text, so a path that is not UTF-8 must get a UTF-8 path first.
@@ -2040,7 +2077,7 @@ fn linked_name_warning(
                 Some(_) => "",
                 None => "give the link a UTF-8 path, as an entrypoint is text, then ",
             };
-            let keep = keep_the_link(keeps_link);
+            let keep = keep_the_link(keep);
             if builds_image {
                 format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}")
             } else {
@@ -2084,11 +2121,12 @@ fn linked_name_deprecation(named: &Path, entrypoint: &Path, builds_image: bool) 
 const NO_COMMAND: &str =
     " The link's path holds characters that cannot be pasted safely, so no command is given.";
 
-fn keep_the_link(keeps_link: bool) -> &'static str {
-    if keeps_link {
-        ""
-    } else {
-        "keep the link with `--symlinks copy-unsafe` and "
+fn keep_the_link(keep: KeepLink) -> String {
+    const KEEP: &str = "keep the link with `--symlinks copy-unsafe` and ";
+    match keep {
+        KeepLink::Kept => String::new(),
+        KeepLink::Free => KEEP.to_string(),
+        KeepLink::Taken(by) => format!("leave out the {by} entry for that path, {KEEP}"),
     }
 }
 
@@ -3269,7 +3307,7 @@ mod tests {
         // TASK-564: `/usr/bin/id` to busybox. Copied, the image has no `/usr/bin/id`, so the
         // fix keeps the link as well.
         let (named, real) = (Path::new("/usr/bin/id"), Path::new("/bin/busybox"));
-        let copied = linked_name_warning(named, real, false, true).expect("a warning");
+        let copied = linked_name_warning(named, real, KeepLink::Free, true).expect("a warning");
         assert!(
             copied.starts_with("/usr/bin/id is a link to /bin/busybox, and the image runs"),
             "{copied}"
@@ -3278,13 +3316,13 @@ mod tests {
             copied.contains("add `--symlinks copy-unsafe --entrypoint /usr/bin/id`"),
             "{copied}"
         );
-        let kept = linked_name_warning(named, real, true, true).expect("a warning");
+        let kept = linked_name_warning(named, real, KeepLink::Kept, true).expect("a warning");
         assert!(kept.contains("add `--entrypoint /usr/bin/id`"), "{kept}");
         // TASK-586: the 3.0 default is in every form of the warning.
         let next = " In 3.0, the default entrypoint becomes /usr/bin/id.";
         assert!(copied.ends_with(next) && kept.ends_with(next), "{kept}");
         // TASK-615: `--no-build` builds no image, so the warning names none it runs.
-        let staged = linked_name_warning(named, real, false, false).expect("a warning");
+        let staged = linked_name_warning(named, real, KeepLink::Free, false).expect("a warning");
         assert!(
             staged.starts_with("/usr/bin/id is a link to /bin/busybox, and the staged entrypoint"),
             "{staged}"
@@ -3304,20 +3342,24 @@ mod tests {
                 Path::new("/usr/bin").join(to),
             );
             assert_eq!(
-                linked_name_warning(&link, &to, false, true),
+                linked_name_warning(&link, &to, KeepLink::Free, true),
                 None,
                 "{link:?}"
             );
         }
-        assert_eq!(linked_name_warning(real, real, false, true), None);
+        assert_eq!(linked_name_warning(real, real, KeepLink::Free, true), None);
         // A name the real one only starts with is another program, such as ccache's `cc`.
         let cc = Path::new("/usr/lib/ccache/cc");
-        assert!(linked_name_warning(cc, Path::new("/usr/bin/ccache"), true, true).is_some());
+        assert!(
+            linked_name_warning(cc, Path::new("/usr/bin/ccache"), KeepLink::Kept, true).is_some()
+        );
         // A name from the file system is escaped, as every printed path is.
-        let odd = linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, false, true).unwrap();
+        let odd =
+            linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, KeepLink::Free, true).unwrap();
         assert!(!odd.contains('\x1b'), "{odd}");
         // TASK-587: the fix is one shell word, so a path with a space pastes.
-        let spaced = linked_name_warning(Path::new("/my apps/id"), real, true, true).unwrap();
+        let spaced =
+            linked_name_warning(Path::new("/my apps/id"), real, KeepLink::Kept, true).unwrap();
         assert!(
             spaced.contains("add `--entrypoint '/my apps/id'`"),
             "{spaced}"
@@ -3343,10 +3385,14 @@ mod tests {
         let banged = Path::new("/srv/a!!b/id");
         let dquoted = Path::new("/srv/\"x\"/id");
         for named in [lossy, broken, fish, ticked, quoted, banged, dquoted] {
-            for (keeps_link, builds_image) in
-                [(false, true), (true, true), (false, false), (true, false)]
-            {
-                let w = linked_name_warning(named, real, keeps_link, builds_image).unwrap();
+            for (keep, builds_image) in [
+                (KeepLink::Free, true),
+                (KeepLink::Taken("--add-file"), true),
+                (KeepLink::Kept, true),
+                (KeepLink::Free, false),
+                (KeepLink::Kept, false),
+            ] {
+                let w = linked_name_warning(named, real, keep, builds_image).unwrap();
                 // Backticks only ever hold a flag, never a path.
                 let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
                 assert!(spans.iter().all(|s| *s == "--symlinks copy-unsafe"), "{w}");
@@ -3365,7 +3411,7 @@ mod tests {
         }
         // The whole message for one refused name, so no new span can slip in.
         assert_eq!(
-            linked_name_warning(quoted, real, false, false).unwrap(),
+            linked_name_warning(quoted, real, KeepLink::Free, false).unwrap(),
             "/srv/\\';touch /tmp/PWNED;\\'/id is a link to /bin/busybox, and the staged entrypoint \
              is /bin/busybox. A program that acts on the name it runs as, such as busybox, runs as \
              busybox when that is the entrypoint. To run it as id, keep the link with \
@@ -3385,16 +3431,16 @@ mod tests {
         let w = linked_name_warning(
             Path::new("/usr/bin/id"),
             Path::new("/opt/`x`/busybox"),
-            true,
+            KeepLink::Kept,
             true,
         )
         .unwrap();
         let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
         assert_eq!(spans, ["--entrypoint /usr/bin/id"], "{w}");
         // A name that pastes keeps its command, quoted so its space is part of the word.
-        let w = linked_name_warning(Path::new("/my apps/id"), real, true, true).unwrap();
+        let w = linked_name_warning(Path::new("/my apps/id"), real, KeepLink::Kept, true).unwrap();
         assert!(w.contains("add `--entrypoint '/my apps/id'`."), "{w}");
-        let w = linked_name_warning(Path::new("/my apps/id"), real, true, false).unwrap();
+        let w = linked_name_warning(Path::new("/my apps/id"), real, KeepLink::Kept, false).unwrap();
         // The entrypoint goes into an image config, not a shell, so the prose names the path
         // escaped, and only the command span holds the shell word.
         assert!(

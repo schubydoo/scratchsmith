@@ -5,7 +5,8 @@
 //! Fuzz the foreign-arch loader cache writer. `ldcache::build` scans a staged tree whose
 //! libraries came from a `--sysroot`, so their bytes, names and links are untrusted: it reads
 //! each library's `DT_SONAME` and makes a link named for it. A crafted tree must never panic,
-//! write outside the root, or produce a cache that does not read back.
+//! write outside the root, or produce a cache that does not read back. `ldcache::index` also reads
+//! a cache that the user or the root supplies, so it takes any bytes.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,21 @@ struct Tree {
     files: Vec<File>,
     links: Vec<Link>,
     conf: Vec<u8>,
+    // What stands before a cache, such as one of the old format, and the bytes after the magic.
+    before: Vec<u8>,
+    cache: Vec<u8>,
+}
+
+const MAGIC: &[u8] = b"glibc-ld.so.cache1.1";
+
+fn check_index(bytes: &[u8]) {
+    let Ok(paths) = scratchsmith::ldcache::index(bytes) else {
+        return;
+    };
+    for (name, paths) in paths {
+        assert!(name.len() <= 255 && !paths.is_empty());
+        assert!(paths.iter().all(|path| path.len() <= 4096));
+    }
 }
 
 fn safe_name(raw: &str) -> Option<&str> {
@@ -51,6 +67,8 @@ fn dir_of(root: &Path, i: u8) -> PathBuf {
 }
 
 fuzz_target!(|tree: Tree| {
+    check_index(&tree.cache);
+    check_index(&[&tree.before, MAGIC, &tree.cache].concat());
     let Ok(tmp) = tempfile::tempdir() else {
         return;
     };
@@ -94,7 +112,16 @@ fuzz_target!(|tree: Tree| {
     };
     if let Ok(cache) = scratchsmith::ldcache::build(&root, &conf, machine) {
         let entries = scratchsmith::ldcache::parse(&cache).expect("the cache reads back");
+        // The first magic starts the cache.
+        let before = tree.before.iter().filter(|b| **b != b'g');
+        let shifted: Vec<u8> = before.copied().chain(cache).collect();
+        let paths = scratchsmith::ldcache::index(&shifted).expect("the cache is found");
         for entry in entries {
+            // The names and paths of this tree are short enough to be listed.
+            assert!(
+                paths[&entry.soname[..]].contains(&&entry.path[..]),
+                "{entry:?}"
+            );
             assert!(entry.path.starts_with(b"/"), "{entry:?}");
             assert!(!entry.soname.contains(&b'/'), "{entry:?}");
         }
