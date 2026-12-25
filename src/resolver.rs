@@ -4785,9 +4785,10 @@ fn walk_links(root: &Path, rel: &Path, stop_in: Option<&Path>) -> Option<PathBuf
 }
 
 /// Where a file named on the command line really is, when it may lie under the `--sysroot`
-/// root (TASK-331, TASK-339). A path under `root` is walked as [`canonical_in`] walks it, so a
-/// link in the root cannot lead to a host file. Any other path, and every path with `root` at
-/// `/` (the host), is the host's walk. `None` when it is missing.
+/// root (TASK-331, TASK-339). A path under `root`, or one that a link in `root` leads out again, is
+/// walked as [`canonical_in`] walks it, so a link in the root cannot lead to a host file. Any other
+/// path, and every path with `root` at `/` (the host), is the host's walk. `None` when it is
+/// missing.
 #[must_use]
 pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     match under_root(root, path) {
@@ -4796,9 +4797,9 @@ pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Why a path under the `--sysroot` root names no file, for an error, and what to do.
-pub(crate) const NOT_IN_ROOT: &str = "it is not in the --sysroot root, or a link in the root \
-                                      leads outside it, so give the path of the file itself";
+/// Why a path under the `--sysroot` root names no file, for an error.
+pub(crate) const NOT_IN_ROOT: &str =
+    "it is not in the --sysroot root, or a link in the root leads outside it";
 
 /// [`locate_in`] for a file that must exist, with the error that names it.
 ///
@@ -4808,8 +4809,12 @@ pub(crate) const NOT_IN_ROOT: &str = "it is not in the --sysroot root, or a link
 /// the root, so a link whose target is not there, or a link loop, counts as missing.
 pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     match under_root(root, path) {
-        Some(abs) => canonical_in(root, &abs)
-            .ok_or_else(|| anyhow::anyhow!("locating {}: {NOT_IN_ROOT}", printable(path))),
+        Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
+            anyhow::anyhow!(
+                "locating {}: {NOT_IN_ROOT}. If it is a link, give the path of the file itself",
+                printable(path)
+            )
+        }),
         None => {
             std::fs::canonicalize(path).with_context(|| format!("locating {}", printable(path)))
         }
@@ -4818,7 +4823,8 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
 
 /// The path the user named for a file under the `--sysroot` root, with its directory walked in
 /// the root and its own name kept, for the link back to the binary at the name the user typed.
-/// `None` when the path is not under the root, or its directory is not in it.
+/// `None` when the path is not under the root and no link in the root leads its directory out again,
+/// or when its directory is not in the root.
 #[must_use]
 pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
     let abs = entry_under_root(root, path)?;
@@ -4849,7 +4855,7 @@ fn link_in(root: &Path, path: &Path) -> Option<PathBuf> {
     walk_links(Path::new("/"), path, Some(root))
 }
 
-// The walk of `under_root`. `led_out` spells a path that no ancestor lands in the root.
+// The walk of `under_root`. `led_out` spells the path when no ancestor lands in the root.
 fn spelled_from(
     root: &Path,
     path: &Path,

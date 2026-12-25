@@ -969,7 +969,8 @@ fn a_sysroot_never_falls_back_to_the_host_walk() {
     );
 }
 
-// TASK-873: a host link can name a link in the root. From there on the path is walked in the root.
+// TASK-873: a host link can name a link in the root. If that one leads out, the path is walked in the
+// root from there.
 #[test]
 fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
     use std::os::unix::fs::symlink;
@@ -980,7 +981,7 @@ fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
         touch(&base.join(file));
     }
     let host_app = host.join("app");
-    // Each entry of the root leads the host's walk to a file outside it.
+    // Each entry leads the host's walk out of the root, or loops.
     symlink(&host_app, root.join("bin/abs")).unwrap();
     symlink("../../host/app", root.join("bin/up")).unwrap();
     symlink(host.join("dir"), root.join("dir")).unwrap();
@@ -1008,7 +1009,10 @@ fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
             let err = locate(&root, &typed).unwrap_err().to_string();
             assert_eq!(
                 err,
-                format!("locating {}: {NOT_IN_ROOT}", typed.display()),
+                format!(
+                    "locating {}: {NOT_IN_ROOT}. If it is a link, give the path of the file itself",
+                    typed.display()
+                ),
                 "{to}"
             );
             assert_eq!(locate_in(&root, &typed), None, "{to}");

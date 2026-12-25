@@ -528,12 +528,11 @@ with no swap. This was the case for a kept link under a directory in the root th
 place the root lacks. Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree
 of the target system, where such a link is broken anyway.
 
-A link of your own: through 2.7.3, if the path of the binary, an `--add-binary` or an `--add-file`
-went through a link outside the root to a link in the root, and that link led out of the root,
-`pack` took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is
-taken, as for a path under the root. If the root does not have it, the command fails with exit `1`.
-If you want the host's file, give its own path. A path that leads back into the root is read as
-before.
+A link of your own: through 2.7.3, the path of the binary, an `--add-binary` or an `--add-file` could
+go through a link outside the root to a link in the root. If that link led out of the root, `pack`
+took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is taken,
+or the command fails with exit `1` if the root does not have it. If you want the host's file, give
+its own path.
 
 </details>
 

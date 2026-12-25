@@ -138,8 +138,8 @@ fn an_add_file_through_a_host_alias_of_the_root_reads_the_root() {
     assert_eq!(placed, None, "a host link was placed");
     let msg = format!("{:#}", result.unwrap_err());
     assert!(msg.contains("a link in the root leads outside it"), "{msg}");
-    // The same through a host link to the directory. The user's own link to a link in the root is
-    // kept, as any link outside the root is, and copied only from the root.
+    // The same through a host link to the directory. The user's own link to a link that leads out of
+    // the root is kept, and copied only from the root.
     std::os::unix::fs::symlink(root.join("a"), base.join("dir")).unwrap();
     std::os::unix::fs::symlink(root.join("a/l"), base.join("mine")).unwrap();
     let stage = |src: &str, dst: &str, mode| {

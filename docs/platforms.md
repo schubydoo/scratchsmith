@@ -113,9 +113,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   of the build [until 3.0](deprecations.md#go-relative-include).
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link under `DIR` on one of these
-  paths is followed as a chroot into `DIR` follows it, also if your own link leads there. An
-  absolute link starts again at `DIR`, and `..` stops there, so no host file ships. If `DIR` does not
-  have the target of such a link, `pack` or `graph` fails with exit `1`.
+  paths is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and
+  `..` stops there, so no host file ships. If `DIR` does not have the target of such a link, `pack`
+  or `graph` fails with exit `1`. The same holds if your own link leads to a link under `DIR`, unless
+  the host finds a file in `DIR` there: then that file is taken.
 - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
   directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
   hints and warnings about such copies follow links the same way. So a link under `DIR` that
