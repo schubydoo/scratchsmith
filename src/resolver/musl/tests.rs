@@ -734,19 +734,33 @@ fn origin_expands_in_one_pass() {
         &obj,
         Path::new("/srv/$ORIGIN/exe"),
         Path::new("/srv/$ORIGIN"),
-        false,
+        Path::new(""),
         Path::new("/"),
         &mut notes,
     );
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(
-        dirs,
+        dirs.dirs,
         [
             PathBuf::from("/srv/$ORIGIN/a"),
             PathBuf::from("/srv/$ORIGINx"),
             PathBuf::from("/b"),
         ]
     );
+}
+
+// TASK-851. The walk searches `/` for `/app`, and musl's text of the entry is empty.
+#[test]
+fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
+    let root = Path::new("/");
+    for (app, opened) in [("/app", ""), ("/b/app", "/b")] {
+        let app = Path::new(app);
+        let (dir, origin) = (app.parent().unwrap(), program_origin(root, app));
+        let obj = bin(&[], &[], &["$ORIGIN"]);
+        let path = musl_object_dirs(&obj, app, dir, &origin, root, &mut Vec::new());
+        assert_eq!(path.dirs, [dir], "{app:?}");
+        assert_eq!(expand(&path.raw, &path.opened).unwrap(), opened);
+    }
 }
 
 #[test]
