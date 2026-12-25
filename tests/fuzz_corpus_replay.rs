@@ -90,6 +90,17 @@ fn replay_trace_log() {
 
 #[test]
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_grype_config() {
+    for b in corpus("grype_config") {
+        // The first byte is the target's pick. No asserts.
+        let (pick, text) = b.split_first().unwrap_or((&0, &[]));
+        let kind = ["yaml", "json", "toml"][usize::from(pick % 3)];
+        let _ = scratchsmith::supplychain::project_threshold(kind, &String::from_utf8_lossy(text));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_rpm_headers() {
     for b in corpus("rpm_headers") {
         let _ = scratchsmith::rpm::header_names(&b);
