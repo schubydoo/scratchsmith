@@ -241,7 +241,8 @@ impl<'a> Elf<'a> {
     }
 
     /// Whether a loader reads on past a dynamic table that holds no `DT_NULL`, to entries that it
-    /// can use.
+    /// can use. This reader follows it only to the end of the segment's bytes in the file. An entry
+    /// that they cut, or a run that they do not end, is refused, unless only zeros can follow.
     fn reads_on(&self, bytes: &[u8], table: &ProgramHeader) -> bool {
         let Some(dynamic) = &self.dynamic else {
             return false;
@@ -259,45 +260,33 @@ impl<'a> Elf<'a> {
             return false;
         };
         let filled = end(holder, holder.p_filesz);
+        let rest = bytes.get(at(table.p_offset)..).unwrap_or_default();
+        let rest = &rest[..rest.len().min(at(filled - table.p_vaddr))];
+        let run = || {
+            let entry = |raw: &[u8]| {
+                let mut whole = [0; 16];
+                whole[..raw.len()].copy_from_slice(raw);
+                dynamic_entry(&whole[..size], dynamic.ctx)
+            };
+            let entries = rest.chunks(size).map(entry);
+            entries.take_while(|entry| entry.d_tag != dynamic::DT_NULL)
+        };
+        let count = run().count();
+        let to = (count + 1) * size;
+        // The holder's own zeros can end the run, up to its last page, if no other segment is there.
+        let stop = end(table, to as u64);
         let zeroes = holder.p_memsz > holder.p_filesz && holder.is_write();
-        self.page_sizes().iter().any(|page| {
-            // The rest of the last page is zero, or holds the next bytes of the file.
-            let stop = if zeroes {
-                filled
-            } else {
-                filled.div_ceil(*page).saturating_mul(*page)
-            };
-            let entry = |i: usize| {
-                let from = (i * size) as u64;
-                let left = stop
-                    .checked_sub(end(table, from))
-                    .filter(|left| *left != 0)?;
-                let start = at(table.p_offset.saturating_add(from));
-                let rest = bytes.get(start..).unwrap_or_default().iter();
-                let mut raw = [0; 16];
-                for (to, byte) in raw[..size].iter_mut().zip(rest.take(at(left))) {
-                    *to = *byte;
-                }
-                Some(dynamic_entry(&raw[..size], dynamic.ctx))
-            };
-            let is_end = |entry: &Dyn| entry.d_tag == dynamic::DT_NULL;
-            let run = || (0..).map_while(entry).take_while(|entry| !is_end(entry));
-            let count = run().count();
-            let to = ((count + 1) * size) as u64;
-            // Another segment, or the file that musl leaves mapped between two, can follow. Zeros of
-            // the holder's own follow if it has them and no other segment is there.
-            let follows = |ph: &&ProgramHeader| {
-                let at_stop = ph.p_vaddr / page * page <= stop && !std::ptr::eq(*ph, *holder);
-                end(ph, ph.p_memsz) > stop && (!zeroes || at_stop)
-            };
-            end(table, to) > stop && loads.iter().any(follows)
-                || count > read && run().any(|entry| counts(&entry)) && self.has_places(bytes, run)
-                || self.is_elsewhere(
-                    table.p_vaddr,
-                    table.p_offset,
-                    to.min(filled - table.p_vaddr),
-                )
-        })
+        let is_zero = |page: &u64| {
+            let pages = |ph: &ProgramHeader| ph.p_vaddr / page..end(ph, ph.p_memsz).div_ceil(*page);
+            let (first, past) = (filled / page, stop.div_ceil(*page));
+            let is_there = |ph: &&ProgramHeader| pages(ph).start < past && first < pages(ph).end;
+            zeroes
+                && past <= pages(holder).end
+                && loads.iter().filter(|ph| is_there(ph)).count() == 1
+        };
+        to > rest.len() && !self.page_sizes().iter().all(is_zero)
+            || count > read && run().any(|entry| counts(&entry)) && self.has_places(bytes, run)
+            || self.is_elsewhere(table.p_vaddr, table.p_offset, to.min(rest.len()) as u64)
     }
 
     /// Whether the names of these entries lie in the segments, so that a loader can go on with them.
@@ -308,9 +297,11 @@ impl<'a> Elf<'a> {
         I: Iterator<Item = Dyn>,
     {
         let loads = self.loads();
-        let lowest = loads.iter().map(|ph| ph.p_vaddr).min().unwrap_or(0);
-        let highest = loads.iter().map(|ph| end(ph, ph.p_memsz)).max();
-        let places = lowest..highest.unwrap_or(0);
+        // A loader maps whole pages, of 64 KiB at most.
+        let page = |address: u64| address / 0x1_0000;
+        let lowest = loads.iter().map(|ph| page(ph.p_vaddr)).min();
+        let highest = loads.iter().map(|ph| page(end(ph, ph.p_memsz))).max();
+        let pages = lowest.unwrap_or(1)..=highest.unwrap_or(0);
         let is = |tag| move |entry: &Dyn| entry.d_tag == tag;
         let table = entries().filter(is(dynamic::DT_STRTAB)).last();
         let word = if self.is_64 {
@@ -325,8 +316,8 @@ impl<'a> Elf<'a> {
         if table.is_some() {
             // Its own address need not lie there, and a stray DT_SONAME is no sign of a real table.
             let used = |entry: Dyn| counts(&entry) && entry.d_tag != dynamic::DT_SONAME;
-            return names.all(|name| places.contains(&name))
-                && (places.contains(&start) || entries().any(used));
+            return names.all(|name| pages.contains(&page(name)))
+                && (pages.contains(&page(start)) || entries().any(used));
         }
         let is_text = |name: u64| {
             let holds = |ph: &&&ProgramHeader| ph.p_vaddr <= name && name < end(ph, ph.p_filesz);
@@ -767,6 +758,124 @@ pub fn assert_reads_as_goblin(bytes: &[u8]) {
     );
 }
 
+/// For the tests and the fuzz targets, not a stable API: panics if this reader accepts the dynamic
+/// table of `bytes`, and the kernel with glibc, glibc alone or musl reads other names or flags in it.
+///
+/// # Panics
+///
+/// See above.
+#[doc(hidden)]
+pub fn assert_loaders_read_the_same(bytes: &[u8]) {
+    let Ok(elf) = Elf::parse(bytes) else { return };
+    let is_dynamic = |ph: &&ProgramHeader| ph.p_type == program_header::PT_DYNAMIC;
+    let table = elf.program_headers.iter().find(is_dynamic);
+    let (Some(dynamic), Some(table)) = (&elf.dynamic, table) else {
+        return;
+    };
+    if elf.ambiguous_entry(bytes).is_some() || elf.tables_differ(bytes).is_some() {
+        return;
+    }
+    let size = Dyn::size(dynamic.ctx.container);
+    let strtab = |run: &[Dyn]| {
+        let mut entries = run.iter().rev();
+        entries
+            .find(|entry| entry.d_tag == dynamic::DT_STRTAB)
+            .map(|entry| entry.d_val)
+    };
+    let used = |run: &[Dyn]| -> Vec<(u64, u64)> {
+        let used = run.iter().filter(|entry| counts(entry));
+        used.map(|entry| (entry.d_tag, entry.d_val)).collect()
+    };
+    let ours: Vec<Dyn> = dynamic.entries().collect();
+    let loads = elf.loads();
+    for loader in [Loader::Kernel, Loader::Glibc, Loader::Musl] {
+        // `pack` takes musl on x86_64 only.
+        if loader == Loader::Musl && elf.header.e_machine != header::EM_X86_64 {
+            continue;
+        }
+        for page in elf.page_sizes() {
+            let byte = |address| loader.byte(&loads, bytes, *page, address);
+            let entry = |i: usize| {
+                let start = table.p_vaddr.checked_add((i * size) as u64)?;
+                let raw: Option<Vec<u8>> = (0..size as u64)
+                    .map(|n| byte(start.checked_add(n)?))
+                    .collect();
+                Some(dynamic_entry(&raw?, dynamic.ctx))
+            };
+            let run: Option<Vec<Dyn>> = (0..)
+                .map(entry)
+                .take_while(|entry| {
+                    entry
+                        .as_ref()
+                        .is_none_or(|entry| entry.d_tag != dynamic::DT_NULL)
+                })
+                .collect();
+            // A loader stops at memory that is not there, and glibc without a string table. What musl
+            // then reads is not checked here.
+            let Some(run) = run else { continue };
+            let Some(start) = strtab(&run) else { continue };
+            let mut names = run.iter().filter(|entry| is_name(entry));
+            if names.all(|entry| byte(start.wrapping_add(entry.d_val)).is_some()) {
+                let same = used(&run) == used(&ours)
+                    && (used(&run).is_empty() || strtab(&ours) == Some(start));
+                assert!(same, "{loader:?}, {page:#x}: {run:?}, {ours:?}, {loads:?}");
+            }
+        }
+    }
+}
+
+// What maps a file into memory: the kernel a program, glibc or musl a library.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Loader {
+    Kernel,
+    Glibc,
+    Musl,
+}
+
+impl Loader {
+    // The byte at `address`, if there is one. The last segment that maps its page brings it.
+    fn byte(self, loads: &[&ProgramHeader], bytes: &[u8], page: u64, address: u64) -> Option<u8> {
+        let musl = self == Loader::Musl;
+        let first = |ph: &ProgramHeader| ph.p_vaddr / page;
+        let past = |address: u64| address.div_ceil(page);
+        let fits = |ph: &&ProgramHeader| moved_by(ph).is_multiple_of(page);
+        // Only musl loads a segment that does not fit its page.
+        if !musl && !loads.iter().all(fits) {
+            return None;
+        }
+        let from_file = |ph: &ProgramHeader| {
+            let place = (ph.p_offset / page * page).checked_add(address - first(ph) * page)?;
+            // The file's last page ends with zeros, and there is none after it.
+            (place / page < past(bytes.len() as u64))
+                .then(|| bytes.get(at(place)).map_or(0, |byte| *byte))
+        };
+        // musl maps the file once from the lowest page to the highest, and no segment there again.
+        let lowest = loads.iter().min_by_key(|ph| ph.p_vaddr)?;
+        for ph in loads.iter().rev() {
+            let size = if musl {
+                ph.p_memsz
+            } else {
+                ph.p_memsz.max(ph.p_filesz)
+            };
+            if !(first(ph)..past(end(ph, size))).contains(&(address / page)) {
+                continue;
+            }
+            let zeroes = ph.p_memsz > ph.p_filesz && (!musl || ph.is_write());
+            if zeroes && address >= end(ph, ph.p_filesz)
+                || self == Loader::Kernel && ph.p_filesz == 0
+            {
+                return Some(0);
+            }
+            if !musl || first(ph) != first(lowest) {
+                return from_file(ph);
+            }
+        }
+        let highest = loads.iter().map(|ph| past(end(ph, ph.p_memsz))).max()?;
+        let mapped = musl && (first(lowest)..highest).contains(&(address / page));
+        mapped.then(|| from_file(lowest)).flatten()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,6 +1167,14 @@ mod tests {
     // What `tables_differ` says of a file with these entries, two symbols, and a name table that
     // crosses the end of a page.
     fn verdict(segments: &[Segment], entries: &[[u64; 2]]) -> Option<String> {
+        let file = file(segments, &[(0x4100, entries)]);
+        assert_reads_as_goblin(&file);
+        assert_loaders_read_the_same(&file);
+        Elf::parse(&file).unwrap().tables_differ(&file)
+    }
+
+    // The file of `verdict`, with a list of entries at each of these places.
+    fn file(segments: &[Segment], tables: &[(usize, &[[u64; 2]])]) -> Vec<u8> {
         let mut file = vec![0; 0x8000];
         let mut write = |at: usize, size: usize, values: &[u64]| {
             let mut raw = Vec::new();
@@ -1072,12 +1189,13 @@ mod tests {
             write(72 + i * 56, 8, &[*offset, *address, 0, *size, *memory, 8]);
         }
         write(0x2400, 4, &[1, 2, 0, 0, 0]);
-        write(0x4100, 8, &entries.concat());
+        for (at, entries) in tables {
+            write(*at, 8, &entries.concat());
+        }
         file[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         file[0x1ffc..0x2005].copy_from_slice(b"\0liba.so\0");
         file[0x300..0x305].copy_from_slice(b"liba\0");
-        assert_reads_as_goblin(&file);
-        Elf::parse(&file).unwrap().tables_differ(&file)
+        file
     }
 
     #[test]
@@ -1150,6 +1268,9 @@ mod tests {
                 "{entry:?}"
             );
         }
+        // A name past the size of the last segment, but on its page.
+        let past = [[0x7123_4567, 3], [5, 0x1ffc], [1, 0x4a00 - 0x1ffc], [0, 0]];
+        assert!(told(&[HEAD, NAMES, DATA, sized(16)], &past));
         // Without an entry that counts, it can be a separate debug file.
         let entries = [[0x7123_4567, 3], [5, 0x1ffc], [12, 0x1000], [0, 0]];
         assert!(!told(&[HEAD, NAMES, DATA, sized(16)], &entries));
@@ -1164,7 +1285,7 @@ mod tests {
             (0x1200, 0x7000, false),
             (0x1200, 0x5000, true),
             (0x1000, 0x5000, true),
-            (0x1000, 0x2000, false),
+            (0x1000, 0x2000, true),
         ] {
             let data = (1, 6, [0x4000, 0x4000, 0x1000, memory]);
             let next = (1, 6, [0x6000, next, 0x100, 0x100]);
@@ -1174,6 +1295,62 @@ mod tests {
                 "{next:?}"
             );
         }
+    }
+
+    // Each end of the segment's bytes around two entries and the end of a page, with and without
+    // zeros and another segment after it, against the memory that a loader maps.
+    #[test]
+    fn a_run_of_entries_that_leaves_the_bytes_of_its_segment_is_told() {
+        const JUNK: [u64; 2] = [0x7123_4567, 3];
+        const NAMED: [[u64; 2]; 2] = [[5, 0x1ffc], [1, 1]];
+        let more = [NAMED[0], NAMED[1], [0, 0]].repeat(80);
+        let mut accepted = 0;
+        for shift in [0, 8] {
+            let start = 0x4fc0 + shift;
+            for own in [
+                &[JUNK; 7][..],
+                &[JUNK, JUNK, [0, 0], NAMED[0], NAMED[1]],
+                &[JUNK, JUNK, JUNK, NAMED[0], NAMED[1], NAMED[1]],
+            ] {
+                // The other segments bring entries at the same steps, to the same page or the next.
+                let tables = [
+                    (start, own),
+                    (0x6000 + shift, &more),
+                    (0x7000 + shift, &more),
+                ];
+                for (other, offset, len) in [
+                    (0, 0, 0),
+                    (0x4000, 0x6000, 0x800),
+                    (0x4fe0, 0x6fe0, 0x10),
+                    (0x4fe0, 0x4fe0, 0x10),
+                    (0x5000, 0x6000, 0x800),
+                    (0x5000, 0x5000, 8),
+                    (0x6000, 0x6000, 0x800),
+                ] {
+                    let other = (1, 6, [offset, other, len, len]);
+                    for (filled, more) in (start as u64 + 16..0x5014)
+                        .flat_map(|n| [0, 1, 8, 16, 0x1000].map(|m| (n, m)))
+                    {
+                        for flags in [4, 6] {
+                            let size = filled - 0x4000;
+                            let data = (1, flags, [0x4000, 0x4000, size, size + more]);
+                            let table = (2, 6, [start as u64, start as u64, 16, 16]);
+                            for segments in [
+                                [HEAD, NAMES, data, other, table],
+                                [HEAD, NAMES, other, data, table],
+                            ] {
+                                let file = file(&segments, &tables);
+                                assert_loaders_read_the_same(&file);
+                                accepted += usize::from(
+                                    Elf::parse(&file).unwrap().tables_differ(&file).is_none(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(accepted > 1000, "{accepted}");
     }
 
     #[test]

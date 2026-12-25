@@ -58,7 +58,8 @@ fuzz_target!(|data: &[u8]| {
     // run on the same input here.
     let _ = scratchsmith::resolver::symbol_versions(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
-        one_reading(data, info.needed.len());
+        one_reading(data);
+        scratchsmith::elf::assert_loaders_read_the_same(data);
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
         // names, and 1 MiB in all.
@@ -96,8 +97,7 @@ fuzz_target!(|data: &[u8]| {
 
 // A file that `parse_elf_info` accepts names one interpreter and one dynamic table, whichever of
 // several entries the kernel or a loader takes, and `lint` accepts it too.
-fn one_reading(data: &[u8], needed: usize) {
-    const DT_NEEDED: u64 = 1;
+fn one_reading(data: &[u8]) {
     const DT_STRTAB: u64 = 5;
     const PT_LOAD: u32 = 1;
     const PT_DYNAMIC: u32 = 2;
@@ -157,31 +157,4 @@ fn one_reading(data: &[u8], needed: usize) {
     let strtab = entry.map_or(0, |e| e.d_val);
     let names = info.strsz as u64;
     assert!(names == 0 || held(strtab, info.strtab as u64, names));
-    // The table as a loader reads it, up to its DT_NULL or the end of the segment's bytes. If the
-    // names lie in the segments, none is missing.
-    if !(elf.is_64 && elf.little_endian) {
-        return;
-    }
-    let left = last.map_or(0, |(_, _, filled, _)| filled.saturating_sub(address));
-    let in_file = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).min(data.len());
-    let rest = &data[in_file(offset)..in_file(offset.saturating_add(left))];
-    let word = |raw: &[u8]| u64::from_le_bytes(raw.try_into().expect("8 bytes"));
-    let run: Vec<(u64, u64)> = rest
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|raw| (word(&raw[..8]), word(&raw[8..])))
-        .take_while(|(tag, _)| *tag != 0)
-        .collect();
-    let Some((_, strtab)) = run.iter().rfind(|(tag, _)| *tag == DT_STRTAB) else {
-        return;
-    };
-    let lowest = loads.iter().map(|(_, from, _, _)| *from).min();
-    let highest = loads.iter().map(|(_, _, _, to)| *to).max();
-    let places = lowest.unwrap_or(0)..highest.unwrap_or(0);
-    let wanted = || run.iter().filter(|(tag, _)| *tag == DT_NEEDED);
-    let lies_inside = |(_, at): &(u64, u64)| places.contains(&strtab.wrapping_add(*at));
-    if wanted().all(lies_inside) {
-        assert!(needed >= wanted().count(), "{needed} of {run:?}");
-    }
 }
