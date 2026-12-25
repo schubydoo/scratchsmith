@@ -2992,7 +2992,7 @@ as fields of a 32-bit header. If it has debug info or symbols to remove, run <co
   names a file that the root does not have fails the pack with exit <code>1</code>, and so does such a
   binary in <code>graph</code>.</li>
 <li>A relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>).</li>
-<li><code>$ORIGIN</code> reads the root's own directory.</li>
+<li>For a glibc program, <code>$ORIGIN</code> reads the root's own directory.</li>
 </ul>
 <p>A root is a tree of the target system, where a link that names a host file is broken anyway. But a link
 that you made by its host path, such as <code>/srv/root/app -&gt; /srv/root/bin/app</code>, did pack before. Make it

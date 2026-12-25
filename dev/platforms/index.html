@@ -1247,7 +1247,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   top of <code>DIR</code>, or a library there that is needed as <code>/liba.so</code>, <code>$ORIGIN</code> is empty. So <code>$ORIGIN-x</code>
   is a relative path, and <code>graph</code> does not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, <code>graph</code>
   still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
-  same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read.</p>
+  same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read. For a musl
+  program, <code>graph</code> warns if no other entry and no default system directory leads to the library.</p>
 </li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>
