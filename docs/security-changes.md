@@ -175,6 +175,9 @@ The text of a case names the last version with the old behavior, as in "Through 
       a file whose header gives its program headers another size than the standard one
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a relative `--include`, or a library beside a program outside the root
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory):
+      a warning about a relative path in your own configuration
+    - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
 
 </details>
 
@@ -820,7 +823,8 @@ your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can
 
 - A relative path inside a configuration file in your home directory or an XDG directory starts at the
   private folder. If the tool can still write there, the pack exits `0`, but a file such as a log is
-  gone after the run, with no message. Write an absolute path there, or name that file in the variable.
+  gone after the run. From 2.7.5, a warning says so if no other warning names a file that the tool does
+  not read. Write an absolute path there, or name that file in the variable.
 - A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
   the variable, or put the real program first in `PATH`.
 - Another script in place of syft or grype starts there too, so it
@@ -828,6 +832,27 @@ your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can
 
 [The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype) says what still
 applies.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A project entry that grype reads in place of the image
+
+</summary>
+
+If you name a configuration in `GRYPE_CONFIG`, grype starts in the directory where you run `pack`. Through
+2.7.4, if a `--no-build` pack also
+[staged in the output directory itself](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself),
+as with an unusable `$TMPDIR`, grype could read an entry of the project in place of the files of the
+image. So `--scan-fail-on` could pass without a check of them. Now such a pack with `--scan` or
+`--scan-fail-on` exits `1` before grype starts if the directory where you run `pack` holds an entry of any
+type at `dir:` plus the path of the output directory. For the output directory `/work/out`, that is
+`dir:/work/out`: a folder named `dir:`, with `work/out` in it. The message names the entry.
+
+No tool is known to make such an entry. If it is yours, rename the folder `dir:`, set `TMPDIR` to a
+writable directory with enough room, or run `pack` in another directory.
 
 </details>
 
@@ -1438,14 +1463,14 @@ library, which matches a key in any case. Through 2.5.0, `unpack` matched keys e
 manifest with both `layers` and `Layers` named one list of layers to `unpack` and another to a
 runtime.
 
-Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, image config or
-`manifest.json` item that gives a key it reads in another case, or any key twice. Other objects,
-such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
-case. Docker still runs an image from a tool that does not, and `unpack` has no way around the refusal.
-If you build the image, write each key once, in its spec case.
+Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, image config,
+`rootfs` in an image config or `manifest.json` item that gives a key it reads in another case, or any
+key twice. Other objects, such as labels and annotations, may hold any keys. Image tools write each key
+once, in its spec case. Docker still runs an image from a tool that does not, and `unpack` has no way
+around the refusal. If you build the image, write each key once, in its spec case.
 
 Through 2.7.1, `unpack` did not read the `annotations` key of a descriptor, so it accepted that key in
-another case. Now it refuses that too.
+another case. It did not read the `rootfs` of an image config either. Now it refuses both too.
 
 </details>
 

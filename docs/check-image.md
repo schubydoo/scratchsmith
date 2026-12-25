@@ -313,7 +313,8 @@ instead (or in `/`, if there can be none) if that directory has an entry whose n
 `.grype`, in upper or lower case, or one named `dir:`, or if `pack` cannot list it. That includes your home
 directory, if it holds a `.grype.yaml` or `.syft.yaml`. Such a file there still applies, but a
 `.syft/config.yaml` does not. If you set the variable of a tool, that tool starts in the directory where
-you run `pack`.
+you run `pack`. If grype could then read an entry of that directory in place of the image, a pack with a scan
+[exits `1`](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image).
 
 A relative path in a variable of the tools always starts at the directory where you run `pack`. When the
 tools start in the private folder, some other things change:
@@ -322,7 +323,8 @@ tools start in the private folder, some other things change:
   pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real programs first in `PATH`.
 - A relative path inside a configuration file that you did not name, such as `log.file` in
   `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
-  `1`. Write an absolute path there, or name the file in the variable.
+  `1`. Write an absolute path there, or name the file in the variable. A warning says so if no other
+  warning names a file that is left out.
 - If the path of the directory where you run `pack` has a `:`, a relative entry in `PATH`, `GOPATH` or
   `SSL_CERT_DIR` does not work. If it has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`.
 - If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run

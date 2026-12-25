@@ -28,6 +28,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token`, `supplychain::require_signature` | Registry manifest, config blob and token-response JSON, and the output of `cosign verify`. Asserts that no error quotes a token, and that only an image signature passes. |
 | `registry_text` | `registry::shown` | The text from a registry or token host in an error or a warning. Asserts that it holds no secret planted in a URL and no character that breaks a line, and that its length is bounded. |
 | `trace_log` | `supplychain::read_trace_log` | The trace log of syft and grype. Asserts that the cut of the log does not change the result, and that a file name in it cannot hide a lost file. |
+| `grype_config` | `supplychain::project_threshold` | The reader of `fail-on-severity` in a project's grype file, as YAML, JSON or TOML. Asserts that YAML without the key sets no gate, and that a comment or another value in the file cannot hide the gate. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers, the check against rpm's header limits, and the field reads. |
 | `rpm_rows` | `rpm::row_fields` | The reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. Asserts that a line is a row if, and only if, it has six fields and a number as the epoch. Also asserts that each value equals its field, with the epoch compared as a number. The source package name must be the last field without the version, the release and the suffix, or the whole field when it has another form. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
@@ -91,6 +92,7 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
   index with no `mediaType`, and a `cosign verify` list.
 - `registry_text`: a URL in a JSON answer and in an error of reqwest.
 - `trace_log`: a log with a lost file of the image, and one with a failed update of grype's database.
+- `grype_config`: a YAML, a JSON and a TOML file that set the key.
 - `rpm_headers`: one small valid header with a name, a version, a release and an architecture.
 - `rpm_rows`: two owner rows, and the line rpm prints for a file with no owner.
 - `dpkg_output`: one text for each `dpkg-query` mode: owner rows with a diversion, package
@@ -141,6 +143,7 @@ cargo +nightly fuzz run unpack -- -max_total_time=60
 cargo +nightly fuzz run registry_parse -- -max_total_time=60
 cargo +nightly fuzz run registry_text -- -max_total_time=60
 cargo +nightly fuzz run trace_log -- -max_total_time=60
+cargo +nightly fuzz run grype_config -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run rpm_rows -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
