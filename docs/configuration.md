@@ -53,7 +53,6 @@ A key with a dot is in a table of its own, so `fetch.source` is `source` in the 
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Needs a push target. See [Usage](usage.md#sign-the-pushed-image). |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, with no image tag. Needs a push target that names just the repository. See [Usage](usage.md#push-without-a-tag). |
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line replaces this key. See [Usage](usage.md#push-to-a-registry). |
-| `max-size` | `--max-size` | If the packed image exceeds this size, such as `12MB` or `512KiB`, the pack fails. See [Configure the image](configure-image.md#limit-the-size-of-the-image). |
 | `runtime` | `--runtime` | Container engine for the default load and the `--smoke` run: `docker` (default), `podman`, or `nerdctl`. The other sinks ignore it. See [Usage](usage.md#load-the-image-into-a-container-engine). |
 | `hooks.pre-pack` | *(none; `--no-hooks` skips the hooks)* | Commands to run in order before the pack reads the binary (a list of lists). See [Hooks](#hooks). |
 | `hooks.post-pack` | *(none; `--no-hooks` skips the hooks)* | Commands to run in order after the image is delivered, when the pack succeeded. Same form as `hooks.pre-pack`. See [Hooks](#hooks). |
