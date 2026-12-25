@@ -161,6 +161,8 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.4:
+    - [An ELF that can load in another way than it reads](#an-elf-that-can-load-in-another-way-than-it-reads)
 
 </details>
 
@@ -462,6 +464,26 @@ has no loadable segment with an address or a size in memory, although a kernel c
 for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. `lint` can also
 refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to read
 as fields of a 32-bit header. If it has debug info or symbols to remove, run `lint` on a stripped copy.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An ELF that can load in another way than it reads
+
+</summary>
+
+Through 2.7.3, `pack` and `graph` did not check that the kernel and the loader read an ELF as
+scratchsmith does. So for a crafted file, the image and the report could miss what the program loads.
+Now both exit `1` for a packed program, an `--add-binary` file, a loader or a library that:
+
+- loads by [another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares),
+  which `lint` refuses since 2.7.2
+- has more than one `PT_INTERP` or `PT_DYNAMIC` entry, and they differ. `lint` refuses this file too
+
+Linkers write one entry of each type. As `lint` does, `pack` and `graph` can also refuse a genuine
+64-bit file of about 12 GiB or more. If it has debug info or symbols to remove, strip it first.
 
 </details>
 

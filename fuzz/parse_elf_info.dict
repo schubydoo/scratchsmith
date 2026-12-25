@@ -39,3 +39,6 @@
 "dlopen"
 "dlmopen"
 "GLIBC_"
+# TASK-818: p_type of PT_DYNAMIC and PT_INTERP with p_flags R, so that a file gets a second one.
+"\x02\x00\x00\x00\x04\x00\x00\x00"
+"\x03\x00\x00\x00\x04\x00\x00\x00"

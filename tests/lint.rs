@@ -383,3 +383,130 @@ fn an_x32_program_keeps_its_report() {
     assert_eq!(h.relro, Relro::None);
     assert!(!h.pie && !h.canary && !h.fortify, "{h:?}");
 }
+
+// Where the first program header of this type is, in a 64-bit little-endian file.
+fn entry(bytes: &[u8], kind: u32) -> usize {
+    let int = |at: usize, len: usize| {
+        let raw = bytes[at..at + len].iter().rev();
+        raw.fold(0, |n, b| n << 8 | usize::from(*b))
+    };
+    (0..int(56, 2))
+        .map(|i| int(32, 8) + i * 56)
+        .find(|at| int(*at, 4) == kind as usize)
+        .unwrap()
+}
+
+fn put_entry(bytes: &mut [u8], at: usize, kind: u32, offset: u64, size: u64) {
+    bytes[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+    for (i, v) in [offset, offset, offset, size, size].into_iter().enumerate() {
+        bytes[at + 8 + i * 8..][..8].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+// `bytes` with its PT_INTERP, or a second one in place of PT_GNU_STACK, naming `path`.
+fn with_interp(bytes: &[u8], replaces: u32, path: &str) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    let offset = bytes.len() as u64;
+    bytes.extend(path.as_bytes());
+    bytes.push(0);
+    let at = entry(&bytes, replaces);
+    put_entry(&mut bytes, at, 3, offset, path.len() as u64 + 1);
+    bytes
+}
+
+const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
+const PT_GNU_STACK: u32 = 0x6474_e551;
+
+#[test]
+fn a_file_that_can_load_in_another_way_is_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let app = compile(dir, "app", &[]);
+    let good = std::fs::read(&app).unwrap();
+    let interpreter = scratchsmith::resolver::parse_elf_info(&good)
+        .unwrap()
+        .interpreter
+        .unwrap();
+    let run = |args: &[&str], path: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .arg(path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stderr)
+    };
+    let output = dir.join("out");
+    let pack = ["pack", "--no-build", "--output", output.to_str().unwrap()];
+    let check = |name: &str, bytes: &[u8], why: Option<&str>| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let add = format!("--add-binary={}", path.display());
+        let added = [&pack[..], &[&add]].concat();
+        for (args, path) in [
+            (&["lint"][..], &path),
+            (&["graph"], &path),
+            (&pack, &path),
+            (&added, &app),
+        ] {
+            let _ = std::fs::remove_dir_all(&output);
+            let (code, stderr) = run(args, path);
+            assert_eq!(
+                code,
+                Some(i32::from(why.is_some())),
+                "{name} {args:?}: {stderr}"
+            );
+            assert!(
+                stderr.contains(why.unwrap_or("")),
+                "{name} {args:?}: {stderr}"
+            );
+        }
+    };
+
+    // The class of the file is not the one that the kernel loads it by.
+    let other_class = |bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        bytes[4] = 1;
+        bytes
+    };
+    let declared = |order: &str| format!("declare a 32-bit {order}-endian ELF");
+    check("class", &other_class(&good), Some(&declared("little")));
+    for (little, order) in [(true, "little"), (false, "big")] {
+        let path = dir.join(order);
+        std::fs::write(&path, two_layouts(little)).unwrap();
+        for args in [&["graph"][..], &pack] {
+            let (code, stderr) = run(args, &path);
+            assert_eq!(code, Some(1), "{order} {args:?}: {stderr}");
+            assert!(stderr.contains(&declared(order)), "{args:?}: {stderr}");
+        }
+    }
+    // The same for the loader. `lint` does not read it.
+    let loader = dir.join("loader");
+    std::fs::write(&loader, other_class(&std::fs::read(&interpreter).unwrap())).unwrap();
+    let path = dir.join("other-loader");
+    let bytes = with_interp(&good, PT_INTERP, loader.to_str().unwrap());
+    std::fs::write(&path, bytes).unwrap();
+    for args in [&["graph"][..], &pack] {
+        let (code, stderr) = run(args, &path);
+        assert_eq!(code, Some(1), "loader {args:?}: {stderr}");
+        assert!(stderr.contains(&declared("little")), "{args:?}: {stderr}");
+    }
+
+    // A second entry is refused only if it says something else.
+    let two = |kind: &str| format!("more than one {kind} program header, and they differ");
+    let interp = with_interp(&good, PT_GNU_STACK, "/other/loader");
+    check("two-interp", &interp, Some(&two("PT_INTERP")));
+    let interp = with_interp(&good, PT_GNU_STACK, &interpreter);
+    check("same-interp", &interp, None);
+    let (first, second) = (entry(&good, PT_DYNAMIC), entry(&good, PT_GNU_STACK));
+    let mut dynamic = good.clone();
+    dynamic.copy_within(first..first + 56, second);
+    check("same-dynamic", &dynamic, None);
+    dynamic[second + 16] ^= 16; // p_vaddr
+    check("two-dynamic", &dynamic, Some(&two("PT_DYNAMIC")));
+}

@@ -217,6 +217,7 @@ fn user_elf_of(
 ) -> Result<(ElfInfo, SymbolVersions)> {
     match parse_elf(bytes, with_versions) {
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
+        Err(e) if e.is::<TwoReadings>() => Err(two_readings(path, e)),
         Err(e) if bytes.starts_with(b"\x7fELF") => Err(damaged_binary(path, &format!("{e:#}"))),
         parsed => parsed.with_context(|| format!("parsing {} as ELF", printable(path))),
     }
@@ -307,12 +308,33 @@ fn over_copy_limit(path: &Path, err: anyhow::Error) -> anyhow::Error {
     ))
 }
 
+/// An ELF that the kernel or a loader can read in another way than scratchsmith does.
+#[derive(Debug)]
+struct TwoReadings(String);
+
+impl std::fmt::Display for TwoReadings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TwoReadings {}
+
+fn two_readings(path: &Path, err: anyhow::Error) -> anyhow::Error {
+    err.context(format!(
+        "{} can load in another way than scratchsmith reads it. Refusing it, because the image \
+         could then lack what it needs. Rebuild it or replace it with an intact copy",
+        printable(path)
+    ))
+}
+
 /// Parse ELF dynamic-linking facts from in-memory bytes. Split from `read_elf_info` so it is
 /// unit-testable — and fuzzable — on arbitrary input (this is the untrusted binary a user packs).
 ///
 /// # Errors
 ///
-/// Fails when `bytes` do not parse as an ELF, or are past the [`CopyLimit`].
+/// Fails when `bytes` do not parse as an ELF, are past the [`CopyLimit`], or can load in another
+/// way than they read here.
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
     Ok(parse_elf(bytes, false)?.0)
 }
@@ -322,6 +344,9 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersions)> {
     use goblin::elf::dynamic::{DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
+    if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
+        return Err(TwoReadings(why).into());
+    }
     let mut copied = Copied::default();
     let needed = elf
         .dynamic_strings(DT_NEEDED)
@@ -1456,6 +1481,7 @@ fn object_of(
     match parse_elf(bytes, with_versions) {
         Ok(read) => Ok(Some(read)),
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
+        Err(e) if e.is::<TwoReadings>() => Err(two_readings(path, e)),
         // Keep the parser's cause in the chain for the top-level binary's message.
         Err(e) if bytes.starts_with(b"\x7fELF") => {
             Err(e.context(UnparsableElf(path.to_path_buf())))

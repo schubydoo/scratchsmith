@@ -58,6 +58,7 @@ fuzz_target!(|data: &[u8]| {
     // run on the same input here.
     let _ = scratchsmith::resolver::symbol_versions(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
+        one_reading(data);
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
         // names, and 1 MiB in all.
@@ -92,3 +93,23 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+// A file that `parse_elf_info` accepts names one interpreter and one dynamic table, whichever of
+// several entries the kernel or a loader takes, and `lint` accepts it too.
+fn one_reading(data: &[u8]) {
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    assert!(scratchsmith::lint::hardening_from_bytes(data).is_some());
+    let elf = scratchsmith::elf::Elf::parse(data).expect("an ELF");
+    let of = |kind| {
+        elf.program_headers
+            .iter()
+            .filter(move |ph| ph.p_type == kind)
+    };
+    let paths: Vec<_> = of(PT_INTERP).map(|ph| data.get(ph.file_range())).collect();
+    assert!(paths.windows(2).all(|w| w[0] == w[1]), "{paths:?}");
+    let tables: Vec<_> = of(PT_DYNAMIC)
+        .map(|ph| (ph.p_offset, ph.p_vaddr, ph.p_filesz))
+        .collect();
+    assert!(tables.windows(2).all(|w| w[0] == w[1]), "{tables:?}");
+}

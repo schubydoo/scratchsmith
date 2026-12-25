@@ -126,6 +126,28 @@ impl<'a> Elf<'a> {
         })
     }
 
+    /// The first of `PT_INTERP` and `PT_DYNAMIC` that the file has twice with another meaning. The
+    /// kernel takes the first `PT_INTERP`. The loaders of glibc and musl take the last
+    /// `PT_DYNAMIC`, glibc for a library the last that is not empty. A copy that says the same
+    /// changes nothing.
+    pub(crate) fn ambiguous_entry(&self, bytes: &[u8]) -> Option<&'static str> {
+        let differ = |kind: u32, same: &dyn Fn(&ProgramHeader, &ProgramHeader) -> bool| {
+            let mut entries = self.program_headers.iter().filter(|ph| ph.p_type == kind);
+            let first = entries.next();
+            first.is_some_and(|first| !entries.all(|other| same(first, other)))
+        };
+        let path = |ph: &ProgramHeader| part(bytes, ph.p_offset, ph.p_filesz);
+        // The loader finds the table by its address, and this reader by its offset.
+        let table = |ph: &ProgramHeader| (ph.p_offset, ph.p_vaddr, ph.p_filesz);
+        if differ(program_header::PT_INTERP, &|a, b| path(a) == path(b)) {
+            Some("PT_INTERP")
+        } else if differ(program_header::PT_DYNAMIC, &|a, b| table(a) == table(b)) {
+            Some("PT_DYNAMIC")
+        } else {
+            None
+        }
+    }
+
     /// The strings that the dynamic entries of type `tag` name, such as `DT_NEEDED`, in order. An
     /// entry that names no string of the table is left out.
     pub fn dynamic_strings(&self, tag: u64) -> impl Iterator<Item = &'a str> + '_ {
