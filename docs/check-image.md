@@ -615,9 +615,8 @@ ends in `_chk` counts, and a static binary reads `false`.
 RELRO for a static musl program, where nothing applies it. It only reads the file, so it does not prove
 how a file that was made to deceive it runs.
 
-`lint` refuses a binary that a kernel can load by [another layout than the binary
-declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares): it prints no
-report and exits `1`.
+`lint` refuses a binary that [the loader can read in another
+way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.
 
 musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
 text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot

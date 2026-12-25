@@ -383,3 +383,311 @@ fn an_x32_program_keeps_its_report() {
     assert_eq!(h.relro, Relro::None);
     assert!(!h.pie && !h.canary && !h.fortify, "{h:?}");
 }
+
+// Where the first program header of this type is, in a 64-bit little-endian file.
+fn entry(bytes: &[u8], kind: u32) -> usize {
+    let int = |at: usize, len: usize| {
+        let raw = bytes[at..at + len].iter().rev();
+        raw.fold(0, |n, b| n << 8 | usize::from(*b))
+    };
+    (0..int(56, 2))
+        .map(|i| int(32, 8) + i * 56)
+        .find(|at| int(*at, 4) == kind as usize)
+        .unwrap()
+}
+
+fn put_entry(bytes: &mut [u8], at: usize, kind: u32, offset: u64, size: u64) {
+    bytes[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+    for (i, v) in [offset, offset, offset, size, size].into_iter().enumerate() {
+        bytes[at + 8 + i * 8..][..8].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+// `bytes` with its PT_INTERP, or a second one in place of PT_GNU_STACK, naming `path`.
+fn with_interp(bytes: &[u8], replaces: u32, path: &str) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    let offset = bytes.len() as u64;
+    bytes.extend(path.as_bytes());
+    bytes.push(0);
+    let at = entry(&bytes, replaces);
+    put_entry(&mut bytes, at, 3, offset, path.len() as u64 + 1);
+    bytes
+}
+
+const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
+const PT_GNU_STACK: u32 = 0x6474_e551;
+
+fn run(args: &[&str], path: &Path) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(args)
+        .arg(path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), stderr)
+}
+
+// Each command refuses `bytes`, alone and as a file added to `app`, and says `why`. With no `why`,
+// each accepts it.
+fn check(app: &Path, name: &str, bytes: &[u8], why: Option<&str>) {
+    let dir = app.parent().unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let output = dir.join("out");
+    let pack = ["pack", "--no-build", "--output", output.to_str().unwrap()];
+    let add = format!("--add-binary={}", path.display());
+    let added = [&pack[..], &[&add]].concat();
+    for (args, path) in [
+        (&["lint"][..], &*path),
+        (&["graph"], &path),
+        (&pack, &path),
+        (&added, app),
+    ] {
+        let _ = std::fs::remove_dir_all(&output);
+        let (code, stderr) = run(args, path);
+        let want = Some(i32::from(why.is_some()));
+        assert_eq!(code, want, "{name} {args:?}: {stderr}");
+        let said = stderr.contains(why.unwrap_or(""));
+        assert!(said, "{name} {args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_file_that_can_load_in_another_way_is_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let app = compile(dir, "app", &[]);
+    let good = std::fs::read(&app).unwrap();
+    let interpreter = scratchsmith::resolver::parse_elf_info(&good)
+        .unwrap()
+        .interpreter
+        .unwrap();
+    let check = |name: &str, bytes: &[u8], why: Option<&str>| check(&app, name, bytes, why);
+    let output = dir.join("out");
+    let pack = ["pack", "--no-build", "--output", output.to_str().unwrap()];
+
+    // The class of the file is not the one that the kernel loads it by.
+    let other_class = |bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        bytes[4] = 1;
+        bytes
+    };
+    let declared = |order: &str| format!("declare a 32-bit {order}-endian ELF");
+    check("class", &other_class(&good), Some(&declared("little")));
+    for (little, order) in [(true, "little"), (false, "big")] {
+        let path = dir.join(order);
+        std::fs::write(&path, two_layouts(little)).unwrap();
+        for args in [&["graph"][..], &pack] {
+            let (code, stderr) = run(args, &path);
+            assert_eq!(code, Some(1), "{order} {args:?}: {stderr}");
+            assert!(stderr.contains(&declared(order)), "{args:?}: {stderr}");
+        }
+    }
+    // The same for the loader. `lint` does not read it.
+    let loader = dir.join("loader");
+    std::fs::write(&loader, other_class(&std::fs::read(&interpreter).unwrap())).unwrap();
+    let path = dir.join("other-loader");
+    let bytes = with_interp(&good, PT_INTERP, loader.to_str().unwrap());
+    std::fs::write(&path, bytes).unwrap();
+    for args in [&["graph"][..], &pack] {
+        let (code, stderr) = run(args, &path);
+        assert_eq!(code, Some(1), "loader {args:?}: {stderr}");
+        assert!(stderr.contains(&declared("little")), "{args:?}: {stderr}");
+    }
+
+    // A second entry is refused only if it says something else.
+    let two = |kind: &str| format!("more than one {kind} program header, and they differ");
+    let interp = with_interp(&good, PT_GNU_STACK, "/other/loader");
+    check("two-interp", &interp, Some(&two("PT_INTERP")));
+    let interp = with_interp(&good, PT_GNU_STACK, &interpreter);
+    check("same-interp", &interp, None);
+    let (first, second) = (entry(&good, PT_DYNAMIC), entry(&good, PT_GNU_STACK));
+    let mut dynamic = good.clone();
+    dynamic.copy_within(first..first + 56, second);
+    check("same-dynamic", &dynamic, None);
+    dynamic[second + 16] ^= 16; // p_vaddr
+    check("two-dynamic", &dynamic, Some(&two("PT_DYNAMIC")));
+
+    // A path that is not UTF-8 is shown escaped.
+    let mut raw = with_interp(&good, PT_INTERP, "/lib/ld\n?.so");
+    let at = raw.len() - 5;
+    raw[at] = 0xff;
+    check(
+        "raw-interp",
+        &raw,
+        Some("`/lib/ld\\n\u{fffd}.so` is not UTF-8"),
+    );
+
+    // Bytes that are no path, as a separate debug file can have there.
+    raw[at - "/lib/ld\n".len()] = 0;
+    check("no-path-interp", &raw, None);
+}
+
+#[test]
+fn a_dynamic_table_that_can_load_from_another_place_is_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &[]);
+    let good = std::fs::read(&app).unwrap();
+    let check = |name: &str, bytes: &[u8], why: Option<&str>| check(&app, name, bytes, why);
+    let (first, second) = (entry(&good, PT_DYNAMIC), entry(&good, PT_GNU_STACK));
+    // One entry whose address leads elsewhere, and one with another segment on its page.
+    let elsewhere = Some("PT_DYNAMIC program header can lead to different bytes");
+    let mut moved = good.clone();
+    moved[first + 16] ^= 16; // p_vaddr
+    check("moved-dynamic", &moved, elsewhere);
+    moved[first + 16..][..8].copy_from_slice(&0x4000_0000u64.to_le_bytes()); // in no segment
+    check("unmapped-dynamic", &moved, elsewhere);
+    let mut covered = good.clone();
+    let field = |i: usize| u64::from_le_bytes(good[first + i..][..8].try_into().unwrap());
+    let page = field(16) & !0xfff;
+    put_entry(&mut covered, second, 1, page + 0x1_0000, 0x1000);
+    covered[second + 16..][..8].copy_from_slice(&page.to_le_bytes());
+    check("covered-dynamic", &covered, elsewhere);
+    // The same on the page of the program headers.
+    put_entry(&mut covered, second, 1, 0x1_0000, 0x1000);
+    covered[second + 16..][..8].fill(0);
+    let headers = Some("can read its program headers, or what they name, from another place");
+    check("covered-headers", &covered, headers);
+    // One that ends before the table and zeroes the rest of the page.
+    let mut zeroed = good.clone();
+    let start = field(16) & !0xfff;
+    put_entry(&mut zeroed, second, 1, start - (field(16) - field(8)), 0);
+    zeroed[second + 16..][..8].copy_from_slice(&start.to_le_bytes());
+    zeroed[second + 40..][..8].copy_from_slice(&1u64.to_le_bytes()); // p_memsz
+    check("zeroed-dynamic", &zeroed, elsewhere);
+}
+
+// The loader starts each of these programs, and reads the entries and names that the file hides.
+#[test]
+fn entries_and_names_past_their_declared_sizes_are_refused() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = compile(tmp.path(), "app", &[]);
+    let good = std::fs::read(&app).unwrap();
+    let field = |at: usize| u64::from_le_bytes(good[at..][..8].try_into().unwrap());
+    let header = entry(&good, PT_DYNAMIC);
+    let table = usize::try_from(field(header + 8)).unwrap();
+    let names = (table..).step_by(16).find(|at| field(*at) == 10).unwrap(); // DT_STRSZ
+    let more = "can read more dynamic entries than the size";
+    for (name, at, size, why) in [
+        ("cut-dynamic", header + 32, 16, more), // p_filesz
+        ("empty-dynamic", header + 32, 0, more),
+        (
+            "cut-names",
+            names + 8,
+            1,
+            "does not end in its string table",
+        ),
+    ] {
+        let mut bytes = good.clone();
+        bytes[at..][..8].copy_from_slice(&u64::to_le_bytes(size));
+        check(&app, name, &bytes, Some(why));
+        let path = tmp.path().join(name);
+        let permissions = std::fs::metadata(&app).unwrap().permissions();
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(
+            Command::new(&path)
+                .output()
+                .is_ok_and(|out| out.status.success()),
+            "{name}"
+        );
+    }
+}
+
+// A 64-bit little-endian file with these segments: p_type, p_offset, p_vaddr, p_filesz, p_memsz.
+fn segments(machine: u16, list: &[(u32, [u64; 4])]) -> Vec<u8> {
+    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+    b.resize(0x1_4000, 0);
+    let count = u16::try_from(list.len()).unwrap();
+    for (at, v) in [
+        (16, 3),
+        (18, machine),
+        (32, 64),
+        (52, 64),
+        (54, 56),
+        (56, count),
+    ] {
+        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    for (i, (kind, [offset, address, size, memory])) in list.iter().enumerate() {
+        let at = 64 + i * 56;
+        put_entry(&mut b, at, *kind, *offset, *size);
+        b[at + 16..][..8].copy_from_slice(&address.to_le_bytes());
+        b[at + 40..][..8].copy_from_slice(&memory.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn a_dynamic_table_counts_as_moved_only_on_a_page_that_the_machine_has() {
+    const X86_64: u16 = 62;
+    const AARCH64: u16 = 183;
+    const LOAD: u32 = 1;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lib.so");
+    let table = (PT_DYNAMIC, [0x2100, 0x2100, 64, 64]);
+    let holder = (LOAD, [0x2000, 0x2000, 0x800, 0x800]);
+    // As the tools that repair a Python wheel write it: a segment that zeroes the end of its last
+    // page, then the one with the table, on the next 4 KiB page.
+    let wheel = [(LOAD, [0x1000, 0x1000, 0x800, 0x900]), holder, table];
+    // A later segment with other bytes, on the next 4 KiB page: a conflict only on larger pages.
+    let far = [holder, (LOAD, [0x1_3000, 0x3000, 64, 64]), table];
+    // One that ends before the table and zeroes the rest of the page.
+    let tail = [holder, (LOAD, [0x2000, 0x2000, 0x80, 0x90]), table];
+    // One with no bytes in the file, which the kernel zeroes from the start of its page.
+    let empty = [holder, (LOAD, [0x2800, 0x2800, 0, 8]), table];
+    // musl maps the page of the lowest address once, for the first entry there. That entry has other
+    // bytes here, and the table is on a later page of its segment.
+    let long = (LOAD, [0x2400, 0x400, 0x1400, 0x1400]);
+    let late = (PT_DYNAMIC, [0x3100, 0x1100, 64, 64]);
+    let lowest = [(LOAD, [0, 0, 0x200, 0x200]), long, late];
+    // The same with an offset that does not fit the page, which musl does not check.
+    let unfit = [
+        (LOAD, [0, 0, 0x200, 0x200]),
+        (LOAD, [0x2000, 0x400, 0x800, 0x800]),
+        (PT_DYNAMIC, [0x2100, 0x500, 64, 64]),
+    ];
+    // And away from the lowest page.
+    let unfit_above = [
+        (LOAD, [0, 0, 0x200, 0x200]),
+        (LOAD, [0x2000, 0x1400, 0x800, 0x800]),
+        (PT_DYNAMIC, [0x2100, 0x1500, 64, 64]),
+    ];
+    // An earlier segment that zeroes the end of that page, and one on a later page.
+    let zeroed = [(LOAD, [0x2000, 0x2000, 0x80, 0x90]), holder, table];
+    let long = (LOAD, [0, 0, 0x1800, 0x1800]);
+    let late = (PT_DYNAMIC, [0x1100, 0x1100, 64, 64]);
+    let over = [(LOAD, [0x3000, 0x1000, 0x800, 0x800]), long, late];
+    for (name, machine, list, refused) in [
+        ("lowest", X86_64, &lowest[..], true),
+        ("unfit", X86_64, &unfit, true),
+        ("unfit_above", X86_64, &unfit_above, true),
+        ("zeroed", X86_64, &zeroed, true),
+        ("over", X86_64, &over, true),
+        ("wheel", X86_64, &wheel, false),
+        ("wheel", AARCH64, &wheel, false),
+        ("far", X86_64, &far, false),
+        ("far", AARCH64, &far, true),
+        ("tail", X86_64, &tail, true),
+        ("empty", X86_64, &empty, true),
+    ] {
+        std::fs::write(&path, segments(machine, list)).unwrap();
+        for command in ["lint", "graph"] {
+            let (code, stderr) = run(&[command], &path);
+            let want = Some(i32::from(refused));
+            assert_eq!(code, want, "{name} {machine} {command}: {stderr}");
+        }
+    }
+}

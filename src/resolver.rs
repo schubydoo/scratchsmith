@@ -142,7 +142,8 @@ impl ElfInfo {
 ///
 /// # Errors
 ///
-/// Fails when the file cannot be read, does not parse as an ELF, or is past the [`CopyLimit`].
+/// Fails when the file cannot be read, does not parse as an ELF, is past the [`CopyLimit`], or is
+/// an ELF that the loader can read in another way.
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
     let bytes = read_elf(path).with_context(|| format!("reading {}", printable(path)))?;
     elf_info_of(path, &bytes)
@@ -217,6 +218,7 @@ fn user_elf_of(
 ) -> Result<(ElfInfo, SymbolVersions)> {
     match parse_elf(bytes, with_versions) {
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
+        Err(e) if e.is::<TwoReadings>() => Err(two_readings(path, e)),
         Err(e) if bytes.starts_with(b"\x7fELF") => Err(damaged_binary(path, &format!("{e:#}"))),
         parsed => parsed.with_context(|| format!("parsing {} as ELF", printable(path))),
     }
@@ -307,12 +309,33 @@ fn over_copy_limit(path: &Path, err: anyhow::Error) -> anyhow::Error {
     ))
 }
 
+/// An ELF that the kernel or a loader can read in another way than scratchsmith does.
+#[derive(Debug)]
+pub(crate) struct TwoReadings(String);
+
+impl std::fmt::Display for TwoReadings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TwoReadings {}
+
+fn two_readings(path: &Path, err: anyhow::Error) -> anyhow::Error {
+    err.context(format!(
+        "the loader can read {} in another way than scratchsmith does. Refusing it, because the \
+         image could then lack what it needs",
+        printable(path)
+    ))
+}
+
 /// Parse ELF dynamic-linking facts from in-memory bytes. Split from `read_elf_info` so it is
 /// unit-testable — and fuzzable — on arbitrary input (this is the untrusted binary a user packs).
 ///
 /// # Errors
 ///
-/// Fails when `bytes` do not parse as an ELF, or are past the [`CopyLimit`].
+/// Fails when `bytes` do not parse as an ELF, are past the [`CopyLimit`], or can be read in
+/// another way by the loader.
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
     Ok(parse_elf(bytes, false)?.0)
 }
@@ -322,6 +345,9 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersions)> {
     use goblin::elf::dynamic::{DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
+    if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
+        return Err(TwoReadings(why).into());
+    }
     let mut copied = Copied::default();
     let needed = elf
         .dynamic_strings(DT_NEEDED)
@@ -1308,7 +1334,8 @@ pub trait LinkInfoSource {
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be read, is a damaged ELF, or is past the [`CopyLimit`].
+    /// Fails when the file cannot be read, is a damaged ELF, is past the [`CopyLimit`], or is an ELF
+    /// that the loader can read in another way.
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>>;
 
     /// [`LinkInfoSource::read`], and what it kept of the regular file it read: the file held
@@ -1471,6 +1498,7 @@ fn object_of(
     match parse_elf(bytes, with_versions) {
         Ok(read) => Ok(Some(read)),
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
+        Err(e) if e.is::<TwoReadings>() => Err(two_readings(path, e)),
         // Keep the parser's cause in the chain for the top-level binary's message.
         Err(e) if bytes.starts_with(b"\x7fELF") => {
             Err(e.context(UnparsableElf(path.to_path_buf())))
@@ -1981,10 +2009,10 @@ pub fn resolve_with_includes(
 ///
 /// # Errors
 ///
-/// Fails when `binary` is not an ELF, when an ELF that the walk needs cannot be read, is damaged
-/// or is past the [`CopyLimit`], and for input that the walk refuses, such as a name in an ELF that
-/// leads to a file that must not ship, or a glibc libc under a musl binary. A name that is not
-/// found is no error: [`Resolution::missing`] lists it.
+/// Fails when `binary` is not an ELF, when an ELF that the walk needs cannot be read, is damaged,
+/// is past the [`CopyLimit`] or can be read in another way by the loader, and for input that the
+/// walk refuses, such as a name in an ELF that leads to a file that must not ship, or a glibc libc
+/// under a musl binary. A name that is not found is no error: [`Resolution::missing`] lists it.
 pub fn resolve_with(
     binary: &Path,
     sysroot: &Sysroot,

@@ -493,6 +493,7 @@ This list has one line for each group and each case of
     - <a id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable"></a>[A binary whose later `PT_GNU_STACK` entry makes the stack executable](security-changes.md#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable)
     - <a id="a-binary-whose-relro-entry-protects-no-page"></a>[A binary whose RELRO entry protects no page](security-changes.md#a-binary-whose-relro-entry-protects-no-page)
     - <a id="a-binary-that-loads-by-another-layout-than-it-declares"></a>[A binary that loads by another layout than it declares](security-changes.md#a-binary-that-loads-by-another-layout-than-it-declares)
+    - <a id="an-elf-that-the-loader-can-read-in-another-way"></a>[An ELF that the loader can read in another way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way)
 - <a id="a-sysroot"></a>[A sysroot](security-changes.md#a-sysroot)
     - <a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a>[A `--sysroot` path that leads out of the root](security-changes.md#sysroot-path-that-leads-out-of-the-root)
     - <a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a>[A `--sysroot` package database that links out of the root or cannot be listed](security-changes.md#sysroot-package-database)

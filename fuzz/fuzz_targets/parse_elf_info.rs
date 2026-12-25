@@ -58,6 +58,8 @@ fuzz_target!(|data: &[u8]| {
     // run on the same input here.
     let _ = scratchsmith::resolver::symbol_versions(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
+        one_reading(data);
+        scratchsmith::elf::assert_loaders_read_the_same(data);
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
         // names, and 1 MiB in all.
@@ -92,3 +94,67 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+// A file that `parse_elf_info` accepts names one interpreter and one dynamic table, whichever of
+// several entries the kernel or a loader takes, and `lint` accepts it too.
+fn one_reading(data: &[u8]) {
+    const DT_STRTAB: u64 = 5;
+    const PT_LOAD: u32 = 1;
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    assert!(scratchsmith::lint::hardening_from_bytes(data).is_some());
+    let elf = scratchsmith::elf::Elf::parse(data).expect("an ELF");
+    let of = |kind| {
+        elf.program_headers
+            .iter()
+            .filter(move |ph| ph.p_type == kind)
+    };
+    let paths: Vec<_> = of(PT_INTERP).map(|ph| data.get(ph.file_range())).collect();
+    assert!(paths.windows(2).all(|w| w[0] == w[1]), "{paths:?}");
+    let tables: Vec<_> = of(PT_DYNAMIC)
+        .map(|ph| (ph.p_offset, ph.p_vaddr, ph.p_filesz))
+        .collect();
+    assert!(tables.windows(2).all(|w| w[0] == w[1]), "{tables:?}");
+    let mut kept = paths
+        .iter()
+        .flatten()
+        .filter_map(|path| path.strip_suffix(b"\0"));
+    assert!(
+        kept.all(|path| !path.starts_with(b"/") || std::str::from_utf8(path).is_ok()),
+        "{paths:?}"
+    );
+    // Of each segment: the place in the file, and in memory the start, the end of the bytes from the
+    // file and the end.
+    let loads: Vec<_> = of(PT_LOAD)
+        .map(|ph| {
+            let end = |size: u64| ph.p_vaddr.saturating_add(size);
+            (ph.p_offset, ph.p_vaddr, end(ph.p_filesz), end(ph.p_memsz))
+        })
+        .collect();
+    let Some(&(offset, address, size)) = tables.first().filter(|_| !loads.is_empty()) else {
+        return;
+    };
+    let last = loads
+        .iter()
+        .rfind(|(_, from, _, to)| (*from..*to).contains(&address));
+    if size == 0 {
+        assert!(last.is_some_and(|(_, from, filled, _)| from == filled));
+        return;
+    }
+    // Segments map both ends of the dynamic table and of the string table from their own offsets.
+    let held = |at: u64, offset: u64, size: u64| {
+        [0, size - 1].iter().all(|i| {
+            loads.iter().any(|(start, from, filled, _)| {
+                from.wrapping_sub(*start) == at.wrapping_sub(offset)
+                    && (*from..*filled).contains(&at.wrapping_add(*i))
+            })
+        })
+    };
+    assert!(held(address, offset, size), "{tables:?}");
+    let dynamic = elf.dynamic.as_ref().expect("a table");
+    let info = &dynamic.info;
+    let entry = dynamic.entries().filter(|e| e.d_tag == DT_STRTAB).last();
+    let strtab = entry.map_or(0, |e| e.d_val);
+    let names = info.strsz as u64;
+    assert!(names == 0 || held(strtab, info.strtab as u64, names));
+}

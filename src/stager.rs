@@ -1948,8 +1948,15 @@ fn check_nss_module(
     let mut bytes = magic.to_vec();
     file.read_to_end(&mut bytes)
         .with_context(|| format!("cannot read {}", printable(real)))?;
-    let info = crate::resolver::parse_elf_info(&bytes)
-        .map_err(|e| refuse(&format!("that file cannot be parsed as an ELF ({e:#})")))?;
+    let info = crate::resolver::parse_elf_info(&bytes).map_err(|e| {
+        if e.is::<crate::resolver::TwoReadings>() {
+            refuse(&format!(
+                "the loader can read that file in another way: {e:#}"
+            ))
+        } else {
+            refuse(&format!("that file cannot be parsed as an ELF ({e:#})"))
+        }
+    })?;
     if info.e_type != goblin::elf::header::ET_DYN {
         return Err(refuse(&format!(
             "that file is {}, not a shared object",

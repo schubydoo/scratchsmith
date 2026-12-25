@@ -163,6 +163,7 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
 - Changed in 2.7.4:
     - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
+    - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way)
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a path through a link of your own
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
@@ -485,6 +486,32 @@ has no loadable segment with an address or a size in memory, although a kernel c
 for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. `lint` can also
 refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to read
 as fields of a 32-bit header. If it has debug info or symbols to remove, run `lint` on a stripped copy.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### An ELF that the loader can read in another way
+
+</summary>
+
+Through 2.7.3, scratchsmith did not check that the kernel and the loader read an ELF as it does. So for
+a crafted file, the image and the report could miss what the program loads, and `lint --fail-on` could
+pass on other data than the loader uses. Now `pack` and `graph` exit `1` for a packed program, an
+`--add-binary` file, a loader or a library, `pack` for an NSS module, and `lint` for its binary, where
+they could exit `0`, if the file:
+
+- loads by [another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares),
+  which `lint` refuses since 2.7.2
+- has a second loader path (`PT_INTERP`) that differs, or an absolute one that is not UTF-8
+- has a second `PT_DYNAMIC` entry that differs, or one that the loader can read from another place
+- has a dynamic or string table whose declared size or segment ends too early, so that scratchsmith could
+  miss a library name, a search path or a hardening flag
+- has a string or symbol table that the loader can read from another place
+
+Two rare kinds of genuine Linux file can be refused. For a program with a loader path that is not UTF-8,
+link it with another path. For a 64-bit file of about 12 GiB or more, strip it.
 
 </details>
 
