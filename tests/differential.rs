@@ -25,6 +25,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -605,6 +606,18 @@ fn check_plugin_case(seed: u64) -> Result<bool, String> {
     } else {
         specs.push(vec!["--include".to_string(), plugin]);
     }
+    // The user can also add copies that the plugin needs. `pack` refuses one that it already stages,
+    // so such a pack must succeed only if the binary of `SCRATCHSMITH_DIFF_OLD` packs it.
+    let mut extra = specs[0].clone();
+    for copy in case.names.iter().flat_map(|(_, copies)| copies) {
+        if rng.chance(50) {
+            let flag = ["--add-binary", "--add-file"][rng.below(2)];
+            let at = 2 * rng.below(extra.len() / 2 + 1);
+            extra.splice(at..at, [flag.to_string(), s(&copy.file)]);
+        }
+    }
+    specs.push(extra);
+    let extra = specs.len() - 1;
     let mut must_pack = programs.iter().all(|(_, host)| host.status.success());
     if case.plugin_starts {
         // Such a file is also a program, so `--add-binary` refuses one that cannot start.
@@ -615,13 +628,23 @@ fn check_plugin_case(seed: u64) -> Result<bool, String> {
     }
 
     let mut packed = true;
-    for spec in &specs {
-        let rootfs = tmp.path().join(format!("rootfs{}", spec[0]));
-        let pack = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "-n", "-o"])
-            .arg(&rootfs)
-            .args(spec)
-            .arg(&case.app.file));
+    for (index, spec) in specs.iter().enumerate() {
+        let rootfs = tmp.path().join(format!("rootfs{index}"));
+        let pack_with = |binary: &OsStr, rootfs: &Path| {
+            let mut pack = Command::new(binary);
+            pack.args(["pack", "-n", "-o"]).arg(rootfs);
+            run(pack.args(spec).arg(&case.app.file))
+        };
+        let runs_in = |rootfs: &Path| {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut programs = programs.iter().filter(|(_, host)| host.status.success());
+            programs.find_map(|(program, host)| {
+                let image = run(&mut in_rootfs(rootfs, program));
+                let same = (image.status.code(), &image.stdout) == (Some(0), &host.stdout);
+                (!same).then_some((host, image))
+            })
+        };
+        let pack = pack_with(env!("CARGO_BIN_EXE_scratchsmith").as_ref(), &rootfs);
         let report = |why: &str, host: &Output, extra: &Output| {
             format!(
                 "seed {seed:#x}: {why}\nargs: {spec:?}\ncase: {case:#?}\nhost: {}\npack: {}\n{}",
@@ -635,6 +658,17 @@ fn check_plugin_case(seed: u64) -> Result<bool, String> {
             return Err(report(why, &programs[0].1, &pack));
         }
         if !pack.status.success() {
+            if index == extra {
+                let Some(old) = std::env::var_os("SCRATCHSMITH_DIFF_OLD") else {
+                    continue;
+                };
+                let rootfs = tmp.path().join("old");
+                if pack_with(&old, &rootfs).status.success() && runs_in(&rootfs).is_none() {
+                    let why = "the older binary packs a working image but pack refuses";
+                    return Err(report(why, &programs[0].1, &pack));
+                }
+                continue;
+            }
             if must_pack {
                 let why = "the host loader runs it but pack refuses";
                 return Err(report(why, &programs[0].1, &pack));
@@ -642,13 +676,9 @@ fn check_plugin_case(seed: u64) -> Result<bool, String> {
             packed = false;
             continue;
         }
-        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
-        for (program, host) in programs.iter().filter(|(_, host)| host.status.success()) {
-            let image = run(&mut in_rootfs(&rootfs, program));
-            if (image.status.code(), &image.stdout) != (Some(0), &host.stdout) {
-                let why = "pack exited 0 but a program does not run as on the host";
-                return Err(report(why, host, &image));
-            }
+        if let Some((host, image)) = runs_in(&rootfs) {
+            let why = "pack exited 0 but a program does not run as on the host";
+            return Err(report(why, host, &image));
         }
     }
     Ok(packed && must_pack)

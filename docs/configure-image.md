@@ -271,8 +271,10 @@ to start, and what it needs when a program opens it. A position-independent prog
 `DF_1_PIE` counts as such a library too.
 
 If no program in the image leads a glibc library to copies that load and that `pack` accepts, `pack`
-stages what a search for the library alone finds, and warns. `pack` also does that for copies that
-would fail `--deny` or `--require`. If the search for the library alone fails too, `pack` fails.
+stages what a search for the library alone finds, and warns. `pack` does not accept a copy that would
+fail `--deny` or `--require`, or one at whose path you add another file with `--add-file` or
+`--add-binary`. If another program leads the library to copies that `pack` accepts, it stages those,
+with no warning. If the search for the library alone fails too, `pack` fails.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails

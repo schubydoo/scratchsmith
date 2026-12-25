@@ -628,14 +628,7 @@ fn resolve_libraries(
 ) -> Result<(resolver::Resolution, Vec<String>, Vec<StartFile>)> {
     let sysroot = opts.sysroot();
     let mut resolution = resolver::resolve_start(start, &sysroot, &opts.includes)?;
-    let (added_libs, added) = add_binary_libs(
-        binary,
-        start,
-        &mut resolution,
-        &opts.add_binaries,
-        &sysroot,
-        LibPolicy::of(opts),
-    )?;
+    let (added_libs, added) = add_binary_libs(binary, start, &mut resolution, opts)?;
     resolution.print_deprecations();
     resolution.print_notes();
     if !resolution.missing.is_empty() {

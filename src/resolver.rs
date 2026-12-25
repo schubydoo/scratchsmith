@@ -2628,6 +2628,9 @@ fn load_interpreter(
         resolution.relative_loader = Some((interp.to_owned(), dir));
     }
     let Some((loader, info, pin)) = find_loader(sysroot, interp, source)? else {
+        if !quiet {
+            crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
+        }
         resolution.missing.push(interp.to_owned());
         return Ok(None);
     };
@@ -3682,7 +3685,6 @@ fn find_loader(
         &reroot(sysroot.root.path(), Path::new(interp)),
     );
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
-        crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
         return Ok(None);
     };
     // PT_INTERP is a string out of the packed binary and can name any host file, which

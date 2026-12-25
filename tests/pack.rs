@@ -333,7 +333,7 @@ impl PluginTree {
     }
 
     // Whether the image of the program with `added` has the private copy and glibc's, and what the
-    // pack writes on stderr.
+    // pack writes on stderr, with the warnings of its report.
     fn pack(&self, added: &[&str]) -> (bool, bool, String) {
         self.pack_with(added, &[])
     }
@@ -347,13 +347,15 @@ impl PluginTree {
             pack.args(["--add-binary", &self.at(name)]);
         }
         let out = pack.arg(self.at("app")).output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "{stderr}");
+        let mut said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        said.extend(stdout.lines().filter(|line| line.starts_with("warning: ")));
         let private = format!("{rootfs}{}", self.at("priv/libutil.so.1"));
         // Gone from the tree, so any other one is glibc's.
         let private = std::fs::remove_file(private).is_ok();
         let glibcs = walk_contains(Path::new(&rootfs), "libutil.so.1");
-        (private, glibcs, stderr)
+        (private, glibcs, said)
     }
 }
 
@@ -517,7 +519,60 @@ fn an_added_library_led_to_a_copy_that_a_policy_fails_packs_with_a_warning() {
     );
     assert_eq!(tree.pack(&["mid.so"]).2, "");
     let why = "it does not lead to the required libssold.so.1";
-    warned("mid.so", &["--require", "libssold.so.1"], why);
+    let require = ["--require", "libssold.so.1"];
+    warned("mid.so", &require, why);
+    // Another added file brings it, before or after the library.
+    let both = [&rpath("priv"), &rpath("own"), &loaded, &old];
+    tree.build("tool", main, &both.map(String::as_str));
+    for added in [["tool", "mid.so"], ["mid.so", "tool"]] {
+        assert_eq!(tree.pack_with(&added, &require).2, "", "{added:?}");
+    }
+}
+
+// The user can add the private copy too, and `pack` replaces no file. The image then holds that file.
+#[test]
+fn an_added_library_led_to_a_file_that_is_added_too_packs() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC"];
+    tree.build_needer("plugin.so", "", &shared);
+    let util = tree.at("priv/libutil.so.1");
+    let pack = |flag: &str, spec: &str, first: bool| {
+        let plugin = tree.at("plugin.so");
+        let mut args = vec!["--add-binary", &plugin];
+        args.splice(if first { 0..0 } else { 2..2 }, [flag, spec]);
+        tree.pack_with(&[], &args)
+    };
+    let each = || {
+        let flags = ["--add-binary", "--add-file"];
+        flags.map(|flag| [(flag, true), (flag, false)]).concat()
+    };
+    for (flag, first) in each() {
+        let packed = pack(flag, &util, first);
+        assert_eq!(packed, (true, false, String::new()), "{flag} {first}");
+    }
+    // The path that the loader opens can be a link beside the file.
+    let real = tree.at("priv/libutil.so.1.0");
+    std::fs::rename(&util, &real).unwrap();
+    std::os::unix::fs::symlink("libutil.so.1.0", &util).unwrap();
+    for (flag, first) in each() {
+        let packed = pack(flag, &util, first);
+        assert_eq!(packed, (true, false, String::new()), "{flag} {first}");
+    }
+    // Another file at that path refuses the copy, and the search for the library alone counts.
+    tree.build("other.so", "", &shared);
+    let spec = format!("{}:{util}", tree.at("other.so"));
+    for (flag, first) in each() {
+        let (private, glibcs, stderr) = pack(flag, &spec, first);
+        assert_eq!((private, glibcs), (true, true), "{flag} {first}");
+        let why = format!(
+            "pack refuses what it finds (--add-file or --add-binary puts a file at {util})"
+        );
+        assert!(stderr.contains(&why), "{stderr}");
+    }
 }
 
 // Alone it finds glibc's libm, and the program leads it to one without the symbol versions.
@@ -551,6 +606,24 @@ fn an_added_library_led_to_a_copy_without_its_versions_packs_with_a_warning() {
         assert!(!Path::new(&format!("{rootfs}{}", tree.at(private))).exists());
         assert!(walk_contains(Path::new(&rootfs), "libm.so.6"));
     }
+
+    // If glibc's lacks the version too, one warning says it.
+    let code = "double cos(double x) { return x; }";
+    std::fs::write(tree.at("own.map"), "GLIBC_2.99 { global: cos; };").unwrap();
+    tree.build("new/libm.so.6", code, &shared);
+    let new = tree.at("new/libm.so.6");
+    let code = "double cos(double); double plugin(double x) { return cos(x); }";
+    tree.build(
+        "plugin.so",
+        code,
+        &["-shared", "-fPIC", "-fno-builtin", &new],
+    );
+    let (_, _, stderr) = tree.pack(&["plugin.so"]);
+    let start = format!("warning: {} needs GLIBC_2.99", tree.at("plugin.so"));
+    assert!(stderr.starts_with(&start), "{stderr}");
+    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
+    let private = format!("{}{}", tree.at("rootfs"), tree.at(private));
+    assert!(!Path::new(&private).exists());
 }
 
 #[test]
