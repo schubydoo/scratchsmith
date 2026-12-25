@@ -829,7 +829,7 @@ as with an unusable `$TMPDIR`, grype could read an entry of the project in place
 image. So `--scan-fail-on` could pass without a check of them. Now such a pack with `--scan` or
 `--scan-fail-on` exits `1` before grype starts if the directory where you run `pack` holds an entry of any
 type at `dir:` plus the path of the output directory. For the output directory `/work/out`, that is
-`dir:/work/out`, below a folder named `dir:`. The message names the entry.
+`dir:/work/out`: a folder named `dir:`, with `work/out` in it. The message names the entry.
 
 No tool is known to make such an entry. If it is yours, rename the folder `dir:`, set `TMPDIR` to a
 writable directory with enough room, or run `pack` in another directory.
