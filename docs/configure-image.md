@@ -274,8 +274,9 @@ If no program in the image leads a glibc library to copies that load and that `p
 stages what a search for the library alone finds, and warns. `pack` does not accept a copy that would
 fail `--deny` or `--require`, or one at whose path you add another file with `--add-file` or
 `--add-binary`. If another program leads the library to copies that `pack` accepts, it stages those,
-with no warning. If the search for the library alone fails too, `pack` fails, unless a program leads
-the library to copies that only lack a needed symbol version. Then it stages those and warns.
+with no warning. If the search for the library alone fails too, `pack` fails, with one exception: if
+the library names no loader, and a program leads it to copies that only lack a needed symbol version,
+`pack` stages those and warns.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
