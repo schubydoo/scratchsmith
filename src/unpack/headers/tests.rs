@@ -401,7 +401,16 @@ fn a_newline_in_a_value_that_changes_what_tar_reads_refuses_the_layer() {
         let err = refused(&raw_layer(vec![(h, body), file("f", b"")]));
         assert!(err.contains("runtimes cannot read it either"), "{err}");
     }
-    // The name is the GNU long name, if there is one.
+    // The name is the one in the last PAX `path`.
+    let two = pax(&[("path", "a"), ("comment", "\n\n"), ("path", "b\x1b[2J")]);
+    let err = refused(&raw_layer(vec![two, file("f", b"")]));
+    assert!(err.contains("refusing entry \"b\\u{1b}[2J\" in"), "{err}");
+    let (mut h, body) = pax(&[("path", "named")]);
+    let body = [&body[..], b"99 a=b\n"].concat();
+    h.set_size(body.len() as u64);
+    let err = refused(&raw_layer(vec![(h, body), file("f", b"")]));
+    assert!(err.contains("PAX record on entry \"named\" in"), "{err}");
+    // Or the GNU long name, if there is one.
     let mut long = raw_name(b"././@LongLink", b"long\x1b[2J\0");
     long.0.set_entry_type(tar::EntryType::GNULongName);
     let bad = pax(&[("comment", "\n\n"), ("path", "evil")]);

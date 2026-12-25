@@ -180,8 +180,8 @@ struct LayerSpec {
     // Rare on purpose (like `tamper`): an entry with a `..` part, or a hard link whose name climbs
     // above the root, after the others, which unpack must refuse. The unit tests check that
     // the refusal comes before the layer's whiteouts delete anything.
-    // Or a file whose PAX header holds a value with a newline. unpack may read it, but must refuse
-    // it if tar and Go then read another name.
+    // Or a file whose PAX header holds a value with a newline: one that tar and Go give the same
+    // name, or one of two that they name differently, which unpack must refuse.
     dotdot: u8,
 }
 
@@ -192,8 +192,8 @@ struct Built {
     extracted: usize,
     // A sparse entry, which unpack must refuse before it writes anything.
     sparse: bool,
-    // An entry with a `..` part, a hard link above the root, or a name that a newline in a PAX value
-    // hides from tar, which unpack must refuse.
+    // An entry with a `..` part, a hard link above the root, or a file to which tar and Go give
+    // different names because of a newline in a PAX value. unpack must refuse each.
     dotdot: bool,
 }
 

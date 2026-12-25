@@ -14,12 +14,14 @@ use super::walk::{
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 // The mode and owner that the image gives a setuid or setgid path, before `unpack` clears the bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,13 +35,18 @@ pub(super) struct SetId {
 }
 
 impl SetId {
-    // What an entry of `kind` gives its path, or `None` without a setuid or setgid bit.
-    fn of((mode, uid, gid): ModeAndOwner, kind: tar::EntryType) -> Option<Self> {
-        (mode & 0o6000 != 0).then(|| Self {
+    // What the entry gives its path, or `None` without a setuid or setgid bit.
+    fn of(header: &tar::Header, read: &RefCell<Described>) -> Option<Self> {
+        if header.mode().unwrap_or(0) & 0o6000 == 0 {
+            return None;
+        }
+        let (mode, uid, gid) = mode_and_owner(header, read);
+        let symlink = header.entry_type().is_symlink();
+        Some(Self {
             mode,
             uid,
             gid,
-            symlink: kind.is_symlink(),
+            symlink,
         })
     }
 }
@@ -296,6 +303,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
         fast: true,
         kept: HashMap::new(),
         globals: scan.globals,
+        described,
     };
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
@@ -307,8 +315,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
         if is_marker(&path) {
             continue;
         }
-        let given = mode_and_owner(e.header(), &described.borrow());
-        pass.extract_entry(&mut e, &path, given, applied)?;
+        pass.extract_entry(&mut e, &path, applied)?;
         count += 1;
     }
     Ok(count)
@@ -349,8 +356,8 @@ fn in_aufs_links(rel: &Path) -> bool {
 // The mode, user ID and group ID that an entry gives.
 type ModeAndOwner = (u32, Option<u32>, Option<u32>);
 
-fn mode_and_owner(header: &tar::Header, read: &Described) -> ModeAndOwner {
-    let (uid, gid) = go_owner(header, read);
+fn mode_and_owner(header: &tar::Header, read: &RefCell<Described>) -> ModeAndOwner {
+    let (uid, gid) = go_owner(header, &read.borrow());
     (header.mode().unwrap_or(0) & 0o7777, uid, gid)
 }
 
@@ -404,16 +411,16 @@ struct Extraction<'a> {
     // The names of the layer's PAX global headers that come after an entry or whiteout. None lies
     // beneath another: pass 1 refused that.
     globals: BTreeSet<PathBuf>,
+    // The bytes before the entry that tar handed out last.
+    described: Rc<RefCell<Described>>,
 }
 
 impl Extraction<'_> {
-    // Write the entry `e`, which is not a marker, at its `path` in the image. `given` is its own mode
-    // and owner.
+    // Write the entry `e`, which is not a marker, at its `path` in the image.
     fn extract_entry<R: Read>(
         &mut self,
         e: &mut tar::Entry<'_, R>,
         path: &Path,
-        given: ModeAndOwner,
         applied: &mut Applied,
     ) -> Result<()> {
         let rel = entry_rel(path)?;
@@ -456,11 +463,11 @@ impl Extraction<'_> {
             applied,
         )?;
         // The mask clears the bits on disk; remember where, so the report can say so.
-        let setid = SetId::of(given, kind);
+        let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
             let target = hard_link_in_root(root, e, path, at)?;
-            self.check_aufs_link(e, path, at, &target, given, &applied.aufs_files)?;
+            self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
             link_mode(e, at, &target, setid, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else {
@@ -489,7 +496,7 @@ impl Extraction<'_> {
             applied.record(&image)?;
             let kept = Kept {
                 image,
-                given,
+                given: mode_and_owner(e.header(), &self.described),
                 replaced: self.kept.contains_key(&name),
             };
             self.kept.insert(name, kept);
@@ -531,7 +538,6 @@ impl Extraction<'_> {
         path: &Path,
         at: Place<'_>,
         target: &Path,
-        given: ModeAndOwner,
         aufs_files: &HashSet<DirId>,
     ) -> Result<()> {
         let (src, parent, name) = hard_link_rel(e, path)?;
@@ -552,7 +558,10 @@ impl Extraction<'_> {
         let Some(kept) = self.kept.get(&name) else {
             return Ok(());
         };
-        if kept.image != target || kept.replaced || kept.given != given {
+        if kept.image != target
+            || kept.replaced
+            || kept.given != mode_and_owner(e.header(), &self.described)
+        {
             bail!(
                 "refusing hard link {} to {}: some container runtimes give it the content, mode \
                  and owner of the AUFS file {}, which can differ from the link's",

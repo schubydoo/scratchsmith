@@ -1,13 +1,14 @@
 //! Bound what the tar crate reads of an untrusted archive before its reader sees an entry.
 
-use super::headers::{pax_records, refuse_misread_pax};
+use super::headers::{pax_records, refuse_misread_pax, tar_records};
 use super::limits::{gib, shown, Budget, Refusal, Source, MAX_PIPE_BYTES, META_MAX, SHOWN_MAX};
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
 
 // What stands before an entry's data, as stored, for a caller that reads it as Go does
-// (`headers::read_as_go`, `headers::go_owner`). tar hands out neither a long name's own bytes nor a PAX header's.
+// (`headers::read_as_go`, `headers::go_owner`). tar hands out neither a long name's own bytes nor
+// a PAX header's.
 #[derive(Default)]
 pub(super) struct Described {
     // The body of the GNU long name before the entry.
@@ -244,13 +245,18 @@ impl<R: Read> TarGuard<R> {
             return Ok(());
         };
         refuse_misread_pax(body, size).map_err(|err| {
-            let name = match &self.before.long_name {
-                Some(name) => name.strip_suffix(b"\0").unwrap_or(name).into(),
-                None => header.path_bytes(),
+            let (what, records) = match pax_records(body) {
+                None => (
+                    "a malformed PAX record on entry",
+                    tar_records(body).collect(),
+                ),
+                Some(records) => ("entry", records),
             };
-            let what = match pax_records(body) {
-                None => "a malformed PAX record on entry",
-                Some(_) => "entry",
+            let path = records.iter().rev().find(|(key, _)| *key == b"path");
+            let name = match (&self.before.long_name, path) {
+                (Some(name), _) => name.strip_suffix(b"\0").unwrap_or(name).into(),
+                (None, Some((_, path))) => (*path).into(),
+                (None, None) => header.path_bytes(),
             };
             std::io::Error::other(Refusal(format!(
                 "refusing {what} {} in {}: {err}",

@@ -432,7 +432,7 @@ pub(super) fn pax_records(mut body: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
 
 // The records of a PAX header as the tar crate finds a name or a sparse mark in them: one a line, up to
 // the first empty line, without the lines that are no record.
-fn tar_records(body: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(super) fn tar_records(body: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     tar::PaxExtensions::new(body)
         .flatten()
         .map(|record| (record.key_bytes(), record.value_bytes()))

@@ -303,11 +303,15 @@ names what it refused. These can hit honest input:
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 - [rare valid content](security-changes.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
+- a layer that Docker wrote with
+  [a rare set of file capabilities](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer)
+  on a file whose path is over 100 characters or not ASCII. That section says how to get the files.
 - in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
-Apart from that archive, Docker, BuildKit, skopeo and `pack --oci-archive` write no such content. So do
-not run a refused image until you know who built it, or that the cause of the refusal is harmless.
+Apart from that archive and that layer, Docker, BuildKit, skopeo and `pack --oci-archive` write no
+such content. So do not run a refused image until you know who built it, or that the cause of the
+refusal is harmless.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -336,7 +340,7 @@ deletes any file:
 - a sparse entry
 - an entry with a `..` part
 - a hard link above the image root
-- a malformed PAX record
+- a PAX record with a wrong length or no `=`
 
 It also refuses an entry that a container runtime reads another way:
 
