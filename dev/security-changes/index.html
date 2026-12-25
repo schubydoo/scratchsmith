@@ -868,6 +868,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-elf-that-the-loader-can-read-in-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF that the loader can read in another way
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1871,6 +1882,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-elf-that-the-loader-can-read-in-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF that the loader can read in another way
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2729,6 +2751,7 @@ more than one release is under each of them, with the part that changed.</p>
 </li>
 <li>Changed in 2.7.4:<ul>
 <li><a href="#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
+<li><a href="#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
 <li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
   a path through a link of your own</li>
 <li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
@@ -2968,6 +2991,27 @@ has no loadable segment with an address or a size in memory, although a kernel c
 for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. <code>lint</code> can also
 refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to read
 as fields of a 32-bit header. If it has debug info or symbols to remove, run <code>lint</code> on a stripped copy.</p>
+</details>
+<details>
+<summary>
+<h3 id="an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way<a class="headerlink" href="#an-elf-that-the-loader-can-read-in-another-way" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Through 2.7.3, scratchsmith did not check that the kernel and the loader read an ELF as it does. So for
+a crafted file, the image and the report could miss what the program loads, and <code>lint --fail-on</code> could
+pass on other data than the loader uses. Now <code>pack</code> and <code>graph</code> exit <code>1</code> for a packed program, an
+<code>--add-binary</code> file, a loader or a library, <code>pack</code> for an NSS module, and <code>lint</code> for its binary, where
+they could exit <code>0</code>, if the file:</p>
+<ul>
+<li>loads by <a href="#a-binary-that-loads-by-another-layout-than-it-declares">another layout than it declares</a>,
+  which <code>lint</code> refuses since 2.7.2</li>
+<li>has a second loader path (<code>PT_INTERP</code>) that differs, or an absolute one that is not UTF-8</li>
+<li>has a second <code>PT_DYNAMIC</code> entry that differs, or one that the loader can read from another place</li>
+<li>has a dynamic or string table whose declared size or segment ends too early, so that scratchsmith could
+  miss a library name, a search path or a hardening flag</li>
+<li>has a string or symbol table that the loader can read from another place</li>
+</ul>
+<p>Two rare kinds of genuine Linux file can be refused. For a program with a loader path that is not UTF-8,
+link it with another path. For a 64-bit file of about 12 GiB or more, strip it.</p>
 </details>
 <h2 id="a-sysroot">A sysroot<a class="headerlink" href="#a-sysroot" title="Permanent link">&para;</a></h2>
 <p>These cases are about the root that you name with <code>--sysroot</code>.</p>

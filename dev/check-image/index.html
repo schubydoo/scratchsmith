@@ -2079,9 +2079,8 @@ ends in <code>_chk</code> counts, and a static binary reads <code>false</code>.<
 <p><code>lint</code> judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
 RELRO for a static musl program, where nothing applies it. It only reads the file, so it does not prove
 how a file that was made to deceive it runs.</p>
-<p><code>lint</code> refuses a binary that a kernel can load by <a href="../security-changes/#a-binary-that-loads-by-another-layout-than-it-declares">another layout than the binary
-declares</a>: it prints no
-report and exits <code>1</code>.</p>
+<p><code>lint</code> refuses a binary that <a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">the loader can read in another
+way</a>: it prints no report and exits <code>1</code>.</p>
 <p>musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol, so for a musl binary the
 text report shows <code>Fortify: unknown (musl's fortify-headers leave no symbol)</code>, <code>fortify</code> is <code>false</code> and <code>fortify_detectable</code> is <code>false</code>. <code>--fail-on no-fortify</code> cannot
 be checked there, so it fails every musl binary: <code>lint</code> warns on standard error that the gate
