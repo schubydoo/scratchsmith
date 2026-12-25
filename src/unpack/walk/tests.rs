@@ -222,12 +222,93 @@ fn a_path_past_path_max_skips_the_fast_path() {
     assert!(!plain_parts(Path::new("a/../b")) && !plain_parts(Path::new("")));
 }
 
+// The missing parents are made without a walk, and as the walk makes them.
 #[test]
-fn the_walk_makes_a_missing_parent() {
-    use tar::EntryType::{Directory, Regular};
-    let (tmp, done) = falls_back(&[&[("a/", Directory, ""), ("a/b/c/f", Regular, "1")]]);
-    done.unwrap();
-    assert_eq!(std::fs::read(tmp.path().join("a/b/c/f")).unwrap(), b"1");
+fn missing_parents_are_made_as_the_walk_makes_them() {
+    required!(openat2_answers(), NO_OPENAT2);
+    let own = std::collections::HashSet::new();
+    for (rel, missing) in [
+        ("a/b/c", 0),
+        ("a/b/c/d", 1),
+        ("a/b/c/d/./e/f", 3),
+        ("x/y", 2),
+    ] {
+        let make = |walk: bool| {
+            UNPACK_FORCE_WALK.with(|f| f.set(walk));
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join("a/b/c")).unwrap();
+            let (mut held, rel) = (None, Path::new(rel));
+            let root = held_root(&mut held, tmp.path(), rel).unwrap();
+            let walked = WALKED.with(std::cell::Cell::get);
+            let Walked { dir, image, made } = make_dir_in_root(root, rel, &own, &mut true).unwrap();
+            assert_eq!(WALKED.with(std::cell::Cell::get) > walked, walk, "{rel:?}");
+            let there = std::fs::metadata(tmp.path().join(rel)).unwrap();
+            let stat = rustix::fs::fstat(&dir).unwrap();
+            assert_eq!(stat.st_ino, std::os::unix::fs::MetadataExt::ino(&there));
+            (image.into_os_string(), made, stat.st_mode)
+        };
+        let fast = make(false);
+        assert_eq!(fast, make(true));
+        assert_eq!(fast.1, missing, "{rel}");
+    }
+}
+
+// A path with nothing to make, with a link or file on the way, or with too many parts is left to the walk.
+#[test]
+fn what_make_missing_cannot_make_goes_to_the_walk() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("a")).unwrap();
+    symlink("gone", tmp.path().join("a/link")).unwrap();
+    std::fs::write(tmp.path().join("a/file"), b"x").unwrap();
+    let mut held = None;
+    let root = held_root(&mut held, tmp.path(), Path::new("a")).unwrap();
+    for rel in ["a", "a/link/b", "a/file/b"] {
+        assert!(
+            make_missing(root, Path::new(rel)).unwrap().is_none(),
+            "{rel}"
+        );
+    }
+    let deep: PathBuf = std::iter::repeat_n("d", MAX_DIRS_PER_ENTRY + 1).collect();
+    assert!(make_missing(root, &deep).unwrap().is_none());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+// TASK-844: a walk opens each part of a path, and so must not run for each entry of a layer with
+// deep paths. This counts what is read, not time.
+#[test]
+fn the_parents_of_deep_entries_are_found_without_a_walk() {
+    required!(openat2_answers(), NO_OPENAT2);
+    allow_fast_path();
+    let deep = "a/".repeat(100);
+    let paths: Vec<String> = (0..50)
+        .flat_map(|i| [format!("{deep}{i}/f"), format!("p{i}/{deep}f")])
+        .collect();
+    let layer: Vec<_> = paths
+        .iter()
+        .map(|p| (&**p, tar::EntryType::Regular, ""))
+        .collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let walked = WALKED.with(std::cell::Cell::get);
+    apply_layer(
+        Cursor::new(&tar_shapes(&layer)),
+        tmp.path(),
+        &mut Applied::default(),
+    )
+    .unwrap();
+    assert_eq!(WALKED.with(std::cell::Cell::get), walked);
+    // The search for the deepest directory reads a path about once, and not once for each step.
+    let mut held = None;
+    let root = held_root(&mut held, tmp.path(), Path::new("a")).unwrap();
+    let new = format!("{deep}new/g");
+    super::super::sorted::READ.set(0);
+    make_missing(root, Path::new(&new)).unwrap().unwrap();
+    let read = super::super::sorted::READ.get();
+    assert!(
+        (1..3 * new.len()).contains(&read),
+        "{read} of {}",
+        new.len()
+    );
 }
 
 #[test]

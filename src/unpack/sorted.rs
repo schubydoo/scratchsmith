@@ -47,6 +47,28 @@ pub(super) fn ends_above(path: &[u8]) -> impl Iterator<Item = usize> + '_ {
     ends.map(|(end, _)| end)
 }
 
+// Try `open` on a few of `ends`, sorted, each time in the middle of what is left. Returns the longest
+// end that it was seen to pass for, with what it gave, so an error that comes and goes can only make
+// the answer shorter. `open` also gets the longest so far.
+pub(super) fn longest<T>(
+    ends: &[usize],
+    mut open: impl FnMut(Option<&(usize, T)>, usize) -> Option<T>,
+) -> Option<(usize, T)> {
+    let (mut from, mut to) = (0, ends.len());
+    let mut best = None;
+    while from < to {
+        let middle = from.midpoint(to);
+        match open(best.as_ref(), ends[middle]) {
+            Some(opened) => {
+                best = Some((ends[middle], opened));
+                from = middle + 1;
+            }
+            None => to = middle,
+        }
+    }
+    best
+}
+
 // The items of a sorted list whose path is one directory or lies beneath it. It starts at the root
 // and goes down one path.
 pub(super) struct Beneath<'a, T, F> {

@@ -1943,8 +1943,9 @@ Now `unpack` refuses these, and exits `1`:
   names of PAX global headers to warn about, with their directories and 160 bytes for each, over
   64 MiB in all
 
-A layer whose entries alone pass the first limit is refused before it changes anything. `unpack` has no
-way around these limits, also for a valid image that goes over one.
+A layer whose entries alone pass the first limit is refused before it changes anything. From 2.7.5,
+this normally also holds for a layer that passes it with the directories above its entries. `unpack`
+has no way around these limits, also for a valid image that goes over one.
 
 Through 2.7.0, the limit of 1,024 counted only the directories that `unpack` had to make, after a
 check that copied the path of each directory above an entry. So an archive of 10 KiB with one very

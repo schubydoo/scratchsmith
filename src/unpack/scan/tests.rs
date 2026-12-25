@@ -753,8 +753,8 @@ fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath
 fn a_marker_naming_no_file_conflicts_with_no_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let mut entries = Entries::default();
-    entries.push(Path::new("d"), true).unwrap();
-    entries.push(Path::new("d/f"), false).unwrap();
+    entries.push(Path::new("d"), true, false).unwrap();
+    entries.push(Path::new("d/f"), false, false).unwrap();
     entries.sort();
     let scan = LayerScan {
         markers: Vec::new(),
@@ -1174,8 +1174,8 @@ fn the_checks_read_a_deep_path_only_a_few_times() {
     let own_tops =
         |last: &str| -> Vec<String> { (0..100).map(|i| format!("p{i}/{deep}{last}")).collect() };
     let lower = tempfile::tempdir().unwrap();
-    // The shared top and some of the others are in the layer below, but not the last directory.
-    for top in ["", "p1/", "p20/", "p21/", "p99/"] {
+    // Every top is in the layer below, but not the last directory.
+    for top in (0..100).map(|i| format!("p{i}/")).chain([String::new()]) {
         std::fs::create_dir_all(lower.path().join(format!("{top}{deep}"))).unwrap();
     }
     let empty = tempfile::tempdir().unwrap();

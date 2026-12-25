@@ -2,15 +2,18 @@
 //! the root, so no symlink leads outside it.
 
 use super::limits::{shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, SHOWN_MAX};
+#[cfg(test)]
+use super::sorted::count_read;
+use super::sorted::{ends_above, longest};
 use anyhow::{bail, Context, Result};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
 // The directory `name` in `parent`, as an O_PATH handle that never follows a symlink.
-pub(super) fn open_dir_handle(parent: &OwnedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+pub(super) fn open_dir_handle(parent: impl AsFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
     use rustix::fs::{Mode, OFlags};
     rustix::fs::openat(
         parent,
@@ -52,10 +55,10 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
 // follows only the symlinks in `own`, the ones this layer wrote (TASK-430).
 //
 // It first resolves the whole path with one openat2 that follows no symlink and stays beneath
-// the root. That answers what the walk answers when every part is a directory already, and
-// any other case (a missing part, any symlink, a file, an old kernel) falls back to the walk,
-// so every refusal and every directory it makes stays the walk's (TASK-466). After ENOSYS or
-// EPERM, `fast` is cleared and the rest of the layer takes the walk.
+// the root. That answers what the walk answers when every part is a directory already. If the
+// first part that is no directory is missing, `make_missing` makes the rest. Any other case (a
+// symlink, a file, an old kernel) falls back to the walk, so every refusal stays the walk's
+// (TASK-466). After ENOSYS or EPERM, `fast` is cleared and the rest of the layer takes the walk.
 pub(super) fn make_dir_in_root(
     root: Root<'_>,
     rel: &Path,
@@ -63,14 +66,10 @@ pub(super) fn make_dir_in_root(
     fast: &mut bool,
 ) -> Result<Walked> {
     if *fast && plain_parts(rel) {
-        use rustix::fs::{Mode, OFlags, ResolveFlags};
         use rustix::io::Errno;
-        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let resolve =
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
         let opened = match openat2_fails() {
             Some(errno) => Err(errno),
-            None => rustix::fs::openat2(root.fd, rel, flags, Mode::empty(), resolve),
+            None => open_beneath(root.fd, rel),
         };
         match opened {
             Ok(dir) => {
@@ -86,6 +85,11 @@ pub(super) fn make_dir_in_root(
             }
             // No openat2 before Linux 5.6, and an older seccomp profile answers EPERM.
             Err(Errno::NOSYS | Errno::PERM) => *fast = false,
+            Err(Errno::NOENT) => {
+                if let Some(made) = make_missing(root, rel)? {
+                    return Ok(made);
+                }
+            }
             Err(_) => {}
         }
     }
@@ -95,6 +99,56 @@ pub(super) fn make_dir_in_root(
             shown(rel.display(), SHOWN_MAX)
         )
     })
+}
+
+// Open the directory `rel` with one openat2 that follows no symlink and stays beneath `at`.
+fn open_beneath(at: BorrowedFd<'_>, rel: &Path) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    openat2(at, rel, flags, Mode::empty(), resolve)
+}
+
+// `make_dir_in_root` for a path in which openat2 found a part missing, and so no symlink before it. A
+// few more calls find the deepest directory that exists, where the walk opens each part: that took
+// half a minute for 20,000 paths with 1,000 parts each (TASK-844). The rest is made from there as the
+// walk makes it. `None` leaves the path to the walk, with nothing made yet.
+fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
+    // From the parts, so that a `.` part drops out.
+    let rel: PathBuf = rel.components().collect();
+    let bytes = rel.as_os_str().as_bytes();
+    let part = |from: usize, to: usize| Path::new(OsStr::from_bytes(&bytes[from..to]));
+    let ends: Vec<usize> = ends_above(bytes).chain([bytes.len()]).collect();
+    // Each call starts from the deepest directory so far, so all of them read the path about once.
+    let deepest = longest(&ends, |deepest: Option<&(usize, OwnedFd)>, end| {
+        let (at, from) = deepest.map_or((root.fd, 0), |(end, fd)| (fd.as_fd(), end + 1));
+        #[cfg(test)]
+        count_read(end - from);
+        open_beneath(at, part(from, end)).ok()
+    });
+    let (mut from, mut dir) = deepest.map_or((0, None), |(end, fd)| (end + 1, Some(fd)));
+    let missing = &ends[ends.partition_point(|end| *end < from)..];
+    if missing.len() > MAX_DIRS_PER_ENTRY {
+        return Ok(None);
+    }
+    let opening = || opening_in(root.path, &rel);
+    let mut made = 0;
+    for &end in missing {
+        let at = dir.as_ref().map_or(root.fd, |fd| fd.as_fd());
+        let name = part(from, end).as_os_str();
+        let new = make_dir(at, name);
+        if made == 0 && !matches!(new, Ok(1)) {
+            return Ok(None);
+        }
+        made += new.with_context(opening)?;
+        dir = Some(open_dir_handle(at, name).with_context(opening)?);
+        from = end + 1;
+    }
+    Ok(dir.filter(|_| made > 0).map(|dir| Walked {
+        dir,
+        image: Path::new("/").join(&rel),
+        made,
+    }))
 }
 
 // The extraction root that a walk starts from, already open. `path` names it in messages.
@@ -160,6 +214,10 @@ thread_local!(static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
 #[cfg(test)]
 thread_local!(static OPENAT2_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
+// Counts the parts that a walk opens.
+#[cfg(test)]
+thread_local!(static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 // Counts the openat2 attempts, so a test can show which path an entry took.
 #[cfg(test)]
 thread_local!(static OPENAT2_TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
@@ -168,7 +226,8 @@ thread_local!(static OPENAT2_TRIES: std::cell::Cell<usize> = const { std::cell::
 fn openat2_fails() -> Option<rustix::io::Errno> {
     OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
     if UNPACK_FORCE_WALK.with(std::cell::Cell::get) {
-        return Some(rustix::io::Errno::NOENT);
+        // Not ENOENT, which `make_missing` answers.
+        return Some(rustix::io::Errno::LOOP);
     }
     OPENAT2_ERRNO.with(std::cell::Cell::get)
 }
@@ -373,6 +432,8 @@ impl Chain {
 // One part of a walked path: O_PATH, never through a symlink.
 fn open_path(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
     use rustix::fs::{Mode, OFlags};
+    #[cfg(test)]
+    WALKED.with(|n| n.set(n.get() + 1));
     rustix::fs::openat(
         at,
         name,

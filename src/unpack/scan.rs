@@ -10,7 +10,7 @@ use super::limits::{
 };
 #[cfg(test)]
 use super::sorted::count_read;
-use super::sorted::{ends_above, ends_part, path_order, shared_len, Beneath};
+use super::sorted::{ends_above, ends_part, longest, path_order, shared_len, Beneath};
 use super::walk::{open_dir_handle, open_root};
 use anyhow::{anyhow, bail, Context, Result};
 use rustix::fs::FileType;
@@ -93,6 +93,8 @@ pub(super) struct LayerEntry {
     // hide an earlier file or symlink that a whiteout beneath it would act through (TASK-429).
     dir: bool,
     first_dir: bool,
+    // A symlink, or a hard link, which can be one, at some point.
+    link: bool,
 }
 
 // The paths that a layer adds, each once, sorted by component, so what lies beneath a path comes
@@ -106,7 +108,7 @@ pub(super) struct Entries {
 
 impl Entries {
     // Every entry in tar order, a path that repeats too. `sort` comes after the last.
-    fn push(&mut self, rel: &Path, dir: bool) -> Result<()> {
+    fn push(&mut self, rel: &Path, dir: bool, link: bool) -> Result<()> {
         let rel = rel.as_os_str().as_bytes();
         self.list.push(LayerEntry {
             start: u32::try_from(self.bytes.len())?,
@@ -114,6 +116,7 @@ impl Entries {
             first: u32::try_from(self.list.len())?,
             dir,
             first_dir: dir,
+            link,
         });
         self.bytes.extend_from_slice(rel);
         Ok(())
@@ -127,6 +130,7 @@ impl Entries {
             let same = path(later) == path(first);
             if same {
                 first.dir &= later.dir;
+                first.link |= later.link;
             }
             same
         });
@@ -288,7 +292,9 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             }
             // The legacy form of a directory, as tar unpacks it (TASK-324).
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
-            entries.push(&rel, dir)?;
+            let link =
+                e.header().entry_type().is_symlink() || e.header().entry_type().is_hard_link();
+            entries.push(&rel, dir, link)?;
         }
     }
     // `tar` now stands where tar stopped reading.
@@ -355,9 +361,10 @@ impl<'a> LowerAbove<'a> {
         // Find in a few steps how far down the rest are directories. `at` alone would have the
         // kernel read the path again for each of them (TASK-844).
         let ends: Vec<usize> = ends_above(path).skip(self.chain.len()).collect();
-        let dirs = ends.partition_point(|&end| self.all_dirs(end));
-        let dirs = ends[..dirs].iter().map(|&end| (end, Lower::Dir));
-        self.chain.extend(dirs);
+        if let Some((last, ())) = longest(&ends, |_, end| self.all_dirs(end).then_some(())) {
+            let dirs = ends.into_iter().take_while(|end| *end <= last);
+            self.chain.extend(dirs.map(|end| (end, Lower::Dir)));
+        }
     }
 
     // Whether each part in the first `end` bytes of the path was a directory, and no link. `false`
@@ -644,21 +651,25 @@ fn marker_two_ways<'a>(
 }
 
 // The part of `read_paths_two_ways` for the entries. It returns a number of files and directories
-// that the layer is sure to make, so that `apply_layer` can refuse too many before it makes any: the
-// paths beneath a directory that is absent below, each entry's own and those above it. If an entry
-// lies beneath a file or link of the layer, two of the paths can be one place, so it returns 0.
+// that the layer is sure to make, so that `apply_layer` can refuse too many before it makes any: each
+// directory above an entry that is absent below, and all beneath it on the way to the entry, the
+// entry too. Each path counts once. One beneath a file or link of the layer does not count, as it can
+// be another place. If such an entry is a link itself, it can turn a path that counts into a link, so
+// the function then returns 0. On a file system that ignores case, `a` and `A` are one place but count
+// twice.
 fn entries_two_ways<'a>(entries: &'a Entries, lower: &mut LowerAbove<'a>) -> Result<u64> {
     let mut sure = 0;
-    let mut one_place_each = true;
+    let mut link_through_link = false;
     let mut last: &[u8] = b"";
     let mut last_file: Option<&[u8]> = None;
     for entry in &entries.list {
         let bytes = entries.path(entry);
         // What lies beneath a path comes right after it.
-        one_place_each &= !last_file.is_some_and(|file| {
+        let beneath_file = last_file.is_some_and(|file| {
             bytes.len() > file.len() && bytes.starts_with(file) && ends_part(bytes, file.len())
         });
-        if !entry.dir {
+        link_through_link |= beneath_file && entry.link;
+        if !entry.dir && !beneath_file {
             last_file = Some(bytes);
         }
         let before = std::mem::replace(&mut last, bytes);
@@ -684,7 +695,7 @@ fn entries_two_ways<'a>(entries: &'a Entries, lower: &mut LowerAbove<'a>) -> Res
                     shown(part.display(), SHOWN_MAX)
                 );
             }
-            if below == Lower::Absent {
+            if below == Lower::Absent && !beneath_file {
                 // The entry before this one counted the parts that both have.
                 let new = |to: &usize| *to >= end && !(*to <= shared && ends_part(before, *to));
                 sure += ends_above(bytes).chain([bytes.len()]).filter(new).count() as u64;
@@ -695,7 +706,7 @@ fn entries_two_ways<'a>(entries: &'a Entries, lower: &mut LowerAbove<'a>) -> Res
             }
         }
     }
-    Ok(if one_place_each { sure } else { 0 })
+    Ok(if link_through_link { 0 } else { sure })
 }
 
 // A hard link entry's link name and its path inside the image. tar refused a target outside

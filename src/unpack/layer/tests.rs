@@ -1206,6 +1206,16 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
             2,
             4,
         ),
+        // What lies beneath the link does not count, and the rest does.
+        (
+            &[
+                ("l", Symlink, "low"),
+                ("l/x/f", Regular, ""),
+                ("p/q/r/s", Regular, ""),
+            ],
+            4,
+            7,
+        ),
         // `l/z` makes `z` a link to `t`, so `z/q` is `t/q`, and the paths do not count.
         (
             &[
