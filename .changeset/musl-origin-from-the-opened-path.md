@@ -2,6 +2,6 @@
 default: patch
 ---
 
-#### A musl program whose search path uses `$ORIGIN` packs with the libraries that it loads
+#### `pack` and `graph` warn if musl's loader does not load a library that they found
 
-Up to 2.7.3, `pack` and `graph` could report a library of a musl program missing and exit `1` although the program starts, or take another copy than the one that it loads. That happened for a program at the top of `/`, such as `/app`, and for a search path such as `/d/`. Now they read `$ORIGIN` as musl does. If only the reading of 2.7.3 or the working directory `/` leads to a library, they take it and exit `0`, but warn that the program can fail to start.
+musl reads `$ORIGIN` in another way than `pack` and `graph` do for a program at the top of `/`, such as `/app`, or with a search path entry such as `/d/`. They now warn if its loader takes another copy of a library, or finds none, so the program can fail to start: in the image for `pack`, on the host for `graph`. A pack that worked keeps its image and exit code `0`, and a library that only musl's reading finds is no longer missing.

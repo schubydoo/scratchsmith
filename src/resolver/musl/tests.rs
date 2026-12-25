@@ -696,20 +696,20 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
     let entries = ["$ORIGIN-x", "/x$ORIGIN-y", "/x/$ORIGIN/lib", "$ORIGIN/l"];
     let by_path = ["-x", "x-y", "x/lib", "l"];
     let by_search = ["-x", "x/-y", "x/lib", "l"];
-    let check = |res: &Resolution, dir: &str, case: &str| {
+    let check = |res: &Resolution, dir: &str, relative: bool, case: &str| {
         let want = root.join(dir).join("libb.so");
         assert_eq!(path_of(res, "libb.so"), want, "{case}");
-        // The empty origin makes `-x` relative.
-        let relative = dir == "-x" && !case.starts_with("//") && !case.starts_with("liba");
-        assert_eq!(res.arch_warnings.len(), usize::from(relative), "{case}");
+        let only = "but musl's loader finds it only if the working directory is /.";
+        let warned: Vec<_> = res.arch_warnings.iter().map(|w| w.contains(only)).collect();
+        assert_eq!(warned, vec![true; usize::from(relative)], "{case}");
     };
     for (i, entry) in entries.into_iter().enumerate() {
         let infos = HashMap::from([(top.clone(), bin(&["libb.so"], &[], &[entry]))]);
-        check(&resolve(&top, root, infos), by_path[i], entry);
-        for (name, dir) in [
-            ("/liba.so", by_path[i]),
-            ("//liba.so", by_search[i]),
-            ("liba.so", by_search[i]),
+        check(&resolve(&top, root, infos), by_path[i], i == 0, entry);
+        for (name, dir, relative) in [
+            ("/liba.so", by_path[i], i == 0),
+            ("//liba.so", by_search[i], false),
+            ("liba.so", by_search[i], false),
         ] {
             let infos = HashMap::from([
                 (exe.clone(), bin(&[name], &[], &["/"])),
@@ -718,6 +718,7 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
             check(
                 &resolve(&exe, root, infos),
                 dir,
+                relative,
                 &format!("{name}: {entry}"),
             );
         }
@@ -725,21 +726,10 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
 }
 
 // TASK-851. musl's origin is the text before the last `/` of the path it opened, so a last `/` or
-// `/.` of a search entry stays in it. Measured with musl 1.2.5, as is each case of the next test.
+// `/.` of a search entry stays in it. Measured with musl 1.2.5. The copy that 2.7.3 found goes first,
+// with a warning.
 #[test]
-fn the_origin_keeps_the_text_of_the_opened_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    let (exe, liba) = (setup(root), root.join("d/liba.so"));
-    let top = root.join("libt.so");
-    for file in [&liba, &top] {
-        touch(file);
-    }
-    touch(&root.join("etc/ld-musl-x86_64.path"));
-    std::fs::write(root.join("etc/ld-musl-x86_64.path"), "/lib:/d/").unwrap();
-    for dir in ["d/-x", "d/.-x", "d-x", ".-x", "-x"] {
-        touch(&root.join(dir).join("libb.so"));
-    }
+fn a_library_that_2_7_3_missed_is_found_by_the_text_of_the_opened_path() {
     for (name, entry, dir) in [
         ("liba.so", "/d/", "d/-x"),
         ("liba.so", "/d/.", "d/.-x"),
@@ -747,308 +737,94 @@ fn the_origin_keeps_the_text_of_the_opened_path() {
         // The system path names `/d/`.
         ("liba.so", "/none", "d/-x"),
         ("/d//liba.so", "/none", "d/-x"),
-        ("/./libt.so", "/none", ".-x"),
-        ("//libt.so", "/none", "-x"),
     ] {
-        let needs_b = || elf(&["libb.so"], &[], &["$ORIGIN-x"], None);
-        let infos = HashMap::from([
-            (exe.clone(), bin(&[name], &[], &[entry])),
-            (liba.clone(), needs_b()),
-            (top.clone(), needs_b()),
-        ]);
-        let res = resolve(&exe, root, infos);
-        let want = root.join(dir).join("libb.so");
-        assert_eq!(path_of(&res, "libb.so"), want, "{name} {entry}");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let (exe, liba) = (setup(root), root.join("d/liba.so"));
+        touch(&liba);
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/ld-musl-x86_64.path"), "/lib:/d/").unwrap();
+        let musls = root.join(dir).join("libb.so");
+        let walk = || {
+            let infos = HashMap::from([
+                (exe.clone(), bin(&[name], &[], &[entry])),
+                (liba.clone(), elf(&["libb.so"], &[], &["$ORIGIN-x"], None)),
+                (musls.clone(), elf(&[], &[], &[], None)),
+            ]);
+            resolve(&exe, root, infos)
+        };
+        fs::create_dir_all(musls.parent().unwrap()).unwrap();
+        fs::write(&musls, "musl's").unwrap();
+        let res = walk();
+        assert_eq!(path_of(&res, "libb.so"), musls, "{name} {entry}");
         assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
-    }
-}
 
-// TASK-851. A directory that only releases to 2.7.3 read comes after each one that musl searches, the
-// system dirs included, and a library found only there gets a warning.
-#[test]
-fn a_directory_that_musl_does_not_search_comes_last_and_warns() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    setup(root);
-    let top = root.join("exe");
-    let (beside, system) = (root.join("liba.so"), root.join("usr/lib/liba.so"));
-    touch(&top);
-    touch(&beside);
-    let found = || {
-        let infos = HashMap::from([(top.clone(), bin(&["liba.so"], &[], &["$ORIGIN"]))]);
-        let res = resolve(&top, root, infos);
-        assert!(res.missing.is_empty(), "{:?}", res.missing);
-        (path_of(&res, "liba.so"), res.arch_warnings)
-    };
-    let (path, warnings) = found();
-    assert_eq!(path, beside);
-    let said = format!(
-        "{} needs `liba.so`, found at {}, where musl's loader never looks.",
-        top.display(),
-        beside.display()
-    );
-    assert!(
-        warnings.len() == 1 && warnings[0].starts_with(&said),
-        "{warnings:?}"
-    );
-
-    touch(&system);
-    assert_eq!(found(), (system, Vec::new()));
-}
-
-// TASK-851. musl reads `-x` in its place in the order, from the working directory. So a library there
-// goes before the later entries and the system dirs, and warns. Its own origin is `-x`.
-#[test]
-fn an_entry_that_an_empty_origin_makes_relative_keeps_its_place_and_warns() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    setup(root);
-    let top = root.join("exe");
-    let liba = root.join("-x/liba.so");
-    for file in ["exe", "-x/liba.so", "d/liba.so", "usr/lib/liba.so"] {
-        touch(&root.join(file));
-    }
-    for dir in ["q-x", "q/-x"] {
-        touch(&root.join(dir).join("libb.so"));
-    }
-    let infos = HashMap::from([
-        (top.clone(), bin(&["liba.so"], &[], &["$ORIGIN-x:/d"])),
-        (liba.clone(), elf(&["libb.so"], &[], &["/q$ORIGIN"], None)),
-    ]);
-    let res = resolve(&top, root, infos);
-    assert_eq!(path_of(&res, "liba.so"), liba);
-    assert_eq!(path_of(&res, "libb.so"), root.join("q-x/libb.so"));
-    let said = format!(
-        "{0} needs `liba.so`, found at {1}, where musl's loader looks only if the working directory \
-         is /. So the program can fail to start, or to open the library. Set an absolute directory in \
-         place of `$ORIGIN` in the search path of {0}",
-        top.display(),
-        liba.display()
-    );
-    assert_eq!(res.arch_warnings, [said]);
-}
-
-// TASK-851. Under a sysroot, the readings of releases to 2.7.3 still find a library, with a warning
-// that names the object whose search path to change: with the normalised directory as the origin, and
-// with the root's prefix in it.
-#[test]
-fn the_old_readings_under_a_root_find_a_library_and_name_the_owner() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    let exe = setup(root);
-    let (liba, next) = (root.join("d/liba.so"), root.join("e/libb.so"));
-    let normal = root.join("d-x/libc1.so");
-    let inside = root.join("y/d-z/libc1.so");
-    let prefixed = root.join(format!("x{}/libc1.so", root.join("d").display()));
-    for file in [&liba, &next] {
-        touch(file);
-    }
-    for (entry, at) in [
-        ("$ORIGIN-x", &normal),
-        ("/y$ORIGIN-z", &inside),
-        ("/x/$ORIGIN", &prefixed),
-    ] {
-        touch(at);
-        let own = format!("{entry}:/e");
-        let infos = HashMap::from([
-            (exe.clone(), bin(&["liba.so"], &[], &["/d/"])),
-            (liba.clone(), elf(&["libb.so"], &[], &[&own], None)),
-            (next.clone(), elf(&["libc1.so"], &[], &[], None)),
-        ]);
-        let res = resolve(&exe, root, infos);
-        assert_eq!(&path_of(&res, "libc1.so"), at);
-        let [warning] = &res.arch_warnings[..] else {
-            panic!("{:?}", res.arch_warnings);
-        };
-        let needs = format!("{} needs `libc1.so`, found at ", next.display());
-        let owner = format!("in the search path of {}", liba.display());
-        assert!(
-            warning.starts_with(&needs) && warning.ends_with(&owner),
-            "{warning}"
+        let old = root.join("d-x/libb.so");
+        touch(&old);
+        let res = walk();
+        assert_eq!(path_of(&res, "libb.so"), old, "{name} {entry}");
+        let but = format!(
+            "{} needs `libb.so`, taken from {}, but musl's loader takes {}.",
+            liba.display(),
+            old.display(),
+            musls.display()
         );
+        let warned = res.arch_warnings.iter().filter(|w| w.starts_with(&but));
+        assert_eq!(warned.count(), usize::from(musls != old), "{name} {entry}");
+        assert_eq!(res.arch_warnings.len(), usize::from(musls != old));
     }
 }
 
-// TASK-851. Only the root's own bytes come off, so another spelling of it stays whole.
+// TASK-851. In the image, only what musl loads there counts: the copy that it takes on the host is
+// often not in the image.
 #[test]
-fn the_origin_loses_only_the_bytes_of_the_root() {
-    let root = Path::new("/srv/root");
-    for (opened, origin) in [
-        ("/srv/root/x/liba.so", "/x"),
-        ("/srv/root/liba.so", "/"),
-        ("/srv//root/x/liba.so", "/srv//root/x"),
-        ("/srv/rootx/liba.so", "/srv/rootx"),
-    ] {
-        let got = musl_origin(root, Path::new(opened));
-        assert_eq!(got.as_os_str(), origin, "{opened}");
-    }
-}
-
-// TASK-851. The copy that musl takes needs a library that is nowhere, or is refused, so the one that
-// releases to 2.7.3 took stays in the image: a program that packed before still packs. The library
-// that the old reading does not find either keeps the error of musl's.
-#[test]
-fn a_copy_that_does_not_load_gives_way_to_the_one_that_2_7_3_took() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    setup(root);
-    let top = root.join("exe");
-    let liba = root.join("d/liba.so");
-    let data = root.join("usrlib/libdata.so");
-    touch(&top);
-    touch(&liba);
-    fs::create_dir_all(data.parent().unwrap()).unwrap();
-    fs::write(&data, "no ELF").unwrap();
-    // The second has `$ORIGIN-x` in a library that the entry `/d/` finds.
-    for (of_top, musls, olds) in [
-        (true, "usr/lib/libb.so", "libb.so"),
-        (false, "d/-x/libb.so", "d-x/libb.so"),
-    ] {
-        let (musls, olds) = (root.join(musls), root.join(olds));
-        let needer = if of_top { &top } else { &liba };
-        for (gone, refused) in [("libgone.so", false), ("/usrlib/libdata.so", true)] {
-            for file in [&musls, &olds] {
-                touch(file);
-            }
-            let walk = |more: &[&str]| {
-                let program = [&[if of_top { "libb.so" } else { "liba.so" }], more].concat();
-                let entry = if of_top { "$ORIGIN" } else { "/d/" };
-                let infos = HashMap::from([
-                    (top.clone(), bin(&program, &[], &[entry])),
-                    (liba.clone(), elf(&["libb.so"], &[], &["$ORIGIN-x"], None)),
-                    (musls.clone(), elf(&[gone, "libgone2.so"], &[], &[], None)),
-                ]);
-                let source = with_leaves(root, infos);
-                resolve_with(&top, &Sysroot::new(root), &[], &source)
-            };
-            let res = walk(&[]).unwrap();
-            assert_eq!(path_of(&res, "libb.so"), olds, "{gone}");
-            assert!(res.libs.iter().all(|l| l.path != musls), "{:?}", res.libs);
-            let [warning] = &res.arch_warnings[..] else {
-                panic!("{:?}", res.arch_warnings);
-            };
-            let says = format!(
-                "{} needs `libb.so`. Where the program was found, musl's loader takes {}, and then \
-                 its search fails: ",
-                needer.display(),
-                musls.display(),
-            );
-            assert!(
-                warning.starts_with(&says) && !warning.contains(".."),
-                "{warning}"
-            );
-            let takes = format!("So Scratchsmith takes {},", olds.display());
-            assert!(
-                warning.contains(gone) && warning.contains(&takes),
-                "{warning}"
-            );
-
-            assert_eq!(warning.contains(" (and 1 more)"), !refused, "{warning}");
-
-            // 2.7.3 refused this one too.
-            match walk(&["libnone.so"]) {
-                Ok(res) => {
-                    assert_eq!(res.missing, ["libnone.so", gone, "libgone2.so"]);
-                    assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
-                }
-                Err(e) => assert!(refused, "{e:#}"),
-            }
-            fs::remove_file(&musls).unwrap();
-            fs::remove_file(&olds).unwrap();
+fn the_image_check_warns_only_where_musl_misses_the_staged_copy() {
+    let check = |entry: &str, to: &str, others: &[(&str, &str)], cwd: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = &canonical(tmp.path());
+        for (at, content) in others.iter().chain(&[("/exe", ""), (to, "taken")]) {
+            let at = dest.join(&at[1..]);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, content).unwrap();
         }
-    }
-}
-
-// TASK-851. The same for an added library, which must agree with the program's walk on the copy that
-// is loaded: what only musl's copy brings is not in the image, so the library's walk must bring it.
-#[test]
-fn an_added_library_reads_the_origin_as_the_programs_walk_does() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    setup(root);
-    let [top, plug, musls, olds, extra] = [
-        "exe",
-        "plug.so",
-        "usr/lib/libb.so",
-        "libb.so",
-        "usr/lib/libq.so",
-    ]
-    .map(|file| root.join(file));
-    for file in [&top, &plug, &musls, &olds, &extra] {
-        touch(file);
-    }
-    let infos = HashMap::from([
-        (top.clone(), bin(&["libb.so"], &[], &["$ORIGIN"])),
-        (musls, elf(&["libq.so", "libgone.so"], &[], &[], None)),
-        (plug.clone(), elf(&["libb.so", "libq.so"], &[], &[], None)),
-    ]);
-    let source = with_leaves(root, infos);
-    let res = resolve_musl_library_with(&plug, &top, &Sysroot::new(root), &source).unwrap();
-    assert!(res.missing.is_empty(), "{:?}", res.missing);
-    assert_eq!(path_of(&res, "libq.so"), extra);
-    let edge = res.edges.iter().find(|e| e.soname == "libb.so").unwrap();
-    assert_eq!(edge.to.as_ref(), Some(&olds));
-}
-
-// TASK-851. The two copies can be links to one file. `$ORIGIN` in it is then the directory of the
-// link that 2.7.3 took.
-#[test]
-fn a_second_link_to_the_same_file_keeps_the_origin_that_2_7_3_read() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    setup(root);
-    let [top, plug, real, libb] =
-        ["exe", "plug.so", "real/liba.so", "sub/libb.so"].map(|file| root.join(file));
-    for file in [&top, &plug, &real, &libb] {
-        touch(file);
-    }
-    let [musls, olds] = ["usr/lib/liba.so", "liba.so"].map(|link| root.join(link));
-    fs::create_dir_all(musls.parent().unwrap()).unwrap();
-    for link in [&musls, &olds] {
-        std::os::unix::fs::symlink("/real/liba.so", link).unwrap();
-    }
-    let source = |needed: &[&str]| {
-        let infos = HashMap::from([
-            (top.clone(), bin(needed, &[], &["$ORIGIN"])),
-            (plug.clone(), elf(&["liba.so"], &[], &[], None)),
-            (real.clone(), elf(&["libb.so"], &[], &["$ORIGIN/sub"], None)),
-        ]);
-        with_leaves(root, infos)
-    };
-    let sysroot = Sysroot::new(root);
-    let program = resolve_with(&top, &sysroot, &[], &source(&["liba.so"])).unwrap();
-    let added = resolve_musl_library_with(&plug, &top, &sysroot, &source(&[])).unwrap();
-    for (res, name) in [(&program, "exe"), (&added, "plug.so")] {
-        assert!(res.missing.is_empty(), "{name}: {:?}", res.missing);
-        let [warning] = &res.arch_warnings[..] else {
-            panic!("{name}: {:?}", res.arch_warnings);
+        let walk = Resolution {
+            interpreter: Some(crate::resolver::ResolvedInterp {
+                image_path: "/lib/ld-musl-x86_64.so.1".into(),
+                source: "/lib/ld-musl-x86_64.so.1".into(),
+            }),
+            edges: vec![DepEdge {
+                from: "/exe".into(),
+                soname: "liba.so".into(),
+                to: Some(to.into()),
+                declared: true,
+                ..DepEdge::default()
+            }],
+            musl: Some(MuslSearch::default()),
+            ..Resolution::default()
         };
-        let takes = format!("So Scratchsmith takes {},", olds.display());
-        assert!(warning.contains(&takes), "{warning}");
-        assert_eq!(path_of(res, "libb.so"), libb);
-    }
-}
-
-fn paths_of(dirs: &[MuslDir]) -> Vec<PathBuf> {
-    dirs.iter().map(|dir| dir.path.clone()).collect()
-}
-
-// TASK-851. The same on the host, where the program sits at the top of `/`.
-#[test]
-fn a_program_at_the_top_of_the_host_has_an_empty_origin() {
-    let dirs = |raw: &str| {
-        let host = Path::new("/");
-        let origin = start_origin(host, Path::new("/exe"));
-        let info = bin(&[], &[], &[raw]);
-        let dirs = musl_object_dirs(&info, Path::new("/exe"), host, &origin, host, &mut vec![]);
-        (paths_of(&dirs.read), paths_of(&dirs.old))
+        let start = gaps::Start {
+            from: "/exe".into(),
+            at: "/exe".into(),
+            info: bin(&["liba.so"], &[], &[entry]),
+        };
+        let place = gaps::Place::Image(dest, Path::new(cwd));
+        gaps::warnings(&walk, &[start], place).pop()
     };
-    let paths = |all: &[&str]| -> Vec<PathBuf> { all.iter().map(PathBuf::from).collect() };
-    assert_eq!(dirs("$ORIGIN"), (vec![], paths(&["/"])));
-    assert_eq!(dirs("$ORIGIN-x"), (paths(&["/-x"]), paths(&["/-x"])));
-    assert_eq!(dirs("lib:x$ORIGIN"), (vec![], vec![]));
-    assert_eq!(dirs("/x$ORIGIN-y"), (paths(&["/x-y"]), paths(&["/x/-y"])));
-    assert_eq!(dirs("$ORIGIN/l"), (paths(&["/l"]), paths(&["/l"])));
+    let says = |warning: Option<String>, but: &str| {
+        let warning = warning.unwrap_or_default();
+        assert!(warning.contains(but), "{but}: {warning}");
+    };
+    let both = "/x$ORIGIN-y:/b";
+    assert_eq!(check(both, "/b/liba.so", &[], "/"), None);
+    let copy = [("/x-y/liba.so", "taken")];
+    assert_eq!(check(both, "/b/liba.so", &copy, "/"), None);
+    let other = [("/x-y/liba.so", "other")];
+    let takes = "but musl's loader takes /x-y/liba.so.";
+    says(check(both, "/b/liba.so", &other, "/"), takes);
+    let misses = "but musl's loader does not find it.";
+    says(check("$ORIGIN", "/liba.so", &[], "/"), misses);
+    assert_eq!(check("$ORIGIN-x", "/-x/liba.so", &[], "/"), None);
+    says(check("$ORIGIN-x", "/-x/liba.so", &[], "/w"), misses);
 }
 
 // musl expands in one pass, so a `$ORIGIN` in the origin directory itself stays as is.
@@ -1060,13 +836,13 @@ fn origin_expands_in_one_pass() {
         &obj,
         Path::new("/srv/$ORIGIN/exe"),
         Path::new("/srv/$ORIGIN"),
-        Path::new("/srv/$ORIGIN"),
+        false,
         Path::new("/"),
         &mut notes,
     );
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(
-        paths_of(&dirs.read),
+        dirs,
         [
             PathBuf::from("/srv/$ORIGIN/a"),
             PathBuf::from("/srv/$ORIGINx"),

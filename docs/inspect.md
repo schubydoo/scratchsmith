@@ -43,7 +43,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written. For a musl program, also one for each object and each library it needs that the loader [can miss, or can take another copy of](architecture.md#the-search-rules-of-musls-loader) |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written. For a musl program, also one for each object and each library it needs that [the loader does not load](architecture.md#the-search-rules-of-musls-loader) |
 
 Each node has these fields:
 
@@ -75,7 +75,7 @@ The command then prints one line on standard error for each decision, each start
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
-  takes the `--include` libraries together with the program, or reads a musl `$ORIGIN` as 2.7.3 did
+  takes the `--include` libraries together with the program
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
 - for `pack`: each link it makes
 - for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file

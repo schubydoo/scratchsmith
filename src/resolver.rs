@@ -14,13 +14,14 @@
 
 mod musl;
 
+pub(crate) use self::musl::gaps::{warnings as musl_warnings, Place, Start};
 pub(crate) use self::musl::resolve_musl_library;
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
 };
 
-use self::musl::{resolve_musl, MuslStart, OLD_ORIGIN};
+use self::musl::{resolve_musl, MuslStart};
 use crate::display::{escape_for_display, printable, quoted};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -701,9 +702,8 @@ pub struct Resolution {
     /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
     /// and stages the library as it did before. `graph` lists them in its report. Also, if only the
     /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
-    /// or the file that it meets and that is refused. For musl, also each library that its loader
-    /// does not look for where it was found, or only from the working directory `/`, and each one
-    /// taken in place of the loader's copy, with which its search fails.
+    /// or the file that it meets and that is refused. For `graph` of a musl program, also each library
+    /// that its loader does not load (`musl::gaps`).
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -1231,6 +1231,8 @@ impl Resolution {
                 path_file: _,
                 system_dirs,
                 links,
+                // Only the packed binary's walk takes an `--include`.
+                merged: _,
             } = theirs;
             for dir in system_dirs {
                 if !ours.system_dirs.contains(&dir) {
@@ -1945,8 +1947,14 @@ pub fn resolve_with(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
-    let mut resolution = walk(binary, sysroot, includes, &once)?;
+    let (mut resolution, start) = walk(binary, sysroot, includes, &once)?;
     once.keep_objects(&mut resolution);
+    let root = sysroot.root.path();
+    // A program outside the root is in no chroot of it.
+    if start.from.starts_with(root) {
+        let gaps = musl_warnings(&resolution, &[start], Place::Host(root));
+        resolution.arch_warnings.extend(gaps);
+    }
     Ok(resolution)
 }
 
@@ -2199,53 +2207,9 @@ enum Order {
     Merged,
 }
 
-// `walked` by the loader's rules. If a library is then missing (`misses` names it), or a file
-// is refused, and `old`, the rules of an earlier release, finds every library, exactly what `old`
-// found, with its warnings: a file that packed before must pack in 2.x (TASK-948). `old`
-// gets the walk and why it failed. `how` ends the `--verbose` line.
-fn or_as_before<T>(
-    walked: Result<T>,
-    misses: impl Fn(&T) -> Option<String>,
-    how: &str,
-    old: impl FnOnce(&Result<T>, String) -> Result<T>,
-) -> Result<T> {
-    let why = match &walked {
-        Ok(found) => match misses(found) {
-            Some(names) => names,
-            None => return walked,
-        },
-        Err(e) => format!("{e:#}").trim_end_matches('.').to_owned(),
-    };
-    crate::verbose::line(|| match &walked {
-        Ok(_) => format!("a library is missing {how}"),
-        Err(_) => format!("the walk failed ({why}) {how}"),
-    });
-    match old(&walked, why) {
-        Ok(found) if misses(&found).is_none() => Ok(found),
-        _ => walked,
-    }
-}
-
-// The first name that a walk did not find, with what needs it, and the count of the others. `None` if
-// it found all. Not every name: a warning for each of many libraries can quote this text.
-fn misses(walk: &Resolution) -> Option<String> {
-    if walk.missing.is_empty() {
-        return None;
-    }
-    let mut missed = walk.edges.iter().filter(|e| e.to.is_none());
-    let mut text = missed.next().map_or_else(String::new, |e| {
-        let (name, from) = (escape_for_display(&e.soname), printable(&e.from));
-        format!("{from} needs `{name}`, which is not found")
-    });
-    let more = missed.count();
-    if more > 0 {
-        let _ = write!(text, " (and {more} more)");
-    }
-    Some(text)
-}
-
-// Walk in the loader's order, or else in the old one (`or_as_before`), and warn for what the loader's
-// order misses or refuses. None of the loader's order joins the image of the old one. The missing
+// Walk in the loader's order. If a library is then missing, or a file is refused, and the old order
+// finds every library, stage exactly what the old order found, and warn: a file that packed before
+// must pack until 3.0 (COMPATIBILITY.md). None of the loader's order joins that image. The missing
 // name can load a library that this walk never saw, so one more file can stop a program that ran
 // without it. `cached` says whether the image's ld.so.cache leads the loader to a library of the
 // walk by a name.
@@ -2256,30 +2220,35 @@ fn walk_in_order(
     walk: impl Fn(Order) -> Result<Resolution>,
 ) -> Result<Resolution> {
     let resolution = walk(Order::AsLoaded);
-    if !includes {
+    if !includes || resolution.as_ref().is_ok_and(|r| r.missing.is_empty()) {
         return resolution;
     }
-    let how = "in the order of the loader, so walk the --include libraries together with the \
-               program too";
-    or_as_before(resolution, misses, how, |resolution, _| {
-        let mut merged = walk(Order::Merged)?;
-        if !merged.missing.is_empty() {
-            return Ok(merged);
-        }
-        let warnings = match resolution {
-            Err(e) => vec![refused_in_order(e)],
-            Ok(r) if opens_only_files_of(r, &merged) => {
-                missing_in_order(r, |name| cached(&merged, name), root_path)
-            }
-            Ok(r) => {
-                let missed = r.edges.iter().filter(|e| e.to.is_none());
-                missed.map(lost_in_order).collect()
-            }
+    crate::verbose::line(|| {
+        let why = match &resolution {
+            Ok(_) => "a library is missing".to_owned(),
+            Err(e) => format!("the walk failed ({e:#})"),
         };
-        merged.arch_warnings.extend(warnings);
-        keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
-        Ok(merged)
-    })
+        format!(
+            "{why} in the order of the loader, so walk the --include libraries together with the \
+             program too"
+        )
+    });
+    let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
+        return resolution;
+    };
+    let warnings = match &resolution {
+        Err(e) => vec![refused_in_order(e)],
+        Ok(r) if opens_only_files_of(r, &merged) => {
+            missing_in_order(r, |name| cached(&merged, name), root_path)
+        }
+        Ok(r) => {
+            let missed = r.edges.iter().filter(|e| e.to.is_none());
+            missed.map(lost_in_order).collect()
+        }
+    };
+    merged.arch_warnings.extend(warnings);
+    keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
+    Ok(merged)
 }
 
 // The warning for a file that the walk in the loader's order refused, and the old order never met.
@@ -2517,12 +2486,13 @@ fn load_interpreter(
     Ok(Some((loader, info)))
 }
 
+// Also returns the binary as `musl_warnings` takes it.
 fn walk(
     binary: &Path,
     sysroot: &Sysroot,
     includes: &[String],
     source: &dyn LinkInfoSource,
-) -> Result<Resolution> {
+) -> Result<(Resolution, Start)> {
     let root_path = locate(sysroot.root.path(), binary)?;
     let root_info = source
         .read_in(sysroot.root.path(), &root_path)
@@ -2534,14 +2504,20 @@ fn walk(
             damaged_binary(&root_path, &cause.join(": "))
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
-    walk_from(
+    let start = Start {
+        from: root_path.clone(),
+        at: root_path.clone(),
+        info: root_info.clone(),
+    };
+    let resolution = walk_from(
         &root_path,
         root_info,
         (false, false),
         sysroot,
         Includes::new(includes, None, sysroot.root.path()),
         source,
-    )
+    )?;
+    Ok((resolution, start))
 }
 
 // The `--include` names for a walk.
@@ -2643,13 +2619,13 @@ fn walk_from(
     let cached = |walk: &Resolution, name: &str| {
         !root_info.is_musl() && is_bare(name) && caches(walk, name, &root_info, source)
     };
-    // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
-    // musl walk and none of the glibc one.
-    if root_info.is_musl() {
-        let walk = |old_origin: Option<String>| {
-            walk_in_order(root_path, has_includes, cached, |order| {
-                let build_includes = includes.from_build.clone();
-                let start = MuslStart::program(build_includes, order, old_origin.clone());
+    let walk = |only_old: bool| {
+        walk_in_order(root_path, has_includes, cached, |order| {
+            let build_includes = includes.from_build.clone();
+            // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
+            // musl walk and none of the glibc one.
+            if root_info.is_musl() {
+                let start = MuslStart::program(build_includes, order, only_old);
                 let walked = resolve_musl(
                     root_path,
                     &root_info,
@@ -2658,16 +2634,21 @@ fn walk_from(
                     sysroot,
                     source,
                 );
-                walked.map(|(resolution, _)| resolution)
-            })
-        };
-        return or_as_before(walk(None), misses, OLD_ORIGIN, |_, why| walk(Some(why)));
+                return walked.map(|(resolution, _)| resolution);
+            }
+            let how = (keeps_host_dir, quiet, order);
+            let root = (root_path, &root_info, declared_needed);
+            walk_glibc(root, how, sysroot, build_includes, source)
+        })
+    };
+    // 2.7.3 tried both orders of the --include libraries, so what musl alone finds comes after both.
+    if root_info.is_musl() && has_includes {
+        let old = walk(true);
+        if old.as_ref().is_ok_and(|walked| walked.missing.is_empty()) {
+            return old;
+        }
     }
-    walk_in_order(root_path, has_includes, cached, |order| {
-        let how = (keeps_host_dir, quiet, order);
-        let root = (root_path, &root_info, declared_needed);
-        walk_glibc(root, how, sysroot, includes.from_build.clone(), source)
-    })
+    walk(false)
 }
 
 // `walk_from` for a glibc binary. `root_info.needed` already holds the --include entries after its

@@ -1185,6 +1185,7 @@ fn musl_res(src: &Path, system_dirs: &[&str]) -> Resolution {
         path_file: PathBuf::from("/etc/ld-musl-x86_64.path"),
         system_dirs: system_dirs.iter().map(PathBuf::from).collect(),
         links: Vec::new(),
+        merged: false,
     });
     res
 }

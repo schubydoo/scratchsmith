@@ -20,11 +20,10 @@
 //! touch, so the layouts never rely on it. For every case:
 //!
 //! - `pack` exits 0 or 1, and `graph` agrees with it on success;
-//! - `pack` succeeds exactly when the host's musl loader runs the program, unless it warns that musl
-//!   does not search the directory of a library;
-//! - when it does, `graph` resolves exactly the files that `ld-musl --list` maps;
-//! - the packed rootfs runs the program with exit 0 (in a chroot inside an unprivileged user
-//!   namespace, so neither Docker nor root is needed).
+//! - `pack` succeeds when the host's musl loader runs the program;
+//! - when it does, `graph` warns exactly when `ld-musl --list` does not map the files that it found;
+//! - and the packed rootfs runs the program with exit 0, exactly when `pack` does not warn (in a
+//!   chroot inside an unprivileged user namespace, so neither Docker nor root is needed).
 //!
 //! `SCRATCHSMITH_DIFF_SEED` picks the first seed and `SCRATCHSMITH_DIFF_CASES` the number of
 //! cases, as in `tests/differential.rs`. A failure prints the seed of its case, which repeats it
@@ -95,9 +94,8 @@ const SHADOW: &str = "shadow";
 const LIB_DIRS: &[&str] = &["lib", "lib/sub", "x:y", "deps/a", "opt/lib64"];
 // `$ORIGIN-x` for a library that musl opened as `lib/NAME`, and as `lib//NAME`.
 const GLUED: &[&str] = &["lib-x", "lib/-x"];
-// The warnings for a program that musl does not start.
-const UNSEARCHED: &str = "where musl's loader never looks.";
-const FALLBACK: &str = "Where the program was found, musl's loader takes";
+// The part of each warning for a library that musl does not load.
+const GAP: &str = "but musl's loader ";
 const DIR_LINK: &str = "ln";
 const DIR_LINK_TARGET: &str = "lib/sub";
 
@@ -608,11 +606,7 @@ fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
     let rootfs = tmp.path().join("rootfs");
 
     let host = run(Command::new(&app).current_dir("/"));
-    // From `/` too: pack only warns if a directory is right only there.
-    let list = run(Command::new(LOADER)
-        .arg("--list")
-        .arg(&app)
-        .current_dir("/"));
+    let list = run(Command::new(LOADER).arg("--list").arg(&app));
     let graph = run(Command::new(bin)
         .args(["graph", "--format", "json"])
         .arg(&app));
@@ -643,35 +637,26 @@ fn check(seed: u64, warned: &Cell<u64>) -> Result<bool, String> {
     {
         return Err(report("graph and pack disagree", &pack));
     }
-    let said = String::from_utf8_lossy(&pack.stderr);
-    if pack.status.success() && [UNSEARCHED, FALLBACK].iter().any(|w| said.contains(w)) {
+    if !pack.status.success() {
         if host.status.success() {
-            return Err(report(
-                "pack warns that musl cannot start it, but musl runs it",
-                &pack,
-            ));
+            return Err(report("musl runs it but pack refuses", &pack));
         }
-        warned.set(warned.get() + 1);
-        return Ok(true);
+        return Ok(false);
     }
-    match (host.status.success(), pack.status.success()) {
-        (true, false) => return Err(report("musl runs it but pack refuses", &pack)),
-        (false, true) => return Err(report("pack exited 0 but musl cannot run it", &host)),
-        (false, false) => return Ok(false),
-        (true, true) => {}
-    }
+    let warns = |out: &Output| text(out).contains(GAP);
     let (want, got) = (listed(&list), graphed(&graph));
-    if want != got {
+    if (list.status.success() && want == got) == warns(&graph) {
         return Err(report(
-            &format!("graph resolved {got:?}, but musl --list mapped {want:?}"),
+            &format!("graph resolved {got:?}, and musl --list mapped {want:?}, not as it warns"),
             &graph,
         ));
     }
     std::fs::create_dir_all(rootfs.join("proc")).unwrap();
     let image = run(&mut in_rootfs(&rootfs, &app));
-    if !image.status.success() {
-        return Err(report("pack exited 0 but the packed image fails", &image));
+    if image.status.success() == warns(&pack) {
+        return Err(report("the packed image does not run as pack says", &image));
     }
+    warned.set(warned.get() + u64::from(warns(&pack)));
     Ok(true)
 }
 
