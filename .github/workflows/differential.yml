@@ -1,5 +1,5 @@
 # Nightly differential sweep: tests/differential.rs (glibc) and tests/differential_musl.rs
-# (musl), each with thousands of cases from a fresh seed. Every PR runs the same tests with 64
+# (musl), each with thousands of cases from a fresh seed. Every PR with code runs the same tests with 64
 # fixed cases in ci.yml. This run reaches layouts those cases never generate. A failure prints
 # the seed of each broken case: repeat one locally with
 # SCRATCHSMITH_DIFF_SEED=<seed> SCRATCHSMITH_DIFF_CASES=1 cargo test --test <test>.
