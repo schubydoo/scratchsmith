@@ -560,3 +560,62 @@ fn a_dynamic_table_that_can_load_from_another_place_is_refused() {
     zeroed[second + 40..][..8].copy_from_slice(&1u64.to_le_bytes()); // p_memsz
     check("zeroed-dynamic", &zeroed, elsewhere);
 }
+
+// A 64-bit little-endian file with these segments: p_type, p_offset, p_vaddr, p_filesz, p_memsz.
+fn segments(machine: u16, list: &[(u32, [u64; 4])]) -> Vec<u8> {
+    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+    b.resize(0x1_4000, 0);
+    let count = u16::try_from(list.len()).unwrap();
+    for (at, v) in [
+        (16, 3),
+        (18, machine),
+        (32, 64),
+        (52, 64),
+        (54, 56),
+        (56, count),
+    ] {
+        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    for (i, (kind, [offset, address, size, memory])) in list.iter().enumerate() {
+        let at = 64 + i * 56;
+        put_entry(&mut b, at, *kind, *offset, *size);
+        b[at + 16..][..8].copy_from_slice(&address.to_le_bytes());
+        b[at + 40..][..8].copy_from_slice(&memory.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn a_dynamic_table_counts_as_moved_only_on_a_page_that_the_machine_has() {
+    const X86_64: u16 = 62;
+    const AARCH64: u16 = 183;
+    const LOAD: u32 = 1;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lib.so");
+    let table = (PT_DYNAMIC, [0x2100, 0x2100, 64, 64]);
+    let holder = (LOAD, [0x2000, 0x2000, 0x800, 0x800]);
+    // As the tools that repair a Python wheel write it: a segment that zeroes the end of its last
+    // page, then the one with the table, on the next 4 KiB page.
+    let wheel = [(LOAD, [0x1000, 0x1000, 0x800, 0x900]), holder, table];
+    // A later segment with other bytes, on the next 4 KiB page: a conflict only on larger pages.
+    let far = [holder, (LOAD, [0x1_3000, 0x3000, 64, 64]), table];
+    // One that ends before the table and zeroes the rest of the page.
+    let tail = [holder, (LOAD, [0x2000, 0x2000, 0x80, 0x90]), table];
+    // One with no bytes in the file, which the kernel zeroes from the start of its page.
+    let empty = [holder, (LOAD, [0x2800, 0x2800, 0, 8]), table];
+    for (name, machine, list, refused) in [
+        ("wheel", X86_64, &wheel, false),
+        ("wheel", AARCH64, &wheel, false),
+        ("far", X86_64, &far, false),
+        ("far", AARCH64, &far, true),
+        ("tail", X86_64, &tail, true),
+        ("empty", X86_64, &empty, true),
+    ] {
+        std::fs::write(&path, segments(machine, list)).unwrap();
+        for command in ["lint", "graph"] {
+            let (code, stderr) = run(&[command], &path);
+            let want = Some(i32::from(refused));
+            assert_eq!(code, want, "{name} {machine} {command}: {stderr}");
+        }
+    }
+}

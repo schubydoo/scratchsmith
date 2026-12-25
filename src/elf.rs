@@ -160,16 +160,17 @@ impl<'a> Elf<'a> {
     }
 
     /// Whether the address of `PT_DYNAMIC`, where a loader reads the table, can hold other bytes
-    /// than its offset. Segments are mapped by whole pages, a later one over an earlier one, and
-    /// the end of the last page is zeroed if the segment is larger in memory. Between segments,
-    /// musl leaves a library's file mapped. A file with no `PT_LOAD` does not load.
+    /// than its offset. The kernel and the loaders of glibc and musl map the segments in order, by
+    /// whole pages, so only one after the segment that holds the table can change it. It zeroes
+    /// its last page past its bytes, if it is larger in memory. Between segments, musl leaves a
+    /// library's file mapped. A file with no `PT_LOAD` does not load.
     pub(crate) fn dynamic_is_elsewhere(&self) -> bool {
+        use header::{EM_386, EM_ARM, EM_RISCV, EM_S390, EM_X86_64};
         let of = |kind| {
             self.program_headers
                 .iter()
                 .filter(move |ph| ph.p_type == kind)
         };
-        let loads = || of(program_header::PT_LOAD);
         let Some(table) = of(program_header::PT_DYNAMIC).find(|ph| ph.p_filesz != 0) else {
             return false;
         };
@@ -178,20 +179,29 @@ impl<'a> Elf<'a> {
         let (from, to) = (table.p_vaddr, end(table, table.p_filesz));
         let same = |ph: &ProgramHeader| shift(ph) == shift(table);
         let holds = |ph: &ProgramHeader| ph.p_vaddr <= from && to <= end(ph, ph.p_filesz);
-        if loads().next().is_some() && !loads().any(|ph| same(ph) && holds(ph)) {
-            return true;
-        }
-        // The page sizes of the kernels. A file loads only where its segments fit the pages.
-        [0x1000, 0x4000, 0x1_0000].into_iter().any(|page| {
+        let loads: Vec<_> = of(program_header::PT_LOAD).collect();
+        let Some(holder) = loads.iter().rposition(|ph| same(ph) && holds(ph)) else {
+            return !loads.is_empty();
+        };
+        // The page sizes of the machine's kernels. A file loads only where its segments fit them.
+        let pages: &[u64] = match self.header.e_machine {
+            EM_386 | EM_ARM | EM_RISCV | EM_S390 | EM_X86_64 => &[0x1000],
+            _ => &[0x1000, 0x4000, 0x1_0000],
+        };
+        pages.iter().any(|page| {
             let shares_a_page = |ph: &ProgramHeader| {
                 let last = end(ph, ph.p_memsz.max(ph.p_filesz)).saturating_add(page - 1);
                 ph.p_vaddr / page * page < to && from < last / page * page
             };
-            let harmless = |ph: &ProgramHeader| {
-                same(ph) && (to <= end(ph, ph.p_filesz) || ph.p_memsz <= ph.p_filesz)
+            // The kernel zeroes the whole first page of a segment with no bytes in the file.
+            let keeps = |ph: &ProgramHeader| {
+                let zeroes = ph.p_memsz > ph.p_filesz;
+                same(ph) && (!zeroes || ph.p_filesz != 0 && to <= end(ph, ph.p_filesz))
             };
-            loads().all(|ph| shift(ph) % page == 0)
-                && loads().any(|ph| shares_a_page(ph) && !harmless(ph))
+            loads.iter().all(|ph| shift(ph) % page == 0)
+                && loads[holder + 1..]
+                    .iter()
+                    .any(|ph| shares_a_page(ph) && !keeps(ph))
         })
     }
 

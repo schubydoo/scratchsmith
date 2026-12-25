@@ -142,7 +142,8 @@ impl ElfInfo {
 ///
 /// # Errors
 ///
-/// Fails when the file cannot be read, does not parse as an ELF, or is past the [`CopyLimit`].
+/// Fails when the file cannot be read, does not parse as an ELF, is past the [`CopyLimit`], or is
+/// an ELF that the loader can read in another way.
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
     let bytes = read_elf(path).with_context(|| format!("reading {}", printable(path)))?;
     elf_info_of(path, &bytes)
@@ -310,7 +311,7 @@ fn over_copy_limit(path: &Path, err: anyhow::Error) -> anyhow::Error {
 
 /// An ELF that the kernel or a loader can read in another way than scratchsmith does.
 #[derive(Debug)]
-struct TwoReadings(String);
+pub(crate) struct TwoReadings(String);
 
 impl std::fmt::Display for TwoReadings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -322,8 +323,8 @@ impl std::error::Error for TwoReadings {}
 
 fn two_readings(path: &Path, err: anyhow::Error) -> anyhow::Error {
     err.context(format!(
-        "{} can load in another way than scratchsmith reads it. Refusing it, because the image \
-         could then lack what it needs. Rebuild it or replace it with an intact copy",
+        "the loader can read {} in another way than scratchsmith does. Refusing it, because the \
+         image could then lack what it needs",
         printable(path)
     ))
 }
@@ -333,8 +334,8 @@ fn two_readings(path: &Path, err: anyhow::Error) -> anyhow::Error {
 ///
 /// # Errors
 ///
-/// Fails when `bytes` do not parse as an ELF, are past the [`CopyLimit`], or can load in another
-/// way than they read here.
+/// Fails when `bytes` do not parse as an ELF, are past the [`CopyLimit`], or can be read in
+/// another way by the loader.
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
     Ok(parse_elf(bytes, false)?.0)
 }
@@ -1318,7 +1319,8 @@ pub trait LinkInfoSource {
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be read, is a damaged ELF, or is past the [`CopyLimit`].
+    /// Fails when the file cannot be read, is a damaged ELF, is past the [`CopyLimit`], or is an ELF
+    /// that the loader can read in another way.
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>>;
 
     /// [`LinkInfoSource::read`], and what it kept of the regular file it read: the file held
@@ -1992,10 +1994,10 @@ pub fn resolve_with_includes(
 ///
 /// # Errors
 ///
-/// Fails when `binary` is not an ELF, when an ELF that the walk needs cannot be read, is damaged
-/// or is past the [`CopyLimit`], and for input that the walk refuses, such as a name in an ELF that
-/// leads to a file that must not ship, or a glibc libc under a musl binary. A name that is not
-/// found is no error: [`Resolution::missing`] lists it.
+/// Fails when `binary` is not an ELF, when an ELF that the walk needs cannot be read, is damaged,
+/// is past the [`CopyLimit`] or can be read in another way by the loader, and for input that the
+/// walk refuses, such as a name in an ELF that leads to a file that must not ship, or a glibc libc
+/// under a musl binary. A name that is not found is no error: [`Resolution::missing`] lists it.
 pub fn resolve_with(
     binary: &Path,
     sysroot: &Sysroot,

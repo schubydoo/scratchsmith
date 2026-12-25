@@ -64,7 +64,7 @@ pub struct Hardening {
 ///
 /// # Errors
 ///
-/// Fails if the file cannot be read, is not an ELF, or can load in another way than it reads here.
+/// Fails if the file cannot be read, is not an ELF, or the loader can read it in another way.
 pub fn analyze(path: &Path) -> Result<Hardening> {
     analyze_read(path, &read(path)?)
 }
@@ -92,7 +92,7 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
     if loads_by_another_layout((elf.is_64, elf.little_endian), bytes) {
         return Some(format!(
             "its first bytes declare a {}-bit {}-endian ELF, but a kernel can load it by another \
-             layout",
+             layout. Strip it if it is a genuine file of 12 GiB or more",
             if elf.is_64 { 64 } else { 32 },
             if elf.little_endian { "little" } else { "big" },
         ));
@@ -104,7 +104,9 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
     }
     if let Some(path) = elf.unreadable_interpreter(bytes) {
         let path = crate::display::escape_for_display(&String::from_utf8_lossy(path));
-        return Some(format!("its loader path (PT_INTERP) `{path}` is not UTF-8"));
+        return Some(format!(
+            "its loader path (PT_INTERP) `{path}` is not UTF-8. Link it with another path"
+        ));
     }
     elf.dynamic_is_elsewhere().then(|| {
         "the address and the file offset of its PT_DYNAMIC program header can lead to different \
@@ -114,7 +116,7 @@ pub(crate) fn loads_in_another_way(elf: &Elf, bytes: &[u8]) -> Option<String> {
 }
 
 /// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF, or
-/// can load in another way than they read here. A byte-level entry point for fuzzing.
+/// the loader can read them in another way. A byte-level entry point for fuzzing.
 #[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
     let elf = Elf::parse(bytes).ok()?;

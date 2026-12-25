@@ -3176,7 +3176,7 @@ fn default_includes_stage_nsswitch_nss_and_passwd() {
 fn an_nss_module_that_glibc_cannot_load_refuses_the_pack() {
     type Plant = fn(&Path, &Path);
     let secret = b"{\"auths\":{\"registry\":{\"auth\":\"SECRET\"}}}";
-    let cases: [(&str, Plant, &str); 6] = [
+    let cases: [(&str, Plant, &str); 7] = [
         (
             "a link to a host secret",
             |module, outside| {
@@ -3217,6 +3217,15 @@ fn an_nss_module_that_glibc_cannot_load_refuses_the_pack() {
             "a truncated ELF",
             |module, _| fs::write(module, b"\x7fELF\x02\x01").unwrap(),
             "that file cannot be parsed as an ELF",
+        ),
+        (
+            "an ELF of two layouts",
+            |module, _| {
+                let mut bytes = tiny_elf(Some("/lib/ld.so"));
+                bytes[4] = 1; // ELFCLASS32
+                fs::write(module, bytes).unwrap();
+            },
+            "the loader can read that file in another way",
         ),
     ];
     for (what, plant, want) in cases {

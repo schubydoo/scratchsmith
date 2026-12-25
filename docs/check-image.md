@@ -617,9 +617,8 @@ The report prints in full before a failing gate exits `1`. The six gates are:
 `canary` and `fortify` mean the binary imports the guard or a `*_chk` wrapper, so a static binary
 reads `false`.
 
-`lint` refuses a binary that can load [in another way than it
-reads](security-changes.md#an-elf-that-can-load-in-another-way-than-it-reads): it prints no report and
-exits `1`.
+`lint` refuses a binary that [the loader can read in another
+way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.
 
 musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
 text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
