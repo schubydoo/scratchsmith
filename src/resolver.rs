@@ -4763,8 +4763,6 @@ fn canonical(path: &Path) -> PathBuf {
 /// host file through a link, so it is never a fallback.
 #[must_use]
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
-    use std::path::Component;
-    const MAX_LINKS: usize = 40;
     if is_host(root) {
         return Some(canonical(path));
     }
@@ -4774,6 +4772,14 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
         // file the caller meant.
         return path.is_absolute().then(|| canonical(path));
     };
+    walk_links(root, rel, None)
+}
+
+// The walk of `canonical_in`. With `stop_in`, it returns the first link that it meets inside that
+// directory, with the rest of the path joined on, and `None` if it meets none.
+fn walk_links(root: &Path, rel: &Path, stop_in: Option<&Path>) -> Option<PathBuf> {
+    use std::path::Component;
+    const MAX_LINKS: usize = 40;
     let mut todo: Vec<std::ffi::OsString> = rel
         .components()
         .rev()
@@ -4790,11 +4796,15 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
             done.pop();
             continue;
         }
-        let at = root.join(&done).join(&part);
+        let mut at = root.join(&done).join(&part);
         let meta = std::fs::symlink_metadata(&at).ok()?;
         if !meta.file_type().is_symlink() {
             done.push(&part);
             continue;
+        }
+        if stop_in.is_some_and(|dir| at.starts_with(dir)) {
+            at.extend(todo.into_iter().rev());
+            return Some(at);
         }
         links += 1;
         let target = std::fs::read_link(&at).ok()?;
@@ -4812,13 +4822,14 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
             }
         }
     }
-    Some(root.join(done))
+    stop_in.is_none().then(|| root.join(done))
 }
 
 /// Where a file named on the command line really is, when it may lie under the `--sysroot`
-/// root (TASK-331, TASK-339). A path under `root` is walked as [`canonical_in`] walks it, so a
-/// link in the root cannot lead to a host file. Any other path, and every path with `root` at
-/// `/` (the host), is the host's walk. `None` when it is missing.
+/// root (TASK-331, TASK-339). A path under `root`, or one that a link in `root` leads out again, is
+/// walked as [`canonical_in`] walks it, so a link in the root cannot lead to a host file. Any other
+/// path, and every path with `root` at `/` (the host), is the host's walk. `None` when it is
+/// missing.
 #[must_use]
 pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     match under_root(root, path) {
@@ -4826,6 +4837,10 @@ pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
         None => std::fs::canonicalize(path).ok(),
     }
 }
+
+/// Why a path under the `--sysroot` root names no file, for an error.
+pub(crate) const NOT_IN_ROOT: &str =
+    "it is not in the --sysroot root, or a link in the root leads outside it";
 
 /// [`locate_in`] for a file that must exist, with the error that names it.
 ///
@@ -4837,8 +4852,7 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
             anyhow::anyhow!(
-                "locating {}: it is not in the --sysroot root, or a link in the root leads \
-                 outside it",
+                "locating {}: {NOT_IN_ROOT}. If it is a link, give the path of the file itself",
                 printable(path)
             )
         }),
@@ -4850,10 +4864,11 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
 
 /// The path the user named for a file under the `--sysroot` root, with its directory walked in
 /// the root and its own name kept, for the link back to the binary at the name the user typed.
-/// `None` when the path is not under the root, or its directory is not in it.
+/// `None` when the path is not under the root and no link in the root leads its directory out again,
+/// or when its directory is not in the root.
 #[must_use]
 pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
-    let abs = under_root(root, path)?;
+    let abs = entry_under_root(root, path)?;
     let name = abs.file_name()?;
     Some(canonical_in(root, abs.parent()?)?.join(name))
 }
@@ -4862,8 +4877,31 @@ pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
 // than `/`. `root` is canonical, but the path the user typed need not be: a host link on the
 // way to the root (`/srv` to `/data`) spells it another way, and that spelling must not take
 // the host's walk either. The shortest ancestor whose host walk lands in the root is where
-// the root starts, and the rest is walked in the root.
+// the root starts, and the rest is walked in the root. If none lands there, a link in the root can
+// have led the host's walk out again, so the path is spelled from the first such link.
 pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    spelled_from(root, path, |abs| link_in(root, abs))
+}
+
+/// [`under_root`] for a caller that can keep the link `path` itself: a link outside the root whose
+/// target the root leads out again is the user's own, so it is `None` here.
+pub(crate) fn entry_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    spelled_from(root, path, |abs| {
+        Some(link_in(root, abs.parent()?)?.join(abs.file_name()?))
+    })
+}
+
+// The first link inside `root` that the host's walk of `path` meets, with the rest of the path.
+fn link_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    walk_links(Path::new("/"), path, Some(root))
+}
+
+// The walk of `under_root`. `led_out` spells the path when no ancestor lands in the root.
+fn spelled_from(
+    root: &Path,
+    path: &Path,
+    led_out: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     // A root that is not absolute (empty, say) holds no absolute path.
     if is_host(root) || !root.is_absolute() {
         return None;
@@ -4876,12 +4914,14 @@ pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     ancestors.reverse();
     for ancestor in ancestors {
         // A missing ancestor has no deeper one that exists.
-        let real = std::fs::canonicalize(ancestor).ok()?;
+        let Ok(real) = std::fs::canonicalize(ancestor) else {
+            break;
+        };
         if real.starts_with(root) {
             return Some(real.join(abs.strip_prefix(ancestor).ok()?));
         }
     }
-    None
+    led_out(&abs)
 }
 
 // The path that the unresolved name of `edge` was read as. `None` when the name says it all: a bare

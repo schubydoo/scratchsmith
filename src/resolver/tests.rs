@@ -969,6 +969,97 @@ fn a_sysroot_never_falls_back_to_the_host_walk() {
     );
 }
 
+// TASK-873: a host link can name a link in the root. If that one leads out, the path is walked in the
+// root from there.
+#[test]
+fn a_host_link_to_a_link_in_the_sysroot_is_followed_in_the_root() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, host) = (base.join("sr"), base.join("host"));
+    for file in ["host/app", "host/dir/app", "sr/real/app", "sr/bin/app"] {
+        touch(&base.join(file));
+    }
+    let host_app = host.join("app");
+    // Each entry leads the host's walk out of the root, or loops.
+    symlink(&host_app, root.join("bin/abs")).unwrap();
+    symlink("../../host/app", root.join("bin/up")).unwrap();
+    symlink(host.join("dir"), root.join("dir")).unwrap();
+    symlink("up", root.join("bin/chain")).unwrap();
+    symlink(host.join("back"), root.join("bin/out")).unwrap();
+    symlink(root.join("bin/abs"), host.join("back")).unwrap();
+    symlink("loop", root.join("bin/loop")).unwrap();
+    for (n, to) in [
+        "bin/abs",
+        "bin/up",
+        "dir/app",
+        "bin/chain",
+        "bin/out",
+        "bin/loop",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mine = base.join(format!("mine{n}"));
+        symlink(root.join(to), &mine).unwrap();
+        // A second host link, with a relative value.
+        let second = base.join(format!("second{n}"));
+        symlink(format!("host/../mine{n}"), &second).unwrap();
+        for typed in [mine, second] {
+            let err = locate(&root, &typed).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "locating {}: {NOT_IN_ROOT}. If it is a link, give the path of the file itself",
+                    typed.display()
+                ),
+                "{to}"
+            );
+            assert_eq!(locate_in(&root, &typed), None, "{to}");
+        }
+    }
+    symlink(root.join("dir"), base.join("dir")).unwrap();
+    assert_eq!(locate_in(&root, &base.join("dir/app")), None);
+    // For a caller that can keep a link, the user's own link stays the user's. An entry behind a
+    // directory link of the root does not.
+    assert_eq!(entry_under_root(&root, &base.join("mine0")), None);
+    assert_eq!(
+        entry_under_root(&root, &base.join("dir/app")),
+        Some(root.join("dir/app"))
+    );
+
+    // The root's own file, also where the host has another at that path, or none.
+    let inside = root.join(host_app.strip_prefix("/").unwrap());
+    touch(&inside);
+    assert_eq!(locate(&root, &base.join("mine0")).unwrap(), inside);
+    symlink("/real", root.join("only")).unwrap();
+    symlink(root.join("only"), base.join("only")).unwrap();
+    let typed = base.join("only/../real/app");
+    assert_eq!(locate(&root, &typed).unwrap(), root.join("real/app"));
+
+    // No link in the root on the way: the host's walk, also past the root.
+    symlink(root.join("bin/app"), base.join("plain")).unwrap();
+    symlink(root.join("bin/../../host/app"), base.join("past")).unwrap();
+    symlink(&host, base.join("outside")).unwrap();
+    for (typed, real) in [
+        ("plain", root.join("bin/app")),
+        ("past", host_app.clone()),
+        ("outside/app", host_app.clone()),
+    ] {
+        assert_eq!(locate(&root, &base.join(typed)).unwrap(), real, "{typed}");
+    }
+    // A part that is no directory stays an error of the host.
+    symlink(root.join("bin/app/../app"), base.join("bad")).unwrap();
+    assert_eq!(locate_in(&root, &base.join("bad")), None);
+    // A link in the root that names the root's file by its host path, as before.
+    symlink(root.join("bin/app"), root.join("bin/full")).unwrap();
+    symlink(root.join("bin/full"), base.join("full")).unwrap();
+    assert_eq!(
+        locate(&root, &base.join("full")).unwrap(),
+        root.join("bin/app")
+    );
+}
+
 // TASK-694. Only an absolute --include is looked for at a second path. A relative one is read
 // from the binary's directory alone, also when the working directory is inside the root.
 #[test]
