@@ -7,3 +7,6 @@
 "_chk"
 "__printf_chk"
 "__memcpy_chk"
+# The p_type of PT_GNU_RELRO in each byte order: the last entry with it decides RELRO.
+"\x52\xe5\x74\x64"
+"\x64\x74\xe5\x52"

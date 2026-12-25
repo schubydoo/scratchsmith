@@ -162,6 +162,7 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
     - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
 - Changed in 2.7.4:
+    - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
       a file whose path starts with `/gomodule-`, and an archive with a name of about 245
       bytes or more
@@ -446,6 +447,21 @@ Now `lint` reports NX only when the binary has a `PT_GNU_STACK` entry and none o
 stack executable. Such a binary reports `nx: false` in `--format json` and fails
 `--fail-on no-nx` with exit `1`. Linkers write a single `PT_GNU_STACK` entry, so no working gate
 depends on the old reading.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A binary whose RELRO entry protects no page
+
+</summary>
+
+The loaders of glibc and musl make the range of the last `PT_GNU_RELRO` entry read-only, with both ends
+rounded down to a page. If no page is left, they protect nothing. Through 2.7.3, `lint` counted any
+entry, so such a binary passed `--fail-on no-relro` and could pass `--fail-on partial-relro`. Now `lint`
+reports `RELRO: none` for it, and both gates exit `1`. Linkers write one entry, which leaves at least one
+page of 4 KiB, so no working gate depends on the old reading.
 
 </details>
 
