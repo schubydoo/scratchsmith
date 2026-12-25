@@ -607,7 +607,7 @@ fn check_plugin_case(seed: u64) -> Result<bool, String> {
         specs.push(vec!["--include".to_string(), plugin]);
     }
     // The user can also add copies that the plugin needs. `pack` refuses one that it already stages,
-    // so such a pack must succeed only if the binary of `SCRATCHSMITH_DIFF_OLD` packs it.
+    // so such a pack must succeed only if the binary of `SCRATCHSMITH_DIFF_OLD` makes a working image.
     let mut extra = specs[0].clone();
     for copy in case.names.iter().flat_map(|(_, copies)| copies) {
         if rng.chance(50) {
