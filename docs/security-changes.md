@@ -1455,14 +1455,14 @@ library, which matches a key in any case. Through 2.5.0, `unpack` matched keys e
 manifest with both `layers` and `Layers` named one list of layers to `unpack` and another to a
 runtime.
 
-Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, image config or
-`manifest.json` item that gives a key it reads in another case, or any key twice. Other objects,
-such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
-case. Docker still runs an image from a tool that does not, and `unpack` has no way around the refusal.
-If you build the image, write each key once, in its spec case.
+Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, image config,
+`rootfs` in an image config or `manifest.json` item that gives a key it reads in another case, or any
+key twice. Other objects, such as labels and annotations, may hold any keys. Image tools write each key
+once, in its spec case. Docker still runs an image from a tool that does not, and `unpack` has no way
+around the refusal. If you build the image, write each key once, in its spec case.
 
 Through 2.7.1, `unpack` did not read the `annotations` key of a descriptor, so it accepted that key in
-another case. Now it refuses that too.
+another case. It did not read the `rootfs` of an image config either. Now it refuses both too.
 
 </details>
 
