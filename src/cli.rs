@@ -60,13 +60,14 @@ impl CgoFlags {
             (false, true) if replaces_table => bail!(UsageError(
                 "--cgo-confine confines a cgo build, and cgo is off: a source on the command \
                  line replaces the whole [fetch] table, a `cgo = true` in it included. Add --cgo, \
-                 or drop --cgo-confine: a build with cgo off compiles no C code"
+                 or drop --cgo-confine: a build with cgo off compiles no C code, but is not \
+                 confined"
                     .into()
             )),
             (false, true) => bail!(UsageError(
                 "--cgo-confine (or `cgo-confine = true` in [fetch]) confines a cgo build, and \
                  cgo is off. Add --cgo (or `cgo = true` in [fetch]), or drop it: a build with \
-                 cgo off compiles no C code"
+                 cgo off compiles no C code, but is not confined"
                     .into()
             )),
         }
