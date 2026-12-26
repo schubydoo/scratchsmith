@@ -23,8 +23,8 @@ pub(super) struct AddedLibs {
     pub(super) names: Vec<String>,
     /// The one read of each added file.
     pub(super) files: Vec<StartFile>,
-    /// For each added file of a glibc image, the programs that find all that it needs, and whose copies
-    /// the image has, with what they find: 0 is the packed binary, and `n + 1` the added file `n`.
+    /// For each added file, the programs that find all that it needs, and whose copies the image has, with
+    /// what they find: 0 is the packed binary, and `n + 1` the added file `n`.
     pub(super) openers: Vec<OpenedBy>,
 }
 
