@@ -17,7 +17,9 @@ scratchsmith pack ./app
 docker run --rm scratchsmith/app:packed
 ```
 
-<img src="demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532">
+<img src="demo/scratchsmith.svg" alt="Scratchsmith packs /usr/bin/id into a FROM scratch image and writes an SBOM. Docker lists 4.77 MB of disk usage for it, and 120 MB for debian:trixie-slim. The image runs as the non-root user 65532, and scratchsmith lint shows the hardening of the program.">
+
+The same `id` program, in two images: `debian:trixie-slim` takes 120 MB of disk in Docker 29, and the packed image 4.77 MB. `--sbom` needs syft.
 
 - It finds the libraries by the rules of the program's own loader. The program can use glibc, or musl
   on x86_64. A static program works too.

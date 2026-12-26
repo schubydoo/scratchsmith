@@ -1,8 +1,8 @@
 name: Release image setup
 description: >-
-  Download the published release tarballs for this tag, check their signature and hashes, lay out
-  dist/ for a Dockerfile, and install buildx, cosign and a GHCR login. Shared by the `image` and
-  `toolbox` jobs in release.yml, which repeated all of it word for word.
+  Find which floating tags this release may move, download its published tarballs, check their
+  signature and hashes, lay out dist/ for a Dockerfile, and install buildx, cosign and a GHCR login.
+  Shared by the `image` and `toolbox` jobs in release.yml.
 
 # The checkout stays in the CALLING job on purpose. A local action referenced by path only
 # exists on the runner once the repository is checked out, so it cannot check itself out.
@@ -20,9 +20,26 @@ inputs:
     required: false
     default: "false"
 
+outputs:
+  latest:
+    description: "`true` if this is the newest release, so it may move :latest and :toolbox"
+    value: ${{ steps.floating.outputs.latest }}
+  minor:
+    description: "`true` if this is the newest release of its X.Y line, so it may move the X.Y tags"
+    value: ${{ steps.floating.outputs.minor }}
+
 runs:
   using: composite
   steps:
+    # A run for an older release must not move a tag back. This fails if it cannot find out.
+    - name: Find the floating tags that this release may move
+      id: floating
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      run: python3 scripts/floating_tags.py "$TAG" >> "$GITHUB_OUTPUT"
     - name: Install cosign
       uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
     - name: Download and verify the published release tarballs
