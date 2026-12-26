@@ -2044,6 +2044,7 @@ signed by unknown authority</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
 <p><strong>The program starts, then stops with its own error</strong></p>
+<p>If <code>pack</code> warned that a program loads another library than the one it found, the warning names the fix.</p>
 <p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in
 <a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>, and add what the image lacks:</p>

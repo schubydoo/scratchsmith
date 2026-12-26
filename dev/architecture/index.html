@@ -1478,7 +1478,11 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   host's <code>ldconfig</code> writes it. For <a href="../platforms/#pack-for-another-architecture">another architecture</a>,
   Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. If the image holds
   two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found. If one cache cannot give each program its own copy, <code>pack</code> warns.</li>
+  Scratchsmith found, if one order of the directories can do that for each program. If none can,
+  <code>pack</code> warns.
+  For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
+  64-bit library share gets the type of the file that its link leads to. On any other host, its type
+  is the one that <code>ldconfig</code> records, which can depend on the order of the files in the directory.</li>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
@@ -1491,7 +1495,9 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   so it makes no link itself. The links follow the rules of <code>ldconfig</code>, but they are not always the
   same: a soname that holds a <code>/</code>, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its <code>ldconfig</code> makes. So can a subdirectory of <code>glibc-hwcaps</code> that holds a staged
-  library, and a directory whose name <code>ldconfig</code> cuts short, such as at a <code>#</code>.</li>
+  library, and a directory whose name <code>ldconfig</code> cuts short, such as at a <code>#</code>.
+  A link can lead to another version than on the host. If a program or library then gets another
+  library, or finds none, <code>pack</code> warns if it can tell.</li>
 <li><strong>Soname check.</strong> Before <code>ldconfig</code> runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
   <a href="../security-changes/#soname-with-a-dot-dot-part">a <code>..</code> part</a>, or that has
