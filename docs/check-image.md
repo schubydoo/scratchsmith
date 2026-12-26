@@ -574,13 +574,13 @@ If the run prints no such message, these runs pass:
   SIGKILL, so it cannot clean up.
 - a run after which the engine gives no clear answer whether the container started, for example
   because its daemon stopped, or whose container had not started after the 15 seconds. The program may
-  not have run, so a warning on standard error quotes the engine's messages.
+  not have run, so a warning on standard error quotes the engine's messages, and the text report does
+  not say `smoke-run ok`.
 
 The run uses a second, random name for the image, `localhost/scratchsmith-smoke:<id>`, so it tests the
 image of this pack. But two programs with the same file name still share the name
 `scratchsmith/<name>:packed`, and it stays with the image that was loaded last. So give the files
-different names if you pack them at the same time. The engine must know `--pull=never`, as docker does
-from 20.10. An older one does not run the image, and the pack only warns.
+different names if you pack them at the same time.
 
 Scratchsmith removes the container and the second name after the run, also when the run fails or when
 [a signal ends scratchsmith](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each
@@ -599,7 +599,7 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
-  name with a `$` token. The program started, but that object will not.
+  name with a `$` token. The program can start, but that object will not.
 
 ## Check the hardening of a binary
 

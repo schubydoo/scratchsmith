@@ -501,7 +501,7 @@ fn at_signal() -> MutexGuard<'static, Vec<Vec<String>>> {
 
 /// While held, a signal that ends scratchsmith also runs this command, after the children ended,
 /// until it prints something. For what no signal to a child can end: a smoke run's container
-/// belongs to the engine.
+/// and the second name of its image belong to the engine.
 pub(crate) struct AtSignal(Vec<String>);
 
 impl AtSignal {

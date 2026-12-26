@@ -35,7 +35,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// How long to let a smoke-run's entrypoint run before treating it as "started".
+/// How long to let a smoke-run's entrypoint run before it is stopped.
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
@@ -1901,6 +1901,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let smoke_name = smoke_image.as_ref().map(smoke::SmokeImage::name);
     let ((), ms) =
         timed(|| image::load_into_engine(&s.tree, &s.tag, smoke_name, &s.cfg, opts.runtime))?;
+    if let Some(image) = &smoke_image {
+        image.loaded();
+    }
     s.clock.timings.deliver_ms = Some(ms);
 
     let (mut smoked, mut start_unproven) = (false, false);
@@ -2003,7 +2006,7 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
     }
-    if outcome.code.is_none() && outcome.engine_says_started == Some(smoke::Started::Never) {
+    if outcome.timed_out && outcome.engine_says_started == Some(smoke::Started::Never) {
         warnings.push(format!(
             "{} had not started the smoke-run's container at the time limit, so the program did \
              not run. Its messages:{}",
@@ -2528,6 +2531,7 @@ mod tests {
             (smoke::Started::Unclear, Some("may not have run")),
         ] {
             let mut slow = ran(None, "");
+            slow.timed_out = true;
             slow.engine_says_started = Some(says);
             let lines = verdict(slow, &[]).unwrap();
             assert_eq!(lines.len(), usize::from(warning.is_some()), "{lines:?}");

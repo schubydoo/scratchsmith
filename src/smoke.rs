@@ -58,6 +58,8 @@ pub struct SmokeOutcome {
     pub stderr: String,
     /// What the whole of the standard error said about library versions. `stderr` is its end.
     pub(crate) versions: VersionWords,
+    /// Stopped at the time limit. A run with no code can also be an engine's CLI that a signal ended.
+    pub timed_out: bool,
     /// `None`: not asked, because the exit code settles it (0, 126 or 127).
     pub engine_says_started: Option<Started>,
 }
@@ -73,6 +75,7 @@ impl SmokeOutcome {
             stdout: String::new(),
             stderr: stderr.into(),
             versions,
+            timed_out: false,
             engine_says_started: None,
         }
     }
@@ -122,11 +125,13 @@ impl SmokeOutcome {
     }
 
     /// The engine says that the container never started, after an exit code that reads as the
-    /// program's own. A 125 is not one: it has its own deprecation (`runtime_failed`). Nor is a run
-    /// with no exit code: a slow engine may not have started it yet at the time limit.
+    /// program's own. A 125 is not one: it has its own deprecation (`runtime_failed`). At the time
+    /// limit it does not count either: a slow engine may not have started it yet.
     #[must_use]
     pub fn never_started(&self) -> bool {
-        !matches!(self.code, None | Some(125)) && self.engine_says_started == Some(Started::Never)
+        !self.timed_out
+            && self.code != Some(125)
+            && self.engine_says_started == Some(Started::Never)
     }
 
     /// Nothing shows that the container started, in a run that passes with a warning about it.
@@ -144,14 +149,16 @@ impl SmokeOutcome {
     // needs only weakly, it prints "weak version `...' not found (required by ...)" and starts the
     // program. The names in both are the ELF's own text: one can hold the weak form, or a line
     // break before it. So the strong form wins, wherever it was. ld.so can print any number of
-    // other lines after a refusal, so with its exit code 1 the message counts wherever it was.
-    // With another code only the kept end counts: a program that started can print the message
-    // about a file of its own, and then much more.
+    // other lines after a refusal, so with its exit code 1 the strong form counts wherever it was.
+    // Else only the kept end counts: a program that started can print the message about a file of
+    // its own, and then much more.
     pub(crate) fn version_refused(&self) -> bool {
         let seen = self.versions;
-        (self.code == Some(1) || self.stderr.contains(NOT_FOUND))
-            && seen.not_found
-            && (seen.strong || !seen.weak)
+        if self.stderr.contains(NOT_FOUND) {
+            seen.strong || !seen.weak
+        } else {
+            self.code == Some(1) && seen.not_found && seen.strong
+        }
     }
 }
 
@@ -234,7 +241,8 @@ fn exec_not_found(line: &str) -> bool {
 
 /// Run the packed image once (`<runtime> run <image> <args>`) under a timeout, so a
 /// missing-library or missing-loader failure is caught before the image is trusted.
-/// A timeout is treated as "started" — a long-running entrypoint is not a failure.
+/// A long-running entrypoint is not a failure: at the limit, the engine is asked whether the
+/// container started.
 /// The container is removed afterwards, also on an error and when a signal ends scratchsmith.
 /// `image` must be in the engine: it is never pulled.
 ///
@@ -249,11 +257,41 @@ pub fn smoke_run(
     args: &[&str],
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
+    // Without `--pull=never`, podman can ask a registry about the image. An engine too old for the
+    // option refuses it before it makes a container, so then run without it.
+    let run = |pull: &[&str]| run_container(runtime, image, pull, platform, args, timeout_secs);
+    let outcome = run(&["--pull=never"])?;
+    if pull_refused(&outcome) {
+        return run(&[]);
+    }
+    Ok(outcome)
+}
+
+// The engine does not know `--pull` (docker and nerdctl), or not its value (podman, where it was a
+// switch). The program can print that too, but then its container started.
+fn pull_refused(outcome: &SmokeOutcome) -> bool {
+    matches!(outcome.code, Some(1 | 125))
+        && outcome.engine_says_started != Some(Started::Yes)
+        && [
+            "unknown flag: --pull",
+            "invalid argument \"never\" for \"--pull\"",
+        ]
+        .iter()
+        .any(|said| outcome.stderr.contains(said))
+}
+
+fn run_container(
+    runtime: Runtime,
+    image: &str,
+    pull: &[&str],
+    platform: Option<&str>,
+    args: &[&str],
+    timeout_secs: u32,
+) -> Result<SmokeOutcome> {
     let container = Container::new(runtime);
     // Not `--rm`: `started` needs the container.
-    // Without `--pull=never`, podman can ask a registry about the image. An engine too old for the
-    // value exits 125, or 1 with nerdctl, which `nerdctl_started` tells apart: both only warn.
-    let mut cmd = container.engine(&["run", "--pull=never", "--name", &container.name]);
+    let mut cmd = container.engine(&["run"]);
+    cmd.args(pull).args(["--name", &container.name]);
     if runtime != Runtime::Nerdctl {
         // `podman rm -f` sends SIGTERM and waits 10 s before SIGKILL, where docker and nerdctl
         // send SIGKILL at once. `docker` can be podman too, by the podman-docker package.
@@ -272,7 +310,7 @@ pub fn smoke_run(
         at_limit = Some(container.started(""));
         container.stop();
     };
-    let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
+    let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, true, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
     // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127.
     // `loader_failed` takes the last two. Docker also exits 1 when its daemon does not answer.
@@ -329,7 +367,7 @@ impl Container {
             format,
             &self.name,
         ]);
-        match run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {}) {
+        match ask_engine(cmd) {
             Ok(got) if nerdctl => nerdctl_started(&got, run_stderr),
             Ok(got) if got.code == Some(0) => start_time(&got.stdout),
             _ => Started::Unclear,
@@ -345,7 +383,7 @@ impl Container {
 
     fn remove(&self) -> Result<SmokeOutcome> {
         let cmd = self.engine(&["rm", "-f", &self.name]);
-        run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {})
+        ask_engine(cmd)
     }
 }
 
@@ -386,6 +424,7 @@ impl Drop for Container {
 pub(crate) struct SmokeImage {
     runtime: Runtime,
     name: String,
+    loaded: std::cell::Cell<bool>,
     _at_signal: crate::proc::AtSignal,
 }
 
@@ -399,11 +438,17 @@ impl SmokeImage {
             runtime,
             _at_signal: crate::proc::AtSignal::new(rmi.into()),
             name,
+            loaded: std::cell::Cell::new(false),
         }
     }
 
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The load gave the image this name, so from now on a removal that fails is worth a warning.
+    pub(crate) fn loaded(&self) {
+        self.loaded.set(true);
     }
 }
 
@@ -412,14 +457,16 @@ impl Drop for SmokeImage {
         let engine = self.runtime.binary();
         let mut cmd = Command::new(engine);
         cmd.args(["rmi", &self.name]);
-        let why = match run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {}) {
+        let why = match ask_engine(cmd) {
             Ok(got) if got.code == Some(0) => return,
             Ok(got) => got.stderr,
             Err(e) => format!("{e:#}"),
         };
-        // docker and nerdctl, then podman, after a load that failed.
+        // docker and nerdctl, then podman, when something else removed it.
         let said = why.to_ascii_lowercase();
-        if said.contains("no such image") || said.contains("image not known") {
+        let gone = said.contains("no such image") || said.contains("image not known");
+        // A load that failed says why itself, and mostly left no name.
+        if gone || !self.loaded.get() {
             return;
         }
         crate::stderr::line(format_args!(
@@ -461,11 +508,8 @@ fn nerdctl_started(got: &SmokeOutcome, run_stderr: &str) -> Started {
     if got.code != Some(0) {
         // `run` made no container, or something else removed it since. nerdctl logs its own
         // failures as fatal, which tells the two apart. That is an inference: a program can print
-        // `level=fatal` too, as one with logrus does. An nerdctl too old for `--pull=never` says
-        // nothing about the image.
-        let never = got.stderr.contains("no such object")
-            && run_stderr.contains("level=fatal")
-            && !run_stderr.contains("unknown flag");
+        // `level=fatal` too, as one with logrus does.
+        let never = got.stderr.contains("no such object") && run_stderr.contains("level=fatal");
         return if never {
             Started::Never
         } else {
@@ -487,12 +531,19 @@ const ENGINE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 // How long the CLI gets to exit once its container is removed, before it is killed.
 const SMOKE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
+// A short call of the engine, about the container or the image.
+fn ask_engine(cmd: Command) -> Result<SmokeOutcome> {
+    run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, false, || {})
+}
+
 // Run `cmd` to completion or until `limit`. At the limit, call `stop` and give the process
-// `grace` to exit, then kill it. A run stopped at the limit has no exit code.
+// `grace` to exit, then kill it. A run stopped at the limit has no exit code. With `look`, all of
+// its standard error is searched for the `VersionWords`.
 fn run_bounded(
     mut cmd: Command,
     limit: std::time::Duration,
     grace: std::time::Duration,
+    look: bool,
     stop: impl FnOnce(),
 ) -> Result<SmokeOutcome> {
     use std::io::Read;
@@ -504,19 +555,24 @@ fn run_bounded(
     let mut child = crate::proc::spawn_watched(&mut cmd)?;
     // Drain both pipes on threads, so a chatty process cannot fill one and stall.
     // The packed binary writes them, so only their tails are held (TASK-333).
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+    let drain = |pipe: Option<Box<dyn Read + Send>>, look: bool| {
         std::thread::spawn(move || {
             let mut pipe = Watching {
                 pipe: pipe.unwrap_or_else(|| Box::new(std::io::empty())),
                 seen: VersionWords::default(),
                 end: Vec::new(),
             };
-            let bytes = crate::proc::read_tail(&mut pipe, crate::proc::STDERR_KEPT);
+            let max = crate::proc::STDERR_KEPT;
+            let bytes = if look {
+                crate::proc::read_tail(&mut pipe, max)
+            } else {
+                crate::proc::read_tail(&mut pipe.pipe, max)
+            };
             (String::from_utf8_lossy(&bytes).into_owned(), pipe.seen)
         })
     };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _), false);
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _), look);
     let wait_until = |child: &mut std::process::Child, deadline: std::time::Instant| loop {
         match crate::proc::try_reap(child) {
             Ok(Some(status)) => return Ok(Some(status)),
@@ -526,7 +582,9 @@ fn run_bounded(
         }
     };
     let start = std::time::Instant::now();
-    let status = if let Some(status) = wait_until(&mut child, start + limit)? {
+    let ended = wait_until(&mut child, start + limit)?;
+    let timed_out = ended.is_none();
+    let status = if let Some(status) = ended {
         status.code()
     } else {
         stop();
@@ -543,6 +601,7 @@ fn run_bounded(
         stdout,
         stderr,
         versions,
+        timed_out,
         engine_says_started: None,
     })
 }
@@ -624,8 +683,11 @@ mod tests {
         failed.engine_says_started = Some(Started::Never);
         assert!(!failed.never_started(), "a 125 only warns until 3.0");
         // At the time limit, a slow engine may not have started it yet.
-        failed.code = None;
+        (failed.code, failed.timed_out) = (None, true);
         assert!(!failed.never_started());
+        // A signal ended the engine's CLI before the limit.
+        failed.timed_out = false;
+        assert!(failed.never_started());
         failed.code = Some(1);
         assert!(failed.never_started());
         // What the text report says of a run that passes.
@@ -671,7 +733,7 @@ mod tests {
             let mut cmd = Command::new("sh");
             cmd.args(["-c", script]);
             let limit = std::time::Duration::from_secs(30);
-            run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap()
+            run_bounded(cmd, limit, limit, true, || panic!("not at the limit")).unwrap()
         };
         let line = |kind: &str| {
             format!("echo '/app: /l.so: {kind} `F_3'\\'' not found (required by /app)' >&2; ")
@@ -685,6 +747,11 @@ mod tests {
             // The program started, so the message was about a file of its own.
             (format!("{strong}{much}exit 0"), false),
             (format!("{weak}{much}exit 1"), false),
+            // No message of ld.so's.
+            (
+                format!("echo 'x not found (required by y)' >&2; {much}exit 1"),
+                false,
+            ),
             (format!("{much}{weak}exit 0"), false),
             (format!("{weak}{latin1}exit 0"), false),
         ] {
@@ -779,14 +846,6 @@ mod tests {
         for (code, stdout, stderr, run_stderr, expected) in [
             (0, "exited|\n", "", "", Started::Yes),
             (0, "running|\n", "", "", Started::Yes),
-            // An nerdctl too old for `--pull`.
-            (
-                1,
-                "",
-                gone,
-                "level=fatal msg=\"unknown flag: --pull\"",
-                Started::Unclear,
-            ),
             (
                 0,
                 "|failed to create shim task\n",
@@ -834,7 +893,7 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo out; echo err >&2; exit 3"]);
         let limit = std::time::Duration::from_secs(10);
-        let got = run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap();
+        let got = run_bounded(cmd, limit, limit, true, || panic!("not at the limit")).unwrap();
         assert_eq!(got.code, Some(3));
         assert_eq!(
             (got.stdout.as_str(), got.stderr.as_str()),
@@ -851,7 +910,7 @@ mod tests {
             "head -c 300000 /dev/zero | tr '\\0' a >&2; echo last >&2; exit 1",
         ]);
         let limit = std::time::Duration::from_secs(30);
-        let got = run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap();
+        let got = run_bounded(cmd, limit, limit, true, || panic!("not at the limit")).unwrap();
         // docs/reference.md promises the last 64 KiB, so pin the number, not the constant.
         assert_eq!(got.stderr.len(), 64 * 1024);
         assert!(
@@ -870,7 +929,7 @@ mod tests {
         let short = std::time::Duration::from_millis(200);
         let stopped = std::cell::Cell::new(false);
         let start = std::time::Instant::now();
-        let got = run_bounded(cmd, short, short, || stopped.set(true)).unwrap();
+        let got = run_bounded(cmd, short, short, true, || stopped.set(true)).unwrap();
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         assert!(stopped.get());
         assert_eq!(got.code, None);
@@ -881,7 +940,7 @@ mod tests {
     fn an_app_nonzero_exit_is_not_a_loader_failure() {
         // The binary started fine and chose to exit non-zero (e.g. bad args).
         assert!(!outcome(Some(2), "error: missing subcommand").loader_failed());
-        // A timeout (code None) means it started and kept running.
+        // A run stopped at the limit has no code.
         assert!(!outcome(None, "").loader_failed());
     }
 

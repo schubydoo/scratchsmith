@@ -2115,12 +2115,12 @@ case "$1 $CASE" in
 "load load-fails") echo "no space left" >&2; exit 1 ;;
 load*) tar -xOf "$3" manifest.json | tr '[],' '\n\n\n' | grep : | grep packed >> "$LOG"
        tar -xOf "$3" manifest.json | grep -o 'localhost/[^"]*' >> "$LOG" ;;
-"rmi load-fails") echo "Error response from daemon: No such image: $2" >&2; exit 1 ;;
+"rmi load-fails") echo "failed to connect to the docker API" >&2; exit 1 ;;
 "run daemon-gone" | "inspect daemon-gone") echo "failed to connect to the docker API" >&2; exit 1 ;;
 "run never-started") echo "the engine stopped" >&2; exit 1 ;;
 "inspect never-started") echo $never ;;
-"run old-engine") echo "unknown flag: --pull" >&2; exit 125 ;;
-"inspect old-engine") echo "No such container" >&2; exit 1 ;;
+"run killed") kill -KILL $$ ;;
+"inspect killed") echo $never ;;
 "run no-program") echo "exec /app: exec format error" >&2; exit 255 ;;
 "run other-file") echo "exec /helper: exec format error" >&2; exit 1 ;;
 "run refused") echo "$refused" >&2; head -c 200000 /dev/zero | tr '\0' a >&2; exit 1 ;;
@@ -2138,8 +2138,9 @@ esac"#;
         ("ran", 0, None),
         ("other-file", 0, None),
         ("daemon-gone", 0, Some("may not have run")),
-        ("old-engine", 0, Some("unknown flag: --pull")),
         ("never-started", 1, Some("did not start the container")),
+        // A signal ended the engine's CLI, long before the time limit.
+        ("killed", 1, Some("did not start the container")),
         ("no-program", 1, Some("could not start the binary")),
         ("refused", 1, Some("the loader refused a library version")),
         ("load-fails", 1, Some("no space left")),
@@ -2174,7 +2175,8 @@ esac"#;
         let name = last.strip_prefix("rmi ").unwrap();
         assert!(name.starts_with("localhost/scratchsmith-smoke:"), "{calls}");
         if case == "load-fails" {
-            assert!(!stderr.contains("did not remove"), "{stderr}");
+            // The load error alone: that name never existed.
+            assert!(stderr.starts_with("error: docker load failed"), "{stderr}");
             continue;
         }
         // One load gave both names. The run and the removal took the second one.

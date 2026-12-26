@@ -81,7 +81,8 @@ the same between releases. Four of its rules matter for a script:
   or change the terminal. Some warnings go only to standard error,
   such as those of a `--smoke` run, those about the `--output` directory, the one about too little
   room for syft and grype, and some deprecations.
-- `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
+- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
+  run, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -224,8 +225,8 @@ says what the running tool gets.
 
 <a id="a-smoke-run-that-nerdctl-ends-with-exit-code-1"></a>
 `pack --smoke` exits `1` if the engine says that the container never started. nerdctl has this rule from
-2.7.0, docker and podman from 2.7.7. A run that ends with exit code `125`
-[only warns until 3.0](deprecations.md#smoke-exit-125).
+2.7.0, docker and podman from 2.7.7. Two cases only warn: a run that ends with exit code `125`,
+[until 3.0](deprecations.md#smoke-exit-125), and a container that has not started after 15 seconds.
 [Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
 
 ## History of the exit codes
@@ -450,8 +451,8 @@ If scratchsmith ends early, most running tools end too. syft, grype, ldconfig, t
 root's database, the `go install` of `pack go` and each hook run in a process group of their own. So a
 terminal's Ctrl-C does not reach them directly.
 
-The following runs do not end with scratchsmith: `strip`, `upx`, `localedef`, the engine's load, `rpm` and
-`dpkg-query` on the host's own database, a registry's credential helper, and short checks such as
+The following runs do not end with scratchsmith: `strip`, `upx`, `localedef`, the engine's load without
+`--smoke`, `rpm` and `dpkg-query` on the host's own database, a registry's credential helper, and short checks such as
 `go env`. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\, reaches
 them, but scratchsmith passes none on.
 
@@ -487,7 +488,7 @@ If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool
 runs above that do not end with scratchsmith. A process that a killed tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb` on the
 host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks.
 It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
-kill the engine's command of a `--smoke` run, and nothing removes the container. Its name starts
+kill the engine's command of a `--smoke` run or the `load` before it, and nothing removes the container. Its name starts
 with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
 `docker rm -f` with that name removes it. The image can keep its second name too:
 `docker images localhost/scratchsmith-smoke` finds it, and `docker rmi` with that name and tag removes it.
