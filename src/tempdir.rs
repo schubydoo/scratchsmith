@@ -1,6 +1,7 @@
 //! `private_tempdir`, the owner-only temporary directory (the fix for TASK-327, 359 and 377).
 //! Its own module so the fix is in one place to audit, and so `rpm`, `fetch`, `pack`, `packages`
-//! and `image` need not depend on `stager` for it.
+//! and `image` need not depend on `stager` for it. The removal of a deep tree is `remove_deep` in
+//! `src/unpack/walk.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,14 +17,18 @@ impl PrivateDir {
     }
 
     /// Remove the directory now, for the error that a drop would not give.
-    pub(crate) fn close(self) -> std::io::Result<()> {
-        remove(&std::mem::ManuallyDrop::new(self).0)
+    pub(crate) fn close(mut self) -> std::io::Result<()> {
+        let dir = std::mem::take(&mut self.0);
+        remove(&dir)
     }
 }
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        let _ = remove(&self.0);
+        // `close` leaves an empty path.
+        if !self.0.as_os_str().is_empty() {
+            let _ = remove(&self.0);
+        }
     }
 }
 
