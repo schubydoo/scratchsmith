@@ -223,7 +223,8 @@ the image). So a pack with
 `--scan-fail-on` [exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
 grype starts if the database is larger than the room in `$TMPDIR`, or if nothing can be written there.
 If a tool finds no Nix package, `pack` lets it read the databases once more. For grype, the gate also
-fails if that run finds packages, fails or loses a file. Else the report only warns.
+fails if `pack` cannot copy a database for that run, or if the run finds packages, fails or loses a file.
+Else the report only warns.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for

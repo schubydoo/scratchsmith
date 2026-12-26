@@ -162,7 +162,7 @@ fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
     match loss.nix {
         Nix::Fine => {}
         Nix::NoPackage => said.push(format!(
-            "{no_nix}, which is empty, damaged or left out by your configuration of {tool}"
+            "{no_nix}, which can be empty, damaged or left out by your configuration of {tool}"
         )),
         Nix::NotCopied((reason, hint)) => said.push(format!(
             "{no_nix}, and its copy in {dir} failed ({reason}), {missed}{hint}"

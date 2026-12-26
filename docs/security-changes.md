@@ -552,7 +552,8 @@ a stream and the `--output` directory of `--no-build`.
   if that fails. Through 2.7.5, `--scan-fail-on` then passed.
 - **Now:** the pack exits `1` if the database is larger than the free room there. Since 2.7.7, it also does
   if `$TMPDIR` cannot be written, or if grype found no Nix package and
-  [a second run](check-image.md#files-that-syft-and-grype-copy-to-tmpdir) finds some, fails or loses a file.
+  [a second run](check-image.md#files-that-syft-and-grype-copy-to-tmpdir) cannot start, finds some, fails
+  or loses a file.
 - **Also hits:** an image with nothing to find there.
 - **What to do:** set `TMPDIR` to a writable directory with more room.
 

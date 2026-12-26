@@ -74,7 +74,7 @@ fuzz_target!(|data: &[u8]| {
          zip=\"{path}\" location=/app/{name}/x\n\
          [0001] TRACE error=write /cache/{name}: no space left on device"
     );
-    // A name can fake the error of a part of syft that reads a database. Colors can stand in it.
+    // A name can fake the error of a part of syft that reads one type of file. Colors can stand in it.
     let part = [
         "rpm-db-cataloger",
         "linux-kernel-cataloger",

@@ -5863,7 +5863,7 @@ echo '{"matches":[]}'"#;
     let deep = "db:/a/nix/var/nix/db/db.sqlite";
     let lost = "found no package in a Nix database of the image, but a second try did, so the";
     let empty =
-        "found no package in a Nix database of the image, which is empty, damaged or left out";
+        "found no package in a Nix database of the image, which can be empty, damaged or left out";
     let failed = "a Nix database of the image, and a second try failed, so the";
     let loses = "and a second try could not unpack or copy a file of the image in";
     let gate = "--scan-fail-on=low";
