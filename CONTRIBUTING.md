@@ -316,8 +316,10 @@ also these:
 
 - an MSRV build, coverage (**≥ 90%** of lines) and `cargo audit`
 - the build of the static musl binary
-- ShellCheck on `install.sh`, an install of the latest release with it through curl and through
+- ShellCheck on `install.sh` and `scripts/*.sh`, an install of the latest release with it through curl and through
   wget, and a test that it refuses a missing or bad signature bundle
+- the check of the release tarballs, on a published release and on tampered copies of it
+- the unit tests of the Python scripts: `python3 -m unittest discover -s scripts`
 - clippy on the fuzz targets (see `fuzz/README.md`)
 - a test of the shell completions
 - `pack real tools`: packs and runs three real third-party tools

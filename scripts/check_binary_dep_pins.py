@@ -5,16 +5,18 @@
 sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch). The
 ``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way,
 and its ``usage diff`` job pins usage. ``.github/actions/install-knope/action.yml`` pins knope,
-and ``.github/actions/install-syft/action.yml`` pins syft.
+``.github/actions/install-syft/action.yml`` pins syft, and
+``.github/actions/install-grype/action.yml`` pins grype.
 Renovate bumps the version through the ``# renovate:`` annotation, but it cannot rewrite the sha256:
 the ``github-releases`` datasource exposes the git-tag commit, not the asset's file hash.
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
 script reads that digest and compares it with the pin.
 
 The comment after a hash (``# for 1.2.3``) names the version that the hash was taken for. It tells
-a version bump from a replaced asset: if the pinned version is still that one and the digest
-differs, someone replaced the asset of a published release. Then both modes fail, and ``--fix``
-writes nothing, so the old hash stays and the job that downloads the asset fails too.
+a version bump from a hash that is wrong for its own version: if the pinned version is still that
+one and the digest differs, upstream replaced the asset of a published release, or someone mistyped
+the pin. Then both modes fail, and ``--fix`` writes nothing, so the old hash stays and the job that
+downloads the asset fails too.
 
 * verify (default): a stale hash or comment fails and the script prints the correct value. The
   ``binary-dep-pins`` workflow runs this mode.
@@ -28,7 +30,7 @@ never passes. Stdlib only: the postUpgradeTask runs a bare ``python3`` with no v
 Ported from clauster's ``scripts/check_binary_dep_pins.py`` (the workflow-pin half only).
 
 Exit codes: ``0`` every pin matches (or, with ``--fix``, now matches); ``1`` a pin is stale
-(verify mode), its asset was replaced, or it could not be fetched, located, parsed, or verified.
+(verify mode), its hash is wrong for its own version, or it could not be fetched, located, parsed, or verified.
 """
 
 from __future__ import annotations
@@ -119,6 +121,16 @@ PINS: tuple[WorkflowPin, ...] = (
         tag=lambda v: f"knope/v{v}",
         asset=lambda v: "knope-x86_64-unknown-linux-musl.tgz",
     ),
+    # The scanner, which runs in the `pack real tools` job and in the action's self-test.
+    WorkflowPin(
+        path=".github/actions/install-grype/action.yml",
+        owner="anchore",
+        repo="grype",
+        version_re=re.compile(r'GRYPE_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'GRYPE_SHA256:\s*"([0-9a-f]{64})" # for (\S+)'),
+        tag=lambda v: f"v{v}",
+        asset=lambda v: f"grype_{v}_linux_amd64.tar.gz",
+    ),
     # The SBOM tool, which runs in the release's assemble job and in the tests.
     WorkflowPin(
         path=".github/actions/install-syft/action.yml",
@@ -153,7 +165,7 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
 
     ``status`` is ``ok`` (``detail`` is empty), ``mismatch`` (``detail`` is the new end of the
     hash line), or ``error`` (``detail`` says why the pin could not be verified; this includes a
-    replaced asset and one with no published digest). ``current`` is the end of the hash line now.
+    wrong hash and an asset with no published digest). ``current`` is the end of the hash line now.
     It is empty when the pin could not be read.
     """
     try:
@@ -190,10 +202,12 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
     if published != pinned and version == pinned_for:
         return (
             "error",
-            f"{asset_name} of {tag} was replaced after the pin, so the hash is not rewritten\n"
+            f"the hash is not the one that GitHub publishes for {asset_name} of {tag}, and its "
+            "comment says that it was taken for this version. It is not rewritten\n"
             f"       pinned:    {pinned}\n"
-            f"       published: {published}\n"
-            "       find out why upstream replaced it before you change the pin by hand",
+            f"       published: {published} (asset last changed {asset.get('updated_at')})\n"
+            "       either the pin was mistyped (see its git history), or upstream replaced the "
+            "asset: find out which before you change the pin by hand",
             current,
         )
     if (published, version) == (pinned, pinned_for):
@@ -203,7 +217,12 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fix", action="store_true", help="rewrite a stale sha256 in place")
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="rewrite the sha256 of a bumped version in place; a hash that is wrong for the version "
+        "it was taken for is refused, never rewritten",
+    )
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parent.parent
 
@@ -221,8 +240,11 @@ def main(argv: list[str] | None = None) -> int:
             fixes.append((pin, detail))
             print(f"FIX  {where}: sha256\n       was:  {current}\n       now:  {detail}")
         else:
+            # The hash is a stale one, or only its comment is.
+            same_hash = current.split(" # for ")[0] == detail.split(" # for ")[0]
+            what = "the hash is right, but not its '# for' comment" if same_hash else "stale sha256"
             print(
-                f"FAIL {where}: sha256 mismatch\n"
+                f"FAIL {where}: {what}\n"
                 f"       pinned:    {current}\n"
                 f"       published: {detail}   <- end the *_SHA256 line in this file with this"
             )

@@ -1,0 +1,34 @@
+name: Install grype
+description: >-
+  Download the pinned grype release, check its sha256, and put grype on the PATH.
+  Every workflow that needs grype uses this, so they share one pin.
+
+# This replaces scan-action's download-grype, which runs an install script from the grype tag and has
+# no checksum input. The pin is the x86_64 archive: every job that uses this runs on ubuntu-latest.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        # Keep the annotation directly above the VERSION line, and the SHA256 line right after
+        # it. Renovate bumps the version, and its postUpgradeTask runs
+        # `scripts/check_binary_dep_pins.py --fix`, which writes the digest that GitHub
+        # publishes for the asset. binary-dep-pins.yml verifies it.
+        # renovate: datasource=github-releases depName=anchore/grype
+        GRYPE_VERSION: "0.122.1"
+        GRYPE_SHA256: "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538" # for 0.122.1
+      run: |
+        set -euo pipefail
+        name="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+        dir="$RUNNER_TEMP/grype"
+        mkdir -p "$dir"
+        cd "$dir"
+        # The waits double from 1 s, so 8 retries ride out a github.com outage of about 4 min.
+        curl -fsSL --retry 8 --retry-all-errors -o "$name" \
+          "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/$name"
+        # Nothing from the archive may run before this line passes.
+        echo "$GRYPE_SHA256  $name" | sha256sum -c --strict -
+        tar -xzf "$name" grype
+        ./grype --version | grep -qx "grype ${GRYPE_VERSION}"
+        echo "$dir" >> "$GITHUB_PATH"
