@@ -1,17 +1,19 @@
 //! A small valid ELF, for the targets that craft a tree of libraries.
 
 /// A little-endian `ET_DYN` file: one `PT_LOAD` over all of it, `PT_INTERP` if `interp` is set, and a
-/// dynamic table with a string for each of `strings`, a tag and its text. No text holds a NUL.
+/// dynamic table with a string for each of `strings`, a tag and its text, and with the plain numbers
+/// of `values`. No text holds a NUL.
 pub fn dynamic(
     wide: bool,
     machine: u16,
     interp: Option<&str>,
     strings: &[(u64, &[u8])],
+    values: &[(u64, usize)],
 ) -> Vec<u8> {
     let (header, segment, word) = if wide { (64, 56, 8) } else { (52, 32, 4) };
     let segments = 2 + usize::from(interp.is_some());
     let table = header + segments * segment;
-    let table_len = (strings.len() + 3) * 2 * word;
+    let table_len = (strings.len() + values.len() + 3) * 2 * word;
     let text = table + table_len;
 
     let mut strtab = vec![0];
@@ -26,7 +28,8 @@ pub fn dynamic(
         strtab.extend_from_slice(interp.as_bytes());
         strtab.push(0);
     }
-    let all = [(5, text), (10, names)].into_iter().chain(entries); // DT_STRTAB, DT_STRSZ
+    let all = [(5, text), (10, names)].into_iter(); // DT_STRTAB, DT_STRSZ
+    let all = all.chain(entries).chain(values.iter().copied());
     let total = text + strtab.len();
 
     let mut out = b"\x7fELF".to_vec();
