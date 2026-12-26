@@ -2000,9 +2000,9 @@ grype's limit leaves room for its first run, which downloads its vulnerability d
 <a href="../security-changes/#sysroot-package-lookup-past-its-limit">limits</a> too.</p>
 <p>syft and grype run with <code>-vvv</code> and a private folder in <code>$TMPDIR</code> as their <code>TMPDIR</code>, if scratchsmith
 can make one. It <a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">reads that log</a>.</p>
-<p>If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
-of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
-an entry holds file names, not the configuration.</p>
+<p>If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and the first
+lines of a crash of the tool from the log. A file name with a line break can make the rest of another
+entry look like an error, but such an entry holds file names, not the configuration.</p>
 <p>A log file that you set in the configuration of syft or grype gets the whole log. It holds file
 names and that configuration, which can include a secret, such as a database URL with a password.</p>
 <details>

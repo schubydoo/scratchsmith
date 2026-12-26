@@ -991,6 +991,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-nix-database-that-does-not-fit-in-tmpdir" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A Nix database that does not fit in $TMPDIR
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2027,6 +2038,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-nix-database-that-does-not-fit-in-tmpdir" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A Nix database that does not fit in $TMPDIR
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#-sbom-or-scan-with-a-file-that-its-owner-cannot-read" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2628,6 +2650,9 @@ part that changed.</p>
 the new one, as in "since 2.6.0".</p>
 <ul>
 <li>Changed in 2.7.6:<ul>
+<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
+  any other error of the write</li>
+<li><a href="#a-nix-database-that-does-not-fit-in-tmpdir">A Nix database that does not fit in <code>$TMPDIR</code></a></li>
 <li><a href="#sysroot-package-lookup-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit</a></li>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a>:
   a directory or link of another user in the place of one that the pack just made</li>
@@ -3241,14 +3266,26 @@ its gate may miss crates. Drop <code>--upx</code> for such a program now.</p>
 <a href="../check-image/#files-that-syft-and-grype-copy-to-tmpdir">in <code>$TMPDIR</code></a>, or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, <code>--scan-fail-on</code> then passed an image with a vulnerable library in it, in a file that the
-gate never checked. Now the pack exits <code>1</code> if grype's log shows a write error that <code>pack</code> knows. The
-log shows it for each file except a Nix database. This applies when <code>$TMPDIR</code> has too little room,
-when it is missing or read-only with <code>--no-build</code>, or when another error stops the write, such as a
-file size limit. Set <code>TMPDIR</code> to a writable directory with more room.</p>
+gate never checked. Now the pack exits <code>1</code> if grype's log shows that the write failed. The log shows it
+for each file except <a href="#a-nix-database-that-does-not-fit-in-tmpdir">a Nix database</a>. This applies when
+<code>$TMPDIR</code> has too little room, when it is missing or read-only with <code>--no-build</code>, or when another error
+stops the write, such as a file size limit. Set <code>TMPDIR</code> to a writable directory with more room.</p>
 <p>Through 2.7.3, the gate could also pass in these two cases, and now the pack exits <code>1</code>. grype failed on
 its own folder in <code>$TMPDIR</code> for a file of the image whose path starts with <code>/gomodule-</code>: after some
 errors, <code>pack</code> only warned. grype could not copy an archive with a name of about 245 bytes or more: <code>pack</code> said nothing.
 Give such an archive a shorter name.</p>
+<p>Through 2.7.5, the gate passed after some rarer errors, such as no free memory, a network file system
+that is gone, or a file system that refuses the name of an archive. Now the pack exits <code>1</code>, where it
+exited <code>0</code> before. Set <code>TMPDIR</code> to a directory on another file system.</p>
+</details>
+<details>
+<summary>
+<h3 id="a-nix-database-that-does-not-fit-in-tmpdir">A Nix database that does not fit in <code>$TMPDIR</code><a class="headerlink" href="#a-nix-database-that-does-not-fit-in-tmpdir" title="Permanent link">&para;</a></h3>
+</summary>
+<p>To read a Nix database (<code>/nix/var/nix/db/db.sqlite</code>), grype copies it to <code>$TMPDIR</code>, and reports no
+error if the copy fails. Through 2.7.5, <code>--scan-fail-on</code> then passed. Now the pack exits <code>1</code>, where it exited
+<code>0</code> before, if the database is larger than the free room there. Set <code>TMPDIR</code> to a writable directory with
+more room.</p>
 </details>
 <details id="scan-file-without-owner-read">
 <summary>

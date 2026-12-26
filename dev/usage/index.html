@@ -1733,7 +1733,9 @@ loader can miss a library found through <code>$ORIGIN</code>.</p>
 <p>Scratchsmith stages in a <a href="../reference/#temporary-directories">private folder</a> first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set <code>TMPDIR</code> to one of them, or the pack runs twice. Name such a folder by its path,
-not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syft-and-grype">can start in another directory</a>.</p>
+not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syft-and-grype">can start in another directory</a>.
+syft gets <code>dir:</code> and the path of the tree. grype gets the path with <code>--from dir</code>, and after a failure the
+<code>dir:</code> form.</p>
 <p>The pack warns and stages in the output directory itself in these cases:</p>
 <ul>
 <li><code>$TMPDIR</code> is the output directory, or the pack cannot make the private folder.</li>

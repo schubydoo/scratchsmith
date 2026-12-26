@@ -1565,6 +1565,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <tbody>
 <tr>
 <td>2.7.6</td>
+<td><code>--scan-fail-on</code> fails if a Nix database of the image <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">does not fit in <code>$TMPDIR</code></a>, or if grype could not copy a file <a href="../security-changes/#scan-fail-on-file-not-checked">for any other reason</a></td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room, or on another file system</td>
+</tr>
+<tr>
+<td>2.7.6</td>
 <td>In a musl image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">the copies of its libraries that a program in the image leads it to</a>. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
 <td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
 </tr>
@@ -2231,6 +2236,7 @@ missing if <code>ldconfig</code> does not cache it under the needed name. Archit
 <li><a id="upx-with-scan-fail-on-on-a-go-program"></a><a id="--upx-with---scan-fail-on-on-a-go-program"></a><a id="-upx-with-scan-fail-on-on-a-go-program"></a><a href="../security-changes/#upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program</a></li>
 <li><a id="scan-fail-on-file-not-checked"></a><a id="--scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a id="-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a href="../security-changes/#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
 <li><a id="scan-file-without-owner-read"></a><a id="--sbom-or---scan-with-a-file-that-its-owner-cannot-read"></a><a id="-sbom-or-scan-with-a-file-that-its-owner-cannot-read"></a><a href="../security-changes/#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
+<li><a id="a-nix-database-that-does-not-fit-in-tmpdir"></a><a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">A Nix database that does not fit in <code>$TMPDIR</code></a></li>
 <li><a id="scan-with-a-dot-dot-link"></a><a id="--scan-fail-on-with-a-kept-link-that-has-a--in-its-value"></a><a id="-scan-fail-on-with-a-kept-link-that-has-a-in-its-value"></a><a href="../security-changes/#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
 <li><a id="scanner-configuration-in-the-working-directory"></a><a id="a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs"></a><a href="../security-changes/#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
 <li><a id="a-project-entry-that-grype-reads-in-place-of-the-image"></a><a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>

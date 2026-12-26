@@ -1583,8 +1583,8 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
   <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
 <li>Findings that your own grype configuration ignores.</li>
-<li>The packages of a Nix database that grype could not copy to <code>$TMPDIR</code>, and those in a damaged archive.
-  See <a href="#files-that-syft-and-grype-copy-to-tmpdir">Files that syft and grype copy to <code>$TMPDIR</code></a>.</li>
+<li>Packages in a damaged archive. The report has a warning if grype
+  <a href="#files-that-syft-and-grype-copy-to-tmpdir">reports that it cannot read it</a>.</li>
 </ul>
 <h2 id="scan-for-vulnerabilities">Scan for vulnerabilities<a class="headerlink" href="#scan-for-vulnerabilities" title="Permanent link">&para;</a></h2>
 <p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
@@ -1601,9 +1601,15 @@ image there, such as the package database of an RPM system. They leave out a fil
 and still exit 0. So <code>pack</code> warns before they run if there is less room than four more copies of the
 tree and 16 MiB.</p>
 <p>It also looks in their log for a file that they could not unpack or copy there, because of the room
-or for another reason, such as a missing or read-only <code>$TMPDIR</code>. If grype left out a file, a pack
-with <code>--scan-fail-on</code> fails with exit code 1. Without that gate, the report has a warning instead.
+or for any other reason, such as a missing or read-only <code>$TMPDIR</code>. If grype left out such a file, a
+pack with <code>--scan-fail-on</code> fails with exit code 1. Without that gate, the report has a warning instead.
 For syft it is always a warning, because only grype decides the gate.</p>
+<p>Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
+report has a warning, and the gate does not fail.</p>
+<p>The log does not show a failed copy of a Nix database (<code>/nix/var/nix/db/db.sqlite</code>). So a pack with
+<code>--scan-fail-on</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">exits <code>1</code></a> before
+grype starts if the database is larger than the room in <code>$TMPDIR</code>. Without a gate, only the warning on
+standard error tells you.</p>
 <p>grype writes the update of its vulnerability database to <code>$TMPDIR</code> too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
 that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
@@ -1613,10 +1619,8 @@ module that syft downloads for its license.</p>
 <p>The pack cannot see a loss in these cases:</p>
 <ul>
 <li>Your syft or grype is a script that changes <code>TMPDIR</code>, or runs in a container without it.</li>
-<li>syft or grype could not copy a Nix database (<code>/nix/var/nix/db/db.sqlite</code>) to <code>$TMPDIR</code>. Their log
-  does not show it, so the gate passes without the Nix packages. Only the warning about <code>$TMPDIR</code> on
-  standard error, before the scan, tells you.</li>
-<li>An archive is damaged, so syft or grype cannot unpack it.</li>
+<li>The copy of a Nix database fails for another reason than the free room.</li>
+<li>A damaged archive still reads as a valid one, as some jars that are cut short do.</li>
 </ul>
 <h3 id="files-without-owner-read-access">Files without owner read access<a class="headerlink" href="#files-without-owner-read-access" title="Permanent link">&para;</a></h3>
 <p>A staged file keeps the read, write and execute bits of its source. If they give the owner no read
@@ -1693,10 +1697,10 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
 <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">GRYPE_CONFIG</span><span class="o">=</span>.grype.yaml<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--scan-fail-on<span class="w"> </span>high<span class="w"> </span>./app
 </code></pre></div>
-<p>The tool then reads only the files in that variable, and it starts in the directory where you run <code>pack</code>.
-So a relative path inside such a file starts there, in the project, also when you set the variable for
-every project. Without the variable, the tool reads <code>~/.grype.yaml</code> or <code>~/.syft.yaml</code>, and the ones in an
-XDG configuration directory.</p>
+<p>The tool then reads only the files in that variable, not your own <code>~/.grype.yaml</code>, <code>~/.syft.yaml</code> or
+the ones in an XDG configuration directory. It starts in the directory where you run <code>pack</code>. So a
+relative path inside such a file starts there, in the project, also when you set the variable for every
+project.</p>
 <p>When the tools start in the directory where you run <code>pack</code>, a shim of a version manager, such as mise or
 asdf, starts the program that the files of the project choose, as for any command there. For a project that
 you do not trust, put the real programs first in <code>PATH</code>.</p>
@@ -1720,7 +1724,7 @@ tools start in the private folder, some other things change:</p>
   <code>~/.grype.yaml</code>, starts at the private folder, which is gone after the run, and the pack can exit
   <code>1</code>. Write an absolute path there, or name the file in the variable.</li>
 <li>If the path of the directory where you run <code>pack</code> has a <code>:</code>, a relative entry in <code>PATH</code>, <code>GOPATH</code> or
-  <code>SSL_CERT_DIR</code> does not work. If it has a comma, one in <code>GRYPE_VEX_DOCUMENTS</code> needs a mounted <code>/proc</code>.</li>
+  <code>SSL_CERT_DIR</code> needs a mounted <code>/proc</code>. If it has a comma, so does one in <code>GRYPE_VEX_DOCUMENTS</code>.</li>
 <li>If syft starts in <code>/</code>, its search for licenses does not find the <code>vendor</code> directory where you run
   <code>pack</code>.</li>
 </ul>
