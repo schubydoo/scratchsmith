@@ -3472,9 +3472,16 @@ fn a_fifo_whose_writer_starts_late_is_read_whole() {
     let tmp = tempfile::tempdir().unwrap();
     let fifo = tmp.path().join("liblate.so");
     mkfifo(&fifo);
-    // An ELF, bigger than the pipe buffer. The test binary itself can be over the read cap.
-    let mut exe = required!(fs::read("/usr/bin/id").ok(), "no /usr/bin/id to read");
-    exe.resize(1 << 20, 0);
+    // An ELF bigger than the pipe buffer, which does not parse without its end. The test binary
+    // itself can be over the read cap.
+    let paths = [
+        "/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib/aarch64-linux-gnu/libc.so.6",
+        "/lib64/libc.so.6",
+        "/usr/lib64/libc.so.6",
+    ];
+    let libc = paths.iter().find_map(|path| fs::read(path).ok());
+    let exe = required!(libc, "no libc.so.6 to pipe");
     let want = parse_elf_info(&exe).unwrap();
     let writer_fifo = fifo.clone();
     // The writer opens only after the read has begun, and pauses mid-stream. If the read
