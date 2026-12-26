@@ -730,8 +730,49 @@ fn check(scn: Scenario) -> Vec<String> {
     resolution.arch_warnings
 }
 
+// The binary needs a library from the second folder of its search path, and then one that both folders
+// hold. After the first one, the resolver has the names in both. `check` compares the walks.
+fn check_two_folders(musl: bool) {
+    let lib = |name: &str, dir| Lib {
+        name: name.into(),
+        dir,
+        facts: Facts {
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    };
+    let warnings = check(Scenario {
+        root: Facts {
+            needed: vec!["liba.so".into(), "libb.so".into()],
+            runpath_lists: vec![vec![
+                Entry::Dir(LibDir::AppLibs),
+                Entry::Dir(LibDir::OptSys),
+            ]],
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        libs: vec![
+            lib("liba.so", LibDir::OptSys),
+            lib("libb.so", LibDir::AppLibs),
+            lib("libb.so", LibDir::OptSys),
+        ],
+        musl,
+        place_interp: true,
+        interp_core: Some(false),
+        ..Scenario::default()
+    });
+    assert_eq!(warnings, Vec::<String>::new());
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
+    check_two_folders(false);
+    check_two_folders(true);
     let case = |musl, dir, entry, machine| Scenario {
         musl,
         place_interp: true,

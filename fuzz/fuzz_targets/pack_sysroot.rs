@@ -1024,6 +1024,26 @@ fn check_own_places() {
     for extras in [vec![first], vec![first, second], vec![second, first]] {
         assert_eq!(run_plain(case(), extras), Some(Vec::new()));
     }
+    // The first one needs the second one by its path. The third one goes to the folder `dir`, under the name
+    // of the second one.
+    let packs = |dir| {
+        let plain = |at, soname| Library {
+            at,
+            soname,
+            object: Object::default(),
+        };
+        let case = Case {
+            libraries: vec![
+                library(place(1, 0), Need::Path(place(2, 1)), Vec::new()),
+                plain(place(2, 1), None),
+                plain(place(3, 1), Some(3)),
+            ],
+            ..Case::default()
+        };
+        run_plain(case, vec![first, more(2, 11, [dir, 0])]).is_some()
+    };
+    assert!(packs(1));
+    assert!(!packs(2));
 }
 
 // Five programs open one added library, which needs another one by a path with the root's prefix. The image
