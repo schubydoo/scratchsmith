@@ -2,6 +2,7 @@
 """Lockfile-only fix for RustSec advisories and yanked crates, for rustsec-autofix.yml.
 
 Usage: rustsec_autofix.py <out_dir>
+       rustsec_autofix.py --hold <events.json> <is draft: true or false>
 
 For the workspace lockfile (Cargo.lock, which fuzz/ shares) it runs `cargo audit`, then
 `cargo update -p <crate>@<locked version> --recursive` for every vulnerable, unsound or
@@ -20,16 +21,20 @@ forced: one whose fix needs a manifest change, and one that the update itself br
 A lockfile in which the update fixed nothing is restored, so it never makes a PR.
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json` ({"fixed": [...], "remaining":
-[...], "held": [...], "min_age_days": int, "aged": [...], "auto_merge": bool}; a yank shows as
-`yanked:<crate>@<version>`). `aged` lists each version a yank-only update that passed the age
-check moves to, with its publish time and age in days.
+[...], "held": [...], "min_age_days": int, "aged": [...], "young": [...], "auto_merge": bool,
+"waits": str}; a yank shows as `yanked:<crate>@<version>`). `waits` says why an update that opens a
+PR does not auto-merge, and is empty otherwise. `aged` lists each version a yank-only update that
+passed the age check moves to, with its publish time and age in days.
 
 A shipped fix is an advisory fix in a crate that the scratchsmith package reaches in Cargo.lock
 (shipped_lock.py), the set the release SBOM lists. Only a shipped fix auto-merges and writes
 `.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later run never
 overwrites an unreleased fragment from an earlier one. An update with a shipped fix
-auto-merges, and takes any other fix in the same lockfile with it. `auto_merge` is false for an
-update with no shipped fix, which then waits for a person. Its other fixes are:
+auto-merges, and takes any other fix in the same lockfile with it, unless it also adds another
+version younger than MIN_AGE_DAYS (TASK-881). Then its PR opens at once, `young` lists those
+versions, and `auto_merge` is false until a later run finds them old enough. The version that
+replaces the affected one does not count: a fix is often new, and must not wait. `auto_merge` is
+also false for an update with no shipped fix, which then waits for a person. Its other fixes are:
 - A yank: a crate's publisher can yank a version at will and so pick when this job moves the
   lockfile, onto a release no person has looked at (TASK-320, decision-076).
 - An advisory in a crate that only the fuzz harness uses (libfuzzer-sys): fuzz/ never ships,
@@ -38,15 +43,19 @@ update with no shipped fix, which then waits for a person. Its other fixes are:
 A lockfile that the update moves only for yanks is also held back, unchanged, while any version
 the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published to
 go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is listed
-in `held` with the day it clears. Any advisory fix skips the age check, so a vulnerability fix
-is not held back, and so do the yanks in its lockfile. A yank alone writes
-no fragment: it is no security fix.
+in `held` with the day it clears. An update with any advisory fix is never held back, nor are the
+yanks in its lockfile. A yank alone writes no fragment: it is no security fix.
+
+`--hold` reads the issue events of the open PR (`gh api --paginate --slurp`) and prints why a person
+holds its auto-merge off, or nothing. The workflow then leaves it off (TASK-765). A draft PR is a
+hold too, because nobody can turn off an auto-merge that was never on.
 """
 
 import datetime
 import http.client
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -60,6 +69,7 @@ import shipped_lock
 WORKSPACES = (pathlib.Path("."),)
 CHANGESETS = pathlib.Path(".changeset")
 MIN_AGE_DAYS = 3
+BOT = "scratchsmith-ci[bot]"
 CRATES_IO = "https://crates.io/api/v1/crates"
 # crates.io refuses API calls without a User-Agent that names the client.
 USER_AGENT = "scratchsmith-rustsec-autofix (https://github.com/schubydoo/scratchsmith)"
@@ -179,6 +189,36 @@ def is_shipped_fix(r: dict, ships: set[tuple[str, str]]) -> bool:
     return not is_yank(r) and (r["crate"], r["from"]) in ships
 
 
+def held_by(events: list[dict]) -> str | None:
+    """The person who was the last to turn auto-merge off, or None if it is on or the bot was.
+
+    `events` are the issue events of the PR, oldest first. An event with no actor counts as a
+    person's, so that auto-merge stays off.
+    """
+    # Auto-merge with a squash turns on as `auto_squash_enabled`.
+    switch = re.compile(r"auto_(merge_disabled|(merge|squash|rebase)_enabled)")
+    last = next((e for e in reversed(events) if switch.fullmatch(e["event"])), None)
+    if last is None or last["event"] != "auto_merge_disabled":
+        return None
+    who = (last.get("actor") or {}).get("login") or "unknown"
+    return None if who == BOT else who
+
+
+def hold(events: list[dict], draft: bool) -> str:
+    """Why a person holds the auto-merge of the PR off, or an empty string if nobody does."""
+    if draft:
+        return "the PR is a draft"
+    who = held_by(events)
+    return f"{who} turned it off" if who else ""
+
+
+def line(version: str) -> tuple[str, ...]:
+    """The part of a version that a compatible update keeps: 1 of 1.2.3, 0.2 of 0.2.3."""
+    parts = version.split("+")[0].split("-")[0].split(".")
+    first = next((i for i, part in enumerate(parts) if part != "0"), len(parts) - 1)
+    return tuple(parts[: first + 1])
+
+
 def row(ws: pathlib.Path, v: dict) -> dict:
     return {
         "workspace": str(ws),
@@ -189,8 +229,12 @@ def row(ws: pathlib.Path, v: dict) -> dict:
 
 
 def main() -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "--hold" and sys.argv[3] in ("true", "false"):
+        pages = json.loads(pathlib.Path(sys.argv[2]).read_text())
+        print(hold([event for page in pages for event in page], sys.argv[3] == "true"))
+        return
     if len(sys.argv) != 2:
-        die("usage: rustsec_autofix.py <out_dir>")
+        die("usage: rustsec_autofix.py <out_dir> | --hold <events.json> <true|false>")
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
 
@@ -200,6 +244,9 @@ def main() -> None:
     # Every version a yank-only update added, with its age, for an update that passed the
     # age check and so opens a PR (TASK-399). A held update is listed in `held` instead.
     aged: list[dict] = []
+    # The young versions that a shipped fix brings along, and when the newest one is old enough.
+    riders: list[str] = []
+    riders_clear = ""
     now = datetime.datetime.now(datetime.timezone.utc)
     # Before any update, so a fixed crate is matched at the version that it had.
     ships = shipped_lock.reachable(pathlib.Path("Cargo.lock").read_text())
@@ -247,8 +294,8 @@ def main() -> None:
                 r["to"] = new_versions(locked_before, locked_after, r["crate"])
                 ws_rows.append(r)
         # A lockfile moved only for yanks waits until every version the update added, the
-        # yanked crate's and any dependency --recursive moved, is old enough. Any advisory
-        # fix in the same lockfile skips the age check, and so do its yanks.
+        # yanked crate's and any dependency --recursive moved, is old enough. With an advisory
+        # fix in the same lockfile, nothing waits but the auto-merge.
         if ws_rows and all(is_yank(r) for r in ws_rows):
             young, clears, checked = too_new(locked_after - locked_before, now)
             if not young:
@@ -264,6 +311,17 @@ def main() -> None:
                     r["young"] = young
                 held += ws_rows
                 ws_rows = []
+        elif replaced := {
+            (r["crate"], line(r["from"])) for r in ws_rows if is_shipped_fix(r, ships)
+        }:
+            # Another major of the same crate replaces nothing, so it counts.
+            added = {
+                (n, v) for n, v in locked_after - locked_before if (n, line(v)) not in replaced
+            }
+            young, clears, _ = too_new(added, now)
+            if young:
+                riders += young
+                riders_clear = clears.strftime("%Y-%m-%d %H:%M UTC")
         fixed += ws_rows
         # An update can move a crate and still fix nothing (the newer version is affected
         # too), or be held for age. Keep such a lockfile unchanged, so the workflow opens no
@@ -292,10 +350,26 @@ def main() -> None:
     # Auto-merge only when every lockfile that moves holds a shipped fix. With one lockfile
     # in WORKSPACES the second message below cannot show; it stays for a second workspace.
     advisory_locks = {r["workspace"] for r in fixed if is_shipped_fix(r, ships)}
-    auto_merge = bool(advisory_locks) and all(
+    reviewed = bool(advisory_locks) and all(
         r["workspace"] in advisory_locks for r in fixed if not is_shipped_fix(r, ships)
     )
-    if fixed and not auto_merge:
+    auto_merge = reviewed and not riders
+    waits = ""
+    if riders:
+        waits = (
+            f"it also moves to versions younger than {MIN_AGE_DAYS} days: {', '.join(riders)}. "
+            f"A run after {riders_clear} turns auto-merge on"
+        )
+        lines += [
+            "",
+            (
+                f"This update does not merge by itself yet: {waits}, if no newer version comes "
+                "in. You can check the versions and merge it now. To stop it from merging by "
+                "itself, convert this PR to a draft."
+            ),
+        ]
+    if fixed and not reviewed:
+        waits = "it fixes only yanked or fuzz-only crates, so it waits for a person to merge it"
         what = (
             "fixes only yanked crates or crates that do not ship"
             if not advisory_locks
@@ -378,7 +452,9 @@ def main() -> None:
         "held": sorted({f"{r['id']} until {r['until']}" for r in held}),
         "min_age_days": MIN_AGE_DAYS,
         "aged": sorted(aged, key=lambda a: (a["workspace"], a["crate"], a["version"])),
+        "young": riders,
         "auto_merge": auto_merge,
+        "waits": waits,
     }
     (out / "summary.json").write_text(json.dumps(summary))
     print(json.dumps(summary))
