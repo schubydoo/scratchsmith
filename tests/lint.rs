@@ -9,7 +9,7 @@ use scratchsmith::lint::{analyze, Relro};
 use std::path::Path;
 use std::process::Command;
 mod common;
-use common::{cc, cc_available, skip_required};
+use common::{cc, cc_available, skip_required, write_program};
 
 fn compile(dir: &Path, name: &str, extra: &[&str]) -> std::path::PathBuf {
     let src = dir.join("m.c");
@@ -433,7 +433,7 @@ fn run(args: &[&str], path: &Path) -> (Option<i32>, String) {
 fn check(app: &Path, name: &str, bytes: &[u8], why: Option<&str>) {
     let dir = app.parent().unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, bytes).unwrap();
+    write_program(&path, bytes);
     let output = dir.join("out");
     let pack = ["pack", "--no-build", "--output", output.to_str().unwrap()];
     let add = format!("--add-binary={}", path.display());
@@ -601,8 +601,6 @@ fn entries_and_names_past_their_declared_sizes_are_refused() {
         bytes[at..][..8].copy_from_slice(&u64::to_le_bytes(size));
         check(&app, name, &bytes, Some(why));
         let path = tmp.path().join(name);
-        let permissions = std::fs::metadata(&app).unwrap().permissions();
-        std::fs::set_permissions(&path, permissions).unwrap();
         assert!(
             Command::new(&path)
                 .output()
@@ -689,7 +687,7 @@ fn a_symbol_name_outside_the_string_table_counts() {
     // Not at its old place any more.
     let old = usize::try_from(old + strings).unwrap();
     bytes[old..old + 4].copy_from_slice(b"gone");
-    std::fs::write(&app, &bytes).unwrap();
+    write_program(&app, &bytes);
     assert!(Command::new(&app).status().unwrap().success());
     assert!(analyze(&app).unwrap().canary);
 }

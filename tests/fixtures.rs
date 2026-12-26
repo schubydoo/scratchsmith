@@ -15,8 +15,8 @@ use std::process::Command;
 mod common;
 use common::differential::{chroot_available, in_rootfs};
 use common::{
-    cc, cc_available, fake_tools, glibc_fixture, musl_gcc, skip_optional, skip_required,
-    tool_available, walk_contains,
+    cc, cc_available, fake_tools, glibc_fixture, musl_gcc, pack_rootfs, skip_optional,
+    skip_required, tool_available, walk_contains, write_program,
 };
 
 // Build `dir/<lib>` with `foo()`, and `dir/<app>`, which needs it and exits 0 when `foo()` returns
@@ -181,7 +181,7 @@ fn split_list(app: &Path, tag: u64) {
     bytes[colon] = 0;
     bytes[spare..][..8].copy_from_slice(&tag.to_le_bytes());
     bytes[spare + 8..][..8].copy_from_slice(&half.to_le_bytes());
-    std::fs::write(app, &bytes).unwrap();
+    write_program(app, &bytes);
 }
 
 // `app` with the address of PT_INTERP at this text of its read-only data.
@@ -190,7 +190,7 @@ fn named(app: &Path, text: &[u8]) {
     let address = address_of(&bytes, find(&bytes, &[b"@", text, b"\0"].concat()) + 1);
     let interp = header_at(&bytes, 3);
     bytes[interp + 16..][..8].copy_from_slice(&address.to_le_bytes());
-    std::fs::write(app, bytes).unwrap();
+    write_program(app, bytes);
 }
 
 // The file that the program's `libfoo.so` resolves to, and the status that the program exits with.
@@ -260,7 +260,7 @@ fn retag(file: &Path, tag: u64) {
     let mut entries = (table..).step_by(16);
     let entry = entries.find(|at| number(&bytes, *at) == 0x6fff_fefc);
     bytes[entry.unwrap()..][..8].copy_from_slice(&tag.to_le_bytes());
-    std::fs::write(file, &bytes).unwrap();
+    write_program(file, &bytes);
 }
 
 // `dir/app`, which needs `dir/libfoo.so`, and `dir/libextra.so`, which prints "extra" when it loads.
@@ -547,7 +547,7 @@ fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
         let mut bytes = std::fs::read(&app).unwrap();
         let needed = find(&bytes, b"\0libfoo.so\0") + 1;
         bytes[needed..][..9].copy_from_slice(lossy.as_bytes());
-        std::fs::write(&app, bytes).unwrap();
+        write_program(&app, bytes);
         std::fs::rename(dir.join("a/libfoo.so"), dir.join("a").join(lossy)).unwrap();
         assert_eq!(Command::new(&app).status().unwrap().code(), Some(1));
         let resolution = resolve(&app, &Sysroot::new("/")).unwrap();
@@ -695,9 +695,8 @@ fn a_musl_program_packs_and_runs() {
     assert!(info.is_musl(), "not a musl program: {:?}", info.interpreter);
 
     let rootfs = dir.join("rootfs");
-    let report = scratchsmith::pack::stage_only(&app, &rootfs, &PackOptions::default())
-        .expect("a musl program packs");
-    assert_eq!(report.libc, Some(scratchsmith::resolver::Libc::Musl));
+    let report = pack_rootfs(&rootfs, &[app.as_ref()]).expect("a musl program packs");
+    assert_eq!(report["libc"], "musl");
 
     // musl has no NSS and no cache: passwd and group only, and the loader as a real file at
     // its PT_INTERP path.
@@ -989,12 +988,10 @@ fn a_needed_origin_path_opens_in_the_image() {
 
 // A `PATH` with a container engine, made in `dir`, that starts anything.
 fn path_with_an_engine_that_starts_anything(dir: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     let engine = bin.join("docker");
     std::fs::create_dir(&bin).unwrap();
-    std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n").unwrap();
-    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n");
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
@@ -1331,10 +1328,9 @@ fn a_libstdcxx_too_old_for_the_program_warns_and_the_image_does_not_start() {
     for (map, expected) in [("old.map", &missing[..]), ("new.map", &[])] {
         library(map);
         let rootfs = dir.join(map).with_extension("rootfs");
-        let report =
-            scratchsmith::pack::stage_only(Path::new(&app), &rootfs, &PackOptions::default())
-                .unwrap();
-        let mut warnings = report.warnings;
+        let report = pack_rootfs(&rootfs, &[app.as_ref()]).unwrap();
+        let warnings = report["warnings"].as_array().into_iter().flatten();
+        let mut warnings: Vec<_> = warnings.map(|w| w.as_str().unwrap()).collect();
         warnings.retain(|w| w.contains("will not start"));
         assert_eq!(warnings, expected, "{map}");
         if !runs {
@@ -2220,7 +2216,7 @@ fn a_relative_loader_path_is_deprecated_and_names_the_folder_it_was_read_from() 
     ] {
         let file = Path::new(name).file_name().unwrap().to_str().unwrap();
         let (loader, app) = (format!("lib/{file}"), here.join(cc));
-        std::fs::copy(name, here.join(&loader)).unwrap();
+        write_program(&here.join(&loader), std::fs::read(name).unwrap());
         let built = Command::new(cc)
             .arg(format!("-Wl,--dynamic-linker={loader}"))
             .args([Path::new("-o"), &app, &main])

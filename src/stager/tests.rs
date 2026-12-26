@@ -2721,7 +2721,6 @@ fn strip_skips_a_data_include_and_measures_it_unchanged() {
 // A fake strip at `dir/strip`: it logs each call's file arguments as one line to
 // `dir/calls`, runs `body`, then shrinks each file to the byte `s`.
 fn fake_strip(dir: &Path, body: &str) -> (String, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let log = dir.join("calls");
     let program = dir.join("strip");
     let script = format!(
@@ -2729,14 +2728,7 @@ fn fake_strip(dir: &Path, body: &str) -> (String, PathBuf) {
          echo \"$*\" >> '{}'\n{body}\nfor f; do printf s > \"$f\"; done\n",
         log.display()
     );
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    // Another test thread's fork can still hold our write fd (ETXTBSY). Once one exec
-    // works, no writer is left. With no arguments the script exits before it logs.
-    while let Err(e) = Command::new(&program).status() {
-        assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    crate::test_support::write_program(&program, script);
     (program.display().to_string(), log)
 }
 

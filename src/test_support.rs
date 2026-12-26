@@ -6,8 +6,9 @@
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
 //! the check that a stopped process is gone, `dso_bytes` and `dso32_bytes`, the ELF builders,
 //! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
-//! `blessing`, which every golden check asks before it rewrites its golden, and `rerun`, which
-//! runs one test again in a process of its own.
+//! `blessing`, which every golden check asks before it rewrites its golden, `rerun`, which
+//! runs one test again in a process of its own, and `write_program`, which writes a file that the
+//! test then runs.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -321,6 +322,27 @@ pub fn rerun<V: AsRef<std::ffi::OsStr>>(
         "the child did not run the test {test} to its end: {out:?}"
     );
     Err(out)
+}
+
+/// Write `bytes` to `path` as an executable file: for a program, a script or a loader that the test
+/// then runs.
+///
+/// A child writes it, so this process never holds a write fd to it. Another test thread that forks
+/// while such an fd is open keeps a copy until its exec, and an exec of the file in that window
+/// fails with ETXTBSY (Text file busy).
+#[track_caller]
+pub fn write_program(path: &std::path::Path, bytes: impl AsRef<[u8]>) {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut stdin, bytes.as_ref()).unwrap();
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "writing {}: {status}", path.display());
 }
 
 /// Whether `BLESS` asks a golden check to rewrite its golden. Panics under `CI`: a rewrite

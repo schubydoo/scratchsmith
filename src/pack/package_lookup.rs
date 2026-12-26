@@ -403,15 +403,8 @@ esac"#;
             std::fs::create_dir_all(database.parent().unwrap()).unwrap();
             std::fs::write(&database, "x").unwrap();
             for (tool, script) in tools {
-                // A child writes the script: a fork in another test thread could hold our write
-                // fd open, and the exec would then fail (ETXTBSY).
-                let script_to = r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#;
-                let wrote = std::process::Command::new("/bin/sh")
-                    .args(["-c", script_to])
-                    .arg(dir.join("tools").join(tool))
-                    .arg(script)
-                    .status();
-                assert!(wrote.unwrap().success());
+                let script = format!("#!/bin/sh\n{script}\n");
+                crate::test_support::write_program(&dir.join("tools").join(tool), script);
             }
             let envs = [
                 (SLOW_TOOL, dir.clone()),
