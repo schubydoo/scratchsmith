@@ -1064,6 +1064,8 @@ fn a_program_at_a_path_that_is_too_long_for_its_origin_warns() {
         assert!(res.missing.is_empty(), "{len} {runpath}: {:?}", res.missing);
         let warned = res.arch_warnings.iter();
         let warned = warned.filter(|w| w.contains("skips the whole search path of a program"));
+        // An absolute directory beside `$ORIGIN`, as in `origin`, does not help.
+        let warned = warned.filter(|w| w.contains("in place of each `$ORIGIN`"));
         assert_eq!(warned.count(), warnings, "{len} {runpath}: {res:?}");
         assert_eq!(res.arch_warnings.len(), warnings, "{len} {runpath}");
     };

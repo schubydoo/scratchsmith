@@ -592,6 +592,9 @@ image of this pack. But two programs with the same file name still share the nam
 `scratchsmith/<name>:packed`, and it stays with the image that was loaded last. So give the files
 different names if you pack them at the same time.
 
+The engine gets `--pull=never`, so it does not ask a registry about the image. An engine too old for that
+option runs without it, and can ask one.
+
 Scratchsmith removes the container and the second name after the run, also when the run fails or when
 [a signal ends scratchsmith](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each
 removal can take 30 seconds, or 10 seconds after a signal. If one fails, a warning on

@@ -295,8 +295,9 @@ the added library needs from the first of these that works:
 3. **Copies that a program leads it to, but that lack a needed symbol version.** `pack` then warns.
 
 If none of them finds every library, and no other added library brings what is missing, the pack fails.
-`pack` does not accept a copy that would fail `--deny` or `--require`, or one at whose path you add another
-file with `--add-file` or `--add-binary`.
+`pack` does not accept a copy that would fail `--deny` or `--require`, one at whose path you add another
+file with `--add-file` or `--add-binary`, or one that it refuses for another reason, such as a soname with a
+`..` part.
 
 In a musl image, `pack` takes the libraries that the packed program leads the added library to, and also
 those that an `--add-binary` program leads it to. It leaves out copies of an `--add-binary` program that are not
