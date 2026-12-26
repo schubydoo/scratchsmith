@@ -2807,11 +2807,238 @@ fn a_musl_library_that_is_needed_back_is_found_at_its_other_path() {
     };
     // Through a link to its directory.
     pack(&at("link/libplugin.so"));
+    // The link cannot be made.
+    let file = format!("{}:{}", at("main.c"), at("plugins"));
+    let added = at("link/libplugin.so");
+    let start = format!(
+        "a library that {added} loads needs it back from {plugin}. Another file or link is in the way"
+    );
+    // The second one is a link that leads to nothing.
+    std::os::unix::fs::symlink("/nowhere", at("dangling")).unwrap();
+    for (i, file) in [file, format!("{}:{plugin}", at("dangling"))]
+        .iter()
+        .enumerate()
+    {
+        let mode = ["--symlinks", "preserve", "--add-binary"];
+        let args = [&mode[..], &[&added, "--add-file", file, &app]].concat();
+        let args: Vec<_> = args.iter().map(AsRef::as_ref).collect();
+        let report = pack_rootfs(&dir.join(format!("blocked{i}")), &args).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().iter();
+        let mut warnings = warnings.map(|w| w.as_str().unwrap());
+        assert!(warnings.any(|w| w.starts_with(&start)), "{report}");
+    }
     // Through a link in another directory.
     let versioned = at("libplugin-1.so");
     std::fs::rename(&plugin, &versioned).unwrap();
     std::os::unix::fs::symlink("../libplugin-1.so", &plugin).unwrap();
     pack(&versioned);
+}
+
+// TASK-1015, TASK-1012. The image can have an added library as a library of a program too.
+#[test]
+fn a_musl_library_that_a_program_loads_too_is_there_once_or_warned_of() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir(at("lib")).unwrap();
+    std::os::unix::fs::symlink("lib", at("link")).unwrap();
+    std::fs::write(at("dep.c"), "int dep(void){return 6;}").unwrap();
+    std::fs::write(at("empty.c"), "int main(void){return 0;}").unwrap();
+    std::fs::write(
+        at("tool.c"),
+        "#include <dlfcn.h>\nint dep(void);\
+         int main(int c,char**v){return c>1&&!dlopen(v[1],RTLD_NOW)?9:dep();}",
+    )
+    .unwrap();
+    let (lib, app) = (at("lib/libdep.so"), at("app"));
+    let soname = "-Wl,-soname,libdep.so";
+    musl_gcc(&["-shared", "-fPIC", soname, "-o", &lib, &at("dep.c")]);
+    musl_gcc(&["-o", &app, &at("empty.c")]);
+    let tool = |sub: &str| {
+        let rpath = format!("-Wl,-rpath,{}", at(sub));
+        musl_gcc(&["-o", &at("tool"), &at("tool.c"), &lib, &rpath]);
+    };
+    let runs = chroot_available();
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let pack = |added: &str| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let args = ["--add-binary", &at("tool"), "--add-binary", added, &app];
+        let report = pack_rootfs(&rootfs, &args.map(AsRef::as_ref)).unwrap();
+        if runs {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut ran = in_rootfs(&rootfs, Path::new(&at("tool")));
+            assert_eq!(ran.arg(added).output().unwrap().status.code(), Some(6));
+        }
+        let warnings = report["warnings"].as_array().unwrap().iter();
+        let warnings: Vec<_> = warnings.map(|w| w.as_str().unwrap().to_owned()).collect();
+        warnings
+    };
+    tool("lib");
+    assert_eq!(pack(&lib), [] as [&str; 0]);
+    let linked = at("link/libdep.so");
+    let start = format!("the image has {lib} a second time at {linked}, ");
+    let warnings = pack(&linked);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with(&start), "{warnings:?}");
+    // The program finds the library at the added path.
+    tool("link");
+    assert_eq!(pack(&linked), [] as [&str; 0]);
+    // Only another added library needs it, and the program opens both.
+    std::fs::write(
+        at("opener.c"),
+        "#include <dlfcn.h>\n\
+         int main(int c,char**v){void*a=dlopen(v[1],RTLD_NOW),*b=dlopen(v[2],RTLD_NOW);\
+         return !a||!b?9:dlsym(a,\"dep\")==dlsym(b,\"dep\");}",
+    )
+    .unwrap();
+    std::fs::write(at("plugin.c"), "int dep(void);int p(void){return dep();}").unwrap();
+    let (plugin, opener) = (at("plugin.so"), at("opener"));
+    let rpath = format!("-Wl,-rpath,{}", at("lib"));
+    musl_gcc(&[
+        "-shared",
+        "-fPIC",
+        "-o",
+        &plugin,
+        &at("plugin.c"),
+        &lib,
+        &rpath,
+    ]);
+    musl_gcc(&["-o", &opener, &at("opener.c")]);
+    for (added, same) in [(&linked, false), (&lib, true)] {
+        let rootfs = dir.join(format!("plugin-{same}"));
+        let args = ["--add-binary", &plugin, "--add-binary", added, &opener];
+        let report = pack_rootfs(&rootfs, &args.map(AsRef::as_ref)).unwrap();
+        let mut warnings = report["warnings"].as_array().unwrap().iter();
+        let is_twin = |w: &serde_json::Value| w.as_str().unwrap().starts_with(&start);
+        assert_eq!(warnings.any(is_twin), !same, "{report}");
+        if runs {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut ran = in_rootfs(&rootfs, Path::new(&opener));
+            let ran = ran.args([&plugin, added]).output().unwrap();
+            assert_eq!(ran.status.code(), Some(same.into()));
+        }
+    }
+}
+
+// musl hands on the RUNPATH of each object to all below, after LD_LIBRARY_PATH, and never looks at a
+// DT_SONAME.
+#[test]
+fn a_second_copy_is_warned_of_as_musl_searches() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir(at("lib")).unwrap();
+    std::os::unix::fs::symlink("lib", at("link")).unwrap();
+    let build = |name: &str, code: &str, args: &[&str]| {
+        let source = at("source.c");
+        std::fs::write(&source, code).unwrap();
+        let out = at(name);
+        musl_gcc(&[&["-o", &out, &source, "-Wl,--no-as-needed"], args].concat());
+        out
+    };
+    let shared = ["-shared", "-fPIC", "-Wl,--allow-shlib-undefined"];
+    let library = |name: &str, code: &str, args: &[&str]| {
+        let soname = format!("-Wl,-soname,{}", name.rsplit('/').next().unwrap());
+        build(name, code, &[&shared[..], &[&soname], args].concat())
+    };
+    let dep = library("lib/libdep.so", "int dep(void){return 1;}", &[]);
+    let mid = library(
+        "lib/libmid.so",
+        "int dep(void);int mid(void){return dep();}",
+        &[&dep],
+    );
+    let linked = at("link/libdep.so");
+    // Opens each file, and tells whether the last one brings a second `dep`.
+    let opens = "#include <dlfcn.h>\n\
+                 int main(int c,char**v){void*h=dlopen(0,RTLD_NOW),*a=dlsym(h,\"dep\");\
+                 for(int i=1;i<c;i++){if(!(h=dlopen(v[i],RTLD_NOW)))return 9;if(!a)a=dlsym(h,\"dep\");}\
+                 return a!=dlsym(h,\"dep\");}";
+    let allow = "-Wl,--allow-shlib-undefined";
+    let (new, old) = ("-Wl,--enable-new-dtags", "-Wl,--disable-new-dtags");
+    let to = |sub: &str| format!("-Wl,-rpath,{}", at(sub));
+    let runs = chroot_available();
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    // The warnings of a pack, with whether `program` has two copies once it has opened the files.
+    let check = |args: &[&str], program: &str, opened: &[&str], env: &str, twice: bool| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let args: Vec<_> = args.iter().map(AsRef::as_ref).collect();
+        let report = pack_rootfs(&rootfs, &args).unwrap();
+        let start = format!(
+            "the image has {dep} a second time at {linked}, which leads to the same file on the host. \
+             So {program} can load both copies, by opening {linked}."
+        );
+        let mut warnings = report["warnings"].as_array().unwrap().iter();
+        let warned = warnings.any(|w| w.as_str().unwrap().starts_with(&start));
+        assert_eq!(warned, twice, "{report}");
+        if runs {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut ran = in_rootfs(&rootfs, Path::new(program));
+            if !env.is_empty() {
+                ran.env("LD_LIBRARY_PATH", env);
+            }
+            let ran = ran.args(opened).output().unwrap();
+            assert_eq!(ran.status.code(), Some(twice.into()), "{ran:?}");
+        }
+    };
+    let app = |sub: &str, tags: &str| build("app", opens, &[&mid, allow, tags, &to(sub)]);
+    for tags in [new, old] {
+        let app = app("lib", tags);
+        check(&["--add-binary", &linked, &app], &app, &[&linked], "", true);
+    }
+    // LD_LIBRARY_PATH leads to the added copy first, so there is no other one.
+    let program = app("lib", new);
+    let env = format!("LD_LIBRARY_PATH=:{}", at("link"));
+    let args = ["--env", &env, "--add-binary", &linked, &program];
+    check(&args, &program, &[&linked], &at("link"), false);
+    // An empty entry is not the working directory.
+    let here = format!("{dep}:/libdep.so");
+    let args = ["--env", "LD_LIBRARY_PATH=:", "--add-file", &here];
+    let args = [&args[..], &["--add-binary", &linked, &program]].concat();
+    check(&args, &program, &[&linked], ":", true);
+    // musl ignores a RUNPATH with another token, and goes on with those above.
+    let odd = format!("-Wl,-rpath,/$LIB:{}", at("link"));
+    let odd = library("lib/libodd.so", "", &[&dep, new, &odd]);
+    let program = build("app", opens, &[&odd, allow, new, &to("lib")]);
+    let args = ["--add-binary", &linked, &program];
+    check(&args, &program, &[&linked], "", true);
+    // Another added program leads the plugin to the library, and the packed one opens nothing.
+    let plugin = library("plugin.so", "", &[&mid]);
+    let packed = build("empty", "int main(void){return 0;}", &[]);
+    let tool = build("tool", opens, &[&to("lib")]);
+    let added = ["--add-binary", &plugin, "--add-binary", &linked];
+    let args = [&added[..], &["--add-binary", &tool, &packed]].concat();
+    check(&args, &tool, &[&plugin, &linked], "", true);
+    // The plugin can name a loader.
+    let loader =
+        "const char i[] __attribute__((section(\".interp\")))=\"/lib/ld-musl-x86_64.so.1\";";
+    library("plugin.so", loader, &[&mid, &to("lib")]);
+    let args = [&added[..], &[&tool]].concat();
+    check(&args, &tool, &[&plugin, &linked], "", true);
+    // A library with the DT_SONAME `libdep.so` under another name does not answer to it.
+    let named = library("lib/libnamed.so", "", &[]);
+    let program = build("app", opens, &[&named, &mid, allow, &to("lib")]);
+    library("lib/libnamed.so", "", &["-Wl,-soname,libdep.so"]);
+    check(
+        &["--add-binary", &linked, &program],
+        &program,
+        &[&linked],
+        "",
+        true,
+    );
 }
 
 // A library that names a loader must also find all that it needs as a program, whatever a program that
@@ -4429,7 +4656,7 @@ fn a_program_whose_added_library_gets_another_library_is_named() {
         let (program, of) = (p(&format!("bin/{program}")), p(&format!("bin/{of}")));
         whole.replace(
             &start,
-            &format!("in the image, if {program} opens {of}, it loads"),
+            &format!("in the image, {of}, opened by {program}, loads"),
         )
     };
     plugin("opt");
@@ -4443,6 +4670,15 @@ fn a_program_whose_added_library_gets_another_library_is_named() {
     opener("opt");
     check(&["open", "b"], &[12, 12], &warning);
     check(&["b", "open"], &[12, 12], &warning);
+    // One line for all programs that open it.
+    let shared = ["-Wl,--disable-new-dtags", "-ldl"];
+    cc(&[&shared[..], &["-o", &p("bin/open2"), &p("open.c")]].concat());
+    plugin("opt");
+    opener("none");
+    let line = named("open", "plugin.so").replace("/bin/open,", "/bin/open, XX,");
+    let line = line.replace("XX", &p("bin/open2"));
+    check(&["open", "open2", "b"], &[12, 12, 12], &[line]);
+    plugin("none");
     // As for a program, `pack` can have found it where the loader of the host does not look.
     opener("col:on");
     check(&["open", "b"], &[12, 12], &[]);

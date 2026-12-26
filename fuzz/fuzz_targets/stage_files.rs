@@ -112,6 +112,8 @@ struct Case {
     // Each path that musl's search found through a link.
     found: Vec<Name>,
     path_file: bool,
+    // Where an added program that gives musl's loader another name has its search path file.
+    other_path_file: Option<Name>,
 }
 
 impl Name {
@@ -316,6 +318,11 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
         let at = root.join(name.text(&host, 0).trim_start_matches('/'));
         (at, lib.clone())
     });
+    let other_path_file = case.other_path_file.as_ref().map(|name| {
+        // The resolver ends each one with a folder and a file name of its own.
+        let at = format!("{}/ssfz-b/other.path", name.text(&host, 0));
+        (at.into(), vec!["/ssfz-l".into()])
+    });
     let resolution = Resolution {
         interpreter: case.interp.as_ref().map(|name| ResolvedInterp {
             image_path: name.text(&host, 0).into(),
@@ -334,7 +341,7 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
                 .into_iter()
                 .collect(),
             links: found.collect(),
-            other_path_files: Vec::new(),
+            other_path_files: other_path_file.into_iter().collect(),
         }),
         sysroot: Root::new(root),
         ..Resolution::default()
@@ -384,6 +391,7 @@ fn before_the_first_run() {
         interp: Some(name(Start::Absolute, &["ssfz-new", "ld.so"])),
         found: vec![name(Start::Absolute, &["ssfz-new", "found.so"])],
         path_file: true,
+        other_path_file: Some(name(Start::Absolute, &["ssfz-new"])),
     };
     let staged = run(&base).expect("the target's own files");
     let mut made = staged.expect("a plain case stages");
@@ -395,6 +403,7 @@ fn before_the_first_run() {
         ("ssfz-l/ssfz-lib.so.1.0", false),
         ("ssfz-new/found.so", true),
         ("ssfz-new/ld.so", false),
+        ("ssfz-new/ssfz-b/other.path", false),
     ];
     assert_eq!(made, expected.map(|(path, link)| (path.into(), link)));
 }

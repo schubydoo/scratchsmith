@@ -217,7 +217,8 @@ only. With no such `libc.so.6`, the old value is the only one.
 - glibc 2.33 and later also try a `glibc-hwcaps/<level>` subdirectory of each directory first, such
   as `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Scratchsmith stages the baseline
   copy, so the image runs on every CPU of its arch. A library that has such a copy
-  gets a note too, and one found only as such a copy gets a hint.
+  gets a note too. One found only as such a copy fails the pack, with a hint, because the image would
+  not start on an older CPU.
 
 </details>
 

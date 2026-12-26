@@ -111,6 +111,7 @@ impl Facts {
             // ET_EXEC (2) or ET_DYN (3); goblin is not a dependency of this workspace.
             e_type: if self.not_shared { 2 } else { 3 },
             pie: false,
+            no_open: false,
             libc: self
                 .libc
                 .map(|glibc| if glibc { Libc::Glibc } else { Libc::Musl }),
@@ -438,6 +439,7 @@ fn check(scn: Scenario) -> Vec<String> {
             // ET_CORE (4) or ET_DYN (3).
             e_type: if core { 4 } else { 3 },
             pie: false,
+            no_open: false,
             libc: None,
         };
         infos.insert(

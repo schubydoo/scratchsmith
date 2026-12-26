@@ -333,8 +333,9 @@ impl FakeRpm {
     }
 }
 
-/// `scratchsmith pack -n -o <rootfs> <args>`, for a test that runs a program of the rootfs: a child
-/// writes the files, as with [`write_program`]. The JSON report, or the text of the error.
+/// `scratchsmith pack -n --packages none --format json -o <rootfs> <args>`, for a test that runs a
+/// program of the rootfs: a child writes the files, as with [`write_program`]. The JSON report, or the
+/// text of the error.
 pub fn pack_rootfs(rootfs: &Path, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value, String> {
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "-n", "--packages", "none", "--format", "json", "-o"])

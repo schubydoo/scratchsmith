@@ -469,6 +469,15 @@ fn a_missing_path_file_gives_the_defaults_and_an_empty_one_gives_nothing() {
     // Relative entries are under the working directory, which a pack cannot know.
     fs::write(root.join("etc/ld-musl-x86_64.path"), b"lib\n/usr/lib/x\n").unwrap();
     assert_eq!(musl_system_dirs(root, file), [PathBuf::from("/usr/lib/x")]);
+    // For a program that gives musl's loader this name.
+    let program = |interpreter: &str| ElfInfo {
+        interpreter: Some(interpreter.into()),
+        ..bin(&[], &[], &[])
+    };
+    let dirs = musl_image_dirs(root, &program("/lib/ld-musl-x86_64.so.1"));
+    assert_eq!(dirs, [PathBuf::from("/usr/lib/x")]);
+    let dirs = musl_image_dirs(root, &program("/opt/m/lib/ld-musl-x86_64.so.1"));
+    assert_eq!(dirs, MUSL_DEFAULT_DIRS.map(PathBuf::from));
     // A path file that is not a regular file cannot be read, and musl searches nothing.
     fs::remove_file(root.join("etc/ld-musl-x86_64.path")).unwrap();
     fs::create_dir(root.join("etc/ld-musl-x86_64.path")).unwrap();

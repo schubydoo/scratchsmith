@@ -351,7 +351,8 @@ impl PluginTree {
         let mut said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{said}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        said.extend(stdout.lines().filter(|line| line.starts_with("warning: ")));
+        let warnings = stdout.split_inclusive('\n');
+        said.extend(warnings.filter(|line| line.starts_with("warning: ")));
         let private = format!("{rootfs}{}", self.at("priv/libutil.so.1"));
         // Gone from the tree, so any other one is glibc's.
         let private = std::fs::remove_file(private).is_ok();
@@ -843,6 +844,26 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
         assert!(said.contains(&warning), "{said}");
         assert!(!said.contains("does not look for it"), "{said}");
     }
+    // A link that leads to itself, where the directory must be.
+    std::os::unix::fs::symlink("plugins", tree.at("loop")).unwrap();
+    let looped = format!("{}:{}", tree.at("loop"), tree.at("plugins"));
+    let mode = ["--symlinks", "preserve", "--add-binary", &linked];
+    let (_, _, said) = tree.pack_with(&[], &[&mode[..], &["--add-file", &looped]].concat());
+    let blocked = format!("Another file or link is in the way of {real}, so ");
+    assert!(said.contains(&blocked), "{said}");
+    assert!(!said.contains("does not look for it"), "{said}");
+    // The other library names the path itself, which only this warning covers.
+    tree.build_cycle("plugins/plugin.so", "", &[], &[&real]);
+    let blocked = format!(
+        "warning: a library that {linked} loads needs it back from {real}. Another file or link is in \
+         the way of that path"
+    );
+    for file in [&no_dir, &dangling] {
+        let args = [&mode[..], &["--add-file", file]].concat();
+        let (_, _, said) = tree.pack_with(&[], &args);
+        assert!(said.contains(&blocked), "{said}");
+    }
+    tree.build_cycle("plugins/plugin.so", "", &[], &back);
     // With a DT_SONAME the loader does not look there.
     tree.build_cycle("plugins/plugin.so", "", &["-Wl,-soname,plugin.so"], &back);
     let (_, _, said) = tree.pack_with(&[], &args);
@@ -855,6 +876,93 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
     std::os::unix::fs::symlink("plugin-1.so", &real).unwrap();
     tree.build_opener("plugins/plugin-1.so", &[]);
     assert_eq!(tree.opens_as_on_the_host(&["--add-binary", &versioned]), "");
+}
+
+// TASK-1015. A program can open one library after another only if glibc's `dlopen` takes both, in the
+// versions that are needed.
+#[test]
+fn an_added_library_packs_after_another_one_only_if_a_program_can_open_both() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC", "-Wl,--allow-shlib-undefined"];
+    let named = "-Wl,-soname,libssone.so";
+    let library = |name: &str, code: &str, more: &[&str]| {
+        tree.build(name, code, &[&shared[..], more].concat());
+        tree.at(name)
+    };
+    let code = "int ssone(void) { return 1; }";
+    let needs = "int ssone(void); int ssuser(void) { return ssone(); }";
+    let first = library("one.so", code, &[named]);
+    let user = library("user.so", needs, &[&first]);
+    let host = "#include <dlfcn.h>\n#include <stdio.h>\n\
+                int main(int c, char **v) { for (int i = 1; i < c; i++)\n\
+                if (!dlopen(v[i], RTLD_NOW)) { puts(dlerror()); return 9; }\n\
+                return 0; }";
+    tree.build("app", host, &["-ldl"]);
+    // Whether the pack works, what must be open first, and whether glibc opens the files in `order`.
+    let check = |added: &[&str], after: Option<&str>, order: &[&str]| {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let _ = std::fs::remove_dir_all(tree.at("rootfs"));
+        pack.args(["pack", "-n", "-o", &tree.at("rootfs")]);
+        for name in added {
+            pack.args(["--add-binary", name]);
+        }
+        let out = run(pack.arg(tree.at("app")));
+        let said = text(&out);
+        let host = run(Command::new(tree.at("app")).args(order));
+        assert_eq!(host.status.success(), after.is_some(), "{}", text(&host));
+        assert_eq!(out.status.code(), Some(after.is_none().into()), "{said}");
+        let only = after.map(|after| format!("can open it only after {after}, which brings"));
+        let only = only.unwrap_or("unresolved dependencies: ".into());
+        assert!(said.contains(&only), "{said}");
+    };
+    check(&[&first, &user], Some(&first), &[&first, &user]);
+    // A static program with a DT_SONAME, and a library that must not be opened.
+    let no_open = "-Wl,-z,nodlopen";
+    let program = ["-pie", "-fPIE", "-nostdlib", "-Wl,--no-dynamic-linker"];
+    let start = format!("{code} void _start(void) {{}}");
+    tree.build("static", &start, &[&program[..], &[named]].concat());
+    let program = tree.at("static");
+    check(&[&program, &user], None, &[&program, &user]);
+    let closed = library("closed.so", code, &[named, no_open]);
+    check(&[&closed, &user], None, &[&closed, &user]);
+    // glibc does not take such a library as one that an opened library needs either.
+    let shut = library("deps/libssone.so", code, &[named, no_open]);
+    let by = library("by.so", needs, &[&shut, &tree.rpath("deps")]);
+    check(&[&by, &user], None, &[&by, &user]);
+    // Nor as the one that waits.
+    let waits = library("waits.so", needs, &[&first, no_open]);
+    check(&[&first, &waits], None, &[&first, &waits]);
+
+    // Two libraries of one name.
+    let versioned = |name: &str, version: &str, more: &[&str]| {
+        let map = tree.at(&format!("{name}.map"));
+        std::fs::write(&map, format!("{version} {{ global: ssone; }};")).unwrap();
+        let map = format!("-Wl,--version-script,{map}");
+        library(name, code, &[&[named, &map], more].concat())
+    };
+    let deep = library("deep/libssdeep.so", "", &["-Wl,-soname,libssdeep.so"]);
+    for family in ["GLIBCXX", "SSLIB"] {
+        let old = versioned(
+            "old.so",
+            &format!("{family}_1.0"),
+            &[&deep, &tree.rpath("deep")],
+        );
+        let new = versioned("new.so", &format!("{family}_9.9"), &[]);
+        let user = library("user.so", needs, &[&new]);
+        check(&[&old, &new, &user], Some(&new), &[&new, &user]);
+        check(&[&user, &new, &old], Some(&new), &[&new, &user]);
+        check(&[&old, &user], None, &[&old, &user]);
+        // `old.so` also brings `libssdeep.so`. Opened first, it takes the name of `new.so`.
+        let both = library("both.so", needs, &[&new, &deep]);
+        let after = format!("{new} and {old}");
+        check(&[&old, &new, &both], Some(&after), &[&new, &old, &both]);
+        let both = library("both.so", needs, &[&deep, &new]);
+        check(&[&old, &new, &both], None, &[&old, &new, &both]);
+    }
 }
 
 // The search finds the added library in `own`, and the DST names it through a link, as `/lib` can be one.
@@ -877,7 +985,136 @@ fn an_added_library_named_through_a_directory_link_is_the_one_that_another_needs
     tree.build_opener("plugin.so", &[]);
     let (needed, plugin) = (tree.at("link/libssy.so"), tree.at("plugin.so"));
     let args = ["--add-binary", &needed, "--add-binary", &plugin];
-    assert_eq!(tree.opens_as_on_the_host(&args), "");
+    // The image has both paths, and the program can open the other one too.
+    let app = tree.at("app");
+    let twice = format!(
+        "warning: the image has {lib} a second time at {needed}, which leads to the same file on the \
+         host. So {app} can load both copies, by opening {needed}. For one copy, set the DST to {lib}, \
+         and open the library there\n"
+    );
+    let warned = |args: &[&str]| tree.opens_as_on_the_host(args).trim_end().to_owned();
+    assert_eq!(warned(&args), twice.trim_end());
+    // As the warning says.
+    let one = format!("{needed}:{lib}");
+    assert_eq!(warned(&["--add-binary", &one, "--add-binary", &plugin]), "");
+    // All that needs it finds it at the added path.
+    let link = tree.rpath("link");
+    tree.build("plugin.so", code, &[&shared[..], &[&lib, &link]].concat());
+    assert_eq!(warned(&args), "");
+    // A program that opens nothing.
+    let main = "int ssy(void); int main(void) { return ssy(); }";
+    tree.build("app", main, &[&lib, &rpath]);
+    let (_, _, said) = tree.pack_with(&[], &["--add-binary", &needed]);
+    assert_eq!(said, "");
+    // One that loads it at its start.
+    let open = "void *dlopen(const char *, int); int ssy(void);\
+                int main(void) { dlopen(0, 1); return ssy(); }";
+    tree.build("app", open, &[&lib, &rpath, "-ldl"]);
+    let (_, _, said) = tree.pack_with(&[], &["--add-binary", &needed]);
+    assert!(said.contains(twice.trim_end()), "{said}");
+}
+
+// TASK-1015. glibc does not search for a name that a library has which the program opened before.
+#[test]
+fn an_added_library_that_only_another_one_leads_to_a_library_packs_with_a_warning() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC"];
+    let named = |name: &str| {
+        [
+            "-shared",
+            "-fPIC",
+            "-Wl,--allow-shlib-undefined",
+            &format!("-Wl,-soname,{name}"),
+        ]
+        .map(str::to_owned)
+    };
+    let private = "-Wl,--enable-new-dtags,-rpath,".to_owned() + &tree.at("deps");
+    // `one` loads `deps/libssdeep.so`, `two` needs `one`, and `three` needs `two` and what `one` loads.
+    let deep = tree.at("deps/libssdeep.so");
+    let own = named("libssdeep.so");
+    let args = own.each_ref().map(String::as_str);
+    tree.build("deps/libssdeep.so", "int ssdeep(void) { return 3; }", &args);
+    let [first, second, third] = ["p/one.so", "p/two.so", "p/three.so"].map(|name| tree.at(name));
+    let own = named("libssone.so");
+    let args = [&own.each_ref().map(String::as_str)[..], &[&deep, &private]].concat();
+    tree.build("p/one.so", "int ssone(void) { return 1; }", &args);
+    let code = "int ssone(void); int sstwo(void) { return ssone(); }";
+    let allow = "-Wl,--allow-shlib-undefined";
+    let own = named("libsstwo.so");
+    let args = [&own.each_ref().map(String::as_str)[..], &[&first]].concat();
+    tree.build("p/two.so", code, &args);
+    let code = "int sstwo(void); int ssdeep(void); int three(void) { return sstwo() + ssdeep(); }";
+    let args = [&shared[..], &[&second, &deep, allow]].concat();
+    tree.build("p/three.so", code, &args);
+    let app = "#include <dlfcn.h>\n#include <stdio.h>\n\
+               int main(int c, char **v) { void *h = 0; for (int i = 1; i < c; i++)\n\
+               if (!(h = dlopen(v[i], RTLD_NOW))) { puts(dlerror()); return 9; }\n\
+               return ((int (*)(void))dlsym(h, \"three\"))(); }";
+    tree.build("app", app, &["-ldl"]);
+    let app = tree.at("app");
+    let host = run(Command::new(&app).args([&first, &second, &third]));
+    assert_eq!(host.status.code(), Some(4), "{}", text(&host));
+
+    let runs = chroot_available();
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let check = |specs: [&str; 3], opened: [&str; 3]| {
+        let args = specs.map(|spec| ["--add-binary", spec]).concat();
+        let (_, _, said) = tree.pack_with(&[], &args);
+        let said: Vec<_> = said.lines().filter(|l| !l.contains("dlopen")).collect();
+        let warning = |of: &str, name: &str, after: &str| {
+            format!(
+                "warning: {of} needs {name}, which no search finds. A program can open it only after \
+                 {after}, which brings that"
+            )
+        };
+        let both = format!("{first} and {second}");
+        let mut want = [
+            warning(&second, "`libssone.so`", &first),
+            warning(&third, "`libsstwo.so`, `libssdeep.so`", &both),
+        ];
+        let mut said = said;
+        said.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(said, want);
+        if runs {
+            let rootfs = tree.at("rootfs");
+            std::fs::create_dir_all(format!("{rootfs}/proc")).unwrap();
+            let mut image = in_rootfs(Path::new(&rootfs), Path::new(&app));
+            let image = run(image.args(opened));
+            assert_eq!(image.status.code(), Some(4), "{}", text(&image));
+        }
+    };
+    check([&first, &second, &third], [&first, &second, &third]);
+    check([&third, &second, &first], [&first, &second, &third]);
+    // At other places too.
+    let moved = [&first, &second, &third].map(|at| format!("{at}:/moved/{}", &at[at.len() - 6..]));
+    let at = moved.each_ref().map(|spec| spec.split_once(':').unwrap().1);
+    check(moved.each_ref().map(String::as_str), at);
+    assert!(!Path::new(&format!("{}{first}", tree.at("rootfs"))).exists());
+
+    // Nothing brings it, or each one needs the other first.
+    let fails = |added: &[&str], missing: &str| {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.args(["pack", "-n", "-o", &tree.at("fails")]);
+        for name in added {
+            pack.args(["--add-binary", name]);
+        }
+        let out = run(pack.arg(&app));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(missing), "{stderr}");
+    };
+    fails(&[&second], "unresolved dependencies: \"libssone.so\"");
+    let own = named("libssone.so");
+    let args = [&own.each_ref().map(String::as_str)[..], &[&second]].concat();
+    tree.build("p/one.so", "int ssone(void) { return 1; }", &args);
+    fails(&[&first, &second], "unresolved dependencies: ");
 }
 
 // Alone it finds glibc's libm, and the program leads it to one without the symbol versions.
