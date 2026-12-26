@@ -221,15 +221,194 @@ fn the_walk_names_a_file_used_as_a_parent() {
     assert!(err.contains(&want), "{err}");
 }
 
-// A path past PATH_MAX goes to the walk without an openat2 call that must fail.
+// A path as long as MAX_IMAGE_PATH with its leading `/` still counts, and one byte more does not.
 #[test]
-fn a_path_past_path_max_skips_the_fast_path() {
-    let long: PathBuf = std::iter::repeat_n("d".repeat(200), 21).collect();
-    assert!(long.as_os_str().len() >= 4096);
-    assert!(!plain_parts(&long));
-    let short: PathBuf = std::iter::repeat_n("d".repeat(200), 20).collect();
-    assert!(plain_parts(&short));
+fn only_plain_names_within_the_limit_take_the_fast_path() {
+    let long = "d/".repeat(MAX_IMAGE_PATH / 2);
+    assert!(plain_parts(Path::new(&long[..MAX_IMAGE_PATH - 1])));
+    assert!(!plain_parts(Path::new(&long)));
     assert!(!plain_parts(Path::new("a/../b")) && !plain_parts(Path::new("")));
+}
+
+// The parts of a path that takes `open_beneath` two calls: 40 parts fit in the first.
+fn two_pieces() -> Vec<String> {
+    let parts = vec!["d".repeat(100); 45];
+    assert!(parts.join("/").len() >= PATH_MAX && parts[..40].join("/").len() < PATH_MAX);
+    parts
+}
+
+// What a search found: the identity of the directory and its path in the image.
+fn found(walked: Option<Walked>) -> Option<(u64, OsString)> {
+    walked.map(|Walked { dir, image, .. }| {
+        let stat = rustix::fs::fstat(&dir).unwrap();
+        #[allow(clippy::useless_conversion)] // the field type differs between targets
+        (u64::from(stat.st_ino), image.into_os_string())
+    })
+}
+
+// A symlink at any part of a path keeps openat2 from answering, also in the second piece of a long
+// path. The walk then reads the link inside the image, so one to a directory of the host with the
+// same names beneath finds nothing.
+#[test]
+fn a_link_at_any_part_of_a_long_path_is_left_to_the_walk() {
+    required!(openat2_answers(), NO_OPENAT2);
+    allow_fast_path();
+    let parts = two_pieces();
+    let own = std::collections::HashSet::new();
+    for at in 0..parts.len() {
+        for outside in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (image, host) = (tmp.path().join("image"), tmp.path().join("host"));
+            std::fs::create_dir(&image).unwrap();
+            std::fs::create_dir(&host).unwrap();
+            let (rel, beneath) = (parts.join("/"), parts[at + 1..].join("/"));
+            let (rel, mut held) = (Path::new(&rel), None);
+            let root = held_root(&mut held, &image, rel).unwrap();
+            make_dir_in_root(root, rel, &own, &mut true).unwrap();
+            let host_root = open_root(&host).unwrap();
+            if !beneath.is_empty() {
+                let root = Root {
+                    path: &host,
+                    fd: host_root.as_fd(),
+                };
+                make_dir_in_root(root, Path::new(&beneath), &own, &mut true).unwrap();
+            }
+            let parent = match parts[..at].join("/") {
+                above if above.is_empty() => open_root(&image).unwrap(),
+                above => open_beneath(root.fd, Path::new(&above)).unwrap(),
+            };
+            rustix::fs::renameat(&parent, &parts[at], &parent, "real").unwrap();
+            let text = if outside { &*host } else { Path::new("real") };
+            rustix::fs::symlinkat(text, &parent, &parts[at]).unwrap();
+
+            let err = open_beneath(root.fd, rel).unwrap_err();
+            assert_eq!(err, rustix::io::Errno::LOOP, "{at} {outside}");
+            for mode in [Walk::Lookup, Walk::Strict] {
+                let got = found(open_dir_in_root_at(root, rel, mode).unwrap());
+                assert_eq!(got.is_none(), outside, "{at}");
+                assert_eq!(got, found(walk_in_root_at(root, rel, mode, None).unwrap()));
+            }
+            let err = make_dir_in_root(root, rel, &own, &mut true).unwrap_err();
+            assert!(format!("{err:#}").contains("the path to it follows"));
+            clear(&tmp);
+        }
+    }
+}
+
+// `open_dir_in_root_at` gives what the walk gives, for each kind of path and where it ends.
+#[test]
+fn a_directory_is_found_as_the_walk_finds_it() {
+    use std::os::unix::fs::symlink;
+    required!(openat2_answers(), NO_OPENAT2);
+    allow_fast_path();
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("image");
+    std::fs::create_dir_all(dest.join("a/b/c")).unwrap();
+    std::fs::create_dir(tmp.path().join("b")).unwrap();
+    std::fs::write(dest.join("a/file"), b"x").unwrap();
+    for (link, text) in [
+        ("in", "b"),
+        ("up", "../../.."),
+        ("host", tmp.path().to_str().unwrap()),
+        ("loop", "loop"),
+        ("root", "/"),
+    ] {
+        symlink(text, dest.join("a").join(link)).unwrap();
+    }
+    let long = two_pieces().join("/");
+    let mut held = None;
+    let root = held_root(&mut held, &dest, Path::new("a")).unwrap();
+    let own = std::collections::HashSet::new();
+    make_dir_in_root(root, Path::new(&long), &own, &mut true).unwrap();
+    let mut paths: Vec<String> = [
+        "",
+        ".",
+        "a",
+        "a/",
+        "a//b",
+        "a/./b/c",
+        "a/b/../b",
+        "../a",
+        "gone",
+        "a/gone/b",
+        "a/file",
+        "a/file/b",
+        "a/in",
+        "a/in/c",
+        "a/up",
+        "a/up/b",
+        "a/host",
+        "a/host/b",
+        "a/loop",
+        "a/loop/b",
+        "a/root/a/b",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    paths.extend(["", "/", "/gone", "/gone/b"].map(|end| format!("{long}{end}")));
+    for path in &paths {
+        for mode in [Walk::Lookup, Walk::Strict] {
+            let read = |walked: Result<Option<Walked>>| {
+                walked.map(found).map_err(|err| format!("{err:#}"))
+            };
+            assert_eq!(
+                read(open_dir_in_root_at(root, Path::new(path), mode)),
+                read(walk_in_root_at(root, Path::new(path), mode, None)),
+                "{path}"
+            );
+        }
+    }
+    clear(&tmp);
+}
+
+// Paths that take more than one call of openat2, the whiteouts and hard links beneath directories
+// that exist, and the names of PAX global headers need no walk for each. This counts parts, not time.
+#[test]
+fn long_paths_whiteouts_hard_links_and_headers_are_found_without_a_walk() {
+    use crate::unpack::fixtures::{ended, pax, raw_entry};
+    use tar::EntryType::{GNULongLink, GNULongName, Link, Regular, XGlobalHeader};
+    required!(openat2_answers(), NO_OPENAT2);
+    allow_fast_path();
+    let deep = two_pieces().join("/");
+    let long = |kind, text: &str| raw_entry(kind, "x", text.len() as u64, text.as_bytes());
+    let file = |path: &str| [long(GNULongName, path), raw_entry(Regular, "x", 0, &[])].concat();
+    let header = |path: &str| {
+        let (header, body) = pax(&[("path", path)]);
+        raw_entry(XGlobalHeader, "g", header.size().unwrap(), &body)
+    };
+    let link = |i: usize| {
+        let name = format!("l{i}");
+        let target = long(GNULongLink, &format!("{deep}/f0"));
+        [target, raw_entry(Link, &name, 0, &[])].concat()
+    };
+    let layer = |entry: &dyn Fn(usize) -> Vec<u8>| ended((0..50).flat_map(entry).collect());
+    let tmp = tempfile::tempdir().unwrap();
+    let mut applied = Applied::default();
+    let walked = || WALKED.with(std::cell::Cell::get);
+    let before = walked();
+    for (case, layer) in [
+        ("headers", layer(&|i| header(&format!("{deep}/x{i}/h")))),
+        ("files", layer(&|i| file(&format!("{deep}/f{i}")))),
+        ("hard links", layer(&link)),
+        ("whiteouts", layer(&|i| file(&format!("{deep}/.wh.f{i}")))),
+        (
+            "in no directory",
+            layer(&|i| file(&format!("{deep}/gone/.wh.f{i}"))),
+        ),
+    ] {
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
+        assert_eq!(walked(), before, "{case}");
+    }
+    assert_eq!(applied.warnings(tmp.path()).unwrap().count(), 50);
+    // Only the directory that is absent is opened on its own, once for each header.
+    assert_eq!(walked(), before + 50);
+    let root = open_root(tmp.path()).unwrap();
+    let dir = open_beneath(root.as_fd(), Path::new(&deep)).unwrap();
+    let left = rustix::fs::Dir::new(open_dir(&dir, OsStr::new(".")).unwrap()).unwrap();
+    assert_eq!(left.count(), 2, "`.` and `..`");
+    let l0 = std::fs::metadata(tmp.path().join("l0")).unwrap();
+    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&l0), 50);
+    clear(&tmp);
 }
 
 // The missing parents are made without a walk, and as the walk makes them.

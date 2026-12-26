@@ -12,12 +12,13 @@ use super::limits::{
 #[cfg(test)]
 use super::sorted::count_read;
 use super::sorted::{ends_above, ends_part, longest, path_order, shared_len, Beneath};
-use super::walk::{open_dir_handle, open_root};
+use super::walk::{deepest_dir, open_dir_handle, open_root};
 use anyhow::{anyhow, bail, Context, Result};
 use rustix::fs::FileType;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -323,17 +324,6 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     })
 }
 
-// The parts above `rel`, shortest first: `a`, `a/b` for `a/b/c`.
-fn above(rel: &Path) -> Vec<&Path> {
-    let mut parts: Vec<&Path> = rel
-        .ancestors()
-        .skip(1)
-        .filter(|a| !a.as_os_str().is_empty())
-        .collect();
-    parts.reverse();
-    parts
-}
-
 // What the paths above one path in the image were before this layer, shortest first. The next
 // path usually shares most of them, so it reads only the rest. A record of every path above
 // every entry could take far more memory than the layer that names them (TASK-807).
@@ -424,8 +414,9 @@ pub(super) struct HeaderDir<'a> {
 // the final tree at `dest` lacks, each with the first directory that is absent there. That can be too
 // many: a header can stay although a later layer removed or replaced that directory, or one above it,
 // in a runtime's tree too. A header is left out if a directory above the one that its layer lacked is
-// gone, since a runtime's directory then went with it. It opens each part from the one before it, since the host path of a
-// directory can pass PATH_MAX, and follows no link.
+// gone, since a runtime's directory then went with it. `deepest_dir` skips the directories that are
+// there. The rest opens each part from the one before it, since the host path of a directory can pass
+// PATH_MAX. Neither follows a link.
 pub(super) fn still_absent<'a>(
     dest: &Path,
     headers: &'a BTreeMap<PathBuf, PathBuf>,
@@ -437,8 +428,14 @@ pub(super) fn still_absent<'a>(
     let root =
         open_root(dest).with_context(|| format!("opening {}", shown(dest.display(), SHOWN_MAX)))?;
     for (name, dir) in headers {
-        let mut deepest = None;
-        for part in above(name) {
+        let bytes = name.as_os_str().as_bytes();
+        let ends: Vec<usize> = ends_above(bytes).collect();
+        let deepest = deepest_dir(root.as_fd(), bytes, &ends);
+        let (from, mut deepest) = deepest.map_or((0, None), |(end, fd)| (end + 1, Some(fd)));
+        for &end in &ends[ends.partition_point(|end| *end < from)..] {
+            #[cfg(test)]
+            super::walk::WALKED.with(|n| n.set(n.get() + 1));
+            let part = as_path(&bytes[..end]);
             let last = part.file_name().unwrap_or_default();
             match open_dir_handle(deepest.as_ref().unwrap_or(&root), last) {
                 Ok(fd) => deepest = Some(fd),
