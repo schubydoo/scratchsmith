@@ -2792,6 +2792,8 @@ more than one release is under each of them, with the part that changed.</p>
 <li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a>:
   a warning about a relative path in your own configuration</li>
 <li><a href="#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
+<li><a href="#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a>:
+  a whiteout that names no file, and a path through a link in an AUFS directory</li>
 </ul>
 </li>
 </ul>
@@ -4126,10 +4128,16 @@ and never both deleted and present, so no image they build holds one of these ca
 a layer without the layers below can write an entry beneath a lower symlink. Put the file at the target
 of the link, such as <code>run/app.pid</code> for <code>var/run/app.pid</code>. <code>unpack</code> has no way around the other cases.</p>
 <p>A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
-a directory over the link of a lower layer, or a symlink of its own that leads through no link of
-a lower layer. Every runtime places these the same way. A directory that the layer adds over a
-lower directory does not count. It merges with the lower one and keeps a link that lies beneath
-it.</p>
+a directory over the link of a lower layer, or a symlink of its own, outside the AUFS directories
+below, that leads through no link of a lower layer. Every runtime places these the same way. A
+directory that the layer adds over a lower directory does not count. It merges with the lower one and
+keeps a link that lies beneath it.</p>
+<p>Through 2.7.4, <code>unpack</code> skipped a marker that names no file (<code>.wh.</code>, <code>.wh..</code> or <code>.wh...</code>), and
+followed a link in a directory of Docker's old AUFS storage, such as <code>.wh..wh.plnk</code>. Some runtimes
+refuse such a marker, others delete a whole directory for it, and some leave out what these
+directories hold. Now <code>unpack</code> exits <code>1</code> for the marker, and for an entry or hard link whose path
+leaves such a directory through a link in it. It finds the second case only as it writes the layer.
+Old images with files in these directories still unpack, with a warning that names the directories.</p>
 </details>
 <details id="an-image-whose-layers-decompress-past-16-gib-in-all">
 <summary>
