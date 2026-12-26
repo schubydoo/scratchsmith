@@ -1432,7 +1432,8 @@ or on the size:</p>
   <code>scan</code>, <code>smoke_ok</code> and <code>size</code>.</li>
 </ul>
 <h2 id="write-an-sbom">Write an SBOM<a class="headerlink" href="#write-an-sbom" title="Permanent link">&para;</a></h2>
-<p><code>--sbom</code> lists what is in the image. It needs <code>syft</code>:</p>
+<p><code>--sbom</code> lists what <code>syft</code> finds in the image, such as distribution packages and Go modules. It needs
+<code>syft</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sbom<span class="w"> </span>./app
 </code></pre></div>
 <p>Without <code>--sbom-file</code>, the SBOM goes to <code>sbom.json</code> in the directory where you run <code>pack</code>:</p>
@@ -1440,9 +1441,11 @@ or on the size:</p>
 <li>If <code>sbom.json</code> is already there as a normal file, <code>pack</code> overwrites it.</li>
 <li>If it is a symlink, <code>pack</code> replaces the link with a new file and prints a warning.</li>
 </ul>
+<p>The SBOM can leave out a file that no package owns, such as your own C or Rust program. On a host with no
+dpkg or rpm database, or with <code>--packages report</code> or <code>none</code>, it names
+<a href="#name-the-packages-behind-the-bundled-files">almost none of the libraries</a>.</p>
 <p>The default format is CycloneDX. For SPDX, pass <code>--sbom-format spdx-json</code>. If <code>--symlinks</code> keeps a link of an
-added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>. To attach the SBOM to a
-pushed image, see <a href="../usage/#sign-the-pushed-image">Sign the pushed image</a>.</p>
+added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and the scan</a>.</p>
 <h2 id="security-gates-in-ci">Security gates in CI<a class="headerlink" href="#security-gates-in-ci" title="Permanent link">&para;</a></h2>
 <p>Install <code>syft</code>, <code>grype</code> and, for <code>--sign</code>, <code>cosign</code>, and log in to the registry. Then run two commands:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>--fail-on<span class="w"> </span>no-nx<span class="w"> </span>./app<span class="w"> </span><span class="o">&amp;&amp;</span>
@@ -1490,6 +1493,9 @@ pushed image, see <a href="../usage/#sign-the-pushed-image">Sign the pushed imag
 </tr>
 </tbody>
 </table>
+<p>The scan gate can pass without a check of the libc, for example on Alpine or with <code>--packages none</code>. See
+<a href="#what-the-scan-gate-can-miss">What the scan gate can miss</a>. <code>no-relro</code> accepts partial RELRO. To require full
+RELRO, use <code>--fail-on partial-relro</code>.</p>
 <p>A Go program built with <code>CGO_ENABLED=0 go build</code> is not PIE and has no RELRO, so it fails <code>no-pie</code> and
 <code>no-relro</code>. For it, use only <code>--fail-on no-nx</code>.</p>
 <ul>
@@ -1562,7 +1568,7 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a><span class="w">    </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
 </code></pre></div>
 <ul>
-<li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. It fails <code>no-pie</code> and <code>no-relro</code>.</li>
+<li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>.</li>
 <li>The action has no input for <code>lint</code> and does not put scratchsmith on the <code>PATH</code>, so the job installs it for
   that step.</li>
 <li>The shell commands of these steps were tested on their own. The whole workflow was not run.</li>
@@ -1703,7 +1709,8 @@ instead (or in <code>/</code>, if there can be none) if that directory has an en
 <code>.grype</code>, in upper or lower case, or one named <code>dir:</code>, or if <code>pack</code> cannot list it. That includes your home
 directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml</code>. Such a file there still applies, but a
 <code>.syft/config.yaml</code> does not. If you set the variable of a tool, that tool starts in the directory where
-you run <code>pack</code>.</p>
+you run <code>pack</code>. If grype could then read an entry of that directory in place of the image, a pack with a scan
+<a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">exits <code>1</code></a>.</p>
 <p>A relative path in a variable of the tools always starts at the directory where you run <code>pack</code>. When the
 tools start in the private folder, some other things change:</p>
 <ul>

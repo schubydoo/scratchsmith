@@ -1287,7 +1287,7 @@ example <code>binary: app (/work/app)</code>. The tree shows each library in ful
 repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
 tree. If the binary has a loader (<code>PT_INTERP</code>) and <code>graph</code> finds it, a line after the tree names it.
-Any <code>warning:</code> lines come last.</p>
+Any <code>warning:</code> lines on standard output come last.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
@@ -1331,7 +1331,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>warnings</code></td>
-<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory</td>
+<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or skips the entry</td>
 </tr>
 </tbody>
 </table>
@@ -1373,12 +1373,14 @@ or after the subcommand:</p>
 <p>The command then prints one line on standard error for each decision, each starting
 <code>verbose:</code>. Each line says one of these:</p>
 <ul>
-<li>the directories that an object searches</li>
+<li>the directories that an object searches (for a musl program, at most the first 64)</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
 <li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the <code>--include</code> libraries together with the program</li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
+<li>for <code>pack</code> with <code>--add-binary</code>: that a search for a library as one program opens it starts. The
+  image does not always get what such a search finds.</li>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
   it writes)</li>
@@ -1503,6 +1505,8 @@ honors it.</p>
 <p><code>unpack</code> reads layers that are gzip-compressed or not compressed. A layer of another type, such
 as zstd, stops the unpack with exit code <code>1</code>, and the message names the media type. The archive
 itself must not be compressed, so decompress an <code>app.oci.tar.gz</code> first.</p>
+<p>A successful <code>unpack</code> does not prove that <code>docker load</code> accepts the archive. <code>unpack</code> can read some
+malformed archives that <code>docker load</code> refuses.</p>
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
@@ -1564,23 +1568,29 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 <p><code>unpack</code> writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
 <a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a PAX global header</a> for which some
-container runtimes make a directory that the unpacked tree lacks, and about
+container runtimes make a directory that the unpacked tree lacks, about
+<a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">files in AUFS directories</a> of an
+old image, such as <code>.wh..wh.plnk</code>, which some container runtimes leave out, and about
 <a href="../security-changes/#a-layer-that-the-image-config-does-not-name">an image config that names no layers</a>, as
 that of an OCI artifact such as a Helm chart.</p>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
-names what it refused. These can hit honest input:</p>
+names what it refused. Some can hit honest input, such as:</p>
 <ul>
 <li>an archive that somebody compressed. Decompress it first.</li>
 <li><a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a header that <code>git archive</code> or GNU tar writes</a>,
   the latter with <code>--pax-option</code>, if a layer below has a file, directory or link of its name, or if
   <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run, or a directory above it) is a symlink in a layer below.</li>
 <li><a href="../security-changes/#the-layers-that-unpack-applies">rare valid content</a> in a layer from an unusual tool.</li>
+<li>in rare cases, a layer that Docker wrote with a newline in a long or non-ASCII path or link target, or
+  with a rare set of file capabilities on such a path.
+  <a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">Security changes</a> has the
+  exact cases, and says how to get the files.</li>
 <li>in rare cases, <a href="../security-changes/#the-archive-that-unpack-reads">a valid archive</a>, such as one that
   <code>docker save</code> wrote from two images for one platform.</li>
 </ul>
-<p>Apart from that archive, Docker, BuildKit, skopeo and <code>pack --oci-archive</code> write no such content. So do
-not run a refused image until you know who built it, or that the cause of the refusal is harmless.</p>
+<p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> do not normally write such content. So do not
+run a refused image until you know who built it, or that the cause of the refusal is harmless.</p>
 <p><code>unpack</code> also refuses these, with exit <code>1</code>:</p>
 <ul>
 <li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
@@ -1604,7 +1614,7 @@ deletes any file:</p>
 <li>a sparse entry</li>
 <li>an entry with a <code>..</code> part</li>
 <li>a hard link above the image root</li>
-<li>a malformed PAX record</li>
+<li>a PAX record with a wrong length or no <code>=</code></li>
 </ul>
 <p>It also refuses an entry that a container runtime reads another way:</p>
 <ul>
@@ -1613,17 +1623,26 @@ deletes any file:</p>
 <li>a file entry whose name ends in <code>/</code></li>
 <li>a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code></li>
 <li>a PAX <code>size</code> that is not a number or differs from the header's</li>
+<li>in a layer, a PAX value with a newline that changes which name, link target, size or sparse record
+  <code>unpack</code> reads</li>
 <li>an empty GNU long name or link</li>
 <li>in a layer, a name with a zero byte, or a link whose target has one</li>
 <li>a name prefix or mode that Go reads another way</li>
 <li>in a layer, a PAX global header that is malformed, is over 1 MiB, or has
   <a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a name that a runtime acts on</a></li>
+<li>in a layer, one of
+  <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">eleven overlay attributes</a>,
+  such as <code>trusted.overlay.redirect</code></li>
 <li>in a layer,
   <a href="../security-changes/#a-hard-link-that-differs-from-its-aufs-file">a hard link that differs from its AUFS file</a>
+  (found only as <code>unpack</code> writes the layer)</li>
+<li>in a layer, an entry or hard link whose path
+  <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">leaves an AUFS directory through a link</a>
   (found only as <code>unpack</code> writes the layer)</li>
 </ul>
 <p>It refuses these whiteouts:</p>
 <ul>
+<li>a whiteout that names no file (<code>.wh.</code>, <code>.wh..</code> or <code>.wh...</code>)</li>
 <li>an opaque whiteout at the image root</li>
 <li>a whiteout and an entry for the same path or beneath it</li>
 <li>a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
@@ -1732,11 +1751,12 @@ of the layer. So a gzip layer that inflates to less still counts what <code>unpa
 <p><code>unpack</code> writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
-<p><code>unpack</code> applies the mode of each directory after the last layer, so a directory without owner
-write permission, such as <code>/root</code> in a Fedora image, unpacks for a user who is not root. Until
-then such a directory stays open to its owner, so a failed unpack leaves a tree that its owner
-can remove. A finished tree keeps the image's modes, so it may need <code>chmod -R u+w</code> before
-<code>rm -rf</code>.</p>
+<p>Unpack into a directory that other local users cannot enter. A user who can write in the tree while
+<code>unpack</code> runs, for example in an image directory that is open to all, can change what it holds.</p>
+<p>If the mode of a directory lacks read, write or execute permission for the owner, such as <code>/root</code> in a
+Fedora image, <code>unpack</code> sets it only after the last layer. So a user who is not root can unpack the image,
+and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may
+need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. <a href="#diff-two-builds">Diff two builds</a> also shows how to compare setuid
 bits and owners. To pack against the root of a distro image, see

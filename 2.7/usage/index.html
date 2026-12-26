@@ -1519,7 +1519,8 @@ out. To try scratchsmith without a program of your own, pack <code>/usr/bin/id</
 <li><strong>The libraries.</strong> They come from the host that runs <code>pack</code>. Pack on a host whose glibc, libstdc++
   and libgcc_s are as new as the ones that the program was built with. If they are older, the
   container can fail with <code>version `GLIBC_2.38' not found</code>.</li>
-<li><strong>The user.</strong> The program runs as user <code>65532</code>, not as root.</li>
+<li><strong>The user.</strong> The program runs as user <code>65532</code>, not as root. If you mount a file, this
+  user must be able to read it.</li>
 <li><strong>Not in it.</strong> The image has no shell, no CA certificates and no <code>/tmp</code>. Your configuration files
   and plugins are not in it. The table below shows how to add them. Besides the program and its
   libraries, the image has only small system files, such as <code>/etc/passwd</code>, and for glibc the modules
@@ -1570,7 +1571,7 @@ the end is dropped. If no letter or digit is left, <code>&lt;name&gt;</code> is 
 <td><a href="../configuration/#pack-a-service">Pack a service</a></td>
 </tr>
 <tr>
-<td>Make the image smaller (<code>--strip</code>, <code>--upx</code>), or limit its size</td>
+<td>Make the image of a Rust, Go or other program smaller (<code>--strip</code>, <code>--upx</code>), or limit its size</td>
 <td><a href="../configure-image/#make-the-image-smaller">Make the image smaller</a>, <a href="../configure-image/#limit-the-size-of-the-image">Limit the size of the image</a></td>
 </tr>
 <tr>
@@ -1798,7 +1799,7 @@ non-blocking and its reader is slow, the pack fails, with exit 1.</p>
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>./app
 </code></pre></div>
 <p>The login comes from your Docker configuration. In CI, you can write <code>config.json</code> yourself and set
-<code>DOCKER_CONFIG</code> to its directory.</p>
+<code>DOCKER_CONFIG</code> to its directory, as the <a href="../ci/#gitlab-ci">GitLab job</a> does.</p>
 <ul>
 <li>With no login for the registry, <code>--push</code>, <code>index</code> and <code>verify</code> go on anonymously.</li>
 <li>A Docker configuration file that cannot be read or parsed counts as no login, with no warning.</li>
@@ -1911,6 +1912,11 @@ not in the image, so set its other variables with <code>--env</code>. A program 
 refuse the changed copy.</p>
 </li>
 <li>
+<p><strong>A plugin that you added with <code>--include</code> needs the library.</strong> A second <code>--include</code> for that library gives
+  the same error. For a glibc program, write the directory of that library into a copy of the program, as
+  above. This works unless the plugin has a <code>RUNPATH</code> of its own.</p>
+</li>
+<li>
 <p><strong>You have a root directory with the library.</strong> Pack a glibc program against it, with
   <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>.</p>
 </li>
@@ -1954,8 +1960,8 @@ the file that needs the library, with links followed, and not at the current dir
 <li>If a script writes the Docker configuration, check <code>DOCKER_CONFIG</code>, and check that the file is
    valid JSON. A file that <code>pack</code> cannot read counts as no login, with no warning.</li>
 <li>
-<p>In a job with no Docker, list the hosts in the login file. This needs <code>jq</code>. The GitLab example does not
-   install it, so add it to the <code>apt-get install</code> line there:</p>
+<p>In a job with no Docker, list the hosts in the login file. This needs <code>jq</code>, which the GitLab example
+   does not install.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>jq<span class="w"> </span><span class="s1">'{auths: (.auths // {} | keys), credsStore, credHelpers}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">DOCKER_CONFIG</span><span class="k">:-</span><span class="nv">$HOME</span><span class="p">/.docker</span><span class="si">}</span><span class="s2">/config.json"</span>
 </code></pre></div>
 <p>If the job wrote the login into this file, as in the examples for
@@ -1967,8 +1973,7 @@ the file that needs the library, with links followed, and not at the current dir
 <p>If you have Docker, test the stored login. Run <code>docker login &lt;host&gt;</code> again, with the same <code>DOCKER_CONFIG</code> as
    the pack:</p>
 <ul>
-<li>It prints <code>Login Succeeded</code> and asks for nothing: the login is good. That does not prove that you may
-  push. For that, see step 2.</li>
+<li>It prints <code>Login Succeeded</code> and asks for nothing: the login is good. That does not prove that you may push.</li>
 <li>It asks for a user or a password, or prints <code>cannot perform an interactive login from a non-TTY device</code>:
   there is no login for that host, or the registry refused it.</li>
 </ul>
@@ -1976,7 +1981,8 @@ the file that needs the library, with links followed, and not at the current dir
 <li>For your own registry, run the push with <code>--verbose</code>. Look for a line that says <code>asks for no login at /v2/,
    so the stored login for it is not used</code>:<ul>
 <li>The line is there: configure the registry to answer <code>/v2/</code> with a <code>WWW-Authenticate</code> header.</li>
-<li>The line is not there: <code>--verbose</code> does not say whether <code>pack</code> found your login. For other causes, see
+<li>The line is not there: check the login with step 4 or 5. If it is good, or if the error names a realm,
+  check that the registry follows the rules in
   <a href="../reference/#logins-and-token-servers">Logins and token servers</a>.</li>
 </ul>
 </li>
@@ -2002,8 +2008,9 @@ loader refuses the program.</p>
 <p>For a glibc program, <code>pack</code> reads the versions that the program, each <code>--add-binary</code> file and each
 library need. It reads four kinds: <code>GLIBC_</code>, <code>GLIBCXX_</code> and <code>CXXABI_</code> (both of libstdc++), and <code>GCC_</code>
 (of libgcc_s). When the library in the image does not define a needed version, <code>pack</code> prints one
-warning for each object and each kind, with the highest missing version. A version that is needed
-only weakly does not count, because the program starts without it.</p>
+warning for each object and each kind, with the highest missing version. If the image holds two copies
+of a library, <code>pack</code> checks each object against the copy that the loader gives it. A version that is
+needed only weakly does not count, because the program starts without it.</p>
 </details>
 <p><strong><code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code> (musl), but the pack
 succeeded</strong></p>
@@ -2011,8 +2018,8 @@ succeeded</strong></p>
 <ul>
 <li>If one says that the loader opens a path from the working directory, set the <code>--workdir</code> that it
   names.</li>
-<li>If one says that a file will not start or cannot start, or that a program cannot open a file, do
-  what that warning says.</li>
+<li>If one says that a file will not start or cannot start, that a program cannot open a file, or that
+  the loader can fail to load a library, do what that warning says.</li>
 <li>Otherwise the program probably opens the library while it runs. See
   <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</li>
 </ul>
@@ -2020,8 +2027,9 @@ succeeded</strong></p>
 <p>The image may have no module for DNS, or the container cannot reach a DNS server.</p>
 <ul>
 <li>Check <code>--nss</code>, and the key <code>nss</code> in <code>scratchsmith.toml</code>. They choose the
-  <a href="../configure-image/#trim-the-nss-modules">modules for name lookups</a>. <code>--nss files</code> leaves DNS out. Remove it,
-  or write <code>--nss files,dns</code>. If the program looks up users or groups, keep <code>files</code>.</li>
+  <a href="../configure-image/#trim-the-nss-modules">modules for name lookups</a>. The value <code>files</code> leaves DNS
+  out. Remove it, or write <code>--nss files,dns</code>, or <code>nss = ["files", "dns"]</code> in the file. If the program looks up
+  users or groups, keep <code>files</code>.</li>
 <li>If you did not set <code>--nss</code>, check the host name, and the network and the DNS server of the container. To
   test them without your image, run <code>docker run --rm busybox nslookup example.com</code>, with the same
   <code>--network</code> and <code>--dns</code> options.</li>
@@ -2034,20 +2042,20 @@ signed by unknown authority</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
 <p><strong>The program starts, then stops with its own error</strong></p>
-<p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file, as
-below. If it names no file and the program uses glibc, the loader can show which library it looks for in the
-image:</p>
+<p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
+it does not, list the files that the program opens on the host, as in
+<a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>, and add what the image lacks:</p>
+<ul>
+<li>a library with <a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a></li>
+<li>any other file with <a href="../configure-image/#add-a-host-file"><code>--add-file</code></a></li>
+<li>a <code>/tmp</code> with <a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a></li>
+</ul>
+<p>If the program uses glibc, the loader can also show which library it looks for in the image:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-e<span class="w"> </span><span class="nv">LD_DEBUG</span><span class="o">=</span>libs<span class="w"> </span>scratchsmith/app:packed
 </code></pre></div>
 <p>Look for the last <code>find library=</code> before the error. If no <code>calling init:</code> line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as <code>undefined symbol</code>.
-musl has no <code>LD_DEBUG</code>.</p>
-<p>A library that the program opens by a path has no <code>find library=</code> line. To find that one, or another file, list
-what the program opens on the host, as in
-<a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>. Then add what the image lacks. Add a library with
-<a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a>, and any other file with
-<a href="../configure-image/#add-a-host-file"><code>--add-file</code></a>. If the program needs a <code>/tmp</code>, add
-<a href="../configure-image/#add-a-writable-tmp"><code>--tmp</code></a>.</p>
+A library that the program opens by a path has no <code>find library=</code> line. musl has no <code>LD_DEBUG</code>.</p>
 <p><strong><code>--smoke</code> passed, but the image does not work</strong></p>
 <p>A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.</p>
@@ -2124,7 +2132,7 @@ program may not have run. See <a href="../check-image/#smoke-run-the-image">whic
 <li><a id="automate-the-pack"></a><a href="../ci/">Automate the pack</a></li>
 <li><a id="pack-again-on-every-change"></a><a href="../ci/#pack-again-on-every-change">Pack again on every change</a></li>
 <li><a id="run-your-own-steps-before-and-after-a-pack"></a><a href="../ci/#run-your-own-steps-before-and-after-a-pack">Run your own steps before and after a pack</a></li>
-<li><a id="in-ci"></a><a href="../ci/#in-ci">In CI</a></li>
+<li><a id="in-ci"></a><a href="../ci/#in-ci">Workflow commands in GitHub Actions</a></li>
 <li><a id="the-wait-at-the-end-of-a-run-and-a-lost-last-line"></a><a href="../ci/#the-wait-at-the-end-of-a-run-and-a-lost-last-line">The wait at the end of a run, and a lost last line</a></li>
 <li><a id="run-pack-in-a-container-the-toolbox-image"></a><a href="../ci/#run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container: the <code>:toolbox</code> image</a></li>
 <li><a id="registry-certificates-in-the-from-scratch-release-image"></a><a href="../ci/#registry-certificates-in-the-from-scratch-release-image">Registry certificates in the <code>FROM scratch</code> release image</a></li>

@@ -1642,7 +1642,10 @@ the same between releases. Four of its rules matter for a script:</p>
 <ul>
 <li><code>tag</code>, <code>archive</code>, <code>pushed</code>, <code>staged_dir</code>: where the image went. The one for the sink you used
   is set and the others are null: the loaded image tag, the <code>--oci-archive</code> path, the <code>--push</code>
-  reference, or the <code>--no-build</code> directory.</li>
+  reference, or the <code>--no-build</code> directory.
+  <code>pushed</code> holds the reference as you gave it, or with
+  <a href="../usage/#push-without-a-tag"><code>--push-untagged</code></a> the one with the digest. After a push with a tag, only
+  <code>signed</code> has the digest, so it needs <code>--sign</code>.</li>
 <li><code>entrypoint</code>: the packed binary's real path in the image, after symlinks
   (<code>/usr/local/bin/&lt;name&gt;</code> for a program from a source). It does not change with <code>--entrypoint</code> or
   <code>--init</code>.</li>
@@ -2105,7 +2108,8 @@ certificates, so scratchsmith does not use the built-in ones there.</p>
 <summary>
 <h3 id="logins-and-token-servers">Logins and token servers<a class="headerlink" href="#logins-and-token-servers" title="Permanent link">&para;</a></h3>
 </summary>
-<p>Read this only if you run your own registry, or if a login fails.</p>
+<p>Read this only if you run your own registry, or if an error names a realm or a token server. For a
+<code>401</code> or <code>403</code>, start with <a href="../usage/#the-pack-fails">Troubleshooting</a>.</p>
 <p>A realm is the token server that a registry names for logins. A login stored as an identity
 token (<code>identitytoken</code> in the Docker config) is exchanged for an access token at that realm. A
 username and password are exchanged there too, if the registry asks for a token, as Docker Hub and

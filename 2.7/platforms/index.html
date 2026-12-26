@@ -1257,6 +1257,10 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   relative one is read from the directory of the binary's real file, which can be outside
   <code>DIR</code>. For <code>pack github</code>, that is <code>DIR/usr/local/bin</code>. For <code>pack go</code>, it is the temporary directory
   of the build <a href="../deprecations/#go-relative-include">until 3.0</a>.</li>
+<li>For a program outside <code>DIR</code>, a relative <code>--include</code>, an <code>$ORIGIN</code> entry or a library needed by a
+  relative path can lead through a link under <code>DIR</code>. If the path ends in <code>DIR</code> on the host, that file is
+  taken. If not, the path is followed from the link under <code>DIR</code> on as in a chroot of <code>DIR</code>, so it leads
+  to no host file.</li>
 <li>The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. The binary loses the <code>DIR</code>
   prefix in the image, and outside <code>DIR</code> it keeps its own path. A link under <code>DIR</code> on one of these
   paths is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>, and
