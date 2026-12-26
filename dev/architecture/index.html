@@ -1581,7 +1581,9 @@ other differences in the image.</p>
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
-   <code>$ORIGIN</code> included. For <code>$ORIGIN</code>, <code>pack</code> and <code>graph</code> can also search
+   <code>$ORIGIN</code> included. musl skips an entry that is over 511 bytes with the name of the library.
+   Scratchsmith skips one that expands to more than 4096 bytes, and still finds a library through one
+   between the two. For <code>$ORIGIN</code>, <code>pack</code> and <code>graph</code> can also search
    <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>, such as <code>/</code>
    for a program at the top of <code>/</code>, and warn.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
