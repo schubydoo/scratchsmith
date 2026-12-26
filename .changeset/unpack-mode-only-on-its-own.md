@@ -1,7 +1,7 @@
 ---
-default: patch
+default: security
 ---
 
 #### `unpack` sets modes only on the files and directories that it writes
 
-If another user of the machine changed the target directory while `unpack` ran, 2.7.5 could set the mode of an entry on a file or directory that is not from the image. Now `unpack` leaves the mode of such a file alone. It stops with exit `1` if another directory takes the place of one that it just made. Still unpack into a directory that other users cannot enter.
+If another user of the machine changed the target directory while `unpack` ran, 2.7.5 could set the mode of an entry on a file or directory that is not from the image. As a security exception, `unpack` now exits `1`, where it went on before, if another directory with something in it takes the place of one that it just made. A target that only you can change is not affected. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-target-directory-that-another-user-changes-while-unpack-runs).

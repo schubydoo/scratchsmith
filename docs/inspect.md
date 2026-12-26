@@ -444,6 +444,8 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 
 Unpack into a directory that other local users cannot enter. A user who can write in the tree while
 `unpack` runs, for example in an image directory that is open to all, can change what it holds.
+If that user puts another directory, with something in it, in the place of one that `unpack` just made,
+[`unpack` stops](security-changes.md#a-target-directory-that-another-user-changes-while-unpack-runs) with exit `1`.
 
 If the mode of a directory lacks read, write or execute permission for the owner, such as `/root` in a
 Fedora image, `unpack` sets it only after the last layer. So a user who is not root can unpack the image,
