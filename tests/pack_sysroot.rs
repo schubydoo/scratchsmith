@@ -1172,6 +1172,194 @@ fn a_link_in_the_root_leads_nothing_beside_the_program_to_a_host_file() {
     }
 }
 
+// A program `work/prog` outside the root, which finds `libs.so` through a link of the user into the
+// root. That library needs `libh.so` (TASK-975).
+struct FromOutside {
+    _tmp: tempfile::TempDir,
+    base: std::path::PathBuf,
+}
+
+impl FromOutside {
+    // `None` after a skip.
+    fn new() -> Option<Self> {
+        let Some((bin, _)) = glibc_fixture() else {
+            skip_required("no glibc /usr/bin/id to pack");
+            return None;
+        };
+        if !cc_available() {
+            skip_required("no C compiler");
+            return None;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        for dir in ["work", "host", "root/opt/lib"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        mirror_libraries(Path::new(bin), &base.join("root"));
+        std::os::unix::fs::symlink("../root/opt/lib/libs.so", base.join("work/libs.so")).unwrap();
+        std::fs::copy(bin, base.join("work/plain")).unwrap();
+        for (name, code) in [
+            ("f.c", "int f(void){return 7;}"),
+            ("g.c", "int f(void);int g(void){return f();}"),
+            ("m.c", "int g(void);int main(void){return g();}"),
+        ] {
+            std::fs::write(base.join(name), code).unwrap();
+        }
+        Some(Self { _tmp: tmp, base })
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.base.join(name).display().to_string()
+    }
+
+    // A library with the search path `search`, from the source and libraries `from`.
+    fn library(&self, at: &str, soname: &str, search: &str, from: &[&str]) {
+        std::fs::create_dir_all(self.base.join(at).parent().unwrap()).unwrap();
+        let (at, soname) = (self.path(at), format!("-Wl,-soname,{soname}"));
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        let from: Vec<_> = from.iter().map(|name| self.path(name)).collect();
+        let mut args = vec!["-shared", "-fPIC", &soname, "-o", &at, &search];
+        args.extend(from.iter().map(String::as_str));
+        cc(&args);
+    }
+
+    // `libs.so` needs the library at `at` as `name`, and has the search path `search`.
+    fn link(&self, search: &str, name: &str, at: &str) {
+        self.library(at, name, "/none", &["f.c"]);
+        self.library("root/opt/lib/libs.so", "libs.so", search, &["g.c", at]);
+        self.library(at, "libh.so", "/none", &["f.c"]);
+    }
+
+    // The program, with its search path, and the libraries that it needs.
+    fn program(&self, search: &str, needs: &[&str]) {
+        let (at, main) = (self.path("work/prog"), self.path("m.c"));
+        let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        let needs: Vec<_> = needs.iter().map(|name| self.path(name)).collect();
+        let allow = "-Wl,--allow-shlib-undefined,--no-as-needed";
+        let mut args = vec!["-o", &at, &main, allow, &search];
+        args.extend(needs.iter().map(String::as_str));
+        cc(&args);
+    }
+
+    fn run(&self, args: &[&str]) -> (Option<i32>, String) {
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .args(["--sysroot", &self.path("root")])
+            .output()
+            .unwrap();
+        (run.status.code(), text(&run))
+    }
+
+    // `graph` and `pack` of the program, and `pack` of another one with this one added. Each finds the
+    // library at `shipped` in the image, or fails with the hint.
+    fn check(&self, shipped: Option<&str>, what: &str) {
+        let (prog, plain, out) = (
+            self.path("work/prog"),
+            self.path("work/plain"),
+            self.path("out"),
+        );
+        let pack = ["pack", "-n", "-o", &out];
+        let added = [&pack[..], &[&plain, "--add-binary", &prog]].concat();
+        for args in [
+            &["graph", &prog][..],
+            &[&pack[..], &[&prog]].concat(),
+            &added,
+        ] {
+            let _ = std::fs::remove_dir_all(&out);
+            let (code, output) = self.run(args);
+            assert_eq!(code, Some(i32::from(shipped.is_none())), "{what}: {output}");
+            let hint = "outside the --sysroot root. A library in the root can take";
+            assert_eq!(output.contains(hint), shipped.is_none(), "{what}: {output}");
+            if args[0] == "graph" {
+                continue;
+            }
+            let ships: Vec<_> = tree(Path::new(&out))
+                .into_iter()
+                .map(|(at, _)| at)
+                .collect();
+            let ships: Vec<_> = ships.iter().filter(|at| at.ends_with("libh.so")).collect();
+            let shipped = shipped.map(|at| at.trim_start_matches('/'));
+            // The image can hold a link to it too, where the loader looks for a name with a path.
+            let has = |place: &str| ships.iter().any(|at| at.trim_start_matches('/') == place);
+            assert!(shipped.is_none_or(has), "{what}: {ships:?}");
+            let host = self.path("host/libh.so");
+            let host = host.trim_start_matches('/');
+            assert!(shipped == Some(host) || !has(host), "{what}: {ships:?}");
+            assert_eq!(ships.is_empty(), shipped.is_none(), "{what}: {output}");
+        }
+    }
+}
+
+// Only `libs.so` names the folder `host` outside the root, so no file of it ships.
+#[test]
+fn a_library_in_the_root_leads_to_no_file_outside_that_only_it_names() {
+    let Some(at) = FromOutside::new() else {
+        return;
+    };
+    for (search, name) in [
+        ("$ORIGIN/../host", "libh.so"),
+        ("../host", "libh.so"),
+        ("/none:$ORIGIN/../host/", "libh.so"),
+        ("/none", "$ORIGIN/../host/libh.so"),
+    ] {
+        at.link(search, name, "host/libh.so");
+        at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
+        at.check(None, name);
+    }
+    // The root's own copy stands in.
+    at.link("$ORIGIN/../host", "libh.so", "host/libh.so");
+    at.library("root/usr/lib/libh.so", "libh.so", "/none", &["f.c"]);
+    at.check(Some("/usr/lib/libh.so"), "the root has a copy");
+    std::fs::remove_file(at.path("root/usr/lib/libh.so")).unwrap();
+    // No hint names a glibc-hwcaps copy there either.
+    std::fs::create_dir_all(at.path("host/glibc-hwcaps/x86-64-v3")).unwrap();
+    let copy = at.path("host/glibc-hwcaps/x86-64-v3/libh.so");
+    std::fs::rename(at.path("host/libh.so"), copy).unwrap();
+    let (code, graph) = at.run(&["graph", &at.path("work/prog")]);
+    assert_eq!(code, Some(1), "{graph}");
+    assert!(!graph.contains("glibc-hwcaps"), "{graph}");
+}
+
+// The user's own files outside the root still ship, and so does what a link outside leads to in the root.
+#[test]
+fn a_library_in_the_root_finds_the_files_beside_a_program_outside_it() {
+    let Some(at) = FromOutside::new() else {
+        return;
+    };
+    let host = at.path("host/libh.so");
+    let named = "$ORIGIN/../host/libh.so";
+    for (search, name, program) in [
+        ("$ORIGIN/../host", "libh.so", "$ORIGIN:$ORIGIN/../host"),
+        ("/none", named, "$ORIGIN:$ORIGIN/../host"),
+    ] {
+        at.link(search, name, "host/libh.so");
+        at.program(program, &["root/opt/lib/libs.so"]);
+        at.check(Some(&host), name);
+    }
+    at.link("$ORIGIN", "libh.so", "work/libh.so");
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
+    at.check(Some(&at.path("work/libh.so")), "beside the program");
+
+    // The walk meets the library that searches the folder after `libs.so`.
+    std::fs::remove_file(at.path("work/libh.so")).unwrap();
+    at.link("$ORIGIN/../host", "libh.so", "host/libh.so");
+    at.library(
+        "work/liblate.so",
+        "liblate.so",
+        "$ORIGIN/../host",
+        &["f.c", "host/libh.so"],
+    );
+    at.program("$ORIGIN", &["root/opt/lib/libs.so", "work/liblate.so"]);
+    at.check(Some(&host), "a later library names the folder");
+
+    // A folder outside that only `libs.so` names, with a link into the root.
+    at.link("$ORIGIN/../host", "libh.so", "root/opt/other/libh.so");
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
+    std::fs::remove_file(&host).unwrap();
+    std::os::unix::fs::symlink(at.path("root/opt/other/libh.so"), &host).unwrap();
+    at.check(Some("/opt/other/libh.so"), "a link into the root");
+}
+
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
 // `--add-binary` program under the root runs at its place without the root's prefix. With `$ORIGIN`
 // after the start of an entry, a library can be only under the host's name of that directory. Then
