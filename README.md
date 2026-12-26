@@ -19,6 +19,12 @@ Scratchsmith puts a compiled Linux program and the libraries it needs into a sma
 The image is a `FROM scratch` OCI image for Docker, podman and other engines, and it runs as a non-root user. The program can be one that you did not build and cannot recompile.
 Scratchsmith can also write an SBOM, scan the image for known vulnerabilities, and sign a pushed image.
 
+<p align="center">
+  <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packs /usr/bin/id into a FROM scratch image and writes an SBOM. Docker lists 4.77 MB of disk usage for it, and 120 MB for debian:trixie-slim. The image runs as the non-root user 65532, and scratchsmith lint shows the hardening of the program." width="720">
+</p>
+
+The same `id` program, in two images: `debian:trixie-slim` takes 120 MB of disk in Docker 29, and the packed image 4.77 MB. `--sbom` needs syft.
+
 ## Install
 
 Linux only (amd64 or arm64). On macOS or Windows, use a Linux container or WSL2.
@@ -54,10 +60,6 @@ For a smaller image, see [Make the image smaller](docs/configure-image.md#make-t
 If something fails, look up the message in [Troubleshooting](docs/usage.md#troubleshooting).
 
 [Website](https://schubydoo.github.io/scratchsmith/) · [Usage](docs/usage.md) · [GitHub Action](docs/github-action.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/usage.md#troubleshooting) · [Changelog](CHANGELOG.md)
-
-<p align="center">
-  <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532" width="720">
-</p>
 
 ## Why Scratchsmith
 
