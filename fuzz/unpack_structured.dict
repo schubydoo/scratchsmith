@@ -25,3 +25,19 @@
 "v7"
 "v8"
 "v9"
+# `Extra` entries as the input holds them: a 1 for one more, then `what`, `at`, `to` and `how`.
+# A file in an AUFS directory, and a hard link to it.
+"\x01\x00\x23\x00\x00\x01\x03\x01\x00\x00"
+# A link to the folder beside the output, relative and absolute, and a file beneath it.
+"\x01\x02\x00\x00\x05\x01\x00\x00\x00\x08"
+"\x01\x02\x00\x00\x04\x01\x00\x00\x00\x08"
+# A link out of an AUFS directory, and a file beneath it.
+"\x01\x02\x0b\x01\x02\x01\x00\x00\x00\x08"
+# A closed folder, and a file for it in the next layer.
+"\x01\x01\x00\x00\x30\x01\x10\x00\x00\x08"
+# A file, and an opaque whiteout of its folder in the next layer.
+"\x01\x00\x08\x00\x00\x01\x18\x00\x0c\x00"
+# A device, a PAX global header, and one name for the first and the last of three images.
+"\x01\x04\x02\x00\x00"
+"\x01\x07\x2a\x00\x00"
+"\x01\x09\x00\x00\x00\x01\x09\x02\x00\x00"

@@ -1683,6 +1683,23 @@ fn a_path_that_leaves_an_aufs_directory_through_a_link_refuses_the_layer() {
     }
 }
 
+// TASK-893: only the path of an entry is refused. After the last layer, unpack looks up the names of
+// each hard link again, and one can lead outside by then, through a link of a later layer.
+#[test]
+fn a_later_link_out_of_an_aufs_directory_does_not_refuse_the_names_of_a_hard_link() {
+    const FILE: &str = ".wh..wh.plnk/d/1.2";
+    let report = report_of(vec![
+        vec![
+            root_dir("x/"),
+            kept(FILE, b"x", 0o4755, 0),
+            link_to("tool", FILE, 0o4755, 0),
+        ],
+        vec![symlink(".wh..wh.plnk/d", "../x")],
+    ]);
+    assert_eq!(report.files, 4);
+    assert_eq!(report.stripped_setid, ["/tool"]);
+}
+
 const LEFT_OUT: &str =
     "some container runtimes leave out whatever lies under these directories of the old AUFS storage: ";
 
