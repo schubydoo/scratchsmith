@@ -411,9 +411,9 @@ With `--sysroot`, the `--packages` lookup has
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
 can make one. It [reads that log](check-image.md#files-that-syft-and-grype-copy-to-tmpdir).
 
-If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and a crash
-of the tool from the log. A file name with a line break can make the rest of another entry look like an error, but such
-an entry holds file names, not the configuration.
+If the tool fails or reaches its time limit, scratchsmith quotes only warnings, errors and the first
+lines of a crash of the tool from the log. A file name with a line break can make the rest of another
+entry look like an error, but such an entry holds file names, not the configuration.
 
 A log file that you set in the configuration of syft or grype gets the whole log. It holds file
 names and that configuration, which can include a secret, such as a database URL with a password.

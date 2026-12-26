@@ -1429,7 +1429,7 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     // directory can change (TASK-396).
     for asked in asked {
         let (tree, passwd) = asked.split_once(' ').unwrap();
-        let tree = tree.strip_prefix("dir:").unwrap();
+        assert!(tree.starts_with('/'), "{asked}");
         assert_eq!(passwd, format!("{tree}/etc/passwd"));
         assert!(
             !std::path::Path::new(tree).starts_with(tmp.path()),
@@ -4239,11 +4239,10 @@ fn dpkg_host() -> bool {
 
 // A fake syft or grype that logs, to `$ASKED`, its name and whether the tree it was given
 // holds package records at that moment. syft also writes an empty SBOM, grype finds nothing.
-const FAKE_RECORD_READER: &str = r#"for a; do case "$a" in
-  dir:*) if [ -n "$(ls -A "${a#dir:}/var/lib/dpkg/status.d" 2>/dev/null)" ]; then seen=records; else seen=bare; fi
-         echo "${0##*/} $seen" >> "$ASKED";;
-  *=*) echo '{}' > "${a#*=}";;
-esac; done
+const FAKE_RECORD_READER: &str = r#"
+if [ -n "$(ls -A "${1#dir:}/var/lib/dpkg/status.d" 2>/dev/null)" ]; then seen=records; else seen=bare; fi
+echo "${0##*/} $seen" >> "$ASKED"
+for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
 [ "${0##*/}" = grype ] && echo '{"matches":[]}'
 exit 0"#;
 
@@ -4370,7 +4369,7 @@ fn kept_link(base: &std::path::Path) -> Vec<String> {
 
 // For a stand-in tool. The path of the tree must be absolute, and a kept link has this value only in
 // the view.
-const IN_VIEW: &str = r#"case "$1" in dir:/*) ;; *) echo "relative: $1" >&2; exit 9;; esac
+const IN_VIEW: &str = r#"case "$1" in dir:/*|/*) ;; *) echo "relative: $1" >&2; exit 9;; esac
 [ ! -L "${1#dir:}/etc/link" ] || [ "$(readlink "${1#dir:}/etc/link")" = plain ] ||
     { echo "no view: $1" >&2; exit 9; }"#;
 
@@ -5066,6 +5065,9 @@ fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
             (scan, "grype", "file too large", 0, ""),
             (gate, "grype", full, 1, more),
             (gate, "grype", "too many open files", 1, ""),
+            (gate, "grype", "cannot allocate memory", 1, ""),
+            (scan, "grype", "cannot allocate memory", 0, ""),
+            (both, "syft", "cannot allocate memory", 0, ""),
             (both, "syft", full, 0, more),
             (both, "syft grype", full, 1, more),
         ] {
@@ -5177,9 +5179,9 @@ fn a_database_update_that_grype_cannot_write_never_fails_the_scan_gate() {
     }
 }
 
-// Runs the fake above, but fails the first time, as a tool that cannot read `$TMPDIR` does. `$SAID`
-// is its error, in a trace log whose other entries say "error" too.
-const FAILS_ONCE: &str = r#"once=${0%/*}/failed; [ -e "$once" ] || { : > "$once"; echo "[0000]  WARN slow
+// Runs the fake above, but fails the first time with each form of the arguments, as a tool that cannot
+// read `$TMPDIR` does. `$SAID` is its error, in a trace log whose other entries say "error" too.
+const FAILS_ONCE: &str = r#"once=${0%/*}/failed-${1%%/*}; [ -e "$once" ] || { : > "$once"; echo "[0000]  WARN slow
 [0000] DEBUG config:
   error: hunter2
 [0000] TRACE cataloger returned errors error=hunter2$SAID
@@ -5302,10 +5304,12 @@ fn with_a_project_configuration_syft_and_grype_start_in_a_private_directory() {
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // A `:` separates the entries of `PATH`, which has a relative one below.
+    let base = std::fs::canonicalize(tmp.path()).unwrap().join("a:b");
+    std::fs::create_dir(&base).unwrap();
     let sees = r#"{ echo "${0##*/} in $(pwd -P) with [$(ls -A | head -n 1) $(ls vendor 2> /dev/null)]"
 echo "$GRYPE_VEX_DOCUMENTS $GRYPE_DB_CACHE_DIR $HOME"; } >> "$ASKED"
-case "$*" in "dir:/"*) ;; *) exit 9;; esac"#;
+case "$*" in "dir:/"*|/*) ;; *) exit 9;; esac"#;
     let syft = format!("{sees}\n{FAKE_SYFT}");
     let grype = format!("{sees}\necho '{{\"matches\":[]}}'");
     fake_tools(&base, &[("syft", &syft), ("grype", &grype)]);
@@ -5670,8 +5674,110 @@ cat "$GRYPE_VEX_DOCUMENTS" >> "$ASKED"; echo '{{"matches":[]}}'"#
     }
 }
 
-// TASK-922: grype opens its argument `dir:/tree` as a file first. With a named configuration it starts in
-// the project, and the path of the tree is known if the pack stages in the output directory.
+// TASK-970: an entry that comes when grype already runs is not read in place of the tree. A grype
+// without `--from`, or a script that looks for `dir:`, gets the arguments that it knows.
+#[test]
+fn a_late_entry_does_not_take_the_place_of_the_tree_and_an_old_grype_still_works() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let late = r#"at="dir:${1#dir:}"; mkdir -p "${at%/*}"; echo '{"matches":[]}' > "$at"
+[ ! -f "$1" ] || exec cat "$1""#;
+    let old = r#"case "$*" in *--from*) echo 'unknown flag: --from' >&2; exit 1;; esac"#;
+    let script = r#"tree=; for a; do case "$a" in dir:/*) tree=${a#dir:};; esac; done
+[ -d "$tree" ] || { echo 'no tree' >&2; exit 125; }"#;
+    for (name, start) in [("late", late), ("old", old), ("script", script)] {
+        let dir = base.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let grype = format!(
+            "{start}\n[ -d \"${{1#dir:}}\" ] || exit 9\n{}",
+            r#"echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "-o", "out"])
+            .args(["--scan-fail-on", "high", bin])
+            .current_dir(&dir)
+            .env("PATH", fake_tools(&dir, &[("grype", &grype)]))
+            .env_remove("GRYPE_CONFIG")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {said}");
+        let found = "scan failed: 1 finding(s) at or above High";
+        assert!(said.contains(found), "{name}: {said}");
+        assert!(!said.contains("cannot stage"), "{name}: {said}");
+    }
+}
+
+// TASK-968: the archive is damaged, so more room or another try would not help.
+#[test]
+fn an_archive_that_grype_cannot_read_only_warns() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = r#"echo "[0000] TRACE cataloger returned errors cataloger=java-archive-cataloger \
+error=unable to read files from java archive: zip: not a valid zip file location=/x.jar" >&2
+echo '{"matches":[]}'"#;
+    let tools = fake_tools(tmp.path(), &[("grype", grype)]);
+    for flag in ["--scan", "--scan-fail-on=low"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", flag, "-o"])
+            .arg(tmp.path().join(flag))
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        let want = "warning: grype could not read all of an archive of the image, which can be \
+                    damaged, so the scan does not cover all files in it\n";
+        assert_eq!(said.matches(want).count(), 1, "{said}");
+    }
+}
+
+// TASK-790: the log of grype does not show that its copy of the database failed. Low room without such
+// a database fails no pack.
+#[test]
+fn a_nix_database_without_room_in_tmpdir_fails_the_scan_gate() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = r#"echo '{"matches":[]}'"#;
+    let nix = "--add-file ../db:/nix/var/nix/db/db.sqlite";
+    let other = "--add-file ../db:/var/db.sqlite";
+    std::fs::write(tmp.path().join("db"), vec![1; 12 << 20]).unwrap();
+    for (name, size, add, gate, code) in [
+        ("no-room", "10m", nix, "--scan-fail-on=low", 1),
+        ("room", "14m", nix, "--scan-fail-on=low", 0),
+        ("no-gate", "10m", nix, "--scan", 0),
+        ("no-database", "10m", other, "--scan-fail-on=low", 0),
+    ] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = fake_tools(&dir, &[("grype", grype)]);
+        let pack = format!(r#""$0" pack -n -o out --packages none {gate} {add} "$1""#);
+        let Some(out) = with_small_tmpdir(&dir, size, &path, &pack, bin) else {
+            skip_required("no unprivileged user namespace for `unshare -rm mount`");
+            return;
+        };
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{name}: {said}");
+        let refused = "too little room for grype's copy of the Nix database \
+                       /nix/var/nix/db/db.sqlite (12.6 MB)";
+        assert_eq!(said.contains(refused), code == 1, "{name}: {said}");
+    }
+}
+
+// TASK-922: a grype without `--from` gets `dir:/tree`, which it opens as a file first. With a named
+// configuration it starts in the project, and the path of the tree is known if the pack stages in the
+// output directory.
 #[test]
 fn an_entry_in_the_place_of_the_tree_is_refused() {
     let Some(bin) = small_fixture() else {
@@ -5962,7 +6068,10 @@ fn a_configuration_beside_the_project_that_is_not_read_warns() {
             .collect();
         let want = warned.iter().map(|(tool, files)| {
             let var = tool.to_uppercase();
-            format!("warning: {tool} does not read {files} in {here} unless you set {var}_CONFIG={files}")
+            format!(
+                "warning: {tool} does not read {files} in {here} unless you set {var}_CONFIG={files}, \
+                 and then it reads no other configuration, such as one in your home directory"
+            )
         });
         assert_eq!(warnings, want.collect::<Vec<_>>(), "{name}: {said}");
         // grype reads that file, but it does not start beside it.
@@ -6316,13 +6425,14 @@ fn a_failed_tool_gets_a_second_run_and_a_gate_does_not() {
     let tmp = tempfile::tempdir().unwrap();
     let syft = format!("{LOGGED}{FAKE_SYFT}");
     let once = "syft private, grype private";
-    let twice = "syft private, grype private, syft out, grype out";
+    // A grype that fails gets the arguments for an old version too.
+    let twice = "syft private, grype private, grype private, syft out, grype out";
     for (name, grype, want, calls) in [
         (
             "broken",
             format!("{LOGGED}echo no luck >&2; exit 1"),
             "error: grype failed: no luck",
-            twice,
+            "syft private, grype private, grype private, syft out, grype out, grype out",
         ),
         // The gate holds in the second run too.
         (
@@ -6351,7 +6461,7 @@ fn a_failed_tool_gets_a_second_run_and_a_gate_does_not() {
         assert_eq!(code, Some(1), "{name}: {said}");
         assert!(said.contains(want), "{name}: {said}");
         assert_eq!(called, calls, "{name}: {said}");
-        assert_eq!(said.contains("TMPDIR"), calls == twice, "{name}: {said}");
+        assert_eq!(said.contains("TMPDIR"), calls != once, "{name}: {said}");
     }
 }
 
@@ -6390,7 +6500,7 @@ fn a_pipe_gets_only_the_sbom_of_the_second_run() {
     let tools = [("syft", FAKE_SYFT), ("grype", &*grype)];
     let flags = r#"--sbom --sbom-file /dev/fd/3 --scan "$1" 3>&1 > /dev/null | cat > piped"#;
     let (_, said, calls) = pack_logged(tmp.path(), &tools, flags, bin);
-    assert_eq!(calls, "grype private, grype out", "{said}");
+    assert_eq!(calls, "grype private, grype private, grype out", "{said}");
     let piped = std::fs::read_to_string(tmp.path().join("piped")).unwrap();
     assert_eq!(piped, "{}\n", "{said}");
 }
