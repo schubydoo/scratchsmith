@@ -165,11 +165,13 @@ Install `cosign` in the job. Name the key file in `COSIGN_KEY`, put its password
 COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0.0 --sign ./app
 ```
 
-In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. This
-needs scratchsmith v2.7.4 or later: an older `install.sh` also reads `COSIGN_KEY` and can refuse a good release.
+In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. Protect
+both, so that only protected branches and tags get them. Every command of the job sees them, so do not build
+code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older `install.sh` also reads
+`COSIGN_KEY` and can refuse a good release.
 
-With this command, the tag is in the registry shortly before the signature. To add it only
-after the signature, use `jq` and [`crane`](#jenkins-and-others):
+With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
+add it only after the signature, use `jq` and [`crane`](#jenkins-and-others):
 
 ```sh
 COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app --push-untagged --sign --format json ./app > report.json

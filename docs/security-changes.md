@@ -21,7 +21,8 @@ The newest release is first. Read each group that is newer than the version that
 the first one that is not. A case that changed in more than one release is under each of them, with the
 part that changed.
 
-The text of a case names the last version with the old behavior, as in "Through 2.5.0".
+The text of a case names the last version with the old behavior, as in "Through 2.5.0", or the first with
+the new one, as in "since 2.6.0".
 
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
@@ -407,9 +408,9 @@ A file that the command names twice can get a read for each. `pack` exits `1` in
 
 - The file was written in place: the number of bytes copied, or the modification time, differs from the
   first read.
-- `pack` could not hold the file open, and the SHA-256 of the copy differs from the read. This is for
-  files past the first 256, or fewer under a low `ulimit -n`, and for an NSS module that is not also a
-  library of the program.
+- The SHA-256 of the copy differs from the read. `pack` compares it for a file that it could not hold open
+  (past the first 256, or fewer under a low `ulimit -n`), and for an NSS module that is not also a library
+  of the program.
 - The NSS modules are ones that the shipped libc cannot load.
 
 After a build that was still writing, pack again once the write is done. The refused copy is removed, so

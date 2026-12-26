@@ -79,7 +79,7 @@ To try the gates with no registry, replace the whole `--push ... --sign \` line 
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
 
-The scan gate can pass without a check of glibc, for example on Alpine or with `--packages none`. See
+The scan gate can pass without a check of the libc, for example on Alpine or with `--packages none`. See
 [What the scan gate can miss](#what-the-scan-gate-can-miss). `no-relro` accepts partial RELRO. To require full
 RELRO, use `--fail-on partial-relro`.
 

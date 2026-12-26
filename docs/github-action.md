@@ -239,7 +239,7 @@ forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks an
 need scratchsmith v2.5.0 or later.
 
 scratchsmith v2.6.0 or later rewrites the runner's workflow commands, such as `::error::`, in its
-output and in hook output, so they do nothing.
+output and in hook output, so they do nothing. A hook's `::add-mask::` line still works.
 An OCI archive [on a stream](ci.md#an-archive-on-a-stream-in-github-actions) is the exception from
 v2.6.5. With a `version` older than v2.6.0, nothing is rewritten.
 [Workflow commands in GitHub Actions](ci.md#in-ci) has the rules, and what a hook can still do.

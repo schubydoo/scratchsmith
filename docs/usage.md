@@ -452,8 +452,8 @@ the file that needs the library, with links followed, and not at the current dir
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read counts as no login, with no warning.
-4. In a job with no Docker, list the hosts in the login file. This needs `jq`. The GitLab example does not
-   install it:
+4. In a job with no Docker, list the hosts in the login file. This needs `jq`, which the GitLab example
+   does not install.
 
     ```sh
     jq '{auths: (.auths // {} | keys), credsStore, credHelpers}' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"
@@ -654,7 +654,7 @@ These sections were on this page before.
 - <a id="automate-the-pack"></a>[Automate the pack](ci.md)
 - <a id="pack-again-on-every-change"></a>[Pack again on every change](ci.md#pack-again-on-every-change)
 - <a id="run-your-own-steps-before-and-after-a-pack"></a>[Run your own steps before and after a pack](ci.md#run-your-own-steps-before-and-after-a-pack)
-- <a id="in-ci"></a>[In CI](ci.md#in-ci)
+- <a id="in-ci"></a>[Workflow commands in GitHub Actions](ci.md#in-ci)
 - <a id="the-wait-at-the-end-of-a-run-and-a-lost-last-line"></a>[The wait at the end of a run, and a lost last line](ci.md#the-wait-at-the-end-of-a-run-and-a-lost-last-line)
 - <a id="run-pack-in-a-container-the-toolbox-image"></a>[Run `pack` in a container: the `:toolbox` image](ci.md#run-pack-in-a-container-the-toolbox-image)
 - <a id="registry-certificates-in-the-from-scratch-release-image"></a>[Registry certificates in the `FROM scratch` release image](ci.md#registry-certificates-in-the-from-scratch-release-image)
