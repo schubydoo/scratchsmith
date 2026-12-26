@@ -25,7 +25,8 @@
 //! `Extra` adds what the tar builder and the entries above do not make: hard links, devices, FIFOs,
 //! PAX global headers, modes, AUFS names, overlay attributes, image names, and odd image configs. Some
 //! links aim at a folder beside the output, by a relative or an absolute path, and nothing there may
-//! change.
+//! change. If the first image holds only files, folders, symlinks and whiteouts, a small model that reads
+//! each path as it is written says which files it must have.
 //!
 //! Each input also gives one `PaxEntry`: a file or link after a PAX header of arbitrary records, also
 //! with newlines and wrong lengths. It unpacks from an image of its own, and what unpack makes of it
@@ -284,6 +285,8 @@ struct Meant {
     refused: bool,
     // It does so for an overlay attribute.
     attribute: bool,
+    // As in `Built::placed`.
+    placed: Option<(String, Node)>,
 }
 
 impl Extra {
@@ -421,11 +424,19 @@ impl Extra {
         }
         // unpack reads each entry whose name is a marker's as one, whatever its type.
         let extracted = !is_marker(&name);
+        let placed = match what {
+            What::File => Some(Node::File(body.to_vec())),
+            What::Symlink => Some(Node::Link),
+            // The node of a marker is not read.
+            What::Dir | What::Marker => Some(Node::Dir),
+            _ => None,
+        };
         let attribute = extracted && attribute.is_some_and(|(_, refused)| refused);
         Meant {
             extracted,
             refused: attribute || refused && (extracted || what == What::Marker),
             attribute,
+            placed: placed.map(|node| (name, node)),
         }
     }
 
@@ -449,6 +460,7 @@ impl Extra {
             extracted: false,
             refused: refused || is_marker(name),
             attribute: false,
+            placed: None,
         }
     }
 
@@ -649,6 +661,7 @@ struct LayerSpec {
     // the refusal comes before the layer's whiteouts delete anything.
     // Or a file whose PAX header holds a value with a newline: one that tar and Go give the same
     // name, or one of two that they name differently, which unpack must refuse.
+    // Or a file, or its whiteout, in a folder whose path is too long for one call of the kernel.
     dotdot: u8,
 }
 
@@ -667,6 +680,11 @@ struct Built {
     odd: bool,
     // One of them has an overlay attribute that unpack must refuse.
     attribute: bool,
+    // What its whiteout or its file in `deep_dir` makes of that file.
+    deep: Option<bool>,
+    // Each entry and whiteout by its stored name, in the order of the tar. `None` if it holds an entry of
+    // another type.
+    placed: Option<Vec<(String, Node)>>,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -877,20 +895,43 @@ fn put_after_pax(ar: &mut tar::Builder<Vec<u8>>, records: &[u8]) {
     put_raw_name(ar, "cut", b"");
 }
 
+// The folder of `Built::deep`. Its path alone is longer than the 4096 bytes that the kernel takes, and no
+// other entry has a name this long.
+fn deep_dir() -> String {
+    vec!["p".repeat(200); 21].join("/")
+}
+
+// An empty file, whose name goes into a GNU long name header.
+fn put_long_name(ar: &mut tar::Builder<Vec<u8>>, name: &str) {
+    let mut h = header(name.len() as u64, tar::EntryType::GNULongName);
+    h.set_cksum();
+    let _ = ar.append(&h, name.as_bytes());
+    put_raw_name(ar, "deep", b"");
+}
+
 // Build one layer's uncompressed tar from its entries, with `extras` before and after them.
 // Best-effort: a rejected entry is skipped, never fatal.
+#[allow(clippy::too_many_lines)] // one straight run: each kind of entry, then the odd ones
 fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) -> Built {
     let mut ar = tar::Builder::new(Vec::new());
     let (mut extracted, mut sparse, mut odd, mut attribute) = (0, false, false, false);
-    let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>, lead: bool, extracted: &mut usize| {
+    let (mut placed, mut deep) = (Some(Vec::new()), None);
+    let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>,
+                          lead: bool,
+                          extracted: &mut usize,
+                          placed: &mut Option<Vec<_>>| {
         for extra in extras.iter().filter(|extra| extra.leads() == lead) {
             let meant = extra.put(ar, host, near);
             *extracted += usize::from(meant.extracted);
             odd |= meant.refused;
             attribute |= meant.attribute;
+            match (placed.as_mut(), meant.placed) {
+                (Some(placed), Some(entry)) => placed.push(entry),
+                _ => *placed = None,
+            }
         }
     };
-    put_extras(&mut ar, true, &mut extracted);
+    put_extras(&mut ar, true, &mut extracted, &mut placed);
     for e in spec.entries.iter().take(12) {
         let base = rel(&e.path);
         // The name the entry is stored under, as unpack reads it.
@@ -948,9 +989,17 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         if appended.is_ok() {
             sparse |= matches!(e.kind, Kind::Sparse { .. });
             extracted += usize::from(!is_marker(&stored));
+            if let Some(placed) = &mut placed {
+                let node = match &e.kind {
+                    Kind::File(body) => Node::File(body[..body.len().min(256)].to_vec()),
+                    Kind::Symlink(_) => Node::Link,
+                    _ => Node::Dir,
+                };
+                placed.push((stored, node));
+            }
         }
     }
-    put_extras(&mut ar, false, &mut extracted);
+    put_extras(&mut ar, false, &mut extracted, &mut placed);
     let dotdot = matches!(spec.dotdot % 16, 5 | 6 | 8 | 9);
     match spec.dotdot % 16 {
         5 => put_raw_name(&mut ar, "a/../../b", b""),
@@ -958,6 +1007,14 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         7 => {
             put_after_pax(&mut ar, b"27 SCHILY.xattr.user.a=a\nb\n12 path=pax\n");
             extracted += 1;
+            placed = None;
+        }
+        // Not in `placed`, because no single path opens it.
+        10 | 11 => {
+            deep = Some(spec.dotdot % 16 == 10);
+            let file = if deep == Some(true) { "f" } else { ".wh.f" };
+            put_long_name(&mut ar, &format!("{}/{file}", deep_dir()));
+            extracted += usize::from(deep == Some(true));
         }
         8 => put_after_pax(&mut ar, b"13 comment=\n\n12 path=pax\n"),
         9 => put_after_pax(&mut ar, b"25 comment=a\n12 path=pax\n"),
@@ -974,7 +1031,124 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         dotdot,
         odd,
         attribute,
+        deep,
+        placed,
     }
+}
+
+// What the image has at a path. The value of a link does not count.
+#[derive(Clone, Debug, PartialEq)]
+enum Node {
+    File(Vec<u8>),
+    Dir,
+    Link,
+}
+
+// Each path of the image but its root.
+type Tree = BTreeMap<PathBuf, Node>;
+
+// Takes out all that lies beneath `path`, and `path` itself unless `keep`.
+fn take_out(tree: &mut Tree, path: &Path, keep: bool) {
+    tree.retain(|at, _| !at.starts_with(path) || keep && at == path);
+}
+
+// Makes `dir` and the folders above it. A file on the way is replaced if `over`. `false` if a link, or a file
+// that stays, is on the way.
+fn make_dirs(tree: &mut Tree, dir: &Path, over: bool) -> bool {
+    let mut at = PathBuf::new();
+    for part in dir {
+        at.push(part);
+        match tree.get(&at) {
+            Some(Node::Dir) => {}
+            Some(Node::Link) => return false,
+            Some(Node::File(_)) if !over => return false,
+            _ => _ = tree.insert(at.clone(), Node::Dir),
+        }
+    }
+    true
+}
+
+// The image after one more layer, if unpack takes that layer. This reads each path as it is written: a
+// whiteout never deletes what a link leads to, also if the layer replaces that link. `None` if an entry lies
+// beneath a file or link that is there when it comes.
+fn with_layer(mut tree: Tree, placed: Vec<(String, Node)>) -> Option<Tree> {
+    let plain = |name: &str| -> PathBuf {
+        let parts = Path::new(name).components();
+        parts
+            .filter(|part| matches!(part, Component::Normal(_)))
+            .collect()
+    };
+    let placed = placed.into_iter().map(|(name, node)| (plain(&name), node));
+    let (markers, entries): (Vec<_>, Vec<_>) = placed.partition(|(path, _)| is_marker(path));
+    let markers: Vec<_> = markers
+        .iter()
+        .filter_map(|(path, _)| {
+            let name = path.file_name()?.as_bytes().strip_prefix(b".wh.")?;
+            let file = (name != b".wh..opq").then(|| path.with_file_name(OsStr::from_bytes(name)));
+            Some((path.parent()?, file))
+        })
+        .collect();
+    for (dir, _) in markers.iter().filter(|(_, file)| file.is_none()) {
+        take_out(&mut tree, dir, true);
+    }
+    for (dir, _) in &markers {
+        // Beneath a link, the layer has an entry for the folder.
+        make_dirs(&mut tree, dir, true);
+    }
+    for file in markers.iter().filter_map(|(_, file)| file.as_ref()) {
+        take_out(&mut tree, file, false);
+    }
+    for (path, node) in entries {
+        if !make_dirs(&mut tree, path.parent()?, false) {
+            return None;
+        }
+        if node != Node::Dir || tree.get(&path) != Some(&Node::Dir) {
+            take_out(&mut tree, &path, false);
+            tree.insert(path, node);
+        }
+    }
+    Some(tree)
+}
+
+// What lies in `dir`, a folder of the output `out`.
+fn read_tree(out: &Path, dir: &Path, tree: &mut Tree) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        let node = if kind.is_dir() {
+            read_tree(out, &path, tree)?;
+            Node::Dir
+        } else if kind.is_symlink() {
+            Node::Link
+        } else {
+            // A layer can close a file to its owner.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            Node::File(std::fs::read(&path)?)
+        };
+        let rel = path.strip_prefix(out).unwrap_or(&path);
+        tree.insert(rel.to_path_buf(), node);
+    }
+    Ok(())
+}
+
+// Whether unpack says that it could not make the folder of a whiteout.
+fn left_out(warning: &str) -> bool {
+    warning.starts_with("unpack left out directories ")
+}
+
+fn assert_tree(expect: &Expect, warnings: &[String], out: &Path) {
+    // No single path opens the folders of `deep_dir`.
+    let Some(want) = expect.tree.as_ref().filter(|_| expect.deep.is_none()) else {
+        return;
+    };
+    if warnings.iter().any(|w| left_out(w)) {
+        return;
+    }
+    let mut tree = Tree::new();
+    // The folders can be closed too.
+    open_up(out).expect("the output opens");
+    read_tree(out, out, &mut tree).expect("the output is readable");
+    assert_eq!(&tree, want, "the image has other files");
 }
 
 // A GNU sparse entry: `data` at `offset`, and a hole up to `real` bytes. The map ends with a
@@ -1030,6 +1204,10 @@ struct Expect {
     unparsed: bool,
     // A folder can be closed to its owner.
     closed: bool,
+    // Whether it has the file in `deep_dir`, if a layer is about that file.
+    deep: Option<bool>,
+    // The files of the first image, if each layer holds only files, folders, symlinks and whiteouts.
+    tree: Option<Tree>,
 }
 
 // How many layers the first image has at most, and how many extras an input has.
@@ -1287,6 +1465,9 @@ fn put_layers(
         expect.extracted += built.extracted;
         expect.attribute |= built.attribute;
         expect.refused |= built.sparse || built.dotdot || built.odd || layer.trail % 16 == 3;
+        expect.deep = built.deep.or(expect.deep);
+        let tree = expect.tree.take().zip(built.placed);
+        expect.tree = tree.and_then(|(tree, placed)| with_layer(tree, placed));
         let tar = built.tar;
         diff_ids.push(format!("sha256:{}", hex(Sha256::digest(&tar))));
         let (bytes, media) = match layer.media {
@@ -1319,7 +1500,10 @@ fn put_layers(
 // Assemble the OCI-layout tarball (oci-layout + index.json + blobs) into `out`. Links to the host
 // lead to `host`.
 fn build_archive(spec: &Spec, host: &str) -> (Vec<u8>, Expect) {
-    let mut expect = Expect::default();
+    let mut expect = Expect {
+        tree: Some(Tree::new()),
+        ..Expect::default()
+    };
     let extras = &spec.extras[..spec.extras.len().min(MAX_EXTRAS)];
     expect.closed = extras
         .iter()
@@ -1493,7 +1677,7 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
-        || warning.starts_with("unpack left out directories ")
+        || left_out(warning)
 }
 
 // The number of files that `unpack` reports without a platform, or its error. The outer error is the
@@ -1508,6 +1692,12 @@ fn sound_for_extras(spec: &mut Spec) {
     }
     spec.manifest_is_index = false;
     spec.drop_first_digest = 0;
+    // `open_up` cannot open closed folders at the long path.
+    for layer in &mut spec.layers {
+        if matches!(layer.dotdot % 16, 10 | 11) {
+            layer.dotdot = 0;
+        }
+    }
     if !sound_layout(spec) {
         spec.tamper |= 1;
         (spec.sparse_index, spec.second_index, spec.docker_manifest) = (0, 0, 0);
@@ -1589,6 +1779,34 @@ fn whiteout_dirs(spec: &Spec) -> Vec<String> {
     plain.chain(opaque).filter(kept).collect()
 }
 
+// The folder of the file, or of its whiteout, is there too.
+fn assert_deep(expect: &Expect, warnings: &[String], out: &Path) {
+    let Some(want) = expect
+        .deep
+        .filter(|_| warnings.iter().all(|w| !left_out(w)))
+    else {
+        return;
+    };
+    let mut dir = std::fs::File::open(out).expect("the output opens");
+    let below =
+        |dir: &std::fs::File, name: &str| format!("/proc/self/fd/{}/{name}", dir.as_raw_fd());
+    for part in deep_dir().split('/') {
+        dir = std::fs::File::open(below(&dir, part)).expect("the long path is there");
+    }
+    let there = std::fs::symlink_metadata(below(&dir, "f")).is_ok();
+    assert_eq!(there, want, "the file at the long path");
+}
+
+fn assert_whiteout_dirs(spec: &Spec, out: &Path) {
+    for dir in whiteout_dirs(spec) {
+        let kind = std::fs::symlink_metadata(out.join(&dir)).map(|m| m.is_dir());
+        assert!(
+            matches!(kind, Ok(true)),
+            "{dir} of a whiteout is no directory: {kind:?}"
+        );
+    }
+}
+
 // Unpack into the first folder of `to`, and with a platform into the second.
 fn unpack_and_check(
     spec: &Spec,
@@ -1624,13 +1842,9 @@ fn unpack_and_check(
                  manifest, or the config names no layers"
             );
             report.warnings.iter().for_each(|w| assert_one_line(w));
-            for dir in whiteout_dirs(spec) {
-                let kind = std::fs::symlink_metadata(to[0].join(&dir)).map(|m| m.is_dir());
-                assert!(
-                    matches!(kind, Ok(true)),
-                    "{dir} of a whiteout is no directory: {kind:?}"
-                );
-            }
+            assert_whiteout_dirs(spec, to[0]);
+            assert_deep(expect, &report.warnings, to[0]);
+            assert_tree(expect, &report.warnings, to[0]);
             Ok(report.files)
         }
     };
@@ -2211,6 +2425,12 @@ fn only(extras: Vec<Extra>) -> Spec {
     }
 }
 
+fn layers_that_unpack() {
+    whiteouts_over_a_lower_layer_unpack();
+    a_whiteout_beneath_a_replaced_link_unpacks();
+    a_long_path_unpacks();
+}
+
 // Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links
 // that lead to the host.
 fn before_the_first_run() {
@@ -2321,7 +2541,7 @@ fn before_the_first_run() {
         };
         assert!(right, "{expected:?} expected, not {outcome:?}: {spec:?}");
     }
-    whiteouts_over_a_lower_layer_unpack();
+    layers_that_unpack();
     a_sound_pax_entry_unpacks();
     odd_paths_match();
 }
@@ -2360,6 +2580,44 @@ fn whiteouts_over_a_lower_layer_unpack() {
     assert_eq!(whiteout_dirs(&spec).len(), 5);
     let outcome = run(&spec).expect("the target's own files");
     assert_eq!(outcome, Ok(3));
+}
+
+// A file at a path that is too long for one call, its whiteout, and a whiteout alone.
+fn a_long_path_unpacks() {
+    for (kinds, files) in [(&[10][..], 1), (&[10, 11], 1), (&[11], 0)] {
+        let mut spec = only(Vec::new());
+        let layer = |dotdot: &u8| LayerSpec {
+            entries: Vec::new(),
+            media: Media::Tar,
+            split: 0,
+            trail: 0,
+            dotdot: *dotdot,
+        };
+        spec.layers = kinds.iter().map(layer).collect();
+        assert_eq!(run(&spec).expect("the target's own files"), Ok(files));
+    }
+}
+
+// The first layer has the link `d` to the folder `a`. The second one replaces it with a folder, in which its
+// whiteout deletes nothing, so `a/b` stays. `run` compares the files.
+fn a_whiteout_beneath_a_replaced_link_unpacks() {
+    let extra = |what, at, to, how| Extra { what, at, to, how };
+    let spec = only(vec![
+        extra(0, 0x08, 0, 0x10),
+        extra(2, 0x02, 0, 1),
+        extra(0x11, 0x02, 0, 0),
+        extra(0x18, 0x02, 8 << 2, 0),
+    ]);
+    let (_, expect) = build_archive(&spec, "/host");
+    let tree = expect.tree.expect("a tree of plain entries");
+    let want = [
+        ("a", Node::Dir),
+        ("a/a", Node::File(vec![0x10])),
+        ("d", Node::Dir),
+    ];
+    let want = want.map(|(path, node)| (PathBuf::from(path), node));
+    assert_eq!(tree, Tree::from(want));
+    assert_eq!(run(&spec).expect("the target's own files"), Ok(3));
 }
 
 // Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short
