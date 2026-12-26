@@ -33,12 +33,16 @@ name: Release
 # admin turns that policy off, starts the workflow FROM THE TAG (the "Use workflow from" picker
 # lists tags), and turns the policy on again. If this file itself needs the fix, publish a new
 # release.
-# On an OLDER release, the image and toolbox jobs move :latest, :toolbox, :X.Y and :X.Y-toolbox back
-# to it. The docker-hub jobs then do the same on Docker Hub, unless the version tag is there already:
-# Docker Hub refuses the new digest of a rebuild for it, and the job fails before the other tags.
-# Afterwards, point each moved tag at its newest version again, as in `docker buildx imagetools create
-# --tag <image>:latest <image>:<version>` (<version>-toolbox for the toolbox tags). Do not re-run the
-# newest release for that: Docker Hub refuses that rebuild too.
+# On an OLDER release, the image and toolbox jobs leave :latest and :toolbox alone, and move :X.Y and
+# :X.Y-toolbox only for the newest release of that X.Y line (scripts/floating_tags.py). The docker-hub
+# jobs copy the same tags. If the version tag is on Docker Hub already, they fail before the
+# other tags: Docker Hub refuses the new digest of a rebuild for it.
+# The tags v2.7.6 and older hold a copy of this file without that check, so a run for one of them
+# moves the tags back on GHCR. Docker Hub stays as it is: it has each version from v2.7.0 on, and
+# older copies of this file have no docker-hub job. Afterwards, point each moved tag at its newest
+# version again, as in `docker buildx imagetools create --tag <image>:latest <image>:<version>`
+# (<version>-toolbox for the toolbox tags). Do not re-run the newest release for that: Docker Hub
+# refuses that rebuild too.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard Pinned-Dependencies), and the images that build the release images (BuildKit,
@@ -95,9 +99,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Release download, the check of its signature and hashes, dist/ layout, buildx, cosign and the
-      # GHCR login. Shared with the toolbox job below, which repeated every line of it.
+      # The floating tags that this release may move, its download, the check of its signature and
+      # hashes, dist/ layout, buildx, cosign and the GHCR login. Shared with the toolbox job below.
       - uses: $/.github/actions/release-image-setup
+        id: setup
         with:
           ghcr-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Image tags
@@ -105,12 +110,12 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
-          # flavor.latest defaults to `auto`: :latest is emitted for a stable semver tag only. A
-          # pre-release (v2.6.0-rc.1) gets just its own version tag: never :latest, and never
-          # :X.Y, which metadata-action leaves out for a pre-release.
+          # Only the newest release moves :latest, and only the newest of its line moves :X.Y. A
+          # pre-release (v2.6.0-rc.1) gets just its own version tag.
+          flavor: latest=${{ steps.setup.outputs.latest }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.setup.outputs.minor }}
       - name: Smoke-run the amd64 image before publishing
         # Build the amd64 leg locally (load, no push) and actually run the binary,
         # so a broken image can't be pushed, tagged :latest, and signed. buildx
@@ -200,6 +205,7 @@ jobs:
       # Same shared setup as the image job. qemu: true because this image's arm64 leg RUNs
       # `apk add`, where the FROM scratch image is COPY-only.
       - uses: $/.github/actions/release-image-setup
+        id: setup
         with:
           ghcr-token: ${{ secrets.GITHUB_TOKEN }}
           qemu: "true"
@@ -209,12 +215,12 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           # Distinct `-toolbox` tags; never :latest (that's the scratch image). The floating
-          # :toolbox moves only for a vX.Y.Z release, never for a pre-release (TASK-407).
+          # :toolbox moves as :latest does, so never for a pre-release (TASK-407).
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}},suffix=-toolbox
-            type=semver,pattern={{major}}.{{minor}},suffix=-toolbox
-            type=raw,value=toolbox,enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{major}}.{{minor}},suffix=-toolbox,enable=${{ steps.setup.outputs.minor }}
+            type=raw,value=toolbox,enable=${{ steps.setup.outputs.latest }}
       - name: Smoke-run the amd64 toolbox before publishing
         # Build the amd64 leg locally (load, no push) and run a real daemonless pack inside it,
         # so a broken toolbox can't be pushed and signed. buildx caches the layers for the
