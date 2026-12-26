@@ -35,10 +35,10 @@ env:
 jobs:
   changes:
     # Can this PR change the program? A PR that touches only docs, other workflows, the formula and
-    # the like skips the jobs that build and test it, and runs repo-file-tests instead (TASK-945).
-    # The path list is in the script. A `paths:` filter on the workflow is no option: the required
-    # check would then never report. If this job fails, the jobs that need it skip, and
-    # ci-required-checks is red.
+    # the like skips the jobs that build and test it and the check of the release tarballs, and
+    # runs repo-file-tests instead (TASK-945). The path list is in the script. A `paths:` filter on
+    # the workflow is no option: the required check would then never report. If this job fails, the
+    # jobs that need it skip, and ci-required-checks is red.
     name: what the PR changes
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -584,9 +584,14 @@ jobs:
           TAG: v2.7.5
         run: |
           set -euo pipefail
-          gh release download "$TAG" --repo schubydoo/scratchsmith --dir "$RUNNER_TEMP/release" \
-            --pattern 'scratchsmith-*.tar.gz' --pattern checksums.txt \
-            --pattern checksums.txt.sigstore.json
+          # gh has no retry of its own.
+          for delay in 5 10 20 40 stop; do
+            gh release download "$TAG" --repo schubydoo/scratchsmith --dir "$RUNNER_TEMP/release" \
+              --clobber --pattern 'scratchsmith-*.tar.gz' --pattern checksums.txt \
+              --pattern checksums.txt.sigstore.json && break
+            [ "$delay" != stop ] || { echo "::error::could not download $TAG"; exit 1; }
+            sleep "$delay"
+          done
           # A run in a fork has another repository name, and the fork did not sign this release.
           GITHUB_REPOSITORY=schubydoo/scratchsmith \
             scripts/test-verify-release-tarballs.sh "$TAG" "$RUNNER_TEMP/release"

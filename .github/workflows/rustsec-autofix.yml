@@ -3,15 +3,16 @@ name: RustSec lockfile autofix
 # Every 6 hours: audit Cargo.lock (fuzz/ shares it) against RustSec, and open a PR that
 # bumps each vulnerable or yanked crate within its semver range (scripts/rustsec_autofix.py).
 # It auto-merges when it fixes an advisory in a crate that the scratchsmith package reaches
-# (scripts/shipped_lock.py), but only once each other version it moves to is MIN_AGE_DAYS old
-# (TASK-881), and never after a person turned its auto-merge off (TASK-765). A PR that fixes only
-# yanks waits for a person, because a crate's publisher chooses when to yank (TASK-320). It is not
-# even opened while a version it moves to is younger than MIN_AGE_DAYS on crates.io (TASK-398), so
-# a release published to go with a yank can be looked at first. deny.toml denies yanked crates, so a yank turns every
-# PR with code red (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only
-# advisories in fuzz-only crates opens at once but also waits for a person: its update can move
-# a crate that ships. cargo audit reads the shared lock, so a fuzz-only vulnerability keeps
-# every PR with code red until it merges.
+# (scripts/shipped_lock.py), but only once each other version it adds is MIN_AGE_DAYS old
+# (TASK-881), and never while a person holds it, by turning its auto-merge off or making it a
+# draft (TASK-765). A PR that fixes only yanks waits for a person, because a crate's publisher
+# chooses when to yank (TASK-320). It is not even opened while a version it moves to is younger
+# than the script's MIN_AGE_DAYS on crates.io (TASK-398), so a release published to go with a yank
+# can be looked at first. deny.toml denies yanked crates, so a yank turns every PR with code red
+# (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only advisories in
+# fuzz-only crates opens at once but also waits for a person: its update can move a crate that
+# ships. cargo audit reads the shared lock, so a fuzz-only vulnerability keeps every PR with code
+# red until it merges.
 # The short interval bounds the red time after it.
 #
 # Renovate cannot cover this. Its OSV alerts see direct deps only, so a crate pinned only in
@@ -173,15 +174,17 @@ jobs:
           git commit -m "$title"
           auto_merge="$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")"
           waits="$(jq -r '.waits' "$RUNNER_TEMP/rustsec/summary.json")"
-          # A person who turned auto-merge off on the open PR keeps it off, also when this run
-          # pushes a new tree (TASK-765). Look before the push, so that a failure pushes nothing.
+          # A person who turned auto-merge off on the open PR, or made it a draft, keeps it off, also
+          # when this run pushes a new tree (TASK-765). Look before the push, so that a failure
+          # pushes nothing.
           if [ -n "$existing" ] && [ "$auto_merge" = true ]; then
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$existing/events" \
               > "$RUNNER_TEMP/rustsec/events.json"
-            held_by="$(python3 scripts/rustsec_autofix.py --held-by "$RUNNER_TEMP/rustsec/events.json")"
-            if [ -n "$held_by" ]; then
+            draft="$(gh pr view --repo "$GITHUB_REPOSITORY" "$existing" --json isDraft --jq .isDraft)"
+            hold="$(python3 scripts/rustsec_autofix.py --hold "$RUNNER_TEMP/rustsec/events.json" "$draft")"
+            if [ -n "$hold" ]; then
               auto_merge=false
-              waits="$held_by turned it off, so the PR waits for a person to merge it"
+              waits="$hold, so it waits for a person"
             fi
           fi
           # One API call sets the title and the body, so a PR body with the marker of this

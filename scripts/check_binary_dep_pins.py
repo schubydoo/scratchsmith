@@ -30,7 +30,8 @@ never passes. Stdlib only: the postUpgradeTask runs a bare ``python3`` with no v
 Ported from clauster's ``scripts/check_binary_dep_pins.py`` (the workflow-pin half only).
 
 Exit codes: ``0`` every pin matches (or, with ``--fix``, now matches); ``1`` a pin is stale
-(verify mode), its hash is wrong for its own version, or it could not be fetched, located, parsed, or verified.
+(verify mode), its hash is wrong for its own version, or it could not be fetched, located, parsed,
+or verified.
 """
 
 from __future__ import annotations

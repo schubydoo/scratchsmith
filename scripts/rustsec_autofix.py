@@ -2,7 +2,7 @@
 """Lockfile-only fix for RustSec advisories and yanked crates, for rustsec-autofix.yml.
 
 Usage: rustsec_autofix.py <out_dir>
-       rustsec_autofix.py --held-by <events.json>
+       rustsec_autofix.py --hold <events.json> <is draft: true or false>
 
 For the workspace lockfile (Cargo.lock, which fuzz/ shares) it runs `cargo audit`, then
 `cargo update -p <crate>@<locked version> --recursive` for every vulnerable, unsound or
@@ -22,19 +22,19 @@ A lockfile in which the update fixed nothing is restored, so it never makes a PR
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json` ({"fixed": [...], "remaining":
 [...], "held": [...], "min_age_days": int, "aged": [...], "young": [...], "auto_merge": bool,
-"waits": str}; a yank shows as `yanked:<crate>@<version>`). `waits` says why `auto_merge` is false.
-`aged` lists each version a yank-only update that passed the age
-check moves to, with its publish time and age in days.
+"waits": str}; a yank shows as `yanked:<crate>@<version>`). `waits` says why an update that opens a
+PR does not auto-merge, and is empty otherwise. `aged` lists each version a yank-only update that
+passed the age check moves to, with its publish time and age in days.
 
 A shipped fix is an advisory fix in a crate that the scratchsmith package reaches in Cargo.lock
 (shipped_lock.py), the set the release SBOM lists. Only a shipped fix auto-merges and writes
 `.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later run never
 overwrites an unreleased fragment from an earlier one. An update with a shipped fix
-auto-merges, and takes any other fix in the same lockfile with it, unless it also moves another
-crate to a version younger than MIN_AGE_DAYS (TASK-881). Then its PR opens at once, `young` lists
-those versions, and `auto_merge` is false until a later run finds them old enough. The crate with
-the advisory does not count: its fix is often new, and must not wait. `auto_merge` is also false for
-an update with no shipped fix, which then waits for a person. Its other fixes are:
+auto-merges, and takes any other fix in the same lockfile with it, unless it also adds another
+version younger than MIN_AGE_DAYS (TASK-881). Then its PR opens at once, `young` lists those
+versions, and `auto_merge` is false until a later run finds them old enough. The version that
+replaces the affected one does not count: a fix is often new, and must not wait. `auto_merge` is
+also false for an update with no shipped fix, which then waits for a person. Its other fixes are:
 - A yank: a crate's publisher can yank a version at will and so pick when this job moves the
   lockfile, onto a release no person has looked at (TASK-320, decision-076).
 - An advisory in a crate that only the fuzz harness uses (libfuzzer-sys): fuzz/ never ships,
@@ -46,8 +46,9 @@ go with a yank has time to be looked at first (TASK-398, decision-082). A held y
 in `held` with the day it clears. An update with any advisory fix is never held back, nor are the
 yanks in its lockfile. A yank alone writes no fragment: it is no security fix.
 
-`--held-by` reads the issue events of the open PR (`gh api --paginate --slurp`) and prints who holds
-its auto-merge off, or nothing. The workflow then leaves it off (TASK-765).
+`--hold` reads the issue events of the open PR (`gh api --paginate --slurp`) and prints why a person
+holds its auto-merge off, or nothing. The workflow then leaves it off (TASK-765). A draft PR is a
+hold too, because nobody can turn off an auto-merge that was never on.
 """
 
 import datetime
@@ -203,6 +204,21 @@ def held_by(events: list[dict]) -> str | None:
     return None if who == BOT else who
 
 
+def hold(events: list[dict], draft: bool) -> str:
+    """Why a person holds the auto-merge of the PR off, or an empty string if nobody does."""
+    if draft:
+        return "the PR is a draft"
+    who = held_by(events)
+    return f"{who} turned it off" if who else ""
+
+
+def line(version: str) -> tuple[str, ...]:
+    """The part of a version that a compatible update keeps: 1 of 1.2.3, 0.2 of 0.2.3."""
+    parts = version.split("+")[0].split("-")[0].split(".")
+    first = next((i for i, part in enumerate(parts) if part != "0"), len(parts) - 1)
+    return tuple(parts[: first + 1])
+
+
 def row(ws: pathlib.Path, v: dict) -> dict:
     return {
         "workspace": str(ws),
@@ -213,12 +229,12 @@ def row(ws: pathlib.Path, v: dict) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] == "--held-by":
+    if len(sys.argv) == 4 and sys.argv[1] == "--hold" and sys.argv[3] in ("true", "false"):
         pages = json.loads(pathlib.Path(sys.argv[2]).read_text())
-        print(held_by([event for page in pages for event in page]) or "")
+        print(hold([event for page in pages for event in page], sys.argv[3] == "true"))
         return
     if len(sys.argv) != 2:
-        die("usage: rustsec_autofix.py <out_dir> | --held-by <events.json>")
+        die("usage: rustsec_autofix.py <out_dir> | --hold <events.json> <true|false>")
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
 
@@ -295,8 +311,13 @@ def main() -> None:
                     r["young"] = young
                 held += ws_rows
                 ws_rows = []
-        elif named := {r["crate"] for r in ws_rows if is_shipped_fix(r, ships)}:
-            added = {(n, v) for n, v in locked_after - locked_before if n not in named}
+        elif replaced := {
+            (r["crate"], line(r["from"])) for r in ws_rows if is_shipped_fix(r, ships)
+        }:
+            # Another major of the same crate replaces nothing, so it counts.
+            added = {
+                (n, v) for n, v in locked_after - locked_before if (n, line(v)) not in replaced
+            }
             young, clears, _ = too_new(added, now)
             if young:
                 riders += young
@@ -343,7 +364,8 @@ def main() -> None:
             "",
             (
                 f"This update does not merge by itself yet: {waits}, if no newer version comes "
-                "in and no person turned it off. You can check the versions and merge it now."
+                "in. You can check the versions and merge it now. To stop it from merging by "
+                "itself, convert this PR to a draft."
             ),
         ]
     if fixed and not reviewed:

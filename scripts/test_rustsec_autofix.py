@@ -4,7 +4,6 @@ import contextlib
 import datetime
 import io
 import json
-import os
 import pathlib
 import subprocess
 import tempfile
@@ -16,13 +15,14 @@ import rustsec_autofix
 BEFORE = {"scratchsmith": "1.0.0", "rustls": "0.23.1", "ring": "0.17.1", "harness-only": "0.4.1"}
 
 
-def lock(versions: dict[str, str]) -> str:
-    """A Cargo.lock in which scratchsmith reaches every crate but harness-only."""
+def lock(versions: dict[str, str], extra: tuple[tuple[str, str], ...] = ()) -> str:
+    """A Cargo.lock in which scratchsmith reaches every crate but harness-only and `extra`."""
     text = "version = 4\n"
-    for name, version in versions.items():
+    for name, version in [*versions.items(), *extra]:
         text += f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
         if name == "scratchsmith":
-            text += 'dependencies = ["rustls", "ring"]\n'
+            ring = f"ring {versions['ring']}" if extra else "ring"
+            text += f'dependencies = ["rustls", "{ring}"]\n'
     return text
 
 
@@ -34,16 +34,21 @@ def finding(crate: str, advisory: str | None) -> dict:
 
 
 class AutoMerge(unittest.TestCase):
-    def run_update(self, findings: list[dict], after: dict, ages: dict) -> tuple[dict, str]:
-        """Run main() on an update to `after`, whose new versions are `ages` days old."""
+    def run_update(
+        self, findings: list[dict], after: dict, ages: dict, extra: tuple = ()
+    ) -> tuple[dict, str]:
+        """Run main() on an update to `after` that also adds the entries `extra`.
+
+        `ages` holds the days since the release of each crate whose age may be looked up.
+        """
         now = datetime.datetime.now(datetime.timezone.utc)
 
         def published(name: str, version: str) -> datetime.datetime | None:
-            self.assertEqual(version, after[name])
+            self.assertIn((name, version), [*after.items(), *extra])
             return None if ages[name] is None else now - datetime.timedelta(days=ages[name])
 
         def cargo_update(cmd: list[str], **_) -> subprocess.CompletedProcess:
-            pathlib.Path("Cargo.lock").write_text(lock(BEFORE | after))
+            pathlib.Path("Cargo.lock").write_text(lock(BEFORE | after, extra))
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         with (
@@ -59,8 +64,8 @@ class AutoMerge(unittest.TestCase):
             rustsec_autofix.main()
             summary = json.loads(pathlib.Path("out/summary.json").read_text())
             body = pathlib.Path("out/body.md").read_text()
-            # The fix is there in every case, so the workflow opens a PR at once.
-            moved = pathlib.Path("Cargo.lock").read_text() == lock(BEFORE | after)
+            # Unless the update is held, the fix is there, so the workflow opens a PR at once.
+            moved = pathlib.Path("Cargo.lock").read_text() == lock(BEFORE | after, extra)
             self.assertEqual(moved, not summary["held"])
         return summary, body
 
@@ -75,6 +80,28 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual(summary["young"], ["ring 0.17.2"])
         self.assertIn("ring 0.17.2", summary["waits"])
         self.assertIn("does not merge by itself yet", body)
+        self.assertIn("convert this PR to a draft", body)
+
+    def test_a_young_second_major_of_the_fixed_crate_turns_auto_merge_off(self):
+        summary, _ = self.run_update(
+            [finding("ring", "RUSTSEC-2026-0001")],
+            {"ring": "0.17.2"},
+            {"ring": 1},
+            extra=(("ring", "0.18.0"),),
+        )
+        self.assertIs(summary["auto_merge"], False)
+        # The version that replaces the affected one is as young, and does not count.
+        self.assertEqual(summary["young"], ["ring 0.18.0"])
+
+    def test_the_part_that_a_compatible_update_keeps(self):
+        for version, want in [
+            ("1.2.3", ("1",)),
+            ("0.17.2", ("0", "17")),
+            ("0.0.3", ("0", "0", "3")),
+            ("0.0.0", ("0", "0", "0")),
+            ("2.0.0-rc.1+build", ("2",)),
+        ]:
+            self.assertEqual(rustsec_autofix.line(version), want)
 
     def test_an_unknown_age_counts_as_young(self):
         summary, _ = self.run_update(
@@ -143,15 +170,27 @@ class HeldBy(unittest.TestCase):
             with self.subTest(events=events):
                 self.assertEqual(rustsec_autofix.held_by(events), want)
 
-    def test_the_command_reads_every_page(self):
+    def command(self, pages: list[list[dict]], draft: str) -> str:
         with tempfile.TemporaryDirectory() as tmp:
-            pages = os.path.join(tmp, "events.json")
-            pathlib.Path(pages).write_text(json.dumps([[event(ON, BOT)], [event(OFF, "person")]]))
+            file = pathlib.Path(tmp, "events.json")
+            file.write_text(json.dumps(pages))
             out = io.StringIO()
-            argv = ["rustsec_autofix.py", "--held-by", pages]
+            argv = ["rustsec_autofix.py", "--hold", str(file), draft]
             with mock.patch.object(rustsec_autofix.sys, "argv", argv), contextlib.redirect_stdout(out):
                 rustsec_autofix.main()
-        self.assertEqual(out.getvalue(), "person\n")
+        return out.getvalue().strip()
+
+    def test_the_command_reads_every_page(self):
+        pages = [[event(ON, BOT)], [event(OFF, "person")]]
+        self.assertEqual(self.command(pages, "false"), "person turned it off")
+
+    def test_a_draft_is_a_hold_also_when_auto_merge_was_never_on(self):
+        self.assertEqual(self.command([[]], "true"), "the PR is a draft")
+        self.assertEqual(self.command([[]], "false"), "")
+
+    def test_an_unknown_draft_state_stops_the_run(self):
+        with self.assertRaises(SystemExit):
+            self.command([[]], "")
 
 
 if __name__ == "__main__":

@@ -316,8 +316,9 @@ also these:
 
 - an MSRV build, coverage (**≥ 90%** of lines) and `cargo audit`
 - the build of the static musl binary
-- ShellCheck on `install.sh` and `scripts/*.sh`, an install of the latest release with it through curl and through
-  wget, and a test that it refuses a missing or bad signature bundle
+- ShellCheck on `install.sh` and `scripts/*.sh`
+- an install of the latest release with `install.sh` through curl and through wget, and a test that
+  it refuses a missing or bad signature bundle
 - the check of the release tarballs, on a published release and on tampered copies of it
 - the unit tests of the Python scripts: `python3 -m unittest discover -s scripts`
 - clippy on the fuzz targets (see `fuzz/README.md`)
@@ -337,9 +338,10 @@ Where one of the scripts cannot be sure, it only warns. Any other fault fails th
 ### What a PR without code skips
 
 A PR that changes only files such as docs, the Homebrew formula or a workflow other than `ci.yml` cannot
-change the program. For it, CI skips the jobs that build, test and audit the program, and
-clippy, rustfmt and rustdoc. It still runs the scripts, the spell check, the `install.sh` and `usage diff (CLI contract)`
-jobs, and the Rust tests that read such files (the `repo-file-tests` job).
+change the program. For it, CI skips the jobs that build, test and audit the program, the check of the
+release tarballs, and clippy, rustfmt and rustdoc. It still runs the scripts, the spell check, the
+`install.sh` and `usage diff (CLI contract)` jobs, and the Rust tests that read such files (the
+`repo-file-tests` job).
 
 `scripts/ci_scope.py` holds the list of those files. Every other path counts as code. So do `ci.yml`, the
 local actions and `scripts/`. If the script fails, `ci required checks passed` fails too.

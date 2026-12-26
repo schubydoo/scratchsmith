@@ -58,7 +58,7 @@ want "a signature by another repository" 1 "signed, but not by the release workf
 want "no network" 1 "cosign could not check the signature" \
   HTTPS_PROXY=http://127.0.0.1:1 TUF_ROOT="$work/tuf"
 
-# Everything the script runs but cosign.
+# All that the script needs before it looks for cosign.
 mkdir "$work/bin"
 for tool in bash env; do ln -s "$(command -v "$tool")" "$work/bin/"; done
 want "no cosign" 1 "cosign is not installed" PATH="$work/bin"
