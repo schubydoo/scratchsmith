@@ -2832,7 +2832,7 @@ fn expanded_max(root: &Path) -> usize {
 #[derive(Clone, Default)]
 struct Entries {
     joined: Option<String>,
-    // Those for `Reading::twice` second. Each made once, for the first name that needs it.
+    // Those for `Reading::twice` second. Each made once, when the walk first goes over the list.
     places: [OnceCell<Places>; 2],
 }
 
@@ -2903,8 +2903,8 @@ impl Entries {
     }
 }
 
-/// The RPATH or the RUNPATH of one glibc object, as the file has it. The walk makes each directory
-/// when it reads it, because a list of 1 MiB can expand to gigabytes.
+/// The RPATH or the RUNPATH of one glibc object, as the file has it. The walk makes one directory
+/// at a time and keeps none, because a list of 1 MiB can expand to gigabytes.
 #[derive(Clone, Default)]
 struct SearchPath {
     owner: PathBuf,
