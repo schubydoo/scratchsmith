@@ -54,7 +54,7 @@ jobs:
           # Full history: the ownership check walks the autofix branch back to main.
           fetch-depth: 0
           persist-credentials: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-audit
       - name: Audit and update the lockfiles
@@ -64,7 +64,7 @@ jobs:
       # its CI, and the default token can't push a branch under branch protection.
       - name: Mint scratchsmith-ci App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
           private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
