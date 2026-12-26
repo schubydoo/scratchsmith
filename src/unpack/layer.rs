@@ -9,9 +9,9 @@ use super::scan::{
 };
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, make_dir, make_dir_in_root, open_dir_handle, open_dir_in_root,
-    open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root, Walk, Walked,
-    AUFS_DIRS,
+    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, open_dir_handle,
+    open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root,
+    Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -517,9 +517,9 @@ impl Extraction<'_> {
         let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
-            let target = hard_link_in_root(root, e, path, at)?;
+            let (target, file) = hard_link_in_root(root, e, path, at)?;
             self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
-            link_mode(e, at, &target, setid, applied)?;
+            link_mode(e, &image, &target, &file, setid, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else if kind.is_dir() {
             put_dir(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
@@ -699,14 +699,16 @@ fn replace_existing(
 }
 
 // A hard link's target is walked inside the image too, and the link is made between the two
-// opened parents. linkat never follows a symlink, as link(2) does not.
+// opened parents. linkat never follows a symlink, as link(2) does not. Returns the target's path in the
+// image, and a handle to the file there, opened before the link: by the link's name, `link_mode` could
+// reach a file that another user put in its place.
 fn hard_link_in_root<R: Read>(
     root: Root<'_>,
     e: &mut tar::Entry<'_, R>,
     path: &Path,
     at: Place<'_>,
-) -> Result<PathBuf> {
-    use rustix::fs::AtFlags;
+) -> Result<(PathBuf, OwnedFd)> {
+    use rustix::fs::{AtFlags, Mode, OFlags};
     let (src, src_parent, src_name) = hard_link_rel(e, path)?;
     let shown_src = || shown(src.display(), SHOWN_MAX);
     let Some(Walked {
@@ -717,16 +719,21 @@ fn hard_link_in_root<R: Read>(
     else {
         bail!("hard link target {} does not exist", shown_src());
     };
-    rustix::fs::linkat(&src_dir, &src_name, at.parent, at.name, AtFlags::empty()).with_context(
-        || {
-            format!(
-                "hard linking {} to {}",
-                shown_src(),
-                shown(path.display(), SHOWN_MAX)
-            )
-        },
-    )?;
-    Ok(src_image.join(src_name))
+    let linking = || {
+        format!(
+            "hard linking {} to {}",
+            shown_src(),
+            shown(path.display(), SHOWN_MAX)
+        )
+    };
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file =
+        rustix::fs::openat(&src_dir, &src_name, flags, Mode::empty()).with_context(linking)?;
+    rustix::fs::linkat(&src_dir, &src_name, at.parent, at.name, AtFlags::empty())
+        .with_context(linking)?;
+    #[cfg(test)]
+    tests::step();
+    Ok((src_image.join(src_name), file))
 }
 
 // Docker sets a hard-link entry's mode on the file that the link and its target share, unless
@@ -734,19 +741,15 @@ fn hard_link_in_root<R: Read>(
 // for any entry, and note the bits for that file, which `settle_links` gives every name of it.
 fn link_mode<R: Read>(
     e: &mut tar::Entry<'_, R>,
-    at: Place<'_>,
+    image: &Path,
     target: &Path,
+    file: &OwnedFd,
     setid: Option<SetId>,
     applied: &mut Applied,
 ) -> Result<()> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    let Place {
-        parent,
-        name,
-        image,
-    } = at;
-    let stat = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+    use rustix::fs::FileType;
+    let stat = rustix::fs::fstat(file)
+        .with_context(|| format!("stat {}", shown(target.display(), SHOWN_MAX)))?;
     if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
         if let Some(setid) = applied.setid.get_mut(image) {
             setid.symlink = true;
@@ -755,14 +758,7 @@ fn link_mode<R: Read>(
     }
     let stored = e.header().mode().map_err(escape_tar_err)?;
     let mode = stored & 0o7777 & !0o6000;
-    let fd = rustix::fs::openat(
-        parent,
-        name,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))?;
-    chmod_fd(&fd, mode, image)?;
+    chmod_fd(file, mode, image)?;
     for path in [target, image] {
         if applied.linked_names.insert(path.to_path_buf()) {
             applied.record(path)?;
@@ -839,20 +835,34 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // by path, and what is at that path can be a link by then. Here the mode goes to the directory that
 // was opened, never through a link.
 //
+// A user who can write in the parent can put another directory there before the open. A new directory
+// holds nothing, so one that holds something keeps its mode, and unpack stops. What is there before
+// `make_dir_with` cannot be told from a directory that was in the target already.
+//
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
 fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     let image = at.image;
     let shown_image = || shown(image.display(), SHOWN_MAX);
-    make_dir(at.parent.as_fd(), at.name).with_context(|| format!("making {}", shown_image()))?;
+    let wanted = mode & 0o7777 & !0o6000;
+    let open = wanted | 0o700;
+    let new = make_dir_with(at.parent.as_fd(), at.name, open)
+        .with_context(|| format!("making {}", shown_image()))?;
     #[cfg(test)]
-    tests::dir_step();
+    tests::step();
     let fd = open_dir_handle(at.parent, at.name)
         .with_context(|| format!("opening {}", shown_image()))?;
     #[cfg(test)]
-    tests::dir_step();
-    let wanted = mode & 0o7777 & !0o6000;
-    chmod_fd(&fd, wanted | 0o700, image)?;
+    tests::step();
+    if dir_mode(&fd, image)? != open {
+        if new == 1 && !is_empty(&fd).with_context(|| format!("reading {}", shown_image()))? {
+            bail!(
+                "another directory took the place of {} while unpacking, so unpack stopped",
+                shown_image()
+            );
+        }
+        chmod_fd(&fd, open, image)?;
+    }
     if wanted & 0o700 == 0o700 {
         applied.dir_modes.remove(image);
     } else if applied
@@ -865,10 +875,19 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     Ok(())
 }
 
+// The mode of the directory behind `fd`.
+fn dir_mode(fd: &OwnedFd, image: &Path) -> Result<u32> {
+    let stat = rustix::fs::fstat(fd)
+        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+    #[allow(clippy::useless_conversion)] // the field type differs between targets
+    Ok(u32::from(stat.st_mode) & 0o7777)
+}
+
 // Set each held-back directory mode, children before parents: `Path` orders by component, so
 // a directory's descendants sort right after it, and the reverse walk reaches them first, while
 // every directory above is still open to its owner. A directory that a later layer removed or
-// replaced is skipped.
+// replaced is skipped. `put_dir` gave each one its mode with owner rwx, so this only takes bits away. A
+// directory that another user put in its place meanwhile gains none either.
 pub(super) fn restore_dir_modes(
     dest_canon: &Path,
     modes: &std::collections::BTreeMap<PathBuf, u32>,
@@ -891,7 +910,7 @@ pub(super) fn restore_dir_modes(
                     .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))
             }
         };
-        chmod_fd(&fd, mode, image)?;
+        chmod_fd(&fd, mode & dir_mode(&fd, image)?, image)?;
     }
     Ok(())
 }

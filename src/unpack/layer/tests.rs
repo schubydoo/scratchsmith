@@ -234,12 +234,13 @@ fn an_empty_directory_gets_the_modification_time_of_its_entry() {
     assert!(tmp.path().join("negative").is_dir());
 }
 
-// What a test runs at a step of `put_dir`: 0 before it opens the directory, 1 before it sets the mode.
-type AtDirStep = Box<dyn Fn(usize)>;
-thread_local!(static DIR_STEP: RefCell<Option<(usize, AtDirStep)>> = const { RefCell::new(None) });
+// What a test runs at each step: `put_dir` has one before it opens the directory and one before it sets
+// the mode, and a hard link one after it is made.
+type AtStep = Box<dyn Fn(usize)>;
+thread_local!(static STEP: RefCell<Option<(usize, AtStep)>> = const { RefCell::new(None) });
 
-pub(super) fn dir_step() {
-    DIR_STEP.with_borrow_mut(|hook| {
+pub(super) fn step() {
+    STEP.with_borrow_mut(|hook| {
         if let Some((step, run)) = hook {
             run(*step);
             *step += 1;
@@ -272,9 +273,9 @@ fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
                 std::os::unix::fs::symlink(&to, &dir).unwrap();
             }
         };
-        DIR_STEP.set(Some((0, Box::new(swap))));
+        STEP.set(Some((0, Box::new(swap))));
         let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
-        DIR_STEP.set(None);
+        STEP.set(None);
 
         assert!(dest.join("d").is_symlink(), "the swap did not run");
         assert_eq!(mode_of(&target), 0o700, "{} {swap_at}", target.display());
@@ -285,6 +286,88 @@ fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
             assert_eq!(mode_of(&dest.join("moved")), 0o777);
         }
     }
+}
+
+// TASK-996: a directory from elsewhere that takes the place of the new one keeps its mode, and the
+// layer fails. After the open, the mode goes to the directory that was opened.
+#[test]
+fn a_directory_swapped_in_for_a_new_one_keeps_its_mode() {
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o777)]);
+    for swap_at in [0, 1] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
+        std::fs::create_dir_all(other.join("sub")).unwrap();
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&other, closed).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        let (dir, moved) = (dest.join("d"), dest.join("moved"));
+        STEP.set(Some((
+            0,
+            Box::new(move |step| {
+                if step == swap_at {
+                    std::fs::rename(&dir, &moved).unwrap();
+                    std::fs::rename(&other, &dir).unwrap();
+                }
+            }),
+        )));
+        let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
+        STEP.set(None);
+
+        assert!(dest.join("d/sub").is_dir(), "the swap did not run");
+        assert_eq!(mode_of(&dest.join("d")), 0o700, "{swap_at}");
+        if swap_at == 0 {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                r#"another directory took the place of "/d" while unpacking, so unpack stopped"#
+            );
+        } else {
+            result.unwrap();
+            assert_eq!(mode_of(&dest.join("moved")), 0o777);
+        }
+    }
+}
+
+// TASK-996: another file that takes the name of a new hard link keeps its mode.
+#[test]
+fn a_file_swapped_in_for_a_hard_link_keeps_its_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
+    std::fs::write(&other, b"x").unwrap();
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&other, closed).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    let layer = tar_entries(&[
+        ("f", tar::EntryType::Regular, 0o600, "f"),
+        ("l", tar::EntryType::Link, 0o644, "f"),
+    ]);
+    let link = dest.join("l");
+    STEP.set(Some((
+        0,
+        Box::new(move |_| std::fs::rename(&other, &link).unwrap()),
+    )));
+    apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap();
+    STEP.set(None);
+    assert_eq!(std::fs::read(dest.join("l")).unwrap(), b"x");
+    assert_eq!(mode_of(&dest.join("l")), 0o600);
+    assert_eq!(mode_of(&dest.join("f")), 0o644);
+}
+
+// TASK-996: so does a directory that takes the place of one whose mode waits for the last layer.
+#[test]
+fn a_held_mode_opens_no_directory_that_took_the_place_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = std::fs::canonicalize(tmp.path()).unwrap();
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o577)]);
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap();
+    restore_dir_modes(&dest, &applied.dir_modes).unwrap();
+    assert_eq!(mode_of(&dest.join("d")), 0o577);
+    std::fs::remove_dir(dest.join("d")).unwrap();
+    std::fs::create_dir(dest.join("d")).unwrap();
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(dest.join("d"), closed).unwrap();
+    restore_dir_modes(&dest, &applied.dir_modes).unwrap();
+    assert_eq!(mode_of(&dest.join("d")), 0o500);
 }
 
 // A time field that is no number leaves the directory's time alone, as tar does. A time that cannot
