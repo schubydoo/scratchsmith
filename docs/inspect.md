@@ -334,7 +334,8 @@ run a refused image until you know who built it, or that the cause of the refusa
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
 also exits `1`, and its error names the limit. The limits are a hard ceiling, not a sign of a
-crafted image. An honest image with a layer over 2050 MiB, or over 16 GiB in all, cannot be unpacked.
+crafted image. An honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an
+uncompressed layer is over 2050 MiB, or all layers together are over 16 GiB.
 
 <details markdown="1">
 <summary markdown="block">

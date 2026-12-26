@@ -85,7 +85,7 @@ version.
 | 2.6.3 | `unpack` | An [image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib) | `1` |
 | 2.6.3 | `unpack` | An archive file that [changes while `unpack` runs](#an-archive-file-that-changes-while-unpack-runs) | `1` |
 | 2.6.2 | `pack` | `--deny`, `--require` and the libc and version checks no longer read [a library swapped during the pack](#a-library-loader-or-included-file-swapped-while-pack-runs) | none |
-| 2.6.2 | `pack`, `graph` | With `--sysroot`, a kept link, or any link on a system without `openat2`, is [read inside the root](#sysroot-path-that-leads-out-of-the-root) | `1` if the root lacks the file |
+| 2.6.2 | `pack`, `graph` | With `--sysroot`, a kept link is [read inside the root](#sysroot-path-that-leads-out-of-the-root). On a system without `openat2`, a link to a file whose value ends in `/` no longer opens it | `1` if the root lacks the file |
 | 2.6.2 | `unpack` | `unpack` [no longer holds the blobs](#an-archive-entry-or-a-piped-archive-with-no-size-limit) of an archive in memory | none |
 | 2.6.1 | `pack`, `graph` | With `--sysroot`, a directory [swapped for a link during the run](#sysroot-path-that-leads-out-of-the-root) no longer leads to a host file | `1` if the root lacks the file |
 | 2.6.1 | `pack`, `index`, `verify` | [A password for an `http` realm, or a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect), if Basic and Bearer share a header line | `1` |
@@ -205,8 +205,9 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 - **Before:** through 2.5.0, the names in a small crafted file could make scratchsmith use gigabytes of
   memory. Through 2.7.5, so could a search path that `$ORIGIN` makes longer.
 - **Now:** `pack` and `graph` exit `1` for an ELF with a name, or one path of its search list, over 4096
-  bytes, more than 65536 names, or more than 1 MiB of names. They skip a path that `$ORIGIN` makes longer than 4096 bytes
-  (musl) or 4 MiB (glibc with `--sysroot`). A library that only such a path leads to is missing: exit `1`.
+  bytes, more than 65536 names, or more than 1 MiB of names. They skip a path that `$ORIGIN` makes longer
+  than 4096 bytes (musl) or 4 MiB (glibc with `--sysroot`). A library that only such a path leads to is
+  missing: exit `1`.
 - **Also hits:** nothing known. A real binary has tens of names.
 - **What to do:** link the file with a shorter `RUNPATH`. Do so too if a warning says that musl skips a
   path, which it does past 511 bytes with the library's name. The exit code is then `0`.
@@ -468,7 +469,8 @@ a stream and the `--output` directory of `--no-build`.
 - **Changed in:** 2.6.0 and 2.7.0
 - **Before:** through 2.5.0, `--smoke` passed when glibc refused to start the binary, as with
   `version 'GLIBC_2.38' not found` or a version lookup error.
-- **Now:** the pack exits `1`, and the error quotes the loader's messages.
+- **Now:** the pack exits `1`, and the error quotes the loader's messages. Since 2.7.0, a version that the
+  program needs only weakly passes again, as in many Rust programs.
 - **Also hits:** a program that runs well but prints such a message, such as for an optional plugin that
   the loader refused.
 - **What to do:** pack on a host whose library has that version, or ship the version that the plugin

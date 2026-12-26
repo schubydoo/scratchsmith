@@ -191,8 +191,8 @@ def fragments(cases: dict[str, tuple[set[str], str]], of_case: dict[str, set[str
         linked.update(titles)
         name = path.relative_to(ROOT)
         if not titles:
-            print(
-                f"NOTE {name} links to no case of {TABLE[0]}. If it uses the security exception, write the "
+            note(
+                f"{name} links to no case of {TABLE[0]}. If it uses the security exception, write the "
                 "case, and link to it with "
                 "https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>"
             )
@@ -206,7 +206,8 @@ def fragments(cases: dict[str, tuple[set[str], str]], of_case: dict[str, set[str
             if n != after:
                 found.append(
                     f'the table in {TABLE[0]} has a row for {n} on the case "{title}". CHANGELOG.md has no '
-                    f"such version. Name the release that has the change (the next one is {after})"
+                    f"such version. Name the release that has the change (the last one is {number[0][11:-1]}, "
+                    f"the next one {after})"
                 )
             elif title not in linked:
                 found.append(
