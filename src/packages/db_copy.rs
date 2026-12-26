@@ -151,6 +151,31 @@ impl DbCopy {
         })
     }
 
+    /// Move the files of `dir`, a directory under `root`, to `path`, where this host's rpm looks for a
+    /// database. That can be in the user's home, as on Ubuntu.
+    pub(super) fn moved_to(self, root: &Path, dir: &Path, path: &Path) -> Result<Self> {
+        use std::path::Component;
+        let now = self.root.join(dir.strip_prefix(root).unwrap_or(dir));
+        let wanted = self.root.join(path.strip_prefix("/").unwrap_or(path));
+        if now == wanted {
+            return Ok(self);
+        }
+        if path.components().any(|part| part == Component::ParentDir) {
+            bail!(
+                "this host's rpm looks for a database in {}, and a private copy cannot have a path \
+                 with `..`",
+                printable(path)
+            );
+        }
+        // In two steps, because `path` can be under the present directory.
+        let between = self.root.join(".moved");
+        std::fs::rename(&now, &between)
+            .and_then(|()| std::fs::create_dir_all(wanted.parent().unwrap_or(&self.root)))
+            .and_then(|()| std::fs::rename(&between, &wanted))
+            .context("moving the private copy of the package database")?;
+        Ok(self)
+    }
+
     /// The root to give the tool in place of the `--sysroot` one.
     pub(super) fn root(&self) -> &Path {
         &self.root
@@ -328,6 +353,35 @@ mod tests {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     const RPM_DB: &str = "var/lib/rpm";
+
+    // Also into a directory below the present one, and never out of the copy.
+    #[test]
+    fn a_copy_moves_to_the_path_that_rpm_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let db = root.join(RPM_DB);
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::write(db.join("rpmdb.sqlite"), "x").unwrap();
+        let copy = || DbCopy::new(Manager::Rpm, &root, &db, &[]).unwrap();
+        for path in [
+            "/var/lib/rpm",
+            "/usr/lib/sysimage/rpm",
+            "/home/a b/.rpmdb",
+            "/var/lib/rpm/.rpmdb",
+            "//.rpmdb",
+        ] {
+            let moved = copy().moved_to(&root, &db, Path::new(path)).unwrap();
+            let at = moved.root().join(path.trim_start_matches('/'));
+            assert_eq!(rpm_main_files(&at), ["rpmdb.sqlite"], "{path}");
+            assert_eq!(
+                rpm_main_files(&moved.root().join(RPM_DB)).len(),
+                usize::from(path == "/var/lib/rpm")
+            );
+        }
+        let up = copy().moved_to(&root, &db, Path::new("/x/../../y/.rpmdb"));
+        assert!(up.unwrap_err().to_string().contains("with `..`"));
+        assert_eq!(rpm_main_files(&db), ["rpmdb.sqlite"], "the root changed");
+    }
 
     // A root with an empty `dir`, and the guard that removes it.
     fn root_with(dir: &str) -> (tempfile::TempDir, PathBuf) {
