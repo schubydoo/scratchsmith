@@ -4,14 +4,14 @@
 #![allow(clippy::disallowed_methods)]
 //! Fuzz a `--no-build` pack from a `--sysroot` root of crafted programs and libraries, for another
 //! architecture than the host's, so no `ldconfig` runs. It reaches the two checks of the finished
-//! tree: whether the image's own loader finds each library, and whether its cache leads each program
-//! to the copy that the resolver found. A needed path with the root's prefix, or a search entry over
-//! a link that the image lacks, is the usual way to miss one.
+//! tree: whether the image's own loader finds each library, and whether it opens the one that the
+//! resolver found. A needed path with the root's prefix, or a search entry over a link that the image
+//! lacks, is the usual way to miss one.
 //!
 //! No warning may hold a character that breaks a line. For the first two that one `--add-file` alone
 //! fixes, the image has no file at that path, and a pack with that option does not give the warning
-//! again. If one says that a program loads another copy, the first path of the cache is that copy, and
-//! the image has both.
+//! again. If one says that a program loads another library, the image has both, and they are two files.
+//! If it blames the shared cache, the loaded path is also the first one that the cache lists.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 #[path = "common/elf.rs"]
 mod elf;
 
+// In the warning on another copy that the cache leads to.
+const SHARED_CACHE: &str = "share one loader cache";
 const DT_NEEDED: u64 = 1;
 const DT_SONAME: u64 = 14;
 const DT_RPATH: u64 = 15;
@@ -259,9 +261,9 @@ fn write_root(case: &Case, root: &Path) -> std::io::Result<(PathBuf, PackOptions
 }
 
 // The regular file that the image opens at `at`.
-fn opens(image: &Path, at: &Path) -> bool {
+fn opened(image: &Path, at: &Path) -> Option<PathBuf> {
     let at = image.join(at.strip_prefix("/").unwrap_or(at));
-    canonical_in(image, &at).is_some_and(|end| end.is_file())
+    canonical_in(image, &at).filter(|end| end.is_file())
 }
 
 // The option that a warning gives to paste, if that alone puts the library where the loader looks.
@@ -276,7 +278,7 @@ fn advised(warning: &str) -> Option<AddFile> {
     Some(AddFile::parse(spec.unwrap_or(word)).expect("the option parses"))
 }
 
-// The path that the cache gives a program for a name, the name, and the path that `pack` found.
+// The path that a program loads for a name, the name, and the path that `pack` found.
 fn other_copy(warning: &str) -> Option<(&str, &str, &str)> {
     let rest = warning.strip_prefix("in the image, ")?;
     let (rest, _) = rest.split_once(", which `pack` found for it")?;
@@ -291,14 +293,17 @@ fn check_other_copy(image: &Path, warning: &str) {
     let Some((loaded, name, found)) = other_copy(warning) else {
         return;
     };
-    let cache = std::fs::read(image.join("etc/ld.so.cache")).expect("the image has a cache");
-    let paths = scratchsmith::ldcache::index(&cache).expect("the cache reads back");
-    let first = paths[name.as_bytes()][0];
-    assert_eq!(first, loaded.as_bytes(), "{warning}");
-    assert_ne!(loaded, found, "{warning}");
-    for path in [loaded, found] {
-        assert!(opens(image, Path::new(path)), "no {path}: {warning}");
+    if warning.contains(SHARED_CACHE) {
+        let cache = std::fs::read(image.join("etc/ld.so.cache")).expect("the image has a cache");
+        let paths = scratchsmith::ldcache::index(&cache).expect("the cache reads back");
+        let first = paths.get(name.as_bytes()).and_then(|paths| paths.first());
+        assert_eq!(first, Some(&loaded.as_bytes()), "{warning}");
     }
+    let [loaded, found] = [loaded, found].map(|path| {
+        let file = opened(image, Path::new(path));
+        file.unwrap_or_else(|| panic!("no {path}: {warning}"))
+    });
+    assert_ne!(loaded, found, "{warning}");
 }
 
 // The warnings of the pack, or `None` if it refused the case. The outer error is the target's own.
@@ -317,7 +322,10 @@ fn run(case: &Case) -> std::io::Result<Option<Vec<String>>> {
     let advice = report.warnings.iter();
     let advice = advice.filter_map(|warning| Some((warning, advised(warning)?)));
     for (i, (warning, add)) in advice.take(2).enumerate() {
-        assert!(!opens(&image, &add.dst), "the loader finds it: {warning}");
+        assert!(
+            opened(&image, &add.dst).is_none(),
+            "the loader finds it: {warning}"
+        );
         opts.add_files = vec![add];
         // Refused if a folder or a link is there already.
         if let Ok(fixed) = stage_only(&program, &base.join(format!("fixed{i}")), &opts) {
@@ -362,6 +370,40 @@ fn check_plain_cases(dir: u8, name: u8) -> [String; 2] {
     [copy, missed]
 }
 
+// Two libraries of one soname, each at the end of the other's link. Each program loads the other one,
+// from its own search entry.
+fn check_crossed_links() {
+    let place = |dir, name| Place { dir, name };
+    let library = |dir| Library {
+        at: place(dir, 3),
+        soname: Some(0),
+        object: Object::default(),
+    };
+    let program = |dir| Object {
+        needed: vec![Need::Name(0)],
+        search: vec![Entry::Dir(dir)],
+        runpath: false,
+    };
+    let case = Case {
+        program: program(1),
+        libraries: vec![library(1), library(2)],
+        added: Some((program(2), false)),
+        opened: None,
+        links: vec![(place(1, 0), place(2, 3)), (place(2, 0), place(1, 3))],
+        library_path: Vec::new(),
+    };
+    let ran = run(&case).expect("the target's own files");
+    let ran = ran.expect("a plain case packs");
+    let copies: Vec<_> = ran.iter().filter_map(|w| other_copy(w)).collect();
+    let one = |a, b| (a, "liba.so.1", b);
+    let want = [
+        one("/opt/a/liba.so.1", "/opt/b/libd.so"),
+        one("/opt/b/liba.so.1", "/opt/a/libd.so"),
+    ];
+    assert_eq!(copies, want);
+    assert!(!ran.iter().any(|w| w.contains(SHARED_CACHE)), "{ran:?}");
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -373,6 +415,7 @@ fn before_the_first_run() {
     assert_eq!((loaded, found), ("/opt/a/liba.so.1", "/opt/b/liba.so.1"));
     let add = advised(&missed).expect("a warning with a fix");
     assert_eq!(add.src, add.dst);
+    check_crossed_links();
     // With characters that break a line in the directory and the name.
     check_plain_cases(6, 6);
 }
