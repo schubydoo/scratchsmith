@@ -526,7 +526,7 @@ fn the_walk_refuses_a_lower_symlink_behind_an_own_one() {
 }
 
 // TASK-466: after ENOSYS or EPERM, the parents of the layer's other entries take the walk without a new
-// try. This layer has no hard link, whose target would try again.
+// try. This layer has no whiteout and no hard link, whose parent and target would try again.
 // Any other error keeps the fast path for each next file (the root-level `a/` tries none).
 #[test]
 fn openat2_is_not_tried_again_after_enosys_or_eperm() {
@@ -554,6 +554,98 @@ fn openat2_is_not_tried_again_after_enosys_or_eperm() {
             );
         }
     }
+}
+
+// The passes after the last layer, over the names of hard links and over directories without owner
+// write, need no walk for each either.
+#[test]
+fn the_passes_after_the_last_layer_find_long_paths_without_a_walk() {
+    use crate::unpack::fixtures::{ended, raw_entry};
+    use crate::unpack::layer::{restore_dir_modes, settle_links};
+    use tar::EntryType::{Directory, GNULongLink, GNULongName, Link, Regular};
+    required!(openat2_answers(), NO_OPENAT2);
+    allow_fast_path();
+    let deep = two_pieces().join("/");
+    let long = |kind, text: &str| raw_entry(kind, "x", text.len() as u64, text.as_bytes());
+    let entry = |kind, name: &str, target: &str, mode| {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_mode(mode);
+        header.set_size(0);
+        header.set_cksum();
+        let mut bytes = long(GNULongName, name);
+        if kind == Link {
+            bytes.extend(long(GNULongLink, target));
+        }
+        bytes.extend(header.as_bytes());
+        bytes
+    };
+    let mut layer = entry(Regular, "one", "", 0o644);
+    for i in 0..50 {
+        layer.extend(entry(Link, &format!("{deep}/name{i}"), "one", 0o4755));
+        let target = format!("{deep}/target{i}");
+        layer.extend(entry(Regular, &target, "", 0o644));
+        layer.extend(entry(Link, &format!("l{i}"), &target, 0o4755));
+        layer.extend(entry(Directory, &format!("{deep}/dir{i}"), "", 0o500));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&ended(layer)), tmp.path(), &mut applied).unwrap();
+    let walked = || WALKED.with(std::cell::Cell::get);
+    let before = walked();
+    settle_links(tmp.path(), &mut applied).unwrap();
+    assert_eq!(walked(), before, "hard links");
+    restore_dir_modes(tmp.path(), &applied.dir_modes).unwrap();
+    assert_eq!(walked(), before, "directory modes");
+    // Both did their work: `one`, 50 names, 50 targets and their 50 links are setuid in the image.
+    assert_eq!(applied.setid.len(), 151);
+    let root = open_root(tmp.path()).unwrap();
+    let dir = open_beneath(root.as_fd(), Path::new(&deep)).unwrap();
+    for i in 0..50 {
+        let stat = rustix::fs::statat(&dir, format!("dir{i}"), rustix::fs::AtFlags::empty());
+        assert_eq!(stat.unwrap().st_mode & 0o7777, 0o500);
+        let fd = open_dir_handle(&dir, OsStr::new(&format!("dir{i}"))).unwrap();
+        chmod_fd(&fd, 0o700, tmp.path()).unwrap();
+    }
+    clear(&tmp);
+}
+
+// `open_image_dir` gives what the walk gives for the same path, its errors too.
+#[test]
+fn a_path_in_the_image_is_found_as_the_walk_finds_it() {
+    use std::os::unix::fs::symlink;
+    required!(openat2_answers(), NO_OPENAT2);
+    allow_fast_path();
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("image");
+    std::fs::create_dir_all(dest.join("a/b")).unwrap();
+    std::fs::create_dir(tmp.path().join("b")).unwrap();
+    std::fs::write(dest.join("a/file"), b"x").unwrap();
+    symlink("b", dest.join("a/in")).unwrap();
+    symlink(tmp.path(), dest.join("a/host")).unwrap();
+    let read = |walked: Result<Option<Walked>>| walked.map(found).map_err(|e| format!("{e:#}"));
+    for path in [
+        "/",
+        "/a",
+        "/a/b",
+        "/gone",
+        "/a/gone/b",
+        "/a/file",
+        "/a/file/b",
+        "/a/in",
+        "/a/host",
+        "/a/host/b",
+    ] {
+        let path = Path::new(path);
+        let got = read(open_image_dir(&dest, path));
+        assert_eq!(
+            got,
+            read(walk_in_root(&dest, path, Walk::Lookup, None)),
+            "{path:?}"
+        );
+    }
+    let err = read(open_image_dir(&dest, Path::new("/a/file"))).unwrap_err();
+    assert!(err.starts_with("opening \"/a/file\": "), "{err}");
 }
 
 // Without openat2, `still_absent` opens each directory on its own and gives the same warnings.

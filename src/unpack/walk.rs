@@ -55,18 +55,36 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
     open_dir_in_root_at(root, rel, Walk::Lookup)
 }
 
+// `open_dir_in_root` for the path in the image that a walk gave, with its leading `/`. Errors name that
+// path.
+pub(super) fn open_image_dir(root: &Path, image: &Path) -> Result<Option<Walked>> {
+    let fd = open_root(root).with_context(|| opening_in(root, image))?;
+    let root = Root {
+        path: root,
+        fd: fd.as_fd(),
+    };
+    let plain = image.strip_prefix("/").unwrap_or(image);
+    open_or_walk(root, plain, image, Walk::Lookup)
+}
+
 // The directory that `walk_in_root_at` finds with `mode`, which makes nothing: `Lookup` or `Strict`.
-// For a path of plain names, `open_at_once` answers first where every part is a directory. It reads
-// the parts in order, so if it finds one missing, no symlink came before that part, and the walk would
-// stop there too. Any other error is left to the walk, so every refusal stays the walk's.
 pub(super) fn open_dir_in_root_at(
     root: Root<'_>,
     rel: &Path,
     mode: Walk,
 ) -> Result<Option<Walked>> {
+    open_or_walk(root, rel, rel, mode)
+}
+
+// `open_dir_in_root_at` with the path given twice: `plain` for `open_at_once`, and `rel`, which names
+// the same place, for the walk and its errors.
+// For a path of plain names, `open_at_once` answers first where every part is a directory. It reads
+// the parts in order, so if it finds one missing, no symlink came before that part, and the walk would
+// stop there too. Any other error is left to the walk, so every refusal stays the walk's.
+fn open_or_walk(root: Root<'_>, plain: &Path, rel: &Path, mode: Walk) -> Result<Option<Walked>> {
     debug_assert!(mode != Walk::Make);
-    if plain_parts(rel) {
-        match open_at_once(root, rel) {
+    if plain_parts(plain) {
+        match open_at_once(root, plain) {
             Ok(walked) => return Ok(Some(walked)),
             Err(rustix::io::Errno::NOENT) => return Ok(None),
             Err(_) => {}
@@ -86,7 +104,7 @@ pub(super) fn open_dir_in_root_at(
 // first part that is no directory is missing, `make_missing` makes the rest. Any other case (a
 // symlink, a file, an old kernel) falls back to the walk, so every refusal stays the walk's
 // (TASK-466). After ENOSYS or EPERM, `fast` is cleared, and the parents of the layer's other entries take
-// the walk. The target of a hard link tries openat2 each time.
+// the walk. The parent of a whiteout and the target of a hard link try openat2 each time.
 pub(super) fn make_dir_in_root(
     root: Root<'_>,
     rel: &Path,
