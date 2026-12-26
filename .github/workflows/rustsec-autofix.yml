@@ -3,10 +3,11 @@ name: RustSec lockfile autofix
 # Every 6 hours: audit Cargo.lock (fuzz/ shares it) against RustSec, and open a PR that
 # bumps each vulnerable or yanked crate within its semver range (scripts/rustsec_autofix.py).
 # It auto-merges when it fixes an advisory in a crate that the scratchsmith package reaches
-# (scripts/shipped_lock.py). A PR that fixes only yanks waits for a person, because a crate's
-# publisher chooses when to yank (TASK-320). It is not even opened while a version it moves to
-# is younger than the script's MIN_AGE_DAYS on crates.io (TASK-398), so a release published to
-# go with a yank can be looked at first. deny.toml denies yanked crates, so a yank turns every
+# (scripts/shipped_lock.py), but only once each other version it moves to is MIN_AGE_DAYS old
+# (TASK-881), and never after a person turned its auto-merge off (TASK-765). A PR that fixes only
+# yanks waits for a person, because a crate's publisher chooses when to yank (TASK-320). It is not
+# even opened while a version it moves to is younger than MIN_AGE_DAYS on crates.io (TASK-398), so
+# a release published to go with a yank can be looked at first. deny.toml denies yanked crates, so a yank turns every
 # PR with code red (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only
 # advisories in fuzz-only crates opens at once but also waits for a person: its update can move
 # a crate that ships. cargo audit reads the shared lock, so a fuzz-only vulnerability keeps
@@ -47,6 +48,17 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the ownership check walks the autofix branch back to main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-audit
+      - name: Audit and update the lockfiles
+        run: python3 scripts/rustsec_autofix.py "$RUNNER_TEMP/rustsec"
+      # After the last third-party action, so that none runs while the job holds the token (TASK-880).
       # App token (NOT GITHUB_TOKEN): a PR opened by the default token would not trigger
       # its CI, and the default token can't push a branch under branch protection.
       - name: Mint scratchsmith-ci App token
@@ -62,16 +74,6 @@ jobs:
         run: |
           echo "::error::scratchsmith-ci App token mint produced an empty token; check SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY and the App installation."
           exit 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history: the ownership check walks the autofix branch back to main.
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: cargo-audit
-      - name: Audit and update the lockfiles
-        run: python3 scripts/rustsec_autofix.py "$RUNNER_TEMP/rustsec"
       - name: Open, update or close the autofix PR
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -170,6 +172,18 @@ jobs:
           fragment="$(git diff --cached --name-only -- .changeset/)"
           git commit -m "$title"
           auto_merge="$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")"
+          waits="$(jq -r '.waits' "$RUNNER_TEMP/rustsec/summary.json")"
+          # A person who turned auto-merge off on the open PR keeps it off, also when this run
+          # pushes a new tree (TASK-765). Look before the push, so that a failure pushes nothing.
+          if [ -n "$existing" ] && [ "$auto_merge" = true ]; then
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$existing/events" \
+              > "$RUNNER_TEMP/rustsec/events.json"
+            held_by="$(python3 scripts/rustsec_autofix.py --held-by "$RUNNER_TEMP/rustsec/events.json")"
+            if [ -n "$held_by" ]; then
+              auto_merge=false
+              waits="$held_by turned it off, so the PR waits for a person to merge it"
+            fi
+          fi
           # One API call sets the title and the body, so a PR body with the marker of this
           # tree proves that a run set both for it.
           marker="<!-- rustsec-autofix tree $(git rev-parse 'HEAD^{tree}') -->"
@@ -192,21 +206,16 @@ jobs:
             text_done="$(jq --arg marker "$marker" '.body | contains($marker)' <<<"$view")"
             labeled="$(jq 'any(.labels[]; .name == "no-changelog")' <<<"$view")"
             # Never turn auto-merge off here: a person may have turned it on after a review of
-            # this tree. Turn it on only if the last one to turn it off, if any, was the bot.
+            # this tree.
             keep_auto=true
             if [ "$auto_merge" = true ] && [ "$(jq '.autoMergeRequest == null' <<<"$view")" = true ]; then
-              disabled_by="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$existing/events" \
-                --jq '.[] | select(.event == "auto_merge_disabled") | .actor.login // "unknown"' | tail -n 1)"
-              if [ -z "$disabled_by" ] || [ "$disabled_by" = "${bot%@*}" ]; then
-                keep_auto=false
-              else
-                echo "::notice::$disabled_by turned auto-merge off on PR $existing, so it waits for a person to merge it."
-              fi
+              keep_auto=false
             fi
           else
             # A yank-driven update never auto-merges: a crate's publisher can yank a version
             # at will, and so pick when this job moves the lockfile onto a release no one has
-            # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships.
+            # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships, or an
+            # update to a young version.
             # Turn auto-merge off before the push, so that a failure here pushes nothing. After
             # a push, the next run would find the same tree and leave auto-merge on.
             if [ -n "$existing" ] && [ "$auto_merge" != true ]; then
@@ -235,16 +244,15 @@ jobs:
             gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog ||
               echo "::warning::could not add the no-changelog label to PR $pr"
           fi
+          if [ "$auto_merge" != true ]; then
+            echo "::notice::This run does not turn auto-merge on for PR $pr: $waits."
+            exit 0
+          fi
           if [ "$keep_auto" = true ]; then
             exit 0
           fi
-          if [ "$auto_merge" != true ]; then
-            echo "::notice::PR $pr fixes only yanked or fuzz-only crates, so it waits for a person to merge it."
-            exit 0
-          fi
           # An advisory fix: lockfile-only and semver-compatible, so it lands once every
-          # required check passes. Best-effort: after a failure, a later run tries again. A run
-          # that pushes nothing does not, if a person was the last to turn auto-merge off.
+          # required check passes. Best-effort: after a failure, a later run tries again.
           # --match-head-commit: auto-merge only the commit that this run pushed, or the branch
           # head whose tree it compared above.
           if ! gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --auto --squash \
