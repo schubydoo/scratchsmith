@@ -38,6 +38,31 @@ fn unpack_report_schema_is_stable() {
     );
 }
 
+// A directory or a link counts too, so the text does not say files.
+#[test]
+fn the_text_counts_entries() {
+    let text = |files| {
+        let report = UnpackReport {
+            source: "app.tar".into(),
+            dir: "rootfs".into(),
+            layers: 1,
+            files,
+            stripped_setid: vec![],
+            privileged_paths: vec![],
+            warnings: vec![],
+        };
+        report.to_text()
+    };
+    assert_eq!(
+        text(1),
+        "unpacked 1 layer (1 entry) from app.tar into rootfs"
+    );
+    assert_eq!(
+        text(3),
+        "unpacked 1 layer (3 entries) from app.tar into rootfs"
+    );
+}
+
 #[test]
 fn a_privileged_path_reads_differently_from_every_other_name() {
     use std::os::unix::ffi::OsStrExt;
