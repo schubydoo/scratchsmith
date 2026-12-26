@@ -1126,9 +1126,9 @@ impl Drop for StagedRecords {
 }
 
 /// A `stage_records` error that is not a write to the output tree: a staged file on a
-/// record path, no host os-release, or an rpm database that rpm could not build. The default
-/// selection packs on without the records for these. A write error still fails it, because
-/// the rest of the pack writes to the same tree.
+/// record path or, for some `--sysroot` roots, on the way to it, no host os-release, or an rpm
+/// database that rpm could not build. The default selection packs on without the records for
+/// these. A write error still fails it, because the rest of the pack writes to the same tree.
 #[derive(Debug)]
 pub struct RecordsSkipped(anyhow::Error);
 
@@ -1172,7 +1172,8 @@ pub fn stage_records(
 ///
 /// # Errors
 ///
-/// As [`stage_records`].
+/// As [`stage_records`]. A link or a file on the way to the rpm records is a [`RecordsSkipped`] too,
+/// if 2.7.6 wrote no records at that path.
 pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,

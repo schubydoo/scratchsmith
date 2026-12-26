@@ -979,7 +979,8 @@ fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
 
 // An added link or file where the records of a root need a directory. If the root keeps its database at
 // another path than this host's rpm does, the default goes on without the records, as 2.7.6 did, which
-// found no database there. With the database at the host's path, the pack fails, as before.
+// found no database there. With the database at the host's path, and that a path of a distribution, the
+// pack fails, as before.
 #[test]
 fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
     let tmp = tempfile::tempdir().unwrap();
