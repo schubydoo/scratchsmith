@@ -292,13 +292,14 @@ fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
 // layer fails. After the open, the mode goes to the directory that was opened.
 #[test]
 fn a_directory_swapped_in_for_a_new_one_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o777)]);
-    for swap_at in [0, 1] {
+    // The last one cannot be listed, except by root.
+    for (swap_at, mode) in [(0, 0o700), (1, 0o700), (0, 0o300)] {
         let tmp = tempfile::tempdir().unwrap();
         let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
         std::fs::create_dir_all(other.join("sub")).unwrap();
-        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-        std::fs::set_permissions(&other, closed).unwrap();
+        std::fs::set_permissions(&other, PermissionsExt::from_mode(mode)).unwrap();
         std::fs::create_dir(&dest).unwrap();
         let (dir, moved) = (dest.join("d"), dest.join("moved"));
         STEP.set(Some((
@@ -314,12 +315,16 @@ fn a_directory_swapped_in_for_a_new_one_keeps_its_mode() {
         STEP.set(None);
 
         assert!(dest.join("d/sub").is_dir(), "the swap did not run");
-        assert_eq!(mode_of(&dest.join("d")), 0o700, "{swap_at}");
+        assert_eq!(mode_of(&dest.join("d")), mode, "{swap_at}");
+        // So that the temporary directory can be removed.
+        std::fs::set_permissions(dest.join("d"), PermissionsExt::from_mode(0o700)).unwrap();
         if swap_at == 0 {
-            assert_eq!(
-                result.unwrap_err().to_string(),
+            let want = if mode == 0o300 && !rustix::process::geteuid().is_root() {
+                r#"reading "/d""#
+            } else {
                 r#"another directory took the place of "/d" while unpacking, so unpack stopped"#
-            );
+            };
+            assert_eq!(result.unwrap_err().to_string(), want);
         } else {
             result.unwrap();
             assert_eq!(mode_of(&dest.join("moved")), 0o777);
@@ -1904,7 +1909,7 @@ fn warns_of_origin(image: &str, origin: &str) -> String {
 }
 
 // TASK-997, as measured with fuse-overlayfs 1.1.2 to 1.18: its origin acts only if it names another
-// path that the image still has.
+// file that the image still has.
 #[test]
 fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
     let (with, one) = (with_origin, one_file);

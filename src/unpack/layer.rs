@@ -962,9 +962,7 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // was opened, never through a link.
 //
 // A user who can write in the parent can put another directory there before the open. A new directory
-// holds nothing, so where this would have to set the mode of one that holds something, unpack stops.
-// It does not look at one that has the right mode, or whose listing the umask forbids. What is there
-// before `make_dir_with` cannot be told from a directory that was in the target already.
+// holds nothing, so where this finds something in one, unpack stops.
 //
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
@@ -983,7 +981,8 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     tests::step();
     if dir_mode(&fd, image)? != open {
         let empty = || match is_empty(&fd) {
-            Err(rustix::io::Errno::ACCESS) => Ok(true),
+            // Under some umasks, a new directory cannot be listed yet.
+            Err(rustix::io::Errno::ACCESS) if umask_closes_dirs() => Ok(true),
             read => read.with_context(|| format!("reading {}", shown_image())),
         };
         if new == 1 && !empty()? {
@@ -1004,6 +1003,18 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
         applied.record(image)?;
     }
     Ok(())
+}
+
+// Whether the umask keeps the owner from listing a new directory. The umask call can only read it by
+// changing it, for every thread, so this reads /proc. `false` if that fails.
+fn umask_closes_dirs() -> bool {
+    static CLOSES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CLOSES.get_or_init(|| {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"));
+        let umask = umask.and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok());
+        umask.is_some_and(|mask| mask & 0o500 != 0)
+    })
 }
 
 // The mode of the directory behind `fd`.

@@ -297,7 +297,8 @@ error for each one in the final image, with its path and type. It also warns abo
 - [Files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
   old image, such as `.wh..wh.plnk`, which some container runtimes leave out.
 - A `user.fuseoverlayfs.origin` attribute that names another path. A container on fuse-overlayfs can then
-  show other files than the unpacked tree. `unpack` prints one line, also for several such attributes.
+  show other files than the unpacked tree. `unpack` prints one line, also for several such attributes,
+  or if the image has more of them than it can check.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
 
@@ -447,7 +448,7 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 
 Unpack into a directory that other local users cannot enter. A user who can write in the tree while
 `unpack` runs, for example in an image directory that is open to all, can change what it holds.
-If `unpack` notices that, it
+In some cases `unpack` notices that and
 [stops](security-changes.md#a-target-directory-that-another-user-changes-while-unpack-runs) with exit `1`.
 
 If the mode of a directory lacks read, write or execute permission for the owner, such as `/root` in a
