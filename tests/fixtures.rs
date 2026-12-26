@@ -297,6 +297,36 @@ fn build_with_entry(dir: &Path, compile: fn(&[String]), tag: u64) {
     retag(&dir.join("named/libfoo.so"), tag);
 }
 
+// The warning for a `kind` entry of the library or the program `from`.
+fn entry_warning(from: &str, kind: &str, library: bool) -> String {
+    let effect = match (kind, library) {
+        ("DT_FILTER", true) => format!(
+            "The loader cannot load {from} without that library. If the image needs it, add \
+         it with --include"
+        ),
+        ("DT_FILTER", false) => format!(
+            "{from} does not start without that library, and the loader can crash if it \
+         finds it. Link the program without the entry"
+        ),
+        ("DT_AUXILIARY", true) => "The loader loads that library too, if it finds it. If the \
+                               image needs it, add it with --include"
+            .to_owned(),
+        ("DT_AUXILIARY", false) => format!(
+            "The loader can crash at the start of {from} if it finds that library. Link the \
+         program without the entry"
+        ),
+        _ => format!(
+            "At the start of {from}, the loader of glibc 2.32 or later loads that as an \
+         audit module. If it does not find it, it prints an error and goes on. If the \
+         image needs it, add it with --include"
+        ),
+    };
+    format!(
+        "warning: {from} names `libextra.so` in a {kind} entry, which scratchsmith does not \
+     follow. {effect}"
+    )
+}
+
 // The entries of glibc that load a library beside DT_NEEDED: what the loader does with each one in a
 // program and in a library, and what `graph` and `pack` say of it.
 #[test]
@@ -357,19 +387,14 @@ fn an_entry_that_loads_a_library_gives_a_warning_that_fits_the_loader() {
                 "-o",
                 rootfs.to_str().unwrap(),
             ];
-            let start = format!(
-                "warning: {} names `libextra.so` in a {kind} entry, which scratchsmith does not follow. ",
-                dir.join(file).display()
-            );
+            let from = dir.join(file).display().to_string();
+            let line = entry_warning(&from, kind, library);
             for include in [true, false] {
                 for args in [&["graph", "--format", "json"][..], &pack] {
                     let lines = scratchsmith(args, include);
-                    let wanted = usize::from(crashes || counts && !include);
-                    assert_eq!(lines.len(), wanted, "{case}: {lines:?}");
-                    assert!(
-                        lines.iter().all(|line| line.starts_with(&start)),
-                        "{lines:?}"
-                    );
+                    let wanted = crashes || counts && !include;
+                    let wanted: Vec<_> = wanted.then(|| line.clone()).into_iter().collect();
+                    assert_eq!(lines, wanted, "{case}");
                 }
                 if chroot && !(crashes && include) {
                     std::fs::create_dir_all(rootfs.join("proc")).unwrap();

@@ -413,8 +413,9 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
     })
 }
 
-/// The libraries that glibc's loader loads for a file through an entry other than `DT_NEEDED`.
-/// The resolver does not follow these: `pack` and `graph` only warn. musl reads none of them.
+/// The libraries that glibc's loader loads for a file through an entry other than `DT_NEEDED`: those
+/// of `DT_FILTER` and `DT_AUXILIARY`, and from 2.32 on those of `DT_AUDIT` and `DT_DEPAUDIT` of a
+/// program. The resolver does not follow these: `pack` and `graph` only warn. musl reads none of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OtherLoads {
     /// The type of each entry and the name in it, which can be any text. `DT_AUDIT` and
@@ -422,7 +423,7 @@ pub struct OtherLoads {
     pub entries: Vec<(&'static str, String)>,
     /// Whether the file has more such entries than are kept here.
     pub more: bool,
-    /// Whether the file names a loader, so that it can start as a program.
+    /// Whether the file names a loader, so that it can start as a program. Some libraries do too.
     pub program: bool,
 }
 
@@ -505,14 +506,19 @@ impl OtherLoads {
             ("DT_AUXILIARY", false) => {
                 format!("The loader loads that library too, if it finds it. {ADD}")
             }
-            // Seen with glibc 2.41, 2.43 and 2.44. Linkers write such an entry only in a library.
-            ("DT_FILTER" | "DT_AUXILIARY", true) => format!(
+            // The crash was seen with glibc 2.41, 2.43 and 2.44. Linkers write such an entry only in
+            // a library.
+            ("DT_FILTER", true) => format!(
+                "{from} does not start without that library, and the loader can crash if it finds \
+                 it. Link the program without the entry"
+            ),
+            ("DT_AUXILIARY", true) => format!(
                 "The loader can crash at the start of {from} if it finds that library. Link the \
                  program without the entry"
             ),
             _ => format!(
-                "At the start of {from}, the loader loads that as an audit module. If it does not \
-                 find it, it prints an error and goes on. {ADD}"
+                "At the start of {from}, the loader of glibc 2.32 or later loads that as an audit \
+                 module. If it does not find it, it prints an error and goes on. {ADD}"
             ),
         };
         format!(
@@ -928,7 +934,8 @@ pub struct Resolution {
     pub pins: Pins,
     /// What the resolver read from each library and the loader that is an ELF, by real path, and
     /// what `pack` read from the packed binary and from an `--add-binary` file, except a library
-    /// added to a musl image, as in `pins`.
+    /// added to a musl image, as in `pins`. [`resolve_with`], which `graph` uses, adds the program
+    /// with no symbol versions.
     /// `pack`'s checks take a library's names, libc and symbol versions from here and never
     /// read the path again, so a file swapped in after the walk cannot change them (TASK-455).
     pub objects: std::collections::BTreeMap<PathBuf, Object>,
@@ -940,7 +947,7 @@ pub struct Object {
     /// The dynamic-linking facts.
     pub info: ElfInfo,
     /// The symbol versions. Empty when the object has none, when `symbol_versions` refuses
-    /// them, or when the source reads none.
+    /// them, when the source reads none, or for the program of [`resolve_with`].
     pub versions: SymbolVersions,
     /// What the loader also loads for it. Empty when the source reads none.
     pub other_loads: OtherLoads,
@@ -1375,7 +1382,8 @@ impl Resolution {
     }
 
     /// Print a warning for each of the [`OtherLoads`] of each file, except for a library that the
-    /// image holds where the loader looks for it.
+    /// image holds where the loader looks for it. A `DT_FILTER` or `DT_AUXILIARY` entry of a program
+    /// always gives one.
     pub fn print_other_loads(&self) {
         for warning in self.other_load_warnings() {
             crate::stderr::line(format_args!("warning: {warning}"));
@@ -1387,20 +1395,25 @@ impl Resolution {
         if self.musl.is_some() {
             return warnings;
         }
+        let held = HeldNames::new(self);
         for (from, object) in &self.objects {
             let loads = &object.other_loads;
+            let mut own = Vec::new();
             for (kind, name) in &loads.entries {
-                let held = if is_audit(kind) {
+                let holds = |name: &str| held.hold(from, &object.info, name);
+                let is_held = if is_audit(kind) {
                     let mut names = name.split(':').filter(|name| !name.is_empty());
-                    names.all(|name| self.holds_for(from, &object.info, name))
+                    // A longer list gets the warning, so its names cost nothing.
+                    names.by_ref().take(OTHER_LOADS_MAX).all(holds) && names.next().is_none()
                 } else {
                     // A program is worse off with the library.
-                    !loads.program && self.holds_for(from, &object.info, name)
+                    !loads.program && holds(name)
                 };
-                if !held {
-                    push_unique(&mut warnings, loads.warning(from, kind, name));
+                if !is_held {
+                    push_unique(&mut own, loads.warning(from, kind, name));
                 }
             }
+            warnings.append(&mut own);
             if loads.more {
                 warnings.push(format!(
                     "{} has more than {OTHER_LOADS_MAX} entries of the types DT_AUDIT, DT_DEPAUDIT, \
@@ -1410,27 +1423,6 @@ impl Resolution {
             }
         }
         warnings
-    }
-
-    // Whether glibc's loader finds `name` in the image for the object at `from`: the walk found the
-    // same name for that object, or the image's ld.so.cache lists a library by it. It can say no for
-    // a library that the image holds.
-    fn holds_for(&self, from: &Path, info: &ElfInfo, name: &str) -> bool {
-        let mut edges = self.edges.iter();
-        if (is_bare(name) || name.starts_with('/'))
-            && edges.any(|e| e.from == from && e.soname == name && e.to.is_some() && !e.as_written)
-        {
-            return true;
-        }
-        self.libs.iter().any(|lib| {
-            let Some(Object { info: own, .. }) = self.objects.get(&lib.path) else {
-                return false;
-            };
-            let file = lib.path.file_name().unwrap_or_default();
-            is_dso(file.as_bytes())
-                && (own.is_64, own.machine) == (info.is_64, info.machine)
-                && own.soname.as_deref().map_or(file, OsStr::new) == name
-        })
     }
 
     /// Fold an added ELF's resolution into this one, the packed binary's. The libraries stage
@@ -1510,6 +1502,42 @@ impl Resolution {
                 }
             }
         }
+    }
+}
+
+// The names by which glibc's loader finds a library in the image. It can lack one that the image holds.
+struct HeldNames<'a> {
+    // What the walk found, for the object that needs it.
+    found: HashSet<(&'a Path, &'a str)>,
+    // What the image's ld.so.cache lists, for the class and machine of the library.
+    cached: HashSet<(bool, u16, &'a OsStr)>,
+}
+
+impl<'a> HeldNames<'a> {
+    fn new(resolution: &'a Resolution) -> Self {
+        // An `--include` path that is relative starts at the binary, and the loader's does not.
+        let same_file = |e: &&DepEdge| {
+            let fixed = is_bare(&e.soname) || e.soname.starts_with('/');
+            fixed && e.to.is_some() && !e.as_written
+        };
+        let found = resolution.edges.iter().filter(same_file);
+        let cached = resolution.libs.iter().filter_map(|lib| {
+            let info = &resolution.objects.get(&lib.path)?.info;
+            let file = lib.path.file_name().filter(|f| is_dso(f.as_bytes()))?;
+            let name = info.soname.as_deref().map_or(file, OsStr::new);
+            Some((info.is_64, info.machine, name))
+        });
+        Self {
+            found: found.map(|e| (e.from.as_path(), &*e.soname)).collect(),
+            cached: cached.collect(),
+        }
+    }
+
+    fn hold(&self, from: &Path, info: &ElfInfo, name: &str) -> bool {
+        self.found.contains(&(from, name))
+            || self
+                .cached
+                .contains(&(info.is_64, info.machine, OsStr::new(name)))
     }
 }
 

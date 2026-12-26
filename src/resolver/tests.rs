@@ -7255,54 +7255,115 @@ fn a_file_with_many_entries_that_load_a_library_gives_few_short_lines() {
 }
 
 #[test]
-fn a_library_that_the_cache_lists_by_the_name_of_an_entry_gives_no_warning() {
-    let strings = b"\0libown.so\0libfile.so\0libown.so:libfile.so\0/lib/libfile.so\0";
-    let warns = |tag, name: u64, soname: &str, machine| {
-        let bytes = with_entries(tag == AUDIT, strings, &[[tag, name]]);
-        let mut resolution = Resolution::default();
+fn a_library_that_the_loader_finds_by_the_name_of_an_entry_gives_no_warning() {
+    let long = ["a.so"; OTHER_LOADS_MAX + 1].join(":");
+    // The entry, the library's file and DT_SONAME, and whether it warns.
+    let cases = [
+        (FILTER, "libown.so", "lib1.so", Some("libown.so"), false),
+        (FILTER, "libown.so", "lib1.so", Some("libother.so"), true),
+        (FILTER, "libfile.so", "libfile.so", None, false),
+        // `ldconfig` skips a file of this name.
+        (FILTER, "libown.so", "own.so", Some("libown.so"), true),
+        (FILTER, "/lib/libfile.so", "libfile.so", None, true),
+        // One name, not a list.
+        (FILTER, "liba.so:liba.so", "liba.so", None, true),
+        (AUDIT, "liba.so::liba.so", "liba.so", None, false),
+        (AUDIT, "liba.so:libb.so", "liba.so", None, true),
+        (AUDIT, &long[5..], "lib1.so", Some("a.so"), false),
+        (AUDIT, &long, "lib1.so", Some("a.so"), true),
+    ];
+    let resolution = |tag, name: &str, file: &str, soname: Option<&str>| {
+        let strings = [b"\0", name.as_bytes(), b"\0"].concat();
+        let bytes = with_entries(tag == AUDIT, &strings, &[[tag, 1]]);
         let app = parse_elf(&bytes, true).unwrap();
-        for (file, soname) in [
-            ("x.so", None),
-            ("libfile.so", None),
-            ("lib1.so", Some(soname)),
-        ] {
-            let mut lib = app.clone();
-            lib.other_loads = OtherLoads::default();
-            lib.info.soname = soname.map(str::to_owned);
-            lib.info.machine = machine;
-            let path = Path::new("/lib").join(file);
-            resolution.libs.push(ResolvedLib {
+        let mut lib = app.clone();
+        lib.other_loads = OtherLoads::default();
+        lib.info.soname = soname.map(str::to_owned);
+        let path = Path::new("/lib").join(file);
+        Resolution {
+            libs: vec![ResolvedLib {
                 soname: "any".into(),
                 path: path.clone(),
-            });
-            resolution.objects.insert(path, lib);
+            }],
+            objects: [("/app".into(), app), (path, lib)].into(),
+            ..Resolution::default()
         }
-        resolution.objects.insert("/app".into(), app);
-        resolution.other_load_warnings().len() == 1
     };
-    let here = goblin::elf::header::EM_X86_64;
-    let [own, file, both, path] = [1, 11, 22, 44];
-    for (tag, name, soname, machine, want) in [
-        (FILTER, own, "libown.so", here, false),
-        (FILTER, own, "libother.so", here, true),
-        (
-            FILTER,
-            own,
-            "libown.so",
-            goblin::elf::header::EM_AARCH64,
-            true,
-        ),
-        (FILTER, file, "libown.so", here, false),
-        // One name, not a list.
-        (FILTER, both, "libown.so", here, true),
-        (AUDIT, both, "libown.so", here, false),
-        (AUDIT, both, "libother.so", here, true),
-        (FILTER, path, "libown.so", here, true),
-    ] {
-        assert_eq!(
-            warns(tag, name, soname, machine),
-            want,
-            "{tag:#x} {name} {soname}"
-        );
+    let warns = |resolution: &Resolution| resolution.other_load_warnings().len() == 1;
+    for (tag, name, file, soname, want) in cases {
+        let found = resolution(tag, name, file, soname);
+        assert_eq!(warns(&found), want, "{tag:#x} {name} {file} {soname:?}");
     }
+    // The cache gives a library only to an object of its class and machine.
+    let change: [fn(&mut ElfInfo); 2] = [
+        |info| info.is_64 = false,
+        |info| info.machine = goblin::elf::header::EM_AARCH64,
+    ];
+    for change in change {
+        let mut other = resolution(FILTER, "liba.so", "liba.so", None);
+        assert!(!warns(&other));
+        let lib = other.objects.get_mut(Path::new("/lib/liba.so")).unwrap();
+        change(&mut lib.info);
+        assert!(warns(&other));
+    }
+    // What the walk found for the same object under the same name.
+    let edge = |name: &str| DepEdge {
+        from: "/app".into(),
+        soname: name.into(),
+        to: Some("/lib/lib1.so".into()),
+        ..DepEdge::default()
+    };
+    let (x, relative) = ("x.so", "sub/x.so");
+    let from = |from: &str| DepEdge {
+        from: from.into(),
+        ..edge(x)
+    };
+    let lost = DepEdge {
+        to: None,
+        ..edge(x)
+    };
+    let as_written = DepEdge {
+        as_written: true,
+        ..edge(x)
+    };
+    for (name, edge, want) in [
+        (x, edge(x), false),
+        ("/opt/x.so", edge("/opt/x.so"), false),
+        (relative, edge(relative), true),
+        (x, from("/lib/lib1.so"), true),
+        (x, lost, true),
+        (x, as_written, true),
+    ] {
+        let mut found = resolution(FILTER, name, "lib1.so", None);
+        found.edges.push(edge.clone());
+        assert_eq!(warns(&found), want, "{edge:?}");
+    }
+}
+
+// A scan of the edges for each name takes about 100 times as long.
+#[test]
+fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() {
+    const LIBS: usize = 3000;
+    let strings: Vec<u8> = (0..16)
+        .flat_map(|n| format!("x{n:02}\0").into_bytes())
+        .collect();
+    let entries: Vec<_> = (0..16).map(|n| [FILTER, n * 4]).collect();
+    let object = parse_elf(&with_entries(false, &strings, &entries), true).unwrap();
+    let mut resolution = Resolution::default();
+    for n in 0..LIBS {
+        let path = PathBuf::from(format!("/lib/lib{n:04}.so"));
+        resolution.objects.insert(path.clone(), object.clone());
+        resolution.edges.push(DepEdge {
+            from: "/app".into(),
+            soname: format!("lib{n:04}.so"),
+            to: Some(path.clone()),
+            ..DepEdge::default()
+        });
+        let soname = String::new();
+        resolution.libs.push(ResolvedLib { soname, path });
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(resolution.other_load_warnings().len(), LIBS * 16);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
 }
