@@ -5650,7 +5650,7 @@ fn the_glibc_hwcaps_note_keeps_the_read_of_the_file_the_walk_picked() {
         real: picked.clone(),
         found: dir.join("libfoo.so.1"),
     };
-    let searched = std::iter::once(dir.as_path());
+    let searched = std::iter::once(dir.clone());
     assert_eq!(hwcaps_note("libfoo.so.1", &hit, searched, &at), None);
     assert_eq!(pinning.open(), [picked]);
 }

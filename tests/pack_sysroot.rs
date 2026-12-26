@@ -1456,6 +1456,44 @@ fn a_sysroot_pack_warns_of_a_library_that_the_images_loader_does_not_find() {
     assert_eq!(unfound(&base, &args, bin).0, Vec::<String>::new());
 }
 
+// A search path of 1 MiB can expand to gigabytes. Neither the search nor the check of the image holds
+// more than a little of that.
+#[test]
+fn a_long_search_path_packs_in_little_memory() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let dir = (0..12).fold(root.clone(), |dir, _| dir.join("d".repeat(200)));
+    // Too long for one argument of a command.
+    let mut list = String::from("-rpath\n");
+    list.extend((0..20_000).map(|i| format!("$ORIGIN/{i}:")));
+    list.push_str("$ORIGIN/lib\n");
+    let options = base.join("options");
+    std::fs::write(&options, list).unwrap();
+    let (prog, lib) = (dir.join("prog"), dir.join("lib/libf.so"));
+    link_with(
+        &prog,
+        &lib,
+        "libf.so",
+        &format!("-Wl,@{}", options.display()),
+    );
+    let packed = Command::new("sh")
+        .args(["-c", "ulimit -v 300000 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--packages", "none", "--sysroot"])
+        .args([&root, Path::new("-o"), &base.join("out"), &prog])
+        .output()
+        .unwrap();
+    assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
+}
+
 // The search path and the names under the root can come from a crafted file. The warning gives an
 // option to paste only for a path that `shell_word` in src/pack.rs allows, and a backtick in a path
 // does not look like the start of one.
