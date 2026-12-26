@@ -1,6 +1,6 @@
 use super::*;
 use crate::display::breaks_a_line;
-use crate::test_support::{dso_bytes, required};
+use crate::test_support::{dso_bytes, optional, required};
 
 // TASK-482. Only `/` is the host: a canonical directory is a sysroot, and a resolution
 // with none set reads the host.
@@ -30,6 +30,21 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    // Whether `listed_as` changes the case of a name.
+    pub(super) static OTHER_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// What `names_of` reads for `name`. In the other case, a file is as in a directory that ignores case: a
+// lookup finds it by a name that the list does not have.
+pub(super) fn listed_as(name: &[u8]) -> Cow<'_, [u8]> {
+    if OTHER_CASE.get() {
+        name.to_ascii_uppercase().into()
+    } else {
+        name.into()
+    }
+}
+
 // Swap `dir` for a link to `link`, keeping `dir` beside it as `<dir>.walked`.
 pub(crate) fn swap_dir(dir: &Path, link: &Path) {
     fs::rename(dir, dir.with_extension("walked")).unwrap();
@@ -43,7 +58,7 @@ pub(crate) fn swap_once(_: &Path) {
     }
 }
 
-// Called in `cache_miss` (after its name check), `arch_fits` and `arch_of`, before their
+// Called in `cached_as`, `arch_fits` and `arch_of`, before their
 // read. The helper's caller already walked the path, so the swap lands between that walk
 // and the helper's read. It is undone when the helper returns, so the rest of the walk sees
 // the root as it was.
@@ -2622,9 +2637,18 @@ fn a_list_of_directories_shows_only_the_start_of_a_long_one() {
 thread_local! {
     // How many times `walk_glibc_once` ran in this thread.
     pub(super) static ROUNDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The retries of `drain`, and the most that a test allows.
+    static RETRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RETRIES_MAX: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     // How many paths were looked up in this thread, and how many entries expanded.
     pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// So a walk that never ends fails its test.
+pub(super) fn count_retry() {
+    RETRIES.set(RETRIES.get() + 1);
+    assert!(RETRIES.get() <= RETRIES_MAX.get(), "the walk goes on");
 }
 
 // TASK-1001. The lookups are a few per entry and a few per name, not entries times names.
@@ -2911,6 +2935,7 @@ fn a_chain_that_opens_one_folder_a_round_ends_with_each_file_outside() {
         std::os::unix::fs::symlink(root.join("opt/lib").join(name), link).unwrap();
     }
     ROUNDS.set(0);
+    RETRIES_MAX.set(1000);
     let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
     let libs: HashSet<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
     assert_eq!(libs, expected);
@@ -2983,6 +3008,66 @@ fn a_refused_file_that_ldconfig_does_not_cache_gives_no_warning() {
         assert_eq!(res.arch_warnings.len(), warnings, "{:?}", res.arch_warnings);
         assert_eq!((res.missing.len(), res.libs.len()), (0, 2));
     }
+}
+
+// A lookup in a directory that ignores case finds a file whose listed name differs in case. A search
+// after many others must find the same one.
+#[test]
+fn a_directory_that_ignores_case_gives_the_same_library_after_many_lookups() {
+    for exists in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let exe = base.join("exe");
+        let misses: Vec<String> = (0..LOOKUPS_MAX).map(|i| format!("libno{i}.so")).collect();
+        let mut needs: Vec<&str> = misses.iter().map(String::as_str).collect();
+        needs.push("libcase.so");
+        let search = "$ORIGIN/a:$ORIGIN/b";
+        let mut infos = HashMap::from([(exe.clone(), elf(&needs, &[], &[search], None))]);
+        for dir in ["a", "b"] {
+            infos.insert(base.join(dir).join("libcase.so"), elf(&[], &[], &[], None));
+        }
+        for file in infos.keys() {
+            touch(file);
+        }
+        if exists {
+            // The probe finds this name too, and here the list has both.
+            touch(&base.join("a/LIBCASE.SO"));
+        }
+        OTHER_CASE.set(!exists);
+        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &MapSource { infos }).unwrap();
+        OTHER_CASE.set(false);
+        let found = res.edges.last().unwrap();
+        assert_eq!(found.to, Some(base.join("a/libcase.so")), "{exists}");
+    }
+}
+
+#[test]
+fn a_directory_is_listed_only_if_a_lookup_can_find_no_other_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let hasher = RandomState::new();
+    let names = |other_case| {
+        OTHER_CASE.set(other_case);
+        let names = names_of(&hasher, &fs::File::open(dir).unwrap()).ok();
+        OTHER_CASE.set(false);
+        names.map(|names| names.len())
+    };
+    optional!(
+        names(false),
+        "the temporary directory is on another file system"
+    );
+    // `.` and `..` only.
+    assert_eq!(names(false), Some(2));
+    // No name tells whether case counts.
+    touch(&dir.join("1.2"));
+    touch(&dir.join("\u{e9}"));
+    assert_eq!(names(false), None);
+    touch(&dir.join("lib.so"));
+    assert_eq!((names(false), names(true)), (Some(5), None));
+    touch(&dir.join("LIB.SO"));
+    assert_eq!(names(false), Some(6));
+    // A FIFO or a file is no directory, and /proc shows not all that a lookup finds.
+    assert!(names_of(&hasher, &fs::File::open("/proc").unwrap()).is_err());
 }
 
 // After many lookups, a search reads the names in its directories in place of each path.

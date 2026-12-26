@@ -931,16 +931,18 @@ pub struct Resolution {
     pub hints: Vec<String>,
     /// A search-path entry that a library resolved through but ld.so does not search, one
     /// line each. The image still loads the library through its ld.so.cache, so nothing here
-    /// changes what resolves or stages. Callers print them with `print_notes`.
+    /// changes what resolves or stages. Callers print them with `print_notes`. An entry through a file
+    /// (`GapKind::ThroughFile`) is in `arch_warnings`.
     pub notes: Vec<String>,
     /// A staged library of another ELF class or machine than the binary, one line each. ld.so will
     /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
     /// file of the name, and refuses it or can crash on it. `pack` prints them with
-    /// `print_arch_warnings`, and stages the library as it did before. `graph` lists them in its report. Also, if only the
-    /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
-    /// or the file that it meets and that is refused. For musl, also those of
-    /// `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
-    /// refuses while another copy of the name ships.
+    /// `print_arch_warnings`, and stages the library as it did before. `graph` lists them in its
+    /// report. Also, if only the old order finds every library (`walk_in_order`), each library that
+    /// the loader's order misses, or the file that it meets and that is refused. For musl, also those
+    /// of `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
+    /// refuses while another copy of the name ships, and each search path entry through a file
+    /// (`GapKind::ThroughFile`) that leads to a library.
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -2851,7 +2853,7 @@ struct Entries {
 #[derive(Clone)]
 struct Places {
     hasher: RandomState,
-    // None once each is looked up: then `Looked::found` has all that can lead to a file.
+    // Empty once each is looked up: then `Looked::found` has all that can lead to a file.
     all: RefCell<Vec<Place>>,
     looked: RefCell<Looked>,
 }
@@ -2915,16 +2917,57 @@ struct Names {
     count: usize,
     // The hash of each name with the number of its directory, sorted.
     listed: Vec<(u64, u32)>,
-    // The number of each directory, by the hash of its real path.
-    dirs: HashMap<u64, u32>,
+    // The number of each directory, by the hash of its real path. `None` for one that `names_of` does
+    // not list. A file in it can still open.
+    dirs: HashMap<u64, Option<u32>>,
     // For the number of a directory, the indexes in `Looked::found` that lead to it.
     places: Vec<Vec<u32>>,
-    // The indexes of those with a directory that cannot be listed. A file in one can still open.
+    // The indexes of those with a directory that is not listed.
     unlisted: Vec<u32>,
 }
 
 // The lookups in the directories of one search path after which the walk lists them.
 const LOOKUPS_MAX: usize = 10_000;
+
+// The hash of each name in `dir`. An error if a lookup there could find a file that has another name in
+// the list, or none: the caller must then look up each name.
+fn names_of(hasher: &RandomState, dir: &std::fs::File) -> rustix::io::Result<Vec<u64>> {
+    use rustix::fs::{statat, AtFlags, FsWord};
+    // ext2 to ext4, XFS, Btrfs and tmpfs. They compare a name byte for byte, or ignore case in the whole
+    // directory, which the lookup below shows. A network, FUSE or FAT file system has its own rules, and
+    // an overlay can join two kinds.
+    const LISTED: [FsWord; 4] = [0xEF53, 0x5846_5342, 0x9123_683E, 0x0102_1994];
+    if !LISTED.contains(&rustix::fs::fstatfs(dir)?.f_type) {
+        return Err(rustix::io::Errno::NOTSUP);
+    }
+    let mut names = Vec::new();
+    // A name in the other case. Only an ASCII one, because a file system can compare a name that is not
+    // UTF-8 byte for byte although it ignores the case of the others.
+    let mut other_case: Option<Vec<u8>> = None;
+    let mut is_empty = true;
+    for name in rustix::fs::Dir::read_from(dir)? {
+        let name = name?;
+        let name = name.file_name().to_bytes();
+        #[cfg(test)]
+        let name = &*tests::listed_as(name);
+        names.push(hasher.hash_one(name));
+        is_empty &= matches!(name, b"." | b"..");
+        if other_case.is_none() && name.is_ascii() && name.iter().any(u8::is_ascii_alphabetic) {
+            let swap = |c: &u8| c ^ (u8::from(c.is_ascii_alphabetic()) << 5);
+            other_case = Some(name.iter().map(swap).collect());
+        }
+    }
+    let Some(other_case) = other_case else {
+        let known = is_empty.then_some(names);
+        return known.ok_or(rustix::io::Errno::NOTSUP);
+    };
+    match statat(dir, &*other_case, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => Ok(names),
+        // Two files with names that differ only in case.
+        Ok(_) if names.contains(&hasher.hash_one(&*other_case)) => Ok(names),
+        _ => Err(rustix::io::Errno::NOTSUP),
+    }
+}
 
 impl Names {
     fn add(&mut self, hasher: &RandomState, root: &Path, index: u32, dir: &Path) {
@@ -2935,16 +2978,7 @@ impl Names {
         let number = match self.dirs.entry(hasher.hash_one(&real)) {
             Entry::Occupied(known) => *known.get(),
             Entry::Vacant(new) => {
-                let start = self.listed.len();
                 let number = u32::try_from(next).unwrap_or(u32::MAX);
-                let opened = open_dir(root, &real).and_then(rustix::fs::Dir::new);
-                let listed = opened.and_then(|mut names| {
-                    names.try_for_each(|name| {
-                        let hash = hasher.hash_one(name?.file_name().to_bytes());
-                        self.listed.push((hash, number));
-                        Ok(())
-                    })
-                });
                 // A file holds no name, and neither does a directory that is gone.
                 // openat2 takes no empty path, so it does not find the root itself.
                 let empty = |e| match e {
@@ -2952,17 +2986,21 @@ impl Names {
                     rustix::io::Errno::NOENT => real != root,
                     _ => false,
                 };
-                if listed.is_err_and(|e| !empty(e)) {
-                    self.listed.truncate(start);
-                    self.unlisted.push(index);
-                    return;
-                }
-                self.places.push(Vec::new());
-                *new.insert(number)
+                let names = match open_dir(root, &real).and_then(|dir| names_of(hasher, &dir)) {
+                    Err(e) if empty(e) => Some(Vec::new()),
+                    names => names.ok(),
+                };
+                *new.insert(names.map(|names| {
+                    self.listed
+                        .extend(names.into_iter().map(|name| (name, number)));
+                    self.places.push(Vec::new());
+                    number
+                }))
             }
         };
-        if let Some(places) = self.places.get_mut(number as usize) {
-            places.push(index);
+        match number.and_then(|number| self.places.get_mut(number as usize)) {
+            Some(places) => places.push(index),
+            None => self.unlisted.push(index),
         }
     }
 
@@ -3803,7 +3841,10 @@ fn walk_glibc(
     round.walked
 }
 
-// The rounds of `walk_glibc`, until one trusts from its start each folder that it finds.
+// The rounds of `walk_glibc`, until one trusts from its start each folder that it finds. A crafted chain
+// can open one folder a round, so its time grows with the square of its length. `Memo` makes a round
+// cheap, and that is enough: each level needs its own folder outside the root that the walk refuses first,
+// and no real program has more than a few.
 fn walk_rounds(
     root: (&Path, &ElfInfo, usize),
     how: How,
@@ -4134,7 +4175,7 @@ impl GlibcObject {
         })
     }
 
-    // As `twice_dirs`, for the whole strings.
+    // The whole-string fallback that `whole` picks of each list.
     fn whole_dirs<'a>(
         &'a self,
         whole: fn(&SearchPath) -> &Entries,
@@ -4144,6 +4185,7 @@ impl GlibcObject {
         lists.flat_map(move |list| list.whole_dirs(whole(list), by, false))
     }
 
+    // As `twice_dirs`, for the whole strings.
     fn twice_whole_dirs<'a>(
         &'a self,
         by: Expand<'a>,
@@ -4322,6 +4364,8 @@ impl<'a> GlibcWalk<'a> {
             if again.is_empty() {
                 return Ok(());
             }
+            #[cfg(test)]
+            tests::count_retry();
             for (object, i, _) in again {
                 let soname = &object.obj.needed[i];
                 // Not the file that the walk took in its place, so that this one opens its folders too.
@@ -5176,7 +5220,6 @@ impl<'a> GlibcWalk<'a> {
         real: &Path,
         declared: bool,
     ) -> Result<Option<ElfInfo>> {
-        // A name out of an ELF that reaches a file that is not a regular one is refused unread.
         let known = self
             .how
             .memo()
@@ -5186,6 +5229,7 @@ impl<'a> GlibcWalk<'a> {
                 return Ok(info.clone());
             }
         }
+        // A name out of an ELF that reaches a file that is not a regular one is refused unread.
         refuse_unless_regular(&object.obj_path, soname, real, declared)?;
         // A corrupt ELF fails here. A corrupt loader already failed in load_interpreter.
         // A FIFO swapped in after `refuse_unless_regular`'s stat is not waited on (TASK-562).
@@ -5343,7 +5387,8 @@ fn find_loader(
 
 // A search-path entry that this resolver searches but ld.so does not. Decision-019 keeps the
 // search as it is, because the image's ld.so.cache lists the directory and still loads the
-// library, so a pack that works today keeps working. The entry only earns a note.
+// library, so a pack that works today keeps working. The entry only earns a note. One exception:
+// `GapKind::ThroughFile` is searched last, and earns a warning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Gap {
     owner: PathBuf,
@@ -5940,7 +5985,7 @@ pub(crate) fn last_list(raw: &[String]) -> &[String] {
 
 // The first copy of `soname` in a whole-string directory that ld.so finds through the cache.
 // ld.so looks up the NEEDED name there. Each copy that ldconfig does not cache under it adds a hint to
-// `not_taken`. A file whose name passes but that is not regular, or does not read as an ELF, is kept:
+// `not_taken`, but one whose name ldconfig skips is taken (`Cached::Skipped`), and `pack` warns. A file whose name passes but that is not regular, or does not read as an ELF, is kept:
 // the walk refuses it with its own error.
 fn find_cached(
     soname: &str,
@@ -6517,8 +6562,8 @@ fn canonical(path: &Path) -> PathBuf {
 /// One thing differs. The kernel follows no `..`, `.` or trailing `/` after a regular file, and this
 /// walk reads `file/..` as the directory that holds the file. A library that only such a path leads to
 /// is staged at its real path, where the image's loader finds it through ld.so.cache, so a stricter
-/// walk would fail a pack whose image works. The glibc walk searches such an entry only if nothing else
-/// leads to the library (`GapKind::ThroughFile`).
+/// walk would fail a pack whose image works. The glibc walk searches such an entry only if the program's
+/// libraries cannot all be found without it (`GapKind::ThroughFile`).
 ///
 /// With `root` at `/`, or an absolute `path` outside `root`, this is `canonical`, the host's own
 /// walk. But if that walk meets a link in `root` and ends outside it, `path` is walked in `root` from

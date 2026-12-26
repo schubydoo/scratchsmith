@@ -1145,7 +1145,7 @@ fn the_names_of_many_directories_give_the_same_first_one() {
                 OwnPath::new(&raw, root, root, root),
                 OwnPath::new(&raw, root, root, root),
             );
-            for name in ["x", "y", "z", "v", "w", "no", ".", "..", "a"] {
+            for name in ["x", "y", "z", "v", "w", "no", ".", "..", "a", ""] {
                 let plain = looks.dirs(root).map(|dir| dir.join(name));
                 let plain = plain.into_iter().find(|at| exists_in(root, at));
                 let found = |path: &OwnPath| path.find(root, name).map(|(_, at)| at);
@@ -1160,6 +1160,22 @@ fn the_names_of_many_directories_give_the_same_first_one() {
         }
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     });
+}
+
+// As `a_directory_that_ignores_case_gives_the_same_library_after_many_lookups` in the glibc walk.
+#[test]
+fn a_directory_that_ignores_case_gives_the_same_file_after_many_lookups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    touch(&root.join("a/libcase.so"));
+    touch(&root.join("b/libcase.so"));
+    let path = OwnPath::new("/a:/b", root, root, root);
+    path.find(root, "libno.so");
+    path.dirs.get().unwrap().lookups.set(LOOKUPS_MAX);
+    crate::resolver::tests::OTHER_CASE.set(true);
+    let found = path.find(root, "libcase.so").map(|(_, at)| at);
+    crate::resolver::tests::OTHER_CASE.set(false);
+    assert_eq!(found, Some(root.join("a/libcase.so")));
 }
 
 // TASK-982. A very long search path does not hold up the walk.

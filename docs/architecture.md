@@ -128,8 +128,8 @@ Each RPATH or RUNPATH string is a `:` list, and its entries are searched in orde
 - If the split entries miss, a string that holds `:` is also tried whole as one directory, before
   the default directories (for an earlier list, after them). The loader finds a `DT_NEEDED` library
   (one that an ELF lists as needed) there only through the `ld.so.cache` of the image. So
-  Scratchsmith takes only a library that `ldconfig` caches under the needed name. An `--include` file
-  there stages with no such check.
+  Scratchsmith takes only a library that `ldconfig` caches under the needed name, with one exception
+  [below](#skipped-by-ldconfig). An `--include` file there stages with no such check.
 
 `ldconfig` looks at each file and link whose name starts with `lib` or `ld-` and holds `.so`, or starts
 with `ld.so.` or `ld64.so.`. It skips a name that holds `;` or ends as a temporary file of prelink, rpm or
@@ -139,7 +139,11 @@ dpkg does, such as `.dpkg-new`. It caches the library under one of these names:
 - the file name, if it has no soname
 - the name of a link that ends with `.so`, if the soname starts with that name
 
-Scratchsmith takes a copy that is cached only through such a link if it finds no other copy.
+Scratchsmith takes a copy that is cached only through such a link if it finds no other copy. The same
+holds for a copy that is cached by its soname, if a file of that name would not be, such as `plugin.so`.
+
+<a id="skipped-by-ldconfig"></a>A copy whose name `ldconfig` skips, such as `libfoo.so.dpkg-new`, is still
+taken, as before 2.7.7, and `pack` warns that the loader does not find it.
 
 </details>
 
@@ -165,15 +169,15 @@ Scratchsmith also searches these entries, though `ld.so` does not:
   added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
 - Under `--sysroot DIR`, an entry that goes on with `..` from a file, such as `/lib/libfoo.so.1/..`.
-  Scratchsmith reads it as the folder of that file, only for a library that the program finds in no other
-  way.
+  Scratchsmith reads it as the folder of that file, only if the program's libraries cannot all be found
+  without it.
 - An entry that is expanded twice, so that a `$LIB`, `$PLATFORM` or `$ORIGIN` in the name of the object's
   own directory counts too. `ld.so` expands an entry once. Scratchsmith searches this reading last.
 
 The image can load a library found only through such an entry from its `ld.so.cache`, by the
-[`ldconfig` rules above](#empty-entries-and-a-directory-whose-name-holds-a-colon). `pack` prints one
-note on stderr for the entry, or a warning for the one with the `..`. The note names any library that
-the cache does not list, which the image then cannot load through it.
+[`ldconfig` rules above](#empty-entries-and-a-directory-whose-name-holds-a-colon). `pack` and `graph`
+print one note on stderr for the entry, or a warning for the one with the `..`. The note names any
+library that the cache does not list, which the image then cannot load through it.
 
 </details>
 
@@ -208,11 +212,11 @@ only. With no such `libc.so.6`, the old value is the only one.
 - glibc reads it as `haswell` or `xeon_phi` on some Intel CPUs. Those copies are optimized builds
   that not every CPU can run, so they never stage. A library missing as `x86_64` but present under
   such a name gets a hint. A library that ships, where `ld.so` on such a CPU loads such a copy, gets a
-  note from `pack` on stderr.
+  note from `pack` and `graph` on stderr.
 - glibc 2.33 and later also try a `glibc-hwcaps/<level>` subdirectory of each directory first, such
   as `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Scratchsmith stages the baseline
-  copy, so the image runs on every CPU of its arch. A library that has such a copy gets a note from
-  `pack` too, and one found only as such a copy gets a hint.
+  copy, so the image runs on every CPU of its arch. A library that has such a copy
+  gets a note too, and one found only as such a copy gets a hint.
 
 </details>
 
@@ -341,7 +345,7 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 4. **RPATH and RUNPATH are one value.** RUNPATH wins when both are set, and either one is
    inherited by every dependency below it.
 5. **Only `$ORIGIN` expands.** A search path that holds any other `$` token, such as `$LIB`,
-   is dropped whole for that object, and `pack` prints a note. In a needed name no token expands,
+   is dropped whole for that object, and `pack` and `graph` print a note. In a needed name no token expands,
    `$ORIGIN` included. musl skips an entry that is over 511 bytes with the name of the library.
    Scratchsmith skips one that expands to more than 4096 bytes. It still finds a library through one
    between the two, and warns if no shorter entry leads to it. For `$ORIGIN`, `pack` and `graph` can also search

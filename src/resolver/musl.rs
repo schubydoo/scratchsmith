@@ -5,7 +5,7 @@
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
-    names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
+    names_of, names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
     refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
     OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
     LOOKUPS_MAX,
@@ -323,7 +323,7 @@ struct Names {
     listed: Vec<(u64, usize)>,
     // For the index of a directory, those of its other paths.
     others: HashMap<usize, Vec<usize>>,
-    // The directories that cannot be listed. A file in one can still open.
+    // The directories that `names_of` does not list. A file in one can still open.
     unlisted: Vec<usize>,
 }
 
@@ -363,8 +363,8 @@ impl<P: Copy> Dirs<P> {
         }
     }
 
-    // The first place that has `name`, and the path of it there. After the listing, a name must match
-    // byte for byte, so a file system that ignores case can give another result.
+    // The first place that has `name`, and the path of it there. After many lookups, only the places that
+    // can have it are looked up, as `names_of` lists them.
     fn find(
         &self,
         root: &Path,
@@ -375,7 +375,8 @@ impl<P: Copy> Dirs<P> {
             let candidate = dir_of(place)?.join(name);
             exists_in(root, &candidate).then_some((place, candidate))
         };
-        if self.lookups.get() < LOOKUPS_MAX {
+        // An empty name finds the directory itself, which no list holds.
+        if self.lookups.get() < LOOKUPS_MAX || name.is_empty() {
             let mut places = self.places.iter();
             let hit = places.find_map(|place| look(*place));
             let looked = self.places.len() - places.len();
@@ -408,17 +409,12 @@ impl<P: Copy> Dirs<P> {
                 others.entry(*before).or_default().push(i);
                 continue;
             }
-            let start = listed.len();
-            let read = rustix::fs::Dir::new(dir).and_then(|mut names| {
-                names.try_for_each(|name| {
-                    listed.push((hasher.hash_one(name?.file_name().to_bytes()), i));
-                    Ok(())
-                })
-            });
-            if read.is_err() {
-                listed.truncate(start);
+            let Ok(names) = names_of(&hasher, &dir) else {
                 unlisted.push(i);
-            } else if let Some(id) = id {
+                continue;
+            };
+            listed.extend(names.into_iter().map(|name| (name, i)));
+            if let Some(id) = id {
                 first.insert(id, i);
             }
         }
