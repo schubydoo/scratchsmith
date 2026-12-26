@@ -962,8 +962,7 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // was opened, never through a link.
 //
 // A user who can write in the parent can put another directory there before the open. A new directory
-// holds nothing, so where this finds something in one, unpack stops. It looks only if the mode is not the
-// wanted one yet.
+// holds nothing, so where this finds something in one, unpack stops.
 //
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.

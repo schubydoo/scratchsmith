@@ -385,6 +385,8 @@ fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
         assert!(set_default_acl(dest, 7));
         rustix::process::umask(closed);
     });
+    // A coverage build writes its data file at the exit.
+    rustix::process::umask(usual);
 }
 
 // TASK-996: a default ACL that closes new directories to their owner stops no unpack, and one that does
