@@ -841,7 +841,11 @@ fn relative_link_value(from_dir: &Path, target: &Path) -> PathBuf {
 /// the place where the image's own value leads. It is relative and goes through no other link on the
 /// way, so the host reads it as the image does. `None` if the directory of that place is not in the
 /// image.
-pub(crate) fn link_value_inside(dest: &Path, image: &Path) -> Option<PathBuf> {
+///
+/// Public for the `ld_cache` fuzz target, not a stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn link_value_inside(dest: &Path, image: &Path) -> Option<PathBuf> {
     let dir = image.parent()?;
     let value = std::fs::read_link(under(dest, image)).ok()?;
     let target = staged_path(dest, &dir.join(value), false).ok()?;
