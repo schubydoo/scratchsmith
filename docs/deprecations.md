@@ -265,8 +265,8 @@ directory belongs to them, its mode or default ACL lets them write there, or the
 link on the way to it.
 
 A directory of yours that only its group can write to, as with umask `002`, does not count if a directory
-above it is yours and closed to all others, such as a home directory of mode `700`. An ACL on either one
-makes it count. The pack cannot see a member of the group who reaches the directory another way,
+above it is yours and closed to all others, such as a home directory of mode `700`. An ACL that the
+pack can see on either one makes it count. The pack cannot see a member of the group who reaches the directory another way,
 such as through a container that mounts it.
 
 </details>

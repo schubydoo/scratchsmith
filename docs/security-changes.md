@@ -912,10 +912,11 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 
 - an entry of another user is in `DIR`, or in a directory that the pack filled there
 - another user [can change `DIR`](deprecations.md#output-staged-in-place), and something took a name that the pack
-  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done. Here the
-  group counts also below a closed directory
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
 - another user can change `DIR`, and a directory or link that the pack just made there belongs to another
   user (since 2.7.6)
+
+In the last two cases, your group counts as another user also below a closed directory.
 
 `DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
 working pack depends on that.
