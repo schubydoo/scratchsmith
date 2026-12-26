@@ -5388,7 +5388,8 @@ fn find_loader(
 // A search-path entry that this resolver searches but ld.so does not. Decision-019 keeps the
 // search as it is, because the image's ld.so.cache lists the directory and still loads the
 // library, so a pack that works today keeps working. The entry only earns a note. One exception:
-// `GapKind::ThroughFile` is searched last, and earns a warning.
+// `GapKind::ThroughFile` is searched last, or in its place if the libraries cannot all be found
+// otherwise (`How::old_files`), and earns a warning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Gap {
     owner: PathBuf,
@@ -5985,8 +5986,9 @@ pub(crate) fn last_list(raw: &[String]) -> &[String] {
 
 // The first copy of `soname` in a whole-string directory that ld.so finds through the cache.
 // ld.so looks up the NEEDED name there. Each copy that ldconfig does not cache under it adds a hint to
-// `not_taken`, but one whose name ldconfig skips is taken (`Cached::Skipped`), and `pack` warns. A file whose name passes but that is not regular, or does not read as an ELF, is kept:
-// the walk refuses it with its own error.
+// `not_taken`, but one whose name ldconfig skips is taken (`Cached::Skipped`), and `pack` warns. A file
+// whose name passes but that is not regular, or does not read as an ELF, is kept: the walk refuses it
+// with its own error.
 fn find_cached(
     soname: &str,
     dirs: impl IntoIterator<Item = impl AsRef<Path>>,

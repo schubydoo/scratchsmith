@@ -176,8 +176,9 @@ Scratchsmith also searches these entries, though `ld.so` does not:
 
 The image can load a library found only through such an entry from its `ld.so.cache`, by the
 [`ldconfig` rules above](#empty-entries-and-a-directory-whose-name-holds-a-colon). `pack` and `graph`
-print one note on stderr for the entry, or a warning for the one with the `..`. The note names any
-library that the cache does not list, which the image then cannot load through it.
+print one note on stderr for the entry. For the one with the `..`, both print a warning, `graph` in its
+report. The note names any library that the cache does not list, which the image then cannot load through
+it.
 
 </details>
 

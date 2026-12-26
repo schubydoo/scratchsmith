@@ -3066,7 +3066,7 @@ fn a_directory_is_listed_only_if_a_lookup_can_find_no_other_name() {
     assert_eq!((names(false), names(true)), (Some(5), None));
     touch(&dir.join("LIB.SO"));
     assert_eq!(names(false), Some(6));
-    // A FIFO or a file is no directory, and /proc shows not all that a lookup finds.
+    // /proc shows not all that a lookup finds.
     assert!(names_of(&hasher, &fs::File::open("/proc").unwrap()).is_err());
 }
 
