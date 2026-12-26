@@ -7709,9 +7709,11 @@ fn the_names_that_ldconfig_caches_are_those_of_the_host_ldconfig() {
                 versions: SymbolVersions::default(),
                 other_loads: OtherLoads::default(),
             };
+            // The stager links the first needed name beside the real file.
+            let first = if linked == dir { needed } else { file };
             let walk = Resolution {
                 sysroot: Sysroot::new(root).root().clone(),
-                libs: vec![lib(&other, "libother.so"), lib(&real, needed)],
+                libs: vec![lib(&other, "libother.so"), lib(&real, first)],
                 edges: vec![DepEdge {
                     from: root.join("opt/exe"),
                     // A name with a slash opens at its path.

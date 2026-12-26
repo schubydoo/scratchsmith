@@ -375,7 +375,7 @@ impl<P: Copy> Dirs<P> {
     ) -> Option<(P, PathBuf)> {
         let look = |place: P| {
             let candidate = dir_of(place)?.join(name);
-            found_in(root, &candidate).then_some((place, candidate))
+            exists_in(root, &candidate).then_some((place, candidate))
         };
         if self.lookups.get() < LOOKUPS_MAX {
             let mut places = self.places.iter();
@@ -475,6 +475,8 @@ struct OwnPath {
     dirs: OnceCell<Dirs<Place>>,
     texts: OnceCell<(RandomState, Vec<Text>)>,
     skips: OnceCell<Option<&'static str>>,
+    // Whether musl drops the whole path, because it cannot read `$ORIGIN` of the program that has it.
+    dropped: bool,
 }
 
 impl OwnPath {
@@ -660,6 +662,16 @@ fn program_origin(root: &Path, path: &Path) -> PathBuf {
     }
 }
 
+// The own search path of the program at `path`. musl reads `$ORIGIN` for it from `/proc/self/exe`, into a
+// buffer that holds OPENED_MAX bytes (`fixup_rpath`, measured with musl 1.2.6).
+fn of_program(own: OwnPath, root: &Path, path: &Path) -> OwnPath {
+    let long = in_chroot(root, path).as_os_str().len() > OPENED_MAX;
+    OwnPath {
+        dropped: long && own.raw.contains('$'),
+        ..own
+    }
+}
+
 // The text after an `ORIGIN` token, for the text after its `$`.
 fn after_origin(text: &str) -> Option<&str> {
     let braced = text.strip_prefix("{ORIGIN}");
@@ -678,23 +690,9 @@ fn other_token(raw: &str) -> Option<&str> {
     other.map(|(at, _)| dollar_token(&raw[at..]))
 }
 
-// `exists_in`, but for a path in a `--sysroot` root, the kernel looks the whole path up first. Most
-// paths of a search name no file, and the walk of `exists_in` takes a call for each part of one. The
-// lookup takes three calls, whatever the length: a copy of the held root, openat2 and a close. openat2
-// takes no empty path, so the root itself goes to the walk.
-fn found_in(root: &Path, path: &Path) -> bool {
-    let missing = || {
-        let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC;
-        open_flags_in(root, path, flags, |_| Err(std::io::ErrorKind::Other.into()))
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
-    let quick = !is_host(root) && path.starts_with(root) && path != root;
-    !(quick && missing()) && exists_in(root, path)
-}
-
 // What `found_dir` tells of a directory.
 enum FoundDir {
-    // No file in it can be found (`found_in`).
+    // No file in it can be found (`exists_in`).
     Missing,
     // Its device and inode.
     Known((u64, u64)),
@@ -861,7 +859,7 @@ impl MuslOpener {
             loader_name: info.loader_name.clone(),
             program: path.to_path_buf(),
             loaded,
-            inherited: MuslView::default().below(inherited),
+            inherited: MuslView::default().below(of_program(inherited, sysroot.root.path(), path)),
         })
     }
 
@@ -1257,7 +1255,10 @@ impl<'a> MuslWalk<'a> {
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         let root = self.sysroot.root.path();
         let notes = &mut self.resolution.notes;
-        let path = musl_object_dirs(&obj, &obj_path, origin_dir, opened, root, notes);
+        let mut path = musl_object_dirs(&obj, &obj_path, origin_dir, opened, root, notes);
+        if !self.dlopened && obj_path == self.root_path {
+            path = of_program(path, root, &obj_path);
+        }
         let for_children = if path.raw.is_empty() {
             inherited
         } else {
@@ -1396,7 +1397,7 @@ impl<'a> MuslWalk<'a> {
             dirs.extend(hit.real.parent().map(|dir| in_chroot(root, dir)));
         }
         let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-        for path in object.for_children.lists() {
+        for path in object.for_children.lists().filter(|path| !path.dropped) {
             if let Some(text) = path.leading(&dirs, max).map(PathBuf::from) {
                 if fits(&text) {
                     return text;
@@ -1411,7 +1412,20 @@ impl<'a> MuslWalk<'a> {
         if let Some(default) = system.iter().find(|dir| is_default(dir)) {
             return (*default).clone();
         }
-        let (how, reads, fix) = if long.is_some() {
+        let dropped = match via {
+            Via::Own(path, _) => path.dropped,
+            _ => false,
+        };
+        let (how, reads, fix) = if dropped && long.is_none() {
+            (
+                "",
+                format!(
+                    "skips the whole search path of a program whose own path is longer than \
+                     {OPENED_MAX} bytes, because it holds `$ORIGIN`"
+                ),
+                "Use a shorter path for the program, or an absolute directory",
+            )
+        } else if long.is_some() {
             (
                 "",
                 format!(

@@ -1030,6 +1030,43 @@ fn a_library_behind_an_entry_that_is_too_long_for_musl_warns() {
     check(&exe, "/no", false);
 }
 
+// TASK-1012. musl reads no `$ORIGIN` for a program whose own path has more than 511 bytes, and drops the
+// whole search path. Measured with musl 1.2.6 on Alpine 3.25: a program at 511 bytes starts, and one at
+// 512 does not.
+#[test]
+fn a_program_at_a_path_that_is_too_long_for_its_origin_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    setup(root);
+    let dir = root.join(format!("{}/{}", "d".repeat(200), "e".repeat(198)));
+    for file in ["liba.so", "sub/libb.so"] {
+        touch(&dir.join(file));
+    }
+    touch(&root.join("opt/libo.so"));
+    let check = |len: usize, needed: &[&str], runpath: &str, warnings: usize| {
+        let exe = dir.join("p".repeat(len - 401));
+        assert_eq!(in_chroot(root, &exe).as_os_str().len(), len);
+        touch(&exe);
+        let infos = HashMap::from([
+            (exe.clone(), bin(needed, &[runpath], &[])),
+            (dir.join("liba.so"), elf(&["libb.so"], &[], &[], None)),
+        ]);
+        let res = resolve(&exe, root, infos);
+        assert!(res.missing.is_empty(), "{len} {runpath}: {:?}", res.missing);
+        let warned = res.arch_warnings.iter();
+        let warned = warned.filter(|w| w.contains("skips the whole search path of a program"));
+        assert_eq!(warned.count(), warnings, "{len} {runpath}: {res:?}");
+        assert_eq!(res.arch_warnings.len(), warnings, "{len} {runpath}");
+    };
+    let origin = "$ORIGIN:$ORIGIN/sub:/opt";
+    check(511, &["liba.so"], origin, 0);
+    // Also for a library that finds its own through the RPATH of the program.
+    check(512, &["liba.so"], origin, 2);
+    // Every entry counts, not only the one that holds `$ORIGIN`.
+    check(512, &["libo.so"], origin, 1);
+    check(512, &["libo.so"], "/opt", 0);
+}
+
 // The path file of the image lists a system directory that the walk used, so musl finds the library
 // there although its entry is too long. That is known only when the walk ends.
 #[test]
@@ -1110,7 +1147,7 @@ fn the_names_of_many_directories_give_the_same_first_one() {
             );
             for name in ["x", "y", "z", "v", "w", "no", ".", "..", "a"] {
                 let plain = looks.dirs(root).map(|dir| dir.join(name));
-                let plain = plain.into_iter().find(|at| found_in(root, at));
+                let plain = plain.into_iter().find(|at| exists_in(root, at));
                 let found = |path: &OwnPath| path.find(root, name).map(|(_, at)| at);
                 assert_eq!(found(&looks), plain, "{how}: {name}");
                 found(&lists);
@@ -1241,16 +1278,14 @@ fn a_candidate_is_found_as_the_walk_finds_it() {
         ] {
             let at = root.join(path);
             assert_eq!(exists_in(root, &at), found, "{how}: {path}");
-            assert_eq!(found_in(root, &at), found, "{how}: {path}");
         }
         // The root itself, as the needed name `.` with the entry `/` gives it.
         for at in [root.clone(), root.join("").join("."), root.join("dir/..")] {
             assert!(exists_in(root, &at), "{how}: {}", at.display());
-            assert!(found_in(root, &at), "{how}: {}", at.display());
         }
         // A path outside the root is the host's.
         for (path, found) in [("host/name", true), ("host/no", false)] {
-            assert_eq!(found_in(root, &base.join(path)), found, "{how}: {path}");
+            assert_eq!(exists_in(root, &base.join(path)), found, "{how}: {path}");
         }
     });
 }

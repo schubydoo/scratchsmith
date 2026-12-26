@@ -344,6 +344,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    between the two, and warns if no shorter entry leads to it. For `$ORIGIN`, `pack` and `graph` can also search
    [a directory that musl does not](platforms.md#how-scratchsmith-reads-paths-under-the-root), such as `/`
    for a program at the top of `/`, and warn.
+   If the program's own path is over 511 bytes and its search path holds `$ORIGIN`, musl skips that
+   whole search path, and `pack` and `graph` warn.
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
    the `--sysroot` root), split on `:` and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is `/lib:/usr/local/lib:/usr/lib`. When the system path
