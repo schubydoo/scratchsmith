@@ -5267,6 +5267,11 @@ fn canonical(path: &Path) -> PathBuf {
 /// an absolute link target restarts at `root`, and `..` stops there. A sysroot is a tree the
 /// user supplied, so its link values are untrusted: none may lead the walk to a host file.
 ///
+/// One thing differs. The kernel follows no `..`, `.` or trailing `/` after a regular file, and this
+/// walk reads `file/..` as the directory that holds the file. A library that only such a path leads to
+/// is staged at its real path, where the image's loader finds it through ld.so.cache, so a stricter
+/// walk would fail a pack whose image works.
+///
 /// With `root` at `/`, or an absolute `path` outside `root`, this is `canonical`, the host's own
 /// walk. But if that walk meets a link in `root` and ends outside it, `path` is walked in `root` from
 /// the first such link, also when a `..` of `path` and not the link leads out.

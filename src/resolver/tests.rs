@@ -6896,6 +6896,8 @@ fn canonical_in_walks_links_inside_the_root() {
         "lib/aarch64-linux-gnu/libz.so.1",
         "usr/lib/aarch64-linux-gnu/libz.so.1",
         "lib/../lib/aarch64-linux-gnu/./libz.so.1.3",
+        // The kernel refuses a `..` after a file. The doc comment says why the walk does not.
+        "usr/lib/aarch64-linux-gnu/libz.so.1.3/../libz.so.1",
     ] {
         assert_eq!(
             canonical_in(&root, &root.join(given)),
