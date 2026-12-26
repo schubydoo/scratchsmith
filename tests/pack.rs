@@ -19,6 +19,7 @@ use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
 mod common;
+use common::differential::{chroot_available, in_rootfs, run, text};
 use common::{
     cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
     skip_optional, skip_required, small_fixture, small_program, strip_available, syft_available,
@@ -620,6 +621,218 @@ fn an_added_library_in_a_cycle_gets_the_copy_that_the_program_leads_it_to() {
             copied(&[flag, &other, "--add-binary", &plugin]);
         }
     }
+}
+
+// Programs that open a plugin, each with a library that needs the plugin back. What the loader of the
+// host maps must be what it maps in the image.
+impl PluginTree {
+    // `app` opens `plugin` and prints its value and each object of the tree that is loaded.
+    fn build_opener(&self, plugin: &str, args: &[&str]) {
+        let code = format!(
+            "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <link.h>\n#include <stdio.h>\n\
+             #include <string.h>\n\
+             static int show(struct dl_phdr_info *i, size_t size, void *data) {{\n\
+             if (strstr(i->dlpi_name, \"{}\")) puts(i->dlpi_name);\n\
+             return 0; }}\n\
+             int main(void) {{\n\
+             void *plugin = dlopen(\"{}\", RTLD_NOW);\n\
+             if (!plugin) {{ puts(dlerror()); return 3; }}\n\
+             printf(\"%d\\n\", ((int (*)(void))dlsym(plugin, \"plugin\"))());\n\
+             return dl_iterate_phdr(show, 0); }}\n",
+            self.at(""),
+            self.at(plugin)
+        );
+        self.build("app", &code, &[&["-ldl"], args].concat());
+    }
+
+    // `plugin`, and `deps/libssx.so`, which needs it back. Only the plugin has a path to the other.
+    fn build_cycle(&self, plugin: &str, code: &str, plugin_args: &[&str], back_args: &[&str]) {
+        let shared = ["-shared", "-fPIC", "-Wl,--allow-shlib-undefined"];
+        let own = [&shared[..], plugin_args].concat();
+        self.build(plugin, "", &own);
+        let back = "int ssx(void) { return 6; }";
+        let soname = ["-Wl,-soname,libssx.so"];
+        let args = [&shared[..], &soname, back_args].concat();
+        self.build("deps/libssx.so", back, &args);
+        let code = format!("int ssx(void); int plugin(void) {{ return ssx(); }} {code}");
+        let (deps, rpath) = (self.at("deps/libssx.so"), self.rpath("deps"));
+        self.build(plugin, &code, &[&own[..], &[&deps, &rpath]].concat());
+    }
+
+    fn rpath(&self, dir: &str) -> String {
+        format!("-Wl,--disable-new-dtags,-rpath,{}", self.at(dir))
+    }
+
+    // Packs with `args`, and returns what the pack writes on stderr, with the warnings of its report.
+    fn opens_as_on_the_host(&self, args: &[&str]) -> String {
+        let app = self.at("app");
+        let host = run(&mut Command::new(&app));
+        assert!(host.status.success(), "{}", text(&host));
+        let (_, _, said) = self.pack_with(&[], args);
+        if chroot_available() {
+            let rootfs = self.at("rootfs");
+            std::fs::create_dir_all(format!("{rootfs}/proc")).unwrap();
+            let image = run(&mut in_rootfs(Path::new(&rootfs), Path::new(&app)));
+            assert_eq!(text(&image), text(&host), "{args:?}");
+        } else {
+            skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        }
+        let dlopen = |line: &&str| !line.contains("binary references dlopen");
+        said.split_inclusive('\n').filter(dlopen).collect()
+    }
+}
+
+// TASK-985. glibc has loaded the plugin under its DT_SONAME, so it does not search for that name.
+#[test]
+fn an_added_library_answers_to_its_own_soname() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    // glibc has a library with the second name, which does not ship.
+    for name in ["libssp.so", "libutil.so.1"] {
+        let tree = PluginTree::new();
+        let plugin = format!("plugins/{name}");
+        let soname = format!("-Wl,-soname,{name}");
+        let back = tree.at(&plugin);
+        tree.build_opener(&plugin, &[]);
+        for code in [String::new(), tree.names_a_loader()] {
+            tree.build_cycle(&plugin, &code, &[&soname], &[&back]);
+            let said = tree.opens_as_on_the_host(&["--add-binary", &back]);
+            assert_eq!(said, "", "{name}");
+            // A library that starts keeps what it had before.
+            if code.is_empty() {
+                std::fs::remove_file(format!("{}{back}", tree.at("rootfs"))).unwrap();
+                assert!(!walk_contains(Path::new(&tree.at("rootfs")), name));
+            }
+        }
+    }
+}
+
+// TASK-985. The image has the file at that place once, whichever file brings it.
+#[test]
+fn an_added_library_that_the_program_links_packs() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let (name, soname) = ("plugins/libssp.so.1", "-Wl,-soname,libssp.so.1");
+    let (plugin, real) = (tree.at(name), tree.at("plugins/libssp.so.1.0"));
+    tree.build_cycle(name, "", &[soname], &[&plugin]);
+    let rpath = tree.rpath("plugins");
+    tree.build_opener(name, &[&rpath, &plugin]);
+    assert_eq!(tree.opens_as_on_the_host(&["--add-binary", &plugin]), "");
+    // The name can be a link to the file.
+    std::fs::rename(&plugin, &real).unwrap();
+    std::os::unix::fs::symlink("libssp.so.1.0", &plugin).unwrap();
+    for added in [&plugin, &real] {
+        assert_eq!(tree.opens_as_on_the_host(&["--add-binary", added]), "");
+        let staged = format!("{}{plugin}", tree.at("rootfs"));
+        assert!(std::fs::symlink_metadata(staged).unwrap().is_symlink());
+    }
+    // The walk of another added library takes it as the program's, and finds the private copy.
+    let needs = [&plugin, "-shared", "-fPIC", "-Wl,--allow-shlib-undefined"];
+    tree.build_needer("other.so", "", &needs);
+    let private = tree.rpath("priv");
+    tree.build(
+        "app",
+        "int main(void) { return 0; }",
+        &[&rpath, &private, &plugin],
+    );
+    let args = [
+        "--add-binary",
+        &plugin,
+        "--add-binary",
+        &tree.at("other.so"),
+    ];
+    let (private, glibcs, said) = tree.pack_with(&[], &args);
+    assert_eq!((private, glibcs, said.as_str()), (true, false, ""));
+    // Another file still takes no staged one's place.
+    let spec = format!("{}:{real}", tree.at("priv/libutil.so.1"));
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o", &tree.at("other"), "--add-binary", &spec])
+        .arg(tree.at("app"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("already in the image"), "{stderr}");
+}
+
+// TASK-985. A library with no DT_SONAME is needed by the path that the link step got.
+#[test]
+fn an_added_library_that_is_needed_by_its_path_packs() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC"];
+    tree.build("q/libssq.so", "int ssq(void) { return 4; }", &shared);
+    let (needed, plugin) = (tree.at("q/libssq.so"), tree.at("plugin.so"));
+    let code = "int ssq(void); int plugin(void) { return ssq(); }";
+    tree.build("plugin.so", code, &[&shared[..], &[&needed]].concat());
+    tree.build_opener("plugin.so", &[]);
+    for [first, last] in [[&needed, &plugin], [&plugin, &needed]] {
+        let args = ["--add-binary", first, "--add-binary", last];
+        assert_eq!(tree.opens_as_on_the_host(&args), "", "{args:?}");
+    }
+    // `--add-file` can bring it too. Only the program leads to the other library.
+    let other = tree.at("own/libssr.so");
+    let soname = "-Wl,-soname,libssr.so";
+    let empty = [&shared[..], &[soname]].concat();
+    tree.build("own/libssr.so", "", &empty);
+    tree.build(
+        "plugin.so",
+        code,
+        &[&shared[..], &[&needed, &other]].concat(),
+    );
+    tree.build_opener("plugin.so", &[&tree.rpath("own")]);
+    let args = ["--add-binary", &plugin, "--add-file", &needed];
+    assert_eq!(tree.opens_as_on_the_host(&args), "");
+}
+
+// TASK-985. A search finds the plugin at another path than the one where the image has it.
+#[test]
+fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let rpath = tree.rpath("plugins");
+    let real = tree.at("plugins/plugin.so");
+    // Through a link to its directory.
+    std::fs::create_dir(tree.at("plugins")).unwrap();
+    std::os::unix::fs::symlink("plugins", tree.at("link")).unwrap();
+    let back = ["-L", &tree.at("plugins"), "-l:plugin.so", &rpath];
+    tree.build_cycle("plugins/plugin.so", "", &[], &back);
+    tree.build_opener("link/plugin.so", &[]);
+    let linked = tree.at("link/plugin.so");
+    assert_eq!(tree.opens_as_on_the_host(&["--add-binary", &linked]), "");
+    // Another file there is the user's, so the loader maps both.
+    tree.build("other.so", "", &["-shared", "-fPIC"]);
+    let other = format!("{}:{real}", tree.at("other.so"));
+    let args = ["--add-binary", &linked, "--add-file", &other];
+    let (_, _, said) = tree.pack_with(&[], &args);
+    let warning = format!(
+        "warning: a library that {linked} loads needs it back from {real}, where the image holds \
+         another file, so the loader can load both."
+    );
+    assert!(said.contains(&warning), "{said}");
+    // With a DT_SONAME the loader does not look there.
+    tree.build_cycle("plugins/plugin.so", "", &["-Wl,-soname,plugin.so"], &back);
+    let (_, _, said) = tree.pack_with(&[], &args);
+    assert!(!said.contains("needs it back"), "{said}");
+
+    // Through a link to the file.
+    tree.build_cycle("plugins/plugin.so", "", &[], &back);
+    let versioned = tree.at("plugins/plugin-1.so");
+    std::fs::rename(&real, &versioned).unwrap();
+    std::os::unix::fs::symlink("plugin-1.so", &real).unwrap();
+    tree.build_opener("plugins/plugin-1.so", &[]);
+    assert_eq!(tree.opens_as_on_the_host(&["--add-binary", &versioned]), "");
 }
 
 // Alone it finds glibc's libm, and the program leads it to one without the symbol versions.

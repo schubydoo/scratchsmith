@@ -2622,6 +2622,73 @@ fn an_added_musl_library_gets_what_each_program_leads_it_to() {
     assert_eq!(packed, ran(1));
 }
 
+// TASK-985. musl finds a loaded library again by its file, so the image needs the path that leads there.
+#[test]
+fn a_musl_library_that_is_needed_back_is_found_at_its_other_path() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    for sub in ["plugins", "deps"] {
+        std::fs::create_dir(at(sub)).unwrap();
+    }
+    std::os::unix::fs::symlink("plugins", at("link")).unwrap();
+    let write = |name: &str, code: &str| std::fs::write(at(name), code).unwrap();
+    write("empty.c", "");
+    write("dep.c", "int dep(void){return 6;}");
+    write("plugin.c", "int dep(void);int plugin(void){return dep();}");
+    write(
+        "main.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int c,char**v){void*h=dlopen(v[1],RTLD_NOW);if(!h){puts(dlerror());return 9;}\
+         return ((int(*)(void))dlsym(h,\"plugin\"))();}",
+    );
+    let (plugin, dep, app) = (at("plugins/libplugin.so"), at("deps/libdep.so"), at("app"));
+    let rpath = |sub: &str| format!("-Wl,-rpath,{}", at(sub));
+    let shared = ["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"];
+    let soname = "-Wl,-soname,libplugin.so";
+    let lib = |out: &str, more: &[&str]| musl_gcc(&[&shared[..], &[out], more].concat());
+    lib(&plugin, &[soname, &at("empty.c")]);
+    lib(&dep, &[&at("dep.c"), &plugin, &rpath("plugins")]);
+    lib(&plugin, &[soname, &at("plugin.c"), &dep, &rpath("deps")]);
+    musl_gcc(&["-o", &app, &at("main.c")]);
+    let runs = chroot_available();
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let pack = |added: &str| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(&rootfs)
+            .args(["--add-binary", added, &app])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let back = rootfs.join(&plugin[1..]);
+        assert!(back.symlink_metadata().unwrap().is_symlink());
+        if runs {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut ran = in_rootfs(&rootfs, Path::new(&app));
+            let ran = ran.arg(added).output().unwrap();
+            let stdout = String::from_utf8_lossy(&ran.stdout);
+            assert_eq!(ran.status.code(), Some(6), "{stdout}");
+        }
+    };
+    // Through a link to its directory.
+    pack(&at("link/libplugin.so"));
+    // Through a link in another directory.
+    let versioned = at("libplugin-1.so");
+    std::fs::rename(&plugin, &versioned).unwrap();
+    std::os::unix::fs::symlink("../libplugin-1.so", &plugin).unwrap();
+    pack(&versioned);
+}
+
 // A library that names a loader must also find all that it needs as a program, whatever a program that
 // opens it finds.
 #[test]

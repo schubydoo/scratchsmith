@@ -2347,7 +2347,11 @@ impl Opener {
         };
         let how = (library.keeps_host_dir, false, Order::AsLoaded);
         let root = (library.path.as_path(), &info, info.needed.len());
-        let walked = walk_glibc(root, how, sysroot, &[], self.at_start.clone(), &once)?;
+        let start = LoadedAtStart {
+            own_name: OwnName::First,
+            ..self.at_start.clone()
+        };
+        let walked = walk_glibc(root, how, sysroot, &[], start, &once)?;
         Ok(with_start(walked.0, library, &once))
     }
 }
@@ -3232,7 +3236,16 @@ fn walk_from(
         }
         let how = (keeps_host_dir, quiet, order);
         let root = (root_path, &root_info, declared_needed);
-        let start = LoadedAtStart::default();
+        // With an --include, a name that is missing here can still come from `Order::Merged`.
+        let own_name = if quiet || has_includes {
+            OwnName::Unused
+        } else {
+            OwnName::Fallback
+        };
+        let start = LoadedAtStart {
+            own_name,
+            ..LoadedAtStart::default()
+        };
         let walked = walk_glibc(root, how, sysroot, &build_includes, start, source);
         walked.map(|(resolution, _)| resolution)
     })
@@ -3345,6 +3358,19 @@ struct LoadedAtStart {
     inherited: RpathView<SearchPath>,
     // As in `Outside`.
     folders: HashSet<PathBuf>,
+    own_name: OwnName,
+}
+
+// Whether the DT_SONAME of the root answers a need. glibc has loaded the root before what it needs, so
+// there it always does, unless the program has loaded another object with that name before.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum OwnName {
+    #[default]
+    Unused,
+    // If no search finds the name. The image keeps a copy that a search finds, as before 2.7.6.
+    Fallback,
+    // As glibc does. But if a search finds the root too, that path counts, as before 2.7.6.
+    First,
 }
 
 // `walk_from` for a glibc binary. `root_info.needed` already holds the --include entries after its
@@ -3385,6 +3411,7 @@ fn walk_glibc_once(
         mut loaded,
         inherited,
         folders,
+        own_name,
     }: LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<(Result<(Resolution, LoadedAtStart)>, Outside)> {
@@ -3418,6 +3445,10 @@ fn walk_glibc_once(
             }
         }
     }
+    let own_name = match &root_info.soname {
+        Some(name) if !loaded.contains_key(name) => own_name,
+        _ => OwnName::Unused,
+    };
     // Breadth-first walk. Each item carries the RPATH state it inherits (`RpathView`).
     let mut walk = GlibcWalk {
         sysroot,
@@ -3432,6 +3463,7 @@ fn walk_glibc_once(
         visited: HashSet::from([root_path.to_path_buf()]),
         taken: HashSet::new(),
         loaded,
+        own_name,
         queue: VecDeque::new(),
         gaps: Vec::new(),
         cpu_notes: Vec::new(),
@@ -3467,6 +3499,7 @@ fn walk_glibc_once(
             loaded: std::mem::take(&mut walk.loaded),
             inherited,
             folders: outside.folders.clone(),
+            own_name: OwnName::Unused,
         };
         (walk.finish(), at_start)
     });
@@ -3495,6 +3528,8 @@ struct GlibcWalk<'a> {
     // holds the names of the loader too, and with `Order::Merged` only those of what the program
     // loads at its start.
     loaded: HashMap<String, PathBuf>,
+    // `Unused` too if `loaded` held the DT_SONAME of the root from the start.
+    own_name: OwnName,
     queue: VecDeque<WalkItem<RpathView<SearchPath>>>,
     // Each entry that ld.so does not search, with the sonames found only through it, in the
     // order they were found, and why ldconfig would not cache one. One note per entry
@@ -4036,6 +4071,18 @@ impl<'a> GlibcWalk<'a> {
         Ok(())
     }
 
+    // Whether the DT_SONAME of the root answers `soname`, which a search finds at `found`.
+    fn is_own_name(&self, soname: &str, found: Option<&Path>) -> bool {
+        let root = self.sysroot.root().path();
+        let is_root = |at: &Path| canonical_in(root, at).as_deref() == Some(self.root_path);
+        self.root_info.soname.as_deref() == Some(soname)
+            && match self.own_name {
+                OwnName::Unused => false,
+                OwnName::Fallback => found.is_none(),
+                OwnName::First => !found.is_some_and(is_root),
+            }
+    }
+
     // The file ld.so takes for `soname`, or none.
     fn find(&self, object: &GlibcObject, declared: bool, soname: &str) -> Pick {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
@@ -4128,6 +4175,15 @@ impl<'a> GlibcWalk<'a> {
                 self.in_whole_dirs(object, declared, soname, dirs, &mut not_cached)
             })
             .or_else(|| skipped.first().cloned());
+        if declared_bare && !matched && self.is_own_name(soname, found.as_deref()) {
+            return Pick {
+                found: Some(self.root_path.to_path_buf()),
+                matched: true,
+                skipped,
+                not_cached: Vec::new(),
+                refused: Vec::new(),
+            };
+        }
         Pick {
             found,
             matched,

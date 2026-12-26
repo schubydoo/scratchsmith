@@ -224,8 +224,9 @@ scratchsmith pack --add-binary /usr/bin/bash:/bin/bash ./app
 A library that the packed binary needs too is staged once. The image's `ld.so.cache` (or, for
 musl, its search path file and links), `--deny` and `--require`, `--strip`, the SBOM and
 `--packages` all cover the added libraries. The added program itself is copied like an
-`--add-file` entry, so the same destination rules apply to it. It is always copied as a file,
-whatever `--symlinks` says, so a symlinked `SRC` brings its target's content.
+`--add-file` entry, so the same destination rules apply to it, with one exception: a library that the
+image already has at `DST` because a program needs it does not fail the pack. It is always copied as
+a file, whatever `--symlinks` says, so a symlinked `SRC` brings its target's content.
 
 One image has one loader. The pack fails when the added file:
 
@@ -268,8 +269,9 @@ order:
   RUNPATH.
 - the system path of the loader
 
-In a glibc image, `pack` does not count the added library itself as loaded. So if a library that it
-needs also needs it back, a search path must lead to it.
+If a library that it needs also needs it back, both use the one copy that you added. If that takes a
+link in the image, `pack` makes it. `pack` warns if another file is at the path of the link. In a musl
+image, a search path must lead back to the added library, because musl does not go by the soname.
 
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:

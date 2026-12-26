@@ -12,7 +12,7 @@ mod target;
 mod unfound;
 mod view;
 
-use self::add_binary::{add_binary_libs, loadable_dsts};
+use self::add_binary::{add_binary_libs, link_ways_back, loadable_dsts, ways_back};
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
@@ -273,6 +273,10 @@ struct StagedRootfs {
 struct Added {
     /// The one read of each `--add-binary` file, which `finish_staging` copies.
     binaries: Vec<StartFile>,
+    /// For each of `binaries`, its place in the image if that also holds it as a library.
+    as_libs: Vec<Option<PathBuf>>,
+    /// See `ways_back`.
+    ways_back: Vec<Vec<PathBuf>>,
     /// See `loadable_dsts`.
     loadable: HashSet<PathBuf>,
 }
@@ -713,7 +717,37 @@ fn added_files(
         let lib = resolver::lib_value(&opts.sysroot(), &start.object.info);
         loadable = loadable_dsts(programs, &dsts, resolution, &lib);
     }
-    Added { binaries, loadable }
+    let as_lib = |file: &StartFile| {
+        let mut libs = resolution.libs.iter();
+        let held = libs.any(|lib| lib.path == file.path);
+        held.then(|| resolution.image_path(&file.path))
+    };
+    Added {
+        as_libs: binaries.iter().map(as_lib).collect(),
+        ways_back: ways_back(&binaries, resolution),
+        binaries,
+        loadable,
+    }
+}
+
+impl Added {
+    // Each `--add-binary` file that the image does not already open at its `DST` as a library.
+    fn copies<'a>(
+        &'a self,
+        dest: &'a Path,
+        files: &'a [AddFile],
+    ) -> impl Iterator<Item = (&'a AddFile, &'a StartFile)> {
+        let files = files.iter().zip(&self.binaries).zip(&self.as_libs);
+        let is_there = |add: &AddFile, lib: &Path| {
+            let lib = stager::opened_file(dest, lib);
+            lib.is_some() && lib == stager::opened_file(dest, &add.dst)
+        };
+        let copies = files.filter(move |((add, _), lib)| {
+            let lib = lib.as_deref();
+            !lib.is_some_and(|lib| is_there(add, lib))
+        });
+        copies.map(|(file, _)| file)
+    }
 }
 
 // A warning for each symbol version that the image lacks, from the one read of each file.
@@ -1215,7 +1249,7 @@ fn finish_staging(
     }
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
-    let bundled = owned_files(dest, opts, &extras, &added.binaries, bundled);
+    let bundled = owned_files(dest, opts, &extras, &added, bundled);
     // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
     drop(added);
     #[cfg(test)]
@@ -1333,7 +1367,10 @@ fn stage_requested_files(
         "--add-file",
         root,
     )?);
-    stager::stage_added_binaries(dest, &opts.add_binaries, &added.binaries, root)?;
+    for (add, read) in added.copies(dest, &opts.add_binaries) {
+        let (add, read) = (std::slice::from_ref(add), std::slice::from_ref(read));
+        stager::stage_added_binaries(dest, add, read, root)?;
+    }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which
@@ -1358,6 +1395,10 @@ fn stage_requested_files(
             Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
             line => warnings.extend(line),
         }
+    }
+    // After the warnings above, which look at what is at a place.
+    for (add, ways) in opts.add_binaries.iter().zip(&added.ways_back) {
+        warnings.extend(link_ways_back(dest, &add.dst, ways)?);
     }
     if opts.extras.ca_certs {
         warnings.extend(stager::stage_ca_bundle_links(dest)?);
@@ -1460,7 +1501,7 @@ fn owned_files(
     dest: &Path,
     opts: &PackOptions,
     extras: &stager::RuntimeResult,
-    added: &[StartFile],
+    added: &Added,
     mut bundled: Vec<(PathBuf, PathBuf)>,
 ) -> Vec<(PathBuf, PathBuf)> {
     bundled.extend(extras.copied.iter().cloned());
@@ -1478,7 +1519,7 @@ fn owned_files(
                 (host, f.dst.clone())
             }),
     );
-    let binaries = opts.add_binaries.iter().zip(added);
+    let binaries = added.copies(dest, &opts.add_binaries);
     bundled.extend(binaries.map(|(f, read)| (read.path.clone(), f.dst.clone())));
     // Nothing is named that is not in the tree.
     bundled.retain(|(_, image)| staged_meta(dest, image).is_some());
