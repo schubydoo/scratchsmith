@@ -516,7 +516,7 @@ impl<'a> Search<'a> {
             self.warn_of(
                 format!("{needs}. Another file or link is in the way at {place}, so "),
                 effect,
-                ". Leave that one out, or give it another DST".to_owned(),
+                ". Leave that one out, or give it another DST",
             );
             return Some((to.clone(), staged.clone(), to));
         }
@@ -551,7 +551,7 @@ impl<'a> Search<'a> {
                 prose(staged)
             ),
             effect,
-            format!(". Put it where the loader looks: {fix}"),
+            &format!(". Put it where the loader looks: {fix}"),
         );
         Some((to.clone(), at, to))
     }
@@ -562,11 +562,11 @@ impl<'a> Search<'a> {
         self.warnings.extend(warning);
     }
 
-    fn warn_of(&mut self, head: String, effect: &Effect, tail: String) {
+    fn warn_of(&mut self, head: String, effect: &Effect, tail: &str) {
         let Some(program) = &effect.program else {
-            return self.warn(Some(head + &effect.what + &tail));
+            return self.warn(Some(head + &effect.what + tail));
         };
-        let tail = effect.what.clone() + &tail;
+        let tail = effect.what.clone() + tail;
         let mut known = self.joined.iter_mut();
         match known.find(|(h, _, t)| *h == head && *t == tail) {
             Some((_, programs, _)) if programs.contains(program) => {}
