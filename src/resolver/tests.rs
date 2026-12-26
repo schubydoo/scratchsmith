@@ -3472,12 +3472,9 @@ fn a_fifo_whose_writer_starts_late_is_read_whole() {
     let tmp = tempfile::tempdir().unwrap();
     let fifo = tmp.path().join("liblate.so");
     mkfifo(&fifo);
-    // An ELF (this test binary), bigger than the pipe buffer, and under the read cap.
-    let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
-    assert!(
-        (exe.len() as u64) < DEVICE_READ_CAP,
-        "the test binary outgrew the cap"
-    );
+    // An ELF, bigger than the pipe buffer. The test binary itself can be over the read cap.
+    let mut exe = required!(fs::read("/usr/bin/id").ok(), "no /usr/bin/id to read");
+    exe.resize(1 << 20, 0);
     let want = parse_elf_info(&exe).unwrap();
     let writer_fifo = fifo.clone();
     // The writer opens only after the read has begun, and pauses mid-stream. If the read
