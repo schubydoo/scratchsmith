@@ -1333,7 +1333,7 @@ fn a_confined_build_gets_only_the_listed_variables() {
     let package = "example.com/hello/hellocgo";
     let run = |extra: &[&str]| {
         let (out, _) = pack_cgo_with(change, tmp.path(), package, extra, "out");
-        let said = stderr(&out);
+        let said = stderr(&out).replace("\n  | ", "\n");
         assert_eq!(out.status.code(), Some(1), "{said}");
         assert!(said.contains("\nCGO_CFLAGS=-DFROM=environment\n"), "{said}");
         said
@@ -1418,7 +1418,8 @@ fn a_failed_confined_build_says_how_to_see_what_was_held_back() {
         let said = stderr(&out);
         assert_eq!(out.status.code(), Some(1), "{said}");
         for passed in ["LANG=C.UTF-8", "LC_ALL=C.UTF-8", "CCACHE_DISABLE=1"] {
-            assert!(said.contains(&format!("\n{passed}\n")), "{passed}: {said}");
+            let line = format!("\n  | {passed}\n");
+            assert!(said.contains(&line), "{passed}: {said}");
         }
         assert!(said.contains(hint), "{said}");
         assert!(!said.contains("a-fake-token"), "{said}");
@@ -1561,8 +1562,8 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
 }
 
 // `pack go example.com/m@v1.0.0 --cgo` with a Go root whose `go` is this shell script. The `go` on
-// PATH answers `go env` and the dry run, and leaves the rest to that one. Not under Actions, where
-// scratchsmith's own stderr is a pipe to its filter, which a signal does not wait for (TASK-780).
+// PATH answers `go env` and the dry run, and leaves the rest to that one. Not under Actions, unless
+// the test says so.
 fn pack_with_go_root(tmp: &Path, script: &str) -> Command {
     let root = common::fake_tools_dir(&tmp.join("root"), &[("go", script)]);
     let bin = tmp.join("goroot/bin");
@@ -1585,10 +1586,10 @@ fn pack_with_go_root(tmp: &Path, script: &str) -> Command {
 }
 
 // TASK-391. scratchsmith's stderr can be a memfd that holds earlier text, and a process can open
-// its own stdout and stderr again and read them from the start. So the confined build gets a pipe
-// of its own, and all its output still arrives.
+// its own stdout and stderr again and read them from the start. So a build gets a pipe of its own,
+// and all its output still arrives.
 #[test]
-fn a_confined_build_cannot_read_what_scratchsmiths_stderr_holds() {
+fn a_build_cannot_read_what_scratchsmiths_stderr_holds() {
     use std::io::{Read, Seek};
     if !can_confine() {
         return;
@@ -1600,7 +1601,7 @@ fn a_confined_build_cannot_read_what_scratchsmiths_stderr_holds() {
                   seq 1 30000\n\
                   printf 'the last words'\n\
                   exit 1";
-    for (confined, reads) in [(false, true), (true, false)] {
+    for confined in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: the name is a C string, and nothing else owns the new descriptor.
         let mut memfd = unsafe {
@@ -1619,11 +1620,68 @@ fn a_confined_build_cannot_read_what_scratchsmiths_stderr_holds() {
         let start: String = said.chars().take(600).collect();
         assert_eq!(status.code(), Some(1), "{start}");
         for n in [3, 4] {
-            let read = said.contains(&format!("fd {n}: an-earlier-fake-token"));
-            assert_eq!(read, reads, "confined: {confined}, fd {n}: {start}");
+            assert!(said.contains(&format!("\n  | fd {n}: ")), "{start}");
         }
-        assert!(said.contains("\n29999\n30000\nthe last words"), "{start}");
+        // The memfd itself holds it once, at its start.
+        let reads = said.matches("an-earlier-fake-token").count();
+        assert_eq!(reads, 1, "confined: {confined}: {start}");
+        let end = "\n  | 29999\n  | 30000\n  | the last words\n";
+        assert!(said.contains(end), "{start}");
     }
+    // The same script does read it from a stderr that holds it.
+    let mut memfd = tempfile::tempfile().unwrap();
+    memfd.write_all(b"an-earlier-fake-token\n").unwrap();
+    let mut shell = Command::new("sh");
+    let shell = shell
+        .args(["-c", script])
+        .stdout(memfd.try_clone().unwrap());
+    shell.stderr(memfd.try_clone().unwrap()).status().unwrap();
+    let mut said = String::new();
+    memfd.rewind().unwrap();
+    memfd.read_to_string(&mut said).unwrap();
+    assert!(said.contains("fd 4: an-earlier-fake-token"));
+}
+
+// A module's text reaches the build's output, as in a compiler message or a `//go:` line.
+#[test]
+fn the_output_of_a_build_cannot_forge_a_line_or_send_an_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go = r#"case "$1" in
+env) printf '{"GOHOSTOS":"linux","GOHOSTARCH":"amd64"}' ;;
+install) printf 'go: a\rerror: forged\033[2J\n::error::x\n\tb \302\233\342\200\256c\n'
+printf 'warning: forged' >&2; exit 1 ;;
+esac"#;
+    for confined in [false, true] {
+        if confined && !can_confine() {
+            continue;
+        }
+        let mut pack = if confined {
+            let script = go.replace("env)", "none)");
+            let mut pack = pack_with_go_root(tmp.path(), &script);
+            pack.arg("--cgo-confine");
+            pack
+        } else {
+            let mut pack = scratchsmith();
+            pack.args(["pack", "go", "a.com/b@v1.0.0"])
+                .env("PATH", fake_tools(&tmp.path().join("plain"), &[("go", go)]));
+            pack
+        };
+        let out = pack.env_remove("GITHUB_ACTIONS").output().unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{said:?}");
+        let shown =
+            "with go install\n  | go: a\\rerror: forged\\u{1b}[2J\n  | ::error::x\n  | \tb \
+                     \\u{9b}\\u{202e}c\n  | warning: forged\nerror: go install";
+        assert!(said.contains(shown), "confined: {confined}: {said:?}");
+    }
+}
+
+// How scratchsmith runs in a test with a small stderr: under Actions or not, and with a stderr that
+// is non-blocking or not.
+#[derive(Clone, Copy, Debug)]
+struct SmallStderr {
+    actions: bool,
+    non_blocking: bool,
 }
 
 // A confined pack whose build runs `script`, with a stderr pipe of one page. Returns it once the
@@ -1631,20 +1689,27 @@ fn a_confined_build_cannot_read_what_scratchsmiths_stderr_holds() {
 fn started_with_a_small_stderr(
     tmp: &Path,
     script: &str,
+    how: SmallStderr,
 ) -> (std::process::Child, std::io::BufReader<std::io::PipeReader>) {
     use std::io::BufRead;
     let (reader, writer, _) = common::one_page_pipe();
+    // The flag belongs to the write end alone.
+    rustix::io::ioctl_fionbio(&writer, how.non_blocking).unwrap();
     let mut command = pack_with_go_root(tmp, script);
+    if how.actions {
+        command.env("GITHUB_ACTIONS", "true");
+    }
     let pack = command.arg("--cgo-confine").stderr(writer).spawn();
+    let pack = pack.expect("starting scratchsmith");
     // It holds the pipe's write end.
     drop(command);
     let mut reader = std::io::BufReader::new(reader);
     let mut line = String::new();
-    while line != "started\n" {
+    while line != "  | started\n" {
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0, "it never started");
     }
-    (pack.unwrap(), reader)
+    (pack, reader)
 }
 
 fn terminate(pack: &std::process::Child) {
@@ -1663,19 +1728,27 @@ fn a_signal_still_copies_the_last_output_of_a_confined_build() {
     if !can_confine() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
     let script = "trap 'seq 1 2000; echo the last words; exit 1' TERM\n\
                   echo started\n\
                   while :; do :; done";
-    let (mut pack, mut reader) = started_with_a_small_stderr(tmp.path(), script);
-    terminate(&pack);
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    let mut rest = String::new();
-    reader.read_to_string(&mut rest).unwrap();
-    let status = pack.wait().unwrap();
-    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
-    let end = &rest[rest.len().saturating_sub(100)..];
-    assert!(end.ends_with("\n2000\nthe last words\n"), "{end}");
+    for (actions, non_blocking) in [(false, false), (false, true), (true, false)] {
+        let how = SmallStderr {
+            actions,
+            non_blocking,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut pack, mut reader) = started_with_a_small_stderr(tmp.path(), script, how);
+        terminate(&pack);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        let status = pack.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{how:?}: {status}");
+        let lines = (1..=2000).map(|n| n.to_string());
+        let lines: Vec<_> = lines.chain(["the last words\n".into()]).collect();
+        let whole = rest.ends_with(&format!("  | {}", lines.join("\n  | ")));
+        assert!(whole, "{how:?}: {} bytes", rest.len());
+    }
 }
 
 // Nobody reads scratchsmith's stderr any more, so the copy of the output can never end.
@@ -1685,24 +1758,31 @@ fn a_stuck_stderr_does_not_hold_up_the_end_by_a_signal() {
     if !can_confine() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut pack, _unread) = started_with_a_small_stderr(tmp.path(), "echo started\nexec yes");
-    // Until the pipes are full.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let start = std::time::Instant::now();
-    terminate(&pack);
-    let status = loop {
-        if let Some(status) = pack.try_wait().unwrap() {
-            break status;
-        }
-        if start.elapsed() > std::time::Duration::from_secs(8) {
-            pack.kill().unwrap();
-            pack.wait().unwrap();
-            panic!("scratchsmith still ran 8 s after the signal");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    for (actions, non_blocking) in [(false, false), (false, true), (true, false)] {
+        let how = SmallStderr {
+            actions,
+            non_blocking,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "echo started\nexec yes";
+        let (mut pack, _unread) = started_with_a_small_stderr(tmp.path(), script, how);
+        // Until the pipes are full.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let start = std::time::Instant::now();
+        terminate(&pack);
+        let status = loop {
+            if let Some(status) = pack.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(8) {
+                pack.kill().unwrap();
+                pack.wait().unwrap();
+                panic!("{how:?}: scratchsmith still ran 8 s after the signal");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{how:?}: {status}");
+    }
 }
 
 // A seccomp profile can refuse one of the calls that the child makes. The error must say which
@@ -2018,11 +2098,17 @@ fn output_within_a_minute(cmd: &mut Command) -> Output {
     }
 }
 
-// TASK-654: a process that `go install` leaves behind still holds the stderr filter's pipe, so
-// before an archive on that stream the filter never ends. A silent holder gets one warning and
-// the archive. A holder that writes while the archive goes out fails the pack.
+fn go_on_the_path() -> String {
+    let found = Command::new("sh").args(["-c", "command -v go"]).output();
+    let found = String::from_utf8(found.unwrap().stdout).unwrap();
+    found.trim().to_owned()
+}
+
+// TASK-654: a process that `go install` leaves behind holds only the pipe of the build, which
+// scratchsmith no longer reads. So an archive on stderr is whole and gets no warning, also when that
+// process goes on writing.
 #[test]
-fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
+fn a_process_the_build_leaves_does_not_touch_an_archive_on_stderr() {
     if !tool_available_go() {
         skip_required("no go to build a module with");
         return;
@@ -2030,105 +2116,50 @@ fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
     let tmp = tempfile::tempdir().unwrap();
     let proxy = file_proxy(&tmp.path().join("proxy"));
     let modcache = tmp.path().join("modcache");
-    let found = Command::new("sh")
-        .args(["-c", "command -v go"])
-        .output()
-        .unwrap();
-    let go = String::from_utf8(found.stdout).unwrap().trim().to_owned();
-    let pidfile = tmp.path().join("holder");
+    let go = go_on_the_path();
+    let (pidfile, file) = (tmp.path().join("holder"), tmp.path().join("stderr"));
     // `holder` runs in the background from `go install`, with its standard output and standard
-    // error, the filter's pipe.
-    // With `to`, standard error goes to that file, and the output holds none. A pack that the
-    // holder keeps waiting is killed after a minute.
-    let pack = |name: &str, holder: &str, archive: &str, to: Option<&Path>| -> Output {
+    // error. A pack that it keeps waiting is killed after a minute.
+    let pack = |name: &str, holder: &str, archive: &str| {
         let wrapper = format!(
             "case \"$1\" in install) {holder} </dev/null & echo $! > '{pid}' ;; esac\nexec '{go}' \"$@\"",
             pid = pidfile.display()
         );
-        let path = fake_tools(&tmp.path().join(name), &[("go", &wrapper)]);
-        let stderr = match to {
-            Some(file) => std::process::Stdio::from(std::fs::File::create(file).unwrap()),
-            None => std::process::Stdio::piped(),
-        };
         let out = output_within_a_minute(
             scratchsmith()
-                .args([
-                    "pack",
-                    "go",
-                    "example.com/hello@v1.0.0",
-                    "--oci-archive",
-                    archive,
-                ])
+                .args(["pack", "go", "example.com/hello@v1.0.0"])
+                .args(["--oci-archive", archive])
                 .current_dir(tmp.path())
-                .env("PATH", &path)
+                .env(
+                    "PATH",
+                    fake_tools(&tmp.path().join(name), &[("go", &wrapper)]),
+                )
                 .env("GOPROXY", &proxy)
                 .env("GOSUMDB", "off")
                 .env("GOMODCACHE", &modcache)
                 .env("GITHUB_ACTIONS", "true")
                 .stdout(std::process::Stdio::null())
-                .stderr(stderr),
+                .stderr(std::fs::File::create(&file).unwrap()),
         );
-        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
-            let _ = Command::new("kill").arg(pid.trim()).status();
-            let _ = std::fs::remove_file(&pidfile);
-        }
-        out
+        let pid = std::fs::read_to_string(&pidfile).unwrap();
+        let _ = Command::new("kill").arg(pid.trim()).status();
+        let said = std::fs::read(&file).unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&said));
+        said
     };
-    let reference = pack("plain", ":", "ref.tar", None);
-    assert!(reference.status.success(), "{}", stderr(&reference));
+    pack("plain", ":", "ref.tar");
     let archive = std::fs::read(tmp.path().join("ref.tar")).unwrap();
-    let warning = "warning: before the archive, the output filter got text from a process";
-
-    let silent = pack("silent", "sleep 60", "/dev/stderr", None);
-    let text = String::from_utf8_lossy(&silent.stderr);
-    assert_eq!(text.matches(warning).count(), 1, "{text}");
-    let head = &archive[..512];
-    let at = silent
-        .stderr
-        .windows(head.len())
-        .position(|w| w == head)
-        .expect("no archive on stderr");
-    if scratchsmith::actions::neutralise(&archive) == archive {
-        assert!(silent.status.success(), "{text}");
-        assert!(
-            silent.stderr[at..].starts_with(&archive),
-            "the archive differs"
-        );
-    } else {
-        assert_eq!(silent.status.code(), Some(1), "{text}");
+    for (name, holder) in [
+        ("silent", "sleep 60"),
+        ("writer", "sh -c 'while :; do echo late; done'"),
+    ] {
+        let said = pack(name, holder, "/dev/stderr");
+        let whole = said.windows(archive.len()).any(|w| w == archive);
+        assert!(whole, "{name}: the archive differs");
+        let warning = b"warning: before the archive";
+        let warned = said.windows(warning.len()).any(|w| w == warning);
+        assert!(!warned, "{name}: {}", String::from_utf8_lossy(&said));
     }
-
-    // A holder that writes with no pause. Whether one of its writes lands inside the archive
-    // depends on the scheduler: on one CPU the archive often goes out whole between them
-    // (TASK-665). So the pack exits 0 only with the archive whole in the stream, and fails
-    // with the broken-archive error otherwise. On the pipe, it can also fail with the refusal
-    // of a workflow command, for an archive that the filter would rewrite.
-    let writer = "sh -c 'while :; do echo late; done'";
-    let broken = "wrote to the stream while scratchsmith wrote the archive there";
-    let command = "the runner would read as a workflow command";
-    let whole_or_broken = |late: &Output, bytes: &[u8], rewritten: bool| {
-        let text = String::from_utf8_lossy(bytes);
-        assert!(text.contains(warning), "{text}");
-        if late.status.success() {
-            assert!(
-                bytes.windows(archive.len()).any(|w| w == archive),
-                "exit 0 with a broken archive: {text}"
-            );
-        } else {
-            assert_eq!(late.status.code(), Some(1), "{text}");
-            assert!(
-                text.contains(broken) || (rewritten && text.contains(command)),
-                "{text}"
-            );
-        }
-    };
-    let rewritten = scratchsmith::actions::neutralise(&archive) != archive;
-    let late = pack("writer", writer, "/dev/stderr", None);
-    whole_or_broken(&late, &late.stderr, rewritten);
-    // Standard error in a file gets the exact archive, so only the late text can fail it.
-    let file = tmp.path().join("stderr");
-    let late = pack("writer", writer, "/dev/stderr", Some(&file));
-    whole_or_broken(&late, &std::fs::read(&file).unwrap(), false);
 
     let _ = Command::new("go")
         .args(["clean", "-modcache"])
