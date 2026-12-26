@@ -2611,6 +2611,14 @@ fn an_entry_that_only_some_cpu_names_make_too_long_is_skipped_for_those() {
     }
 }
 
+// Both backends name their directories with it in a `--verbose` line.
+#[test]
+fn a_list_of_directories_shows_only_the_start_of_a_long_one() {
+    let long = PathBuf::from("/a".repeat(PATH_MAX));
+    let shown = dirs_for_display(&[long, PathBuf::from("/b")]);
+    assert_eq!(shown, format!("{}..., /b", "/a".repeat(PATH_MAX / 2)));
+}
+
 thread_local! {
     // How many times `walk_glibc_once` ran in this thread.
     pub(super) static ROUNDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

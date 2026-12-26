@@ -5552,7 +5552,7 @@ fn cut_for_display(dir: &Path) -> String {
 
 // A list of directories for a `--verbose` line.
 fn dirs_for_display(dirs: &[PathBuf]) -> String {
-    let shown: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
+    let shown: Vec<_> = dirs.iter().map(|dir| cut_for_display(dir)).collect();
     shown.join(", ")
 }
 
