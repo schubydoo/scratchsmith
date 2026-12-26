@@ -31,11 +31,44 @@ pub(super) struct Loads {
 }
 
 // An object that the loader has opened, at its path in the image.
-struct Opened {
+struct Opened<'a> {
     real: PathBuf,
     at: PathBuf,
-    // The RPATH directories of the objects that led to it.
-    rpath: Rc<[PathBuf]>,
+    // The RPATHs of the objects that led to it, the nearest one first.
+    rpath: Rc<[Rc<Dirs<'a>>]>,
+}
+
+// The RPATH or the RUNPATH of an object at `at`. Each directory is made when it is read, because a
+// list of 1 MiB can expand to gigabytes.
+struct Dirs<'a> {
+    entries: Vec<&'a str>,
+    at: PathBuf,
+    info: &'a ElfInfo,
+}
+
+impl<'a> Dirs<'a> {
+    // The loader uses only the last list of a file, and ignores a wholly empty string.
+    fn new(raw: &'a [String], at: &Path, info: &'a ElfInfo) -> Self {
+        let mut seen = HashSet::new();
+        let entries = search_entries(last_list(raw));
+        let entries = entries.filter(|entry| !entry.is_empty() && seen.insert(*entry));
+        Self {
+            entries: entries.collect(),
+            at: at.to_path_buf(),
+            info,
+        }
+    }
+
+    fn iter<'b>(&'b self, lib: &'b str) -> impl Iterator<Item = PathBuf> + 'b {
+        let entries = self.entries.iter();
+        entries.flat_map(move |entry| resolver::loader_paths(entry, &self.at, self.info, lib))
+    }
+
+    // Whether it names the same directories, so an RPATH that each library repeats does not add up.
+    fn repeats(&self, other: &Dirs) -> bool {
+        let fixed = || !self.entries.iter().any(|entry| entry.contains('$'));
+        self.entries == other.entries && (self.at.parent() == other.at.parent() || fixed())
+    }
 }
 
 // One process: what it has loaded, and its LD_LIBRARY_PATH.
@@ -138,6 +171,8 @@ impl Loads {
         let Some((packed, added)) = self.files.split_first() else {
             return Vec::new();
         };
+        // Each look at a path starts at this folder.
+        let _held = resolver::hold_root(image.dest);
         let mut search = Search {
             loads: self,
             image,
@@ -199,8 +234,8 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    // Walk a program from its start. Returns the process then, and its RPATH directories.
-    fn program(&mut self, (real, at): &(PathBuf, PathBuf)) -> (Process, Rc<[PathBuf]>) {
+    // Walk a program from its start. Returns the process then, and its RPATH.
+    fn program(&mut self, (real, at): &(PathBuf, PathBuf)) -> (Process, Rc<[Rc<Dirs<'a>>]>) {
         let info = self.loads.objects.get(real);
         let library_path = info.map_or(Vec::new(), |info| {
             self.image.library_path(at, info, &self.loads.lib)
@@ -212,7 +247,7 @@ impl<'a> Search<'a> {
             library_path: library_path.into(),
         };
         let effect = format!("{} cannot start", prose(&at));
-        let rpath = info.map_or(Vec::new(), |info| self.rpath(info, &at)).into();
+        let rpath = info.map_or(Rc::default(), |info| rpath_below(info, &at, &Rc::default()));
         let program = Opened {
             real: real.clone(),
             at,
@@ -222,29 +257,12 @@ impl<'a> Search<'a> {
         (process, rpath)
     }
 
-    // The loader ignores the RPATH of an object that has a RUNPATH.
-    fn rpath(&self, info: &ElfInfo, at: &Path) -> Vec<PathBuf> {
-        if info.runpaths.is_empty() {
-            self.entries(&info.rpaths, at, info)
-        } else {
-            Vec::new()
-        }
-    }
-
-    // The loader uses only the last list of a file, and ignores a wholly empty string.
-    fn entries(&self, raw: &[String], at: &Path, info: &ElfInfo) -> Vec<PathBuf> {
-        let entries = search_entries(last_list(raw)).filter(|entry| !entry.is_empty());
-        entries
-            .flat_map(|entry| self.expand(entry, at, info))
-            .collect()
-    }
-
     fn expand(&self, text: &str, at: &Path, info: &ElfInfo) -> Vec<PathBuf> {
         resolver::loader_paths(text, at, info, &self.loads.lib)
     }
 
     // Load `first` and all that it needs, breadth first as the loader does.
-    fn walk(&mut self, first: Opened, process: &mut Process, effect: &str) {
+    fn walk(&mut self, first: Opened<'a>, process: &mut Process, effect: &str) {
         let file = stager::opened_file(self.image.dest, &first.at);
         if !process.files.insert(file.unwrap_or(first.at.clone())) {
             return;
@@ -255,13 +273,9 @@ impl<'a> Search<'a> {
                 continue;
             };
             process.names.extend(info.soname.iter().map(PathBuf::from));
-            let own = self.rpath(info, &object.at);
-            let rpath = if own.is_empty() {
-                object.rpath.clone()
-            } else {
-                unique(own.into_iter().chain(object.rpath.iter().cloned())).into()
-            };
-            let dirs = OnceCell::new();
+            let rpath = rpath_below(info, &object.at, &object.rpath);
+            let runpath = Dirs::new(&info.runpaths, &object.at, info);
+            let library_path = process.library_path.clone();
             for name in &info.needed {
                 let names = self.expand(name, &object.at, info);
                 // The usual one, if `$PLATFORM` gives it more.
@@ -271,10 +285,8 @@ impl<'a> Search<'a> {
                 {
                     continue;
                 }
-                let dirs = dirs.get_or_init(|| {
-                    self.search_dirs(&object.at, info, &rpath, &process.library_path)
-                });
-                let Some((real, at, file)) = self.needed(&object, name, &names, dirs, effect)
+                let lists = (&*rpath, &*library_path, &runpath);
+                let Some((real, at, file)) = self.needed(&object, name, &names, lists, effect)
                 else {
                     continue;
                 };
@@ -298,7 +310,7 @@ impl<'a> Search<'a> {
         object: &Opened,
         name: &str,
         names: &[PathBuf],
-        dirs: &[PathBuf],
+        lists: (&[Rc<Dirs>], &[PathBuf], &Dirs),
         effect: &str,
     ) -> Option<(PathBuf, PathBuf, PathBuf)> {
         let edges = self.loads.edges.get(&object.real)?;
@@ -311,13 +323,22 @@ impl<'a> Search<'a> {
             .all(|name| resolver::is_bare(&name.to_string_lossy()));
         // The loader reads a relative path from the working directory.
         let workdir = Path::new("/").join(self.image.workdir.unwrap_or("/"));
-        let dirs = if bare { dirs } else { &[PathBuf::new()] };
-        let mut tried = dirs.iter().flat_map(|dir| {
-            let dir = workdir.join(dir);
-            names.iter().map(move |name| dir.join(name))
-        });
-        let open = |at: PathBuf| Some((stager::opened_file(self.image.dest, &at)?, at));
-        let mut hit = tried.clone().find_map(open);
+        let tried = || {
+            let dirs = bare.then(|| self.search_dirs(object, lists));
+            let no_dir = (!bare).then(PathBuf::new);
+            let dirs = dirs.into_iter().flatten().chain(no_dir);
+            dirs.flat_map(|dir| {
+                let dir = workdir.join(dir);
+                names.iter().map(move |name| dir.join(name))
+            })
+        };
+        let open = |at: PathBuf| {
+            let dest = self.image.dest;
+            let there = !resolver::surely_missing(dest, &stager::under(dest, &at));
+            let file = there.then(|| stager::opened_file(dest, &at)).flatten()?;
+            Some((file, at))
+        };
+        let mut hit = tried().find_map(open);
         if hit.is_none() && bare {
             // A real cache lists a few paths for a name. A crafted one can list any number.
             const MAX: usize = 100;
@@ -342,10 +363,8 @@ impl<'a> Search<'a> {
             return None;
         }
         // --add-file takes no `..` in DST.
-        let first = tried.next()?;
-        let found = std::iter::once(first.clone())
-            .chain(tried)
-            .find_map(|at| Some((self.image.plain(&at)?, at)));
+        let first = tried().next()?;
+        let found = tried().find_map(|at| Some((self.image.plain(&at)?, at)));
         let (dst, at, folders) = match found {
             Some((dst, at)) => (dst, at, String::new()),
             None => (
@@ -380,23 +399,23 @@ impl<'a> Search<'a> {
         Some((to.clone(), at, to))
     }
 
-    // Where the loader searches for a bare name of an object at `at`, but for the cache. That comes
-    // before the default directories, which matters only for which copy it opens.
-    fn search_dirs(
-        &self,
-        at: &Path,
-        info: &ElfInfo,
-        rpath: &[PathBuf],
-        library_path: &[PathBuf],
-    ) -> Vec<PathBuf> {
-        let rpath = rpath.iter().filter(|_| info.runpaths.is_empty());
-        let first = rpath.chain(library_path).cloned();
-        let runpath = self.entries(&info.runpaths, at, info);
-        unique(
-            first
-                .chain(runpath)
-                .chain(self.default_dirs.iter().cloned()),
-        )
+    // Where the loader searches for a bare name of `object`, but for the cache: its RPATHs, the
+    // LD_LIBRARY_PATH and its RUNPATH, all in `lists`, then the default directories. The cache comes
+    // before those, which matters only for which copy it opens.
+    fn search_dirs<'b>(
+        &'b self,
+        object: &Opened,
+        (rpath, library_path, runpath): (&'b [Rc<Dirs>], &'b [PathBuf], &'b Dirs),
+    ) -> impl Iterator<Item = PathBuf> + 'b {
+        let info = self.loads.objects.get(&object.real);
+        let has_runpath = info.is_some_and(|info| !info.runpaths.is_empty());
+        let lib = &self.loads.lib;
+        let rpath = rpath.iter().filter(move |_| !has_runpath);
+        rpath
+            .flat_map(move |list| list.iter(lib))
+            .chain(library_path.iter().cloned())
+            .chain(runpath.iter(lib))
+            .chain(self.default_dirs.iter().cloned())
     }
 
     // `None` if a file is there that this cannot read. A warning could then be wrong.
@@ -434,10 +453,16 @@ fn read_cache(dest: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-// `dirs` with only the first of equal ones, so an RPATH that each library repeats does not add up.
-fn unique(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    dirs.filter(|dir| seen.insert(dir.clone())).collect()
+// The RPATHs that an object at `at` searches and hands on: its own one before those of `above`. The
+// loader ignores its own one if it has a RUNPATH.
+fn rpath_below<'a>(info: &'a ElfInfo, at: &Path, above: &Rc<[Rc<Dirs<'a>>]>) -> Rc<[Rc<Dirs<'a>>]> {
+    let own = Dirs::new(&info.rpaths, at, info);
+    if own.entries.is_empty() || !info.runpaths.is_empty() {
+        return above.clone();
+    }
+    let above = above.iter().filter(|list| !own.repeats(list)).cloned();
+    let above: Vec<_> = above.collect();
+    std::iter::once(Rc::new(own)).chain(above).collect()
 }
 
 #[cfg(test)]
