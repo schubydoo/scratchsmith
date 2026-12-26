@@ -405,8 +405,8 @@ tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
-With `--sysroot`, the `--packages` lookup has [limits on time, memory and output](platforms.md#packages-from-the-database-of-the-root)
-too. A lookup in the host's own database has none.
+With `--sysroot`, the `--packages` lookup has
+[limits](security-changes.md#sysroot-package-lookup-past-its-limit) too.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
 can make one. It [reads that log](check-image.md#files-that-syft-and-grype-copy-to-tmpdir).

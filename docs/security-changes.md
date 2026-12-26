@@ -649,9 +649,8 @@ Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` k
 exit `1`. Before, the pack did not end, or it exited `0`. The default and `report` warn, and the exit
 code stays `0`. To go around a limit, pack with `--packages none`.
 
-A lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds, and an `os-release` of a
-distro has less than 1 KiB. So no working image depends on more. A lookup in the host's own database has
-no limit.
+A lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds. A lookup in the host's own
+database has no limit.
 
 </details>
 
