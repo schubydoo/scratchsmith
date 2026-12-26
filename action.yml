@@ -302,7 +302,7 @@ runs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com ) || {
           # As in install.sh: they stay, because an offline runner can need them.
           for v in TUF_MIRROR TUF_ROOT; do
-            [ -z "${!v:-}" ] || echo "::error::${v} is set, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set it only on the steps that need it."
+            [ -z "${!v:-}" ] || echo "::error::${v} is set, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set it only on other steps, such as a later one that signs."
           done
           exit 1
         }

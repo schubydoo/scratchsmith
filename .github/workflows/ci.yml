@@ -571,6 +571,10 @@ jobs:
           for var in TUF_MIRROR TUF_ROOT; do
             check "a good bundle and a broken $var" stops "::error::$var is set" "$var=x"
           done
+          echo bad > "$bundle"
+          check "a bad bundle" stops "Downloading scratchsmith-v9.9.9-linux-amd64.tar.gz"
+          rm "$bundle"
+          check "no bundle" stops "Downloading scratchsmith-v9.9.9-linux-amd64.tar.gz"
           script=install.sh
           echo good-root > "$bundle"
           check "COSIGN_TRUSTED_ROOT" installs "cosign signature verified" COSIGN_TRUSTED_ROOT=-root
