@@ -25,6 +25,8 @@ The text of a case names the last version with the old behavior, as in "Through 
 the new one, as in "since 2.6.0".
 
 - Changed in 2.7.6:
+    - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
+      a search path of a glibc program that expands to more than 4 MiB under `--sysroot`
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a library in the root that names a folder outside it
     - [A `--sysroot` package lookup or `os-release` past its limit](#sysroot-package-lookup-past-its-limit)
@@ -318,6 +320,12 @@ expands to more than 4096 bytes and go on with the next one, as musl's loader do
 leads to a library, `graph --sysroot` reports the library as missing and exits `1`, where it exited `0`
 before. A `note:` line then names the file whose search path has the entry. musl cannot start such a
 program. To fix it, link the program or library that has the path with a shorter `RUNPATH`.
+
+For a glibc program, `pack` and `graph` also try a list that holds a `:` whole, for a directory with a `:`
+in its name. Through 2.7.5, the expanded text had no limit, so a crafted program could make them use
+gigabytes of memory. Now, with `--sysroot`, they skip a path or a whole list that expands to more than
+4 MiB. If only such a text leads to a library, the library is missing and they exit `1`, where they exited
+`0` before. To fix it, link the program or library that has it with a shorter `RUNPATH`.
 
 The library version warning reads the version names under the same limits, and skips a file past
 them. `lint` does not fail on such a file. It cannot tell the libc, so it reports the hardening
