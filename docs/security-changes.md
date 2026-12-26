@@ -85,7 +85,7 @@ version.
 | 2.6.3 | `unpack` | An [image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib) | `1` |
 | 2.6.3 | `unpack` | An archive file that [changes while `unpack` runs](#an-archive-file-that-changes-while-unpack-runs) | `1` |
 | 2.6.2 | `pack` | `--deny`, `--require` and the libc and version checks no longer read [a library swapped during the pack](#a-library-loader-or-included-file-swapped-while-pack-runs) | none |
-| 2.6.2 | `pack`, `graph` | With `--sysroot`, a kept link is [read inside the root](#sysroot-path-that-leads-out-of-the-root) | `1` if the root lacks the file |
+| 2.6.2 | `pack` | With `--sysroot`, a kept link is [read inside the root](#sysroot-path-that-leads-out-of-the-root) | `1` if the root lacks the file |
 | 2.6.2 | `unpack` | `unpack` [no longer holds the blobs](#an-archive-entry-or-a-piped-archive-with-no-size-limit) of an archive in memory | none |
 | 2.6.1 | `pack`, `graph` | With `--sysroot`, a directory [swapped for a link during the run](#sysroot-path-that-leads-out-of-the-root) no longer leads to a host file | `1` if the root lacks the file |
 | 2.6.1 | `pack`, `index`, `verify` | [A password for an `http` realm, or a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect), if Basic and Bearer share a header line | `1` |
