@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.x"
+          python-version: "3.15.3"
       - run: pip install --require-hashes -r docs/requirements.txt
       - run: mkdocs build --strict
       - name: Check that llms.txt lists exactly the built pages
@@ -116,7 +116,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.x"
+          python-version: "3.15.3"
       - run: pip install --require-hashes -r docs/requirements.txt
       - name: Configure git + push auth
         env:

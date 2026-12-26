@@ -23,7 +23,6 @@ jobs:
     timeout-minutes: 55
     permissions:
       contents: read
-      security-events: write
     concurrency:
       group: ${{ github.workflow }}-prune
       cancel-in-progress: true

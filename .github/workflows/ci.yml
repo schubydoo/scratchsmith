@@ -71,7 +71,7 @@ jobs:
       # action.
       - name: ShellCheck (install.sh and scripts/)
         run: shellcheck install.sh scripts/*.sh
-      # The scripts that decide about an auto-merge and about a pinned hash.
+      # The scripts that decide about an auto-merge, a pinned hash and the floating image tags.
       - name: Unit tests of the Python scripts
         run: python3 -m unittest discover -s scripts
       # A bare `eprintln!("skipping: …"); return;` makes nextest record the test as PASSED, so a

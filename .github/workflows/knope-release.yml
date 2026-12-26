@@ -13,7 +13,7 @@ name: Knope Release
 # what makes GitHub's immutable-releases setting safe to enable).
 #
 # The release is published as the scratchsmith-ci App (not GITHUB_TOKEN), so it triggers
-# release.yml — the signed multi-arch FROM scratch GHCR image, which sources these
+# release.yml — the signed multi-arch images on GHCR and Docker Hub, which source these
 # just-published tarballs. This workflow deliberately does NOT build the image.
 #
 # GATED behind the `KNOPE_ENABLED` repo variable. Every push to main starts a run, and
