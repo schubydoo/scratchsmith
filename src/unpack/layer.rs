@@ -9,8 +9,8 @@ use super::scan::{
 };
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
-    stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked, AUFS_DIRS,
+    chmod_fd, clear_dir, held_root, make_dir, make_dir_in_root, open_dir_handle, open_dir_in_root,
+    remove_at, stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -520,8 +520,11 @@ impl Extraction<'_> {
             self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
             link_mode(e, at, &target, setid, applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
+        } else if kind.is_dir() {
+            put_dir(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
+            self.note_inode(at, false, keep, applied)?;
+            set_dir_mtime(at, e.header())?;
         } else {
-            e.set_preserve_mtime(!kind.is_dir());
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
             // kernel starts from that directory. The path stays short however deep the entry is
             // (a full host path past PATH_MAX failed, TASK-251), and a symlink swapped into the
@@ -534,10 +537,6 @@ impl Extraction<'_> {
                 )
             })?;
             self.note_inode(at, kind.is_symlink(), keep, applied)?;
-        }
-        if kind.is_dir() {
-            set_dir_mtime(at, e.header())?;
-            hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
         }
         if !kind.is_hard_link() {
             applied.mark_node(&image, Node::of(e.header()))?;
@@ -808,8 +807,8 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
     Ok(())
 }
 
-// Give a directory the time that tar would (1 for a 0). tar sets the mode first, and in a build with
-// a Rust below 1.99 it then opens the directory, which fails when its owner cannot read it.
+// Give a directory the time that tar would (1 for a 0). In a build with a Rust below 1.99, tar opens
+// the directory for that, which fails when its owner cannot read it.
 fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
     use rustix::fs::{AtFlags, Timespec, Timestamps, UTIME_OMIT};
     let Ok(mtime) = header.mtime() else {
@@ -830,20 +829,27 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
     )
 }
 
-// tar has just set the directory `path` to the mode its entry names. When that mode lacks
-// owner rwx, a user who is not root could not write the entries that follow, so record the
-// mode for `restore_dir_modes` and open the directory up to its owner until then.
-fn hold_dir_mode(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
+// Make the directory of an entry, or keep the one that is there, and set its mode. tar sets the mode
+// by path, and what is at that path can be a link by then. Here the mode goes to the directory that
+// was opened, never through a link.
+//
+// When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
+// record it for `restore_dir_modes` and leave the directory open to its owner until then.
+fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     let image = at.image;
+    let shown_image = || shown(image.display(), SHOWN_MAX);
+    make_dir(at.parent.as_fd(), at.name).with_context(|| format!("making {}", shown_image()))?;
+    #[cfg(test)]
+    tests::dir_step();
+    let fd = open_dir_handle(at.parent, at.name)
+        .with_context(|| format!("opening {}", shown_image()))?;
+    #[cfg(test)]
+    tests::dir_step();
     let wanted = mode & 0o7777 & !0o6000;
+    chmod_fd(&fd, wanted | 0o700, image)?;
     if wanted & 0o700 == 0o700 {
         applied.dir_modes.remove(image);
-        return Ok(());
-    }
-    let fd = open_dir_handle(at.parent, at.name)
-        .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))?;
-    chmod_fd(&fd, wanted | 0o700, image)?;
-    if applied
+    } else if applied
         .dir_modes
         .insert(image.to_path_buf(), wanted)
         .is_none()

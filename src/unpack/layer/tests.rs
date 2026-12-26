@@ -234,6 +234,59 @@ fn an_empty_directory_gets_the_modification_time_of_its_entry() {
     assert!(tmp.path().join("negative").is_dir());
 }
 
+// What a test runs at a step of `put_dir`: 0 before it opens the directory, 1 before it sets the mode.
+type AtDirStep = Box<dyn Fn(usize)>;
+thread_local!(static DIR_STEP: RefCell<Option<(usize, AtDirStep)>> = const { RefCell::new(None) });
+
+pub(super) fn dir_step() {
+    DIR_STEP.with_borrow_mut(|hook| {
+        if let Some((step, run)) = hook {
+            run(*step);
+            *step += 1;
+        }
+    });
+}
+
+// TASK-809: a link put in place of a directory while `unpack` makes it never leads the mode change to
+// the link's target, a folder or a file. Before the open it fails the layer. After it, the mode goes
+// to the directory that was opened.
+#[test]
+fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o777)]);
+    for (target, swap_at) in [("folder", 0), ("file", 0), ("folder", 1), ("file", 1)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join(target);
+        if target.ends_with("file") {
+            std::fs::write(&target, b"x").unwrap();
+        } else {
+            std::fs::create_dir(&target).unwrap();
+        }
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&target, closed).unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let (dir, moved, to) = (dest.join("d"), dest.join("moved"), target.clone());
+        let swap = move |step| {
+            if step == swap_at {
+                std::fs::rename(&dir, &moved).unwrap();
+                std::os::unix::fs::symlink(&to, &dir).unwrap();
+            }
+        };
+        DIR_STEP.set(Some((0, Box::new(swap))));
+        let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
+        DIR_STEP.set(None);
+
+        assert!(dest.join("d").is_symlink(), "the swap did not run");
+        assert_eq!(mode_of(&target), 0o700, "{} {swap_at}", target.display());
+        if swap_at == 0 {
+            assert!(format!("{:#}", result.unwrap_err()).starts_with(r#"opening "/d": "#));
+        } else {
+            result.unwrap();
+            assert_eq!(mode_of(&dest.join("moved")), 0o777);
+        }
+    }
+}
+
 // A time field that is no number leaves the directory's time alone, as tar does. A time that cannot
 // be set fails with the image path.
 #[test]

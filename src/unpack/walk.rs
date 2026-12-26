@@ -488,8 +488,9 @@ fn open_path(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
     )
 }
 
-// Make a missing part of a path. Returns how many directories that made: none if it exists by now.
-fn make_dir(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<usize> {
+// Make the directory `name` in `at`. Returns how many directories that made: none if something has
+// that name by now, which can be a link, so open the result with O_NOFOLLOW.
+pub(super) fn make_dir(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<usize> {
     match rustix::fs::mkdirat(at, name, rustix::fs::Mode::from_raw_mode(0o777)) {
         Ok(()) => Ok(1),
         Err(rustix::io::Errno::EXIST) => Ok(0),
