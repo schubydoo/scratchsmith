@@ -253,6 +253,185 @@ fn the_last_of_two_search_path_entries_counts() {
     }
 }
 
+// `file`, linked with `--audit`, gets this type in place of DT_AUDIT.
+fn retag(file: &Path, tag: u64) {
+    let mut bytes = std::fs::read(file).unwrap();
+    let table = usize::try_from(number(&bytes, header_at(&bytes, 2) + 8)).unwrap();
+    let mut entries = (table..).step_by(16);
+    let entry = entries.find(|at| number(&bytes, *at) == 0x6fff_fefc);
+    bytes[entry.unwrap()..][..8].copy_from_slice(&tag.to_le_bytes());
+    std::fs::write(file, &bytes).unwrap();
+}
+
+// `dir/app`, which needs `dir/libfoo.so`, and `dir/libextra.so`, which prints "extra" when it loads.
+// `dir/named/app` and `dir/named/libfoo.so` are the same with a `tag` entry that names it.
+fn build_with_entry(dir: &Path, compile: fn(&[String]), tag: u64) {
+    let extra = "#include <unistd.h>\nunsigned la_version(unsigned v) { return v; }\n\
+                 __attribute__((constructor)) static void c(void)\n\
+                 { if (write(1, \"extra\", 5) != 5) _exit(9); }";
+    let main = "int foo(void); int main(void) { return foo(); }";
+    std::fs::create_dir(dir.join("named")).unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    for (name, text) in [
+        ("extra.c", extra),
+        ("foo.c", "int foo(void) { return 0; }"),
+        ("main.c", main),
+    ] {
+        std::fs::write(at(name), text).unwrap();
+    }
+    let build = |out: &str, source: &str, more: &[&str]| {
+        let mut args = vec!["-o".to_owned(), at(out), at(source)];
+        args.extend(more.iter().map(ToString::to_string));
+        compile(&args);
+    };
+    let search = format!("-Wl,--disable-new-dtags,-rpath,{}", dir.display());
+    let (folder, entry) = (format!("-L{}", dir.display()), "-Wl,--audit=libextra.so");
+    let shared = |name| ["-shared", "-fPIC", name];
+    build("libextra.so", "extra.c", &shared("-Wl,-soname,libextra.so"));
+    let foo = shared("-Wl,-soname,libfoo.so");
+    build("libfoo.so", "foo.c", &foo);
+    build("named/libfoo.so", "foo.c", &[&foo[..], &[entry]].concat());
+    build("app", "main.c", &[&folder, "-lfoo", &search]);
+    build("named/app", "main.c", &[&folder, "-lfoo", &search, entry]);
+    retag(&dir.join("named/app"), tag);
+    retag(&dir.join("named/libfoo.so"), tag);
+}
+
+// The entries of glibc that load a library beside DT_NEEDED: what the loader does with each one in a
+// program and in a library, and what `graph` and `pack` say of it.
+#[test]
+fn an_entry_that_loads_a_library_gives_a_warning_that_fits_the_loader() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let chroot = chroot_available();
+    for (kind, tag, in_library, missing) in [
+        ("DT_AUDIT", 0x6fff_fefc_u64, false, 0),
+        ("DT_DEPAUDIT", 0x6fff_fefb, false, 0),
+        ("DT_FILTER", 0x7fff_ffff, true, 127),
+        ("DT_AUXILIARY", 0x7fff_fffd, true, 0),
+    ] {
+        for library in [false, true] {
+            let case = format!("{kind}, library: {library}");
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            build_with_entry(&dir, cc, tag);
+            let file = if library { "libfoo.so" } else { "app" };
+            std::fs::rename(dir.join("named").join(file), dir.join(file)).unwrap();
+            let app = dir.join("app");
+            let counts = !library || in_library;
+            // The status, whether the library loaded, and stderr.
+            let run = |command: &mut Command| {
+                let out = command.output().unwrap();
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                (out.status.code(), out.stdout.ends_with(b"extra"), stderr)
+            };
+            // glibc 2.41 crashes if it finds the library, so a run with it shows nothing.
+            let crashes = in_library && !library;
+            if !crashes {
+                let there = run(&mut Command::new(&app));
+                assert_eq!((there.0, there.1), (Some(0), counts), "{case}: {there:?}");
+            }
+
+            let scratchsmith = |args: &[&str], include: bool| {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+                command.args(args);
+                if include {
+                    command.args(["--include", "libextra.so"]);
+                }
+                let out = command.arg(&app).output().unwrap();
+                let stderr = String::from_utf8(out.stderr).unwrap();
+                assert_eq!(out.status.code(), Some(0), "{case}: {stderr}");
+                let report = String::from_utf8(out.stdout).unwrap();
+                assert!(!report.contains(kind), "{case}: {report}");
+                let lines = stderr.lines().filter(|line| line.contains("DT_"));
+                lines.map(str::to_owned).collect::<Vec<_>>()
+            };
+            let rootfs = dir.join("rootfs");
+            let pack = [
+                "pack",
+                "-n",
+                "--format",
+                "json",
+                "-o",
+                rootfs.to_str().unwrap(),
+            ];
+            let start = format!(
+                "warning: {} names `libextra.so` in a {kind} entry, which scratchsmith does not follow. ",
+                dir.join(file).display()
+            );
+            for include in [true, false] {
+                for args in [&["graph", "--format", "json"][..], &pack] {
+                    let lines = scratchsmith(args, include);
+                    let wanted = usize::from(crashes || counts && !include);
+                    assert_eq!(lines.len(), wanted, "{case}: {lines:?}");
+                    assert!(
+                        lines.iter().all(|line| line.starts_with(&start)),
+                        "{lines:?}"
+                    );
+                }
+                if chroot && !(crashes && include) {
+                    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+                    let (status, loaded, stderr) = run(&mut in_rootfs(&rootfs, &app));
+                    let want = if counts && !include { missing } else { 0 };
+                    assert_eq!(status, Some(want), "{case}, {include}: {stderr}");
+                    assert_eq!(loaded, counts && include, "{case}, {include}: {stderr}");
+                }
+                std::fs::remove_dir_all(&rootfs).unwrap();
+            }
+
+            std::fs::remove_file(dir.join("libextra.so")).unwrap();
+            let gone = run(&mut Command::new(&app));
+            assert_eq!(
+                gone.0,
+                Some(if counts { missing } else { 0 }),
+                "{case}: {gone:?}"
+            );
+            let told = gone.2.contains("cannot be loaded as audit interface");
+            assert_eq!(told, counts && kind.ends_with("AUDIT"), "{case}: {gone:?}");
+        }
+    }
+    if !chroot {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+}
+
+// An added library is named too. musl reads none of the entries.
+#[test]
+fn an_entry_that_loads_a_library_warns_for_an_added_library_and_not_for_musl() {
+    if !cc_available() || !tool_available("musl-gcc") {
+        skip_required("no C compiler or no musl-gcc");
+        return;
+    }
+    for (compile, warned) in [
+        (cc::<String> as fn(&[String]), true),
+        (musl_gcc::<String>, false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        build_with_entry(&dir, compile, 0x7fff_ffff);
+        let library = dir.join("named/libfoo.so");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(dir.join("rootfs"))
+            .arg("--add-binary")
+            .arg(&library)
+            .arg(dir.join("app"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let line = format!("warning: {} names `libextra.so`", library.display());
+        assert_eq!(stderr.contains(&line), warned, "{stderr}");
+        assert_eq!(stderr.contains("DT_FILTER"), warned, "{stderr}");
+        if !warned {
+            let out = Command::new(dir.join("named/app")).output().unwrap();
+            assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b""[..]));
+        }
+    }
+}
+
 // The two rules above and below, for a library that the program opens.
 #[test]
 fn an_added_library_follows_the_last_list_and_the_loader_name_of_the_program() {

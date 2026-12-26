@@ -80,6 +80,11 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   resolves all of them in one walk, as up to 2.7.0. If that walk finds every library, the image gets
   exactly what that walk found. The loader does not search that way, so `pack` and `graph`
   [warn](configure-image.md#library-only-an-include-finds) that the program can fail.
+- **Other entries that load a library.** Scratchsmith does not follow `DT_AUDIT` and `DT_DEPAUDIT` of
+  a program, or `DT_FILTER` and `DT_AUXILIARY`. glibc's loader loads the libraries that they name, and
+  musl's ignores them. `pack` and `graph` print a warning on stderr for each, unless they can tell that
+  the image has the library where the loader looks. The warning says what the loader does if the library
+  is missing. Usually you add it with [`--include`](configure-image.md#add-a-library-loaded-with-dlopen).
 - **Symlinks.** A library found through a symlink expands `$ORIGIN` to the directory that holds the
   symlink, as `ld.so` does, and stages from its real file.
 - **Another architecture.** Like `ld.so`, the search skips a file of another ELF class or machine

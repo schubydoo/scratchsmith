@@ -222,15 +222,11 @@ fn read_in_root_as(root: &Path, path: &Path, elf_only: bool) -> Result<Vec<u8>> 
 }
 
 fn elf_info_of(path: &Path, bytes: &[u8]) -> Result<ElfInfo> {
-    Ok(user_elf_of(path, bytes, false)?.0)
+    Ok(user_elf_of(path, bytes, false)?.info)
 }
 
 // `parse_elf` of the file at `path`, which the user named, with an error that names it.
-fn user_elf_of(
-    path: &Path,
-    bytes: &[u8],
-    with_versions: bool,
-) -> Result<(ElfInfo, SymbolVersions)> {
+fn user_elf_of(path: &Path, bytes: &[u8], with_versions: bool) -> Result<Object> {
     match parse_elf(bytes, with_versions) {
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
         Err(e) if e.is::<TwoReadings>() => Err(two_readings(path, e)),
@@ -352,12 +348,12 @@ fn two_readings(path: &Path, err: anyhow::Error) -> anyhow::Error {
 /// Fails when `bytes` do not parse as an ELF, are past the [`CopyLimit`], or can be read in
 /// another way by the loader.
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
-    Ok(parse_elf(bytes, false)?.0)
+    Ok(parse_elf(bytes, false)?.info)
 }
 
 // `parse_elf_info`, and with `with_versions` the symbol versions from the same parse. A version
 // list that `symbol_versions` refuses reads as none, as pack's own read of it did (TASK-455).
-fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersions)> {
+fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
     use goblin::elf::dynamic::{DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
     if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
@@ -409,7 +405,121 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
             .is_some_and(|d| d.info.flags_1 & DF_1_PIE != 0),
         libc: libc_kind(&elf),
     };
-    Ok((info, versions))
+    let other_loads = other_loads_of(&elf);
+    Ok(Object {
+        info,
+        versions,
+        other_loads,
+    })
+}
+
+/// The libraries that glibc's loader loads for a file through an entry other than `DT_NEEDED`.
+/// The resolver does not follow these: `pack` and `graph` only warn. musl reads none of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtherLoads {
+    /// The type of each entry and the name in it, which can be any text. `DT_AUDIT` and
+    /// `DT_DEPAUDIT` hold a list with `:` between the names.
+    pub entries: Vec<(&'static str, String)>,
+    /// Whether the file has more such entries than are kept here.
+    pub more: bool,
+    /// Whether the file names a loader, so that it can start as a program.
+    pub program: bool,
+}
+
+/// How many entries [`OtherLoads`] keeps of one file.
+pub const OTHER_LOADS_MAX: usize = 16;
+
+/// Read the [`OtherLoads`] of an ELF. The bytes are untrusted, and no name of them is a refusal.
+///
+/// # Errors
+///
+/// Fails when `bytes` do not parse as an ELF.
+pub fn other_loads(bytes: &[u8]) -> Result<OtherLoads> {
+    Ok(other_loads_of(
+        &Elf::parse(bytes).context("not a valid ELF binary")?,
+    ))
+}
+
+fn other_loads_of(elf: &Elf) -> OtherLoads {
+    use goblin::elf::dynamic::{DT_AUDIT, DT_DEPAUDIT};
+    // goblin does not name these two.
+    const DT_AUXILIARY: u64 = 0x7fff_fffd;
+    const DT_FILTER: u64 = 0x7fff_ffff;
+    let program = elf.interpreter.is_some();
+    let entries = || elf.dynamic.iter().flat_map(crate::elf::Dynamic::entries);
+    // glibc reads the audit entries of the program only, and the last one of a type.
+    let audits = [DT_AUDIT, DT_DEPAUDIT].into_iter();
+    let audits = audits
+        .filter(|_| program)
+        .filter_map(|tag| entries().filter(|entry| entry.d_tag == tag).last());
+    let filters = entries().filter(|entry| matches!(entry.d_tag, DT_AUXILIARY | DT_FILTER));
+    let mut kept: Vec<goblin::elf::dynamic::Dyn> = Vec::new();
+    let mut more = false;
+    for entry in audits.chain(filters) {
+        if kept.contains(&entry) {
+            continue;
+        }
+        if kept.len() == OTHER_LOADS_MAX {
+            more = true;
+            break;
+        }
+        kept.push(entry);
+    }
+    let named = kept.iter().filter_map(|entry| {
+        let kind = match entry.d_tag {
+            DT_AUDIT => "DT_AUDIT",
+            DT_DEPAUDIT => "DT_DEPAUDIT",
+            DT_AUXILIARY => "DT_AUXILIARY",
+            _ => "DT_FILTER",
+        };
+        let name = elf.entry_name(entry)?;
+        // No file has a longer path. The mark tells that the name goes on.
+        let mut text = String::from_utf8_lossy(&name[..name.len().min(NAME_MAX)]).into_owned();
+        if name.len() > NAME_MAX {
+            text.push_str("...");
+        }
+        let empty_list = is_audit(kind) && text.bytes().all(|b| b == b':');
+        (!empty_list).then_some((kind, text))
+    });
+    OtherLoads {
+        entries: named.collect(),
+        more,
+        program,
+    }
+}
+
+fn is_audit(kind: &str) -> bool {
+    matches!(kind, "DT_AUDIT" | "DT_DEPAUDIT")
+}
+
+impl OtherLoads {
+    /// The warning for one of `entries`, of the file at `from`.
+    #[must_use]
+    pub fn warning(&self, from: &Path, kind: &str, name: &str) -> String {
+        const ADD: &str = "If the image needs it, add it with --include";
+        let from = printable(from);
+        let effect = match (kind, self.program) {
+            ("DT_FILTER", false) => {
+                format!("The loader cannot load {from} without that library. {ADD}")
+            }
+            ("DT_AUXILIARY", false) => {
+                format!("The loader loads that library too, if it finds it. {ADD}")
+            }
+            // Seen with glibc 2.41, 2.43 and 2.44. Linkers write such an entry only in a library.
+            ("DT_FILTER" | "DT_AUXILIARY", true) => format!(
+                "The loader can crash at the start of {from} if it finds that library. Link the \
+                 program without the entry"
+            ),
+            _ => format!(
+                "At the start of {from}, the loader loads that as an audit module. If it does not \
+                 find it, it prints an error and goes on. {ADD}"
+            ),
+        };
+        format!(
+            "{from} names `{}` in a {kind} entry, which scratchsmith does not follow. {effect}",
+            escape_for_display(name)
+        )
+    }
 }
 
 // musl's loader refuses a second libc by these two symbols, both defined (`dynlink.c`,
@@ -832,6 +942,8 @@ pub struct Object {
     /// The symbol versions. Empty when the object has none, when `symbol_versions` refuses
     /// them, or when the source reads none.
     pub versions: SymbolVersions,
+    /// What the loader also loads for it. Empty when the source reads none.
+    pub other_loads: OtherLoads,
 }
 
 /// One read of a file: what it parses to, what was kept of it, and its symbol versions.
@@ -843,6 +955,8 @@ pub struct ObjectRead {
     pub pin: Option<Pin>,
     /// The symbol versions, empty for a source that reads none.
     pub versions: SymbolVersions,
+    /// As in [`Object`].
+    pub other_loads: OtherLoads,
     /// Whether a regular file was read, and whole if it is no ELF.
     pub regular: bool,
 }
@@ -887,10 +1001,10 @@ impl StartFile {
 pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(StartFile, Vec<u8>)> {
     let (bytes, held) = read_bounded_open(root, path, shown, true, DEVICE_READ_CAP, true)?;
     let held = held.with_context(|| format!("{} is not a regular file", printable(shown)))?;
-    let (info, versions) = user_elf_of(shown, &bytes, true)?;
+    let object = user_elf_of(shown, &bytes, true)?;
     let start = StartFile {
         path: path.to_path_buf(),
-        object: Object { info, versions },
+        object,
         pin: keep(held, &bytes, pin_cap()),
         keeps_host_dir: false,
         needs_host_dir: false,
@@ -1260,6 +1374,65 @@ impl Resolution {
         }
     }
 
+    /// Print a warning for each of the [`OtherLoads`] of each file, except for a library that the
+    /// image holds where the loader looks for it.
+    pub fn print_other_loads(&self) {
+        for warning in self.other_load_warnings() {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
+    }
+
+    fn other_load_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.musl.is_some() {
+            return warnings;
+        }
+        for (from, object) in &self.objects {
+            let loads = &object.other_loads;
+            for (kind, name) in &loads.entries {
+                let held = if is_audit(kind) {
+                    let mut names = name.split(':').filter(|name| !name.is_empty());
+                    names.all(|name| self.holds_for(from, &object.info, name))
+                } else {
+                    // A program is worse off with the library.
+                    !loads.program && self.holds_for(from, &object.info, name)
+                };
+                if !held {
+                    push_unique(&mut warnings, loads.warning(from, kind, name));
+                }
+            }
+            if loads.more {
+                warnings.push(format!(
+                    "{} has more than {OTHER_LOADS_MAX} entries of the types DT_AUDIT, DT_DEPAUDIT, \
+                     DT_FILTER and DT_AUXILIARY. Scratchsmith shows no warning for the others",
+                    printable(from)
+                ));
+            }
+        }
+        warnings
+    }
+
+    // Whether glibc's loader finds `name` in the image for the object at `from`: the walk found the
+    // same name for that object, or the image's ld.so.cache lists a library by it. It can say no for
+    // a library that the image holds.
+    fn holds_for(&self, from: &Path, info: &ElfInfo, name: &str) -> bool {
+        let mut edges = self.edges.iter();
+        if (is_bare(name) || name.starts_with('/'))
+            && edges.any(|e| e.from == from && e.soname == name && e.to.is_some() && !e.as_written)
+        {
+            return true;
+        }
+        self.libs.iter().any(|lib| {
+            let Some(Object { info: own, .. }) = self.objects.get(&lib.path) else {
+                return false;
+            };
+            let file = lib.path.file_name().unwrap_or_default();
+            is_dso(file.as_bytes())
+                && (own.is_64, own.machine) == (info.is_64, info.machine)
+                && own.soname.as_deref().map_or(file, OsStr::new) == name
+        })
+    }
+
     /// Fold an added ELF's resolution into this one, the packed binary's. The libraries stage
     /// at their own host paths, so one real path is one file in the image: keep the first.
     /// Every field is named, so a new field does not compile until it gets a merge rule.
@@ -1402,6 +1575,17 @@ pub trait LinkInfoSource {
         self.read(path)
     }
 
+    /// [`LinkInfoSource::read_in`] of the program, and its [`OtherLoads`]. A scripted source reads
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
+    fn read_program_in(&self, root: &Path, path: &Path) -> Result<Option<(ElfInfo, OtherLoads)>> {
+        let info = self.read_in(root, path)?;
+        Ok(info.map(|info| (info, OtherLoads::default())))
+    }
+
     /// [`LinkInfoSource::read_in`] of a path a stat found regular: a FIFO swapped in since reads
     /// as `Ok(None)`, and is not waited on.
     ///
@@ -1423,8 +1607,7 @@ pub trait LinkInfoSource {
         Ok(ObjectRead {
             info,
             pin,
-            versions: SymbolVersions::default(),
-            regular: false,
+            ..ObjectRead::default()
         })
     }
 
@@ -1443,12 +1626,12 @@ impl GoblinSource {
         root: &Path,
         path: &Path,
         regular_only: bool,
-    ) -> Result<(Option<ElfInfo>, Vec<u8>, Option<Held>)> {
+    ) -> Result<(Option<Object>, Vec<u8>, Option<Held>)> {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
         let (bytes, file) =
             read_bounded_open(root, path, path, regular_only, DEVICE_READ_CAP, true)?;
-        Ok((link_info_of(path, &bytes)?, bytes, file))
+        Ok((object_of(path, &bytes, false)?, bytes, file))
     }
 }
 
@@ -1462,7 +1645,13 @@ impl LinkInfoSource for GoblinSource {
     }
 
     fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-        Ok(Self::read_open(root, path, false)?.0)
+        let read = self.read_program_in(root, path)?;
+        Ok(read.map(|(info, _)| info))
+    }
+
+    fn read_program_in(&self, root: &Path, path: &Path) -> Result<Option<(ElfInfo, OtherLoads)>> {
+        let read = Self::read_open(root, path, false)?.0;
+        Ok(read.map(|read| (read.info, read.other_loads)))
     }
 
     fn read_pinned_in(
@@ -1480,9 +1669,9 @@ impl LinkInfoSource for GoblinSource {
         let elf_only = regular_only;
         let (bytes, file) =
             read_bounded_open(root, path, path, regular_only, DEVICE_READ_CAP, elf_only)?;
-        let (info, versions) = match object_of(path, &bytes, true)? {
-            Some((info, versions)) => (Some(info), versions),
-            None => (None, SymbolVersions::default()),
+        let (info, versions, other_loads) = match object_of(path, &bytes, true)? {
+            Some(read) => (Some(read.info), read.versions, read.other_loads),
+            None => Default::default(),
         };
         // Only the first bytes of this one were read: nothing to keep, and no answer for a read
         // that needs them all.
@@ -1495,6 +1684,7 @@ impl LinkInfoSource for GoblinSource {
             info,
             pin,
             versions,
+            other_loads,
             regular,
         })
     }
@@ -1511,15 +1701,11 @@ impl LinkInfoSource for GoblinSource {
 
 // What a read makes of the bytes: `None` for a file that is no ELF at all.
 fn link_info_of(path: &Path, bytes: &[u8]) -> Result<Option<ElfInfo>> {
-    Ok(object_of(path, bytes, false)?.map(|(info, _)| info))
+    Ok(object_of(path, bytes, false)?.map(|read| read.info))
 }
 
 // `link_info_of`, and with `with_versions` the symbol versions too.
-fn object_of(
-    path: &Path,
-    bytes: &[u8],
-    with_versions: bool,
-) -> Result<Option<(ElfInfo, SymbolVersions)>> {
+fn object_of(path: &Path, bytes: &[u8], with_versions: bool) -> Result<Option<Object>> {
     match parse_elf(bytes, with_versions) {
         Ok(read) => Ok(Some(read)),
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
@@ -2149,6 +2335,7 @@ fn started(start: &StartFile) -> OnceSource<'static> {
         info: Some(start.object.info.clone()),
         pin: Some(start.pin.clone()),
         versions: start.object.versions.clone(),
+        other_loads: start.object.other_loads.clone(),
         regular: true,
     };
     let entry = (true, read.into());
@@ -2223,6 +2410,7 @@ impl<'a> OnceSource<'a> {
                 let object = Object {
                     info: read.info.clone()?,
                     versions: read.versions.clone(),
+                    other_loads: read.other_loads.clone(),
                 };
                 Some((path.clone(), object))
             })
@@ -2279,6 +2467,10 @@ impl LinkInfoSource for OnceSource<'_> {
 
     fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         self.inner.read_in(root, path)
+    }
+
+    fn read_program_in(&self, root: &Path, path: &Path) -> Result<Option<(ElfInfo, OtherLoads)>> {
+        self.inner.read_program_in(root, path)
     }
 
     fn read_pinned_in(
@@ -2695,8 +2887,8 @@ fn walk(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let root_path = locate(sysroot.root.path(), binary)?;
-    let root_info = source
-        .read_in(sysroot.root.path(), &root_path)
+    let (root_info, other_loads) = source
+        .read_program_in(sysroot.root.path(), &root_path)
         .map_err(|e| {
             if !e.is::<UnparsableElf>() {
                 return e;
@@ -2705,14 +2897,21 @@ fn walk(
             damaged_binary(&root_path, &cause.join(": "))
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
-    walk_from(
+    let object = Object {
+        info: root_info.clone(),
+        versions: SymbolVersions::default(),
+        other_loads,
+    };
+    let mut resolution = walk_from(
         &root_path,
         root_info,
         (false, false),
         sysroot,
         Includes::new(includes, None, sysroot.root.path()),
         source,
-    )
+    )?;
+    resolution.objects.insert(root_path, object);
+    Ok(resolution)
 }
 
 // The `--include` names for a walk.

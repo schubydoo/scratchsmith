@@ -29,6 +29,7 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_deprecations();
     resolution.print_hints();
+    resolution.print_other_loads();
     Ok(report(&real, resolution))
 }
 
