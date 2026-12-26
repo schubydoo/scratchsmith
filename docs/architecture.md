@@ -223,7 +223,11 @@ only. With no such `libc.so.6`, the old value is the only one.
   host's `ldconfig` writes it. For [another architecture](platforms.md#pack-for-another-architecture),
   Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load. If the image holds
   two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found. If one cache cannot give each program its own copy, `pack` warns.
+  Scratchsmith found, if one order of the directories can do that for each program. If none can,
+  `pack` warns.
+  For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
+  64-bit library share gets the type of the file that its link leads to. On any other host, its type
+  is the one that `ldconfig` records, which can depend on the order of the files in the directory.
 - **A line break in a directory name.** `/etc/ld.so.conf` lists the library directories for
   `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
@@ -237,6 +241,8 @@ only. With no such `libc.so.6`, the old value is the only one.
   same: a soname that holds a `/`, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its `ldconfig` makes. So can a subdirectory of `glibc-hwcaps` that holds a staged
   library, and a directory whose name `ldconfig` cuts short, such as at a `#`.
+  A link can lead to another version than on the host. If a program or library then gets another
+  library, or finds none, `pack` warns if it can tell.
 - **Soname check.** Before `ldconfig` runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
   [a `..` part](security-changes.md#soname-with-a-dot-dot-part), or that has

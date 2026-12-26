@@ -264,8 +264,17 @@ fn check_link_value(root: &Path, link: &Path) {
     }
 }
 
-// The cache type of a file, as ldconfig on x86_64 records it.
-fn type_of(file: &[u8]) -> Option<i32> {
+// The cache type of a file, as ldconfig on a `host` machine records it.
+fn type_of(host: u16, file: &[u8]) -> Option<i32> {
+    if host == AARCH64 {
+        let e_flags = u32::from_le_bytes(file.get(36..40)?.try_into().ok()?);
+        return Some(match (file.get(4)?, e_flags >> 24, e_flags >> 9 & 3) {
+            (2, ..) => 0x0a03,
+            (_, 5, 2 | 3) => 0x0903,
+            (_, 5, 1) => 0x0b03,
+            _ => 0x0003,
+        });
+    }
     let machine = [*file.get(18)?, *file.get(19)?];
     let machine = match file.get(5)? {
         2 => u16::from_be_bytes(machine),
@@ -276,6 +285,15 @@ fn type_of(file: &[u8]) -> Option<i32> {
         (2, X86_64) => Some(0x0303),
         (1, X86_64) => Some(0x0803),
         _ => None,
+    }
+}
+
+// The type that the loader of `machine` takes.
+fn own_type(machine: u16) -> i32 {
+    if machine == X86_64 {
+        0x0303
+    } else {
+        0x0a03
     }
 }
 
@@ -313,11 +331,7 @@ fn check_types(root: &Path, machine: u16, entries: &[Entry], before: &BTreeMap<P
             continue;
         }
         let bytes = std::fs::read(end).expect("a file of the tree");
-        let want = if machine == X86_64 {
-            type_of(&bytes)
-        } else {
-            Some(0x0003)
-        };
+        let want = type_of(machine, &bytes);
         assert_eq!(Some(entry.flags), want, "{entry:?}");
     }
 }
@@ -328,7 +342,7 @@ fn check_order(dirs: &[PathBuf], wishes: &[(&str, &Path)], machine: u16, made: &
     let HostCache { order, entries, .. } = made;
     let sorted: BTreeSet<_> = order.iter().collect();
     assert!(order.len() == dirs.len() && sorted.len() == dirs.len());
-    let fits = |e: &&Entry| machine != X86_64 || e.flags == 0x0303;
+    let fits = |e: &&Entry| e.flags == own_type(machine);
     let mut pairs: Vec<(&Path, &Path)> = Vec::new();
     let mut done = BTreeSet::new();
     for (soname, first) in wishes {
@@ -361,13 +375,8 @@ fn check_order(dirs: &[PathBuf], wishes: &[(&str, &Path)], machine: u16, made: &
 // The loader takes the entry of the first directory that has one of its type.
 fn check_first(machine: u16, made: &HostCache, cached: &[Entry]) {
     let place = |e: &&Entry| made.order.iter().position(|dir| dir == dir_of(e));
-    let fits = |e: &&Entry| e.flags == 0x0303;
-    for entry in made
-        .entries
-        .iter()
-        .filter(fits)
-        .filter(|_| machine == X86_64)
-    {
+    let fits = |e: &&Entry| e.flags == own_type(machine);
+    for entry in made.entries.iter().filter(fits) {
         let same = |e: &&Entry| e.soname == entry.soname && fits(e);
         // A file whose type is not known keeps the recorded one.
         let known = |e: &&Entry| made.entries.contains(e);

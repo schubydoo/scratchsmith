@@ -256,8 +256,6 @@ struct StagedRootfs {
     token_needs: Vec<TokenNeed>,
     /// See `Loads`.
     loads: Option<Loads>,
-    /// See `stager::copy_warnings`.
-    other_copies: Vec<stager::OtherCopy>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -414,7 +412,6 @@ fn build_rootfs(
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
         loads: Loads::new(&start, &added.binaries, &resolution, opts),
-        other_copies: default_includes.other_copies,
         interpreter: resolution.interpreter_path(),
         libc: resolution.libc(),
         bundled,
@@ -556,20 +553,13 @@ fn workdir_warnings<'a>(
 
 fn library_warnings(
     loads: Option<&Loads>,
-    copies: &[stager::OtherCopy],
     dest: &Path,
     workdir: Option<&str>,
     opts: &PackOptions,
 ) -> Vec<String> {
     let env = &opts.image.env;
     let image = Image { dest, workdir, env };
-    let mut warnings = loads.map_or(Vec::new(), |loads| loads.warnings(&image));
-    let lib = std::cell::OnceCell::new();
-    warnings.extend(stager::copy_warnings(dest, copies, |program, info| {
-        let lib = lib.get_or_init(|| resolver::lib_value(&opts.sysroot(), info));
-        image.library_path(program, info, lib)
-    }));
-    warnings
+    loads.map_or(Vec::new(), |loads| loads.warnings(&image))
 }
 
 // A warning when the kernel cannot open a relative PT_INTERP, which is staged under `/`.
@@ -1654,7 +1644,6 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
         mut warnings,
         token_needs,
         loads,
-        other_copies,
         interpreter,
         libc,
         bundled,
@@ -1676,13 +1665,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
     )?;
     let unopened = token_warnings(&token_needs, dest, None);
     warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
-    warnings.extend(library_warnings(
-        loads.as_ref(),
-        &other_copies,
-        dest,
-        None,
-        opts,
-    ));
+    warnings.extend(library_warnings(loads.as_ref(), dest, None, opts));
     Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
@@ -1771,7 +1754,6 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         relative_needs,
         token_needs,
         loads,
-        other_copies,
         interpreter,
         libc,
         bundled,
@@ -1808,13 +1790,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         }
         warnings.push(warning);
     }
-    warnings.extend(library_warnings(
-        loads.as_ref(),
-        &other_copies,
-        &dest,
-        workdir,
-        opts,
-    ));
+    warnings.extend(library_warnings(loads.as_ref(), &dest, workdir, opts));
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
