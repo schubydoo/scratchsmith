@@ -358,7 +358,8 @@ pub(super) struct WayBack {
 }
 
 // The ways back to each added file. The stager links no such path, because it has no copy of the file
-// yet. Empty for a file that the image also holds as a library: `Loads` warns of two copies.
+// yet. Empty for a file that the image also holds as a library: `Loads` warns of a second copy at a `DST`
+// that leads to the library through a link of the host.
 pub(super) fn ways_back(
     files: &[StartFile],
     resolution: &resolver::Resolution,

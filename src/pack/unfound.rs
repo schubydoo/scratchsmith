@@ -260,8 +260,8 @@ impl Loads {
 
     /// A warning for each library that the loader does not find in the staged image, with the
     /// `--add-file` that puts it where the loader looks, for each one in whose place it opens another
-    /// library of the image, and for each added one that a program can load twice. For a musl program of
-    /// the host, only the last kind.
+    /// library of the image, and for each added one that a program can load twice because its `DST` leads
+    /// to the library through a link of the host. For a musl program of the host, only the last kind.
     pub(super) fn warnings(&self, image: &Image) -> Vec<String> {
         let Some((packed, added)) = self.files.split_first() else {
             return Vec::new();

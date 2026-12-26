@@ -276,13 +276,16 @@ knows the added library by its soname. For any other name, and always for musl, 
 back to it.
 
 An added library can need another one that no search finds. In a glibc image, the pack still works if another
-`--add-binary` library has that soname, or loads such a library. `pack` then warns that a program can open the
-first one only after the other. If each of the two needs the other one first, the pack fails. In a musl image
-the pack always fails, because musl does not look at the soname.
+`--add-binary` library has that soname, or loads such a library, with the versions that are needed. `pack`
+then warns that a program can open the first one only after the other. The pack fails if `pack` finds no such
+order, as when each of the two needs the other one first. A file that `dlopen` refuses, such as a static
+program or a library linked with `-z nodlopen`, does not count. In a musl image the pack always fails,
+because musl does not look at the soname.
 
 A `DST` through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, can give the
-image a second copy of a library that it already has. `pack` warns if a program can load both. Set `DST` to
-the path that the warning gives for it, and open the library there.
+image a second copy of a library that it already has. `pack` warns if a program can load both. For musl, it
+does not see this if one copy comes only through a library that another added program opens. Set `DST` to the
+path that the warning gives for it, and open the library there.
 
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:
