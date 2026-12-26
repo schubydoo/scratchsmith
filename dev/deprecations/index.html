@@ -1553,7 +1553,8 @@ security case is on the page <a href="../security-changes/">Security changes</a>
 <h2 id="upgrade-within-2x">Upgrade within 2.x<a class="headerlink" href="#upgrade-within-2x" title="Permanent link">&para;</a></h2>
 <p>This table lists the changes that are most likely to stop a job or to change its result. <strong>Read each
 row whose version is newer than the one you use now.</strong> From 2.6.3, for example, start at the rows for
-2.6.4 and read up. Rarer cases, such as crafted files, are in <a href="../security-changes/">Security changes</a>.</p>
+2.6.4 and read up. A command that fails exits <code>1</code>, unless the row names another code. Rarer cases, such as an
+archive that <code>tar --sparse</code> wrote, are in <a href="../security-changes/#the-cases-by-version">the table of all security changes</a>.</p>
 <table>
 <thead>
 <tr>
@@ -1597,6 +1598,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <td>2.7.3</td>
 <td><code>pack --sbom --sign</code> fails after the push if cosign <a href="../security-changes/#sign-with-a-private-sbom">cannot read a private folder</a> in <code>$TMPDIR</code>. This can happen if your <code>cosign</code> is a script that starts a container</td>
 <td>Mount <code>$TMPDIR</code> in that container at the same path</td>
+</tr>
+<tr>
+<td>2.7.3</td>
+<td><code>--push</code>, <code>index</code> and <code>verify</code> fail if the name of your registry redirects to another address that <a href="../security-changes/#login-after-a-second-redirect">redirects again and needs the login</a></td>
+<td>Name the real registry in the image reference, and run <code>docker login</code> for it</td>
 </tr>
 <tr>
 <td>2.7.3</td>
@@ -1735,7 +1741,7 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.6.0</td>
-<td><code>unpack</code> refuses a layer with an entry <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">beneath a symlink of a lower layer</a>, such as <code>var/run/app.pid</code> on Debian</td>
+<td><code>unpack</code> refuses a layer with an entry <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">beneath a symlink of a lower layer</a>, such as <code>var/run/app.pid</code> on Debian. Since 2.7.6, it unpacks again if the layer replaces the link with a directory, as podman writes</td>
 <td>Put the file at the target of the link, such as <code>run/app.pid</code></td>
 </tr>
 <tr>

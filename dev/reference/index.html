@@ -2012,11 +2012,12 @@ names and that configuration, which can include a secret, such as a database URL
 <p>If scratchsmith ends early, most running tools end too. syft, grype, ldconfig, the cosign checks of
 <code>verify</code>, <code>rpmdb</code> (for the rpm package records), <code>rpm</code> and <code>dpkg-query</code> on the copy of a <code>--sysroot</code>
 root's database, the <code>go install</code> of <code>pack go</code> and each hook run in a process group of their own. So a
-terminal's Ctrl-C does not reach them directly. These runs do not end with scratchsmith: <code>strip</code>,
-<code>upx</code>, <code>localedef</code>, the engine's load, <code>rpm</code> and <code>dpkg-query</code> on the host's own database, and short checks
-such as <code>go env</code>. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\,
-reaches them, but scratchsmith passes none on.
-scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
+terminal's Ctrl-C does not reach them directly.</p>
+<p>The following runs do not end with scratchsmith: <code>strip</code>, <code>upx</code>, <code>localedef</code>, the engine's load, <code>rpm</code> and
+<code>dpkg-query</code> on the host's own database, a registry's credential helper, and short checks such as
+<code>go env</code>. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\, reaches
+them, but scratchsmith passes none on.</p>
+<p>scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
 SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.</p>
@@ -2037,8 +2038,8 @@ pause, and a tool that still runs past its limit is stopped as soon as you resum
 SIGINT, stays ignored.</p>
 <p>Cancelling a GitHub Actions run stops the step's shell, not scratchsmith. scratchsmith and the tool
 go on until they finish, unless the runner's end-of-job cleanup stops them first.</p>
-<p>If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool except those runs, but a
-process that the tool started runs on until it finishes. The kernel does not kill <code>rpmdb --exportdb</code> on the
+<p>If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, except the
+runs above that do not end with scratchsmith. A process that a killed tool started runs on until it finishes. The kernel does not kill <code>rpmdb --exportdb</code> on the
 host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks.
 It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
 kill the engine's command of a <code>--smoke</code> run, and nothing removes the container. Its name starts
