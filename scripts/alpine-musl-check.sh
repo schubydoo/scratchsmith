@@ -120,7 +120,8 @@ printf 'package main\n\n// int answer(void) { return 42; }\nimport "C"\n\nimport
 cp "$mod/go.mod" "$proxy/example.com/hello/@v/v1.0.0.mod"
 printf '{"Version":"v1.0.0","Time":"2024-01-01T00:00:00Z"}' >"$proxy/example.com/hello/@v/v1.0.0.info"
 printf 'v1.0.0\n' >"$proxy/example.com/hello/@v/list"
-export GOPROXY="file://$proxy" GOSUMDB=off GOMODCACHE="$(mktemp -d)"
+GOMODCACHE=$(mktemp -d)
+export GOPROXY="file://$proxy" GOSUMDB=off GOMODCACHE
 
 report=$("$bin" pack go example.com/hello@v1.0.0 --format json --oci-archive "$out/hello.tar")
 printf '%s\n' "$report" | jq -e '.interpreter == null and .source.ecosystem == "go"' >/dev/null || {

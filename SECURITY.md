@@ -67,6 +67,8 @@ Report security-relevant behavior such as the following:
   `::add-mask::`.
 - A file name, tool output or registry answer forges a line of scratchsmith's own output, or
   reaches the terminal as a control sequence.
+- `pack --no-build` leaves a setuid, setgid or sticky bit on a file that it stages, or clears one
+  without a warning that names the file.
 - Another local user can read the staged files of a pack before they are in the `--output`
   directory.
 - Another local user who can write to the `--output` directory makes the pack write outside it, or

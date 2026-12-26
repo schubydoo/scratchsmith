@@ -53,7 +53,7 @@ runs:
         chmod +x dist/amd64/scratchsmith dist/arm64/scratchsmith
         # Assert each binary is the arch its path claims — a tarball/glob mix-up would
         # otherwise sign and publish a wrong-arch image. arm64 can't be run here without
-        # emulation, so this is its only gate.
+        # emulation, so nothing else checks its architecture.
         file dist/amd64/scratchsmith | grep -q 'x86-64' || { echo "::error::amd64 binary is not x86-64"; exit 1; }
         file dist/arm64/scratchsmith | grep -q 'aarch64' || { echo "::error::arm64 binary is not aarch64"; exit 1; }
     # The :toolbox arm64 leg RUNs `apk add`, so it needs QEMU. The scratch image is COPY-only.

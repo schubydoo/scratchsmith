@@ -43,6 +43,8 @@ jobs:
     outputs:
       sarif: ${{ steps.sarif.outputs.artifact-id }}
     steps:
+      # The SHA pins the action. Its container keeps the tag that the action names, on purpose: it is
+      # rebuilt almost daily, and no one could review each new digest (decision-214).
       - name: Build fuzzers (${{ matrix.sanitizer }})
         id: build
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
