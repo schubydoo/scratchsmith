@@ -35,10 +35,10 @@ env:
 jobs:
   changes:
     # Can this PR change the program? A PR that touches only docs, other workflows, the formula and
-    # the like skips the jobs that build and test it, and runs repo-file-tests instead (TASK-945).
-    # The path list is in the script. A `paths:` filter on the workflow is no option: the required
-    # check would then never report. If this job fails, the jobs that need it skip, and
-    # ci-required-checks is red.
+    # the like skips the jobs that build and test it and the check of the release tarballs, and
+    # runs repo-file-tests instead (TASK-945). The path list is in the script. A `paths:` filter on
+    # the workflow is no option: the required check would then never report. If this job fails, the
+    # jobs that need it skip, and ci-required-checks is red.
     name: what the PR changes
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -67,9 +67,13 @@ jobs:
       # Spell-check all text (comments included); false positives go in _typos.toml.
       - name: Typos
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
-      # Keep the curl|bash installer clean. shellcheck ships on the runner, so no action.
-      - name: ShellCheck (install.sh)
-        run: shellcheck install.sh
+      # Keep the curl|bash installer and the scripts clean. shellcheck ships on the runner, so no
+      # action.
+      - name: ShellCheck (install.sh and scripts/)
+        run: shellcheck install.sh scripts/*.sh
+      # The scripts that decide about an auto-merge and about a pinned hash.
+      - name: Unit tests of the Python scripts
+        run: python3 -m unittest discover -s scripts
       # A bare `eprintln!("skipping: …"); return;` makes nextest record the test as PASSED, so a
       # runner that lost a tool reports a green suite having run nothing. skip_required and
       # skip_optional in src/test_support.rs are the only two ways to skip, for unit and
@@ -183,6 +187,9 @@ jobs:
     # .github/actions/apt-install stops a slow download after about 7 min. The dpkg step after it has
     # no limit of its own.
     timeout-minutes: 25
+    env:
+      # renovate: datasource=docker depName=tonistiigi/binfmt
+      BINFMT: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,6 +224,7 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
+          image: ${{ env.BINFMT }}
       # syft isn't preinstalled. The `--packages sbom` test compares two real SBOMs, and
       # nothing else exercises the guard that takes the package records out of the image.
       # ⚠️ Required by tests/common::skip_required, like the apt packages above.
@@ -245,9 +253,9 @@ jobs:
           fi
       - name: Test (nextest → JUnit)
         run: cargo nextest run --all-features --profile ci
-      # unpack opens a path of existing directories with one openat2 and walks only when that
-      # fails (TASK-466), so run its unit tests again with the walk forced, to keep the walk tested
-      # on the paths that the fast path now answers.
+      # unpack opens a path of existing directories with openat2 (one call, or a few for a long
+      # path) and walks only when that fails (TASK-466), so run its unit tests again with the walk
+      # forced, to keep the walk tested on the paths that the fast path now answers.
       - name: Test unpack with the walk forced
         run: "cargo nextest run --all-features --lib unpack::"
         env:
@@ -555,6 +563,39 @@ jobs:
           check "no bundle" stops "refusing to install an unverified binary"
           check "no bundle and the opt-out" installs "$opt_out is set, so verified the SHA-256 only" "$opt_out"
 
+  release-check:
+    # release.yml runs scripts/verify-release-tarballs.sh only on a release, so test it here with
+    # the files of a real one, as they are and tampered with. The tag stays as it is: another
+    # release would test nothing more.
+    name: release tarball check
+    needs: changes
+    if: github.event.pull_request.draft != true && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # a 9 MB download; 10-minute floor, as for the other jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Check a release, as published and tampered with
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v2.7.5
+        run: |
+          set -euo pipefail
+          # gh has no retry of its own.
+          for delay in 5 10 20 40 stop; do
+            gh release download "$TAG" --repo schubydoo/scratchsmith --dir "$RUNNER_TEMP/release" \
+              --clobber --pattern 'scratchsmith-*.tar.gz' --pattern checksums.txt \
+              --pattern checksums.txt.sigstore.json && break
+            [ "$delay" != stop ] || { echo "::error::could not download $TAG"; exit 1; }
+            sleep "$delay"
+          done
+          # A run in a fork has another repository name, and the fork did not sign this release.
+          GITHUB_REPOSITORY=schubydoo/scratchsmith \
+            scripts/test-verify-release-tarballs.sh "$TAG" "$RUNNER_TEMP/release"
+
   completions:
     # Generate the shell completion scripts and prove each one sources cleanly
     # under its own shell. bash ships on the runner; install zsh/fish.
@@ -792,7 +833,8 @@ jobs:
       - name: Install usage
         env:
           # Pinned by version and by the sha256 GitHub publishes for the release asset.
-          # scripts/check_binary_dep_pins.py checks the hash, and with --fix rewrites it.
+          # scripts/check_binary_dep_pins.py checks the hash, and with --fix rewrites it for a new
+          # version. It refuses a hash that is wrong for the version it was taken for.
           # Keep USAGE_VERSION equal to the usage-lib pin in Cargo.toml: both specs come from
           # that crate, and a spec from another version can read as a false break. Bump the two
           # in one PR. tests/usage_spec.rs (the_usage_cli_in_ci_is_the_usage_lib_version) fails
@@ -1088,13 +1130,7 @@ jobs:
       - name: Install syft
         uses: $/.github/actions/install-syft
       - name: Install grype
-        id: grype
-        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-      # download-grype gives only an absolute path (`cmd`), and scratchsmith runs grype from PATH.
-      - name: Put grype on PATH
-        env:
-          GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
-        run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
+        uses: $/.github/actions/install-grype
       # --scan counts the same with and without --sbom, because grype scans the files both times
       # and drops Go findings in functions the program does not link (TASK-301). A scan of the
       # saved CycloneDX SBOM cannot see those functions, so it counts more. Go 1.24.4 has many
@@ -1160,7 +1196,7 @@ jobs:
     name: ci required checks passed
     # No draft guard here on purpose: see the pull_request trigger comment above.
     if: always()
-    needs: [changes, lint, repo-file-tests, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, usage-diff, real-tools]
+    needs: [changes, lint, repo-file-tests, msrv, test, coverage, supply-chain, install-script, release-check, completions, musl, alpine, fuzz-check, usage-diff, real-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10 # only checks the needs results; 10-minute floor, as for the other jobs
     steps:
@@ -1180,8 +1216,8 @@ jobs:
             (.changes.outputs.code // "" | tostring) as $code
             | {
                 "true": ["repo-file-tests"],
-                "false": ["msrv", "test", "coverage", "supply-chain", "completions", "musl",
-                          "alpine", "fuzz-check", "real-tools"]
+                "false": ["msrv", "test", "coverage", "supply-chain", "release-check",
+                          "completions", "musl", "alpine", "fuzz-check", "real-tools"]
               }[$code] as $skips
             | if .changes.result != "success" or $skips == null then
                 "changes: \(.changes.result), with the answer \($code | tojson)"

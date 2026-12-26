@@ -1026,6 +1026,10 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
     }
+    // Here and not at the stage, which can run twice.
+    if let Some(line) = opts.image.user.as_deref().and_then(uid_deprecation) {
+        crate::stderr::line(format_args!("warning: {line}"));
+    }
     let mut opts = opts.clone();
     let (mut warnings, gate) =
         supplychain::project_configuration(opts.sbom.is_some(), opts.scan.is_some());
@@ -1745,6 +1749,16 @@ const BLANK_UID_DEPRECATION: &str = "a uid of only whitespace in --user (or the 
      passwd finds no such user. Write a uid such as 65532, or leave user out for the non-root \
      default";
 
+// The deprecation line for a `--user` with no uid, for every sink: 3.0 refuses it with `--no-build`
+// too, where the pack makes no image.
+fn uid_deprecation(user: &str) -> Option<&'static str> {
+    match user.split(':').next() {
+        Some("") => Some(EMPTY_UID_DEPRECATION),
+        Some(uid) if uid.trim().is_empty() => Some(BLANK_UID_DEPRECATION),
+        _ => None,
+    }
+}
+
 fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let work = crate::tempdir::private_tempdir(".tmp")
         .context("creating a directory to stage the image in")?;
@@ -1815,13 +1829,6 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     }
 
     if let Some(user) = &cfg.user {
-        match user.split(':').next() {
-            Some("") => crate::stderr::line(format_args!("warning: {EMPTY_UID_DEPRECATION}")),
-            Some(uid) if uid.trim().is_empty() => {
-                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"));
-            }
-            _ => {}
-        }
         if image::is_root_user(user) {
             // An empty value would print as nothing at all, so it is quoted.
             let shown = match user.as_str() {

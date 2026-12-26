@@ -7631,9 +7631,9 @@ fn a_failed_package_lookup_warns_on_the_text_report_too() {
         ],
     );
     let (_, said, _) = pack_with_fakes(tmp.path(), &tools, "text", &["--sbom"]);
+    let lookup = "package lookup failed, so the SBOM has no package records: dpkg-query -S failed";
     assert!(
-        said.contains("package lookup failed: dpkg-query -S failed")
-            && said.contains("database is locked"),
+        said.contains(lookup) && said.contains("database is locked"),
         "{said}"
     );
     // One warning: the retry failed too, so the one about the records does not come as well.
