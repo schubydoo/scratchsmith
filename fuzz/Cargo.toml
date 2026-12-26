@@ -28,6 +28,10 @@ url = "2"
 [dependencies.scratchsmith]
 path = ".."
 
+# cargo-fuzz sets it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 # The lint level of the main crate, whose table does not reach this one.
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
