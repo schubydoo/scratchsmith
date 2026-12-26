@@ -31,7 +31,9 @@ What changes for a musl binary:
 - **One libc per image.** An `--add-binary` program or library of the other libc fails the pack.
 - **Added libraries follow musl's rules.** An `--add-binary` shared library resolves as the
   packed program sees it when it `dlopen`s the library, with the program's search path after the
-  library's own.
+  library's own. The image also gets what
+  [an `--add-binary` program](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run)
+  leads the library to.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
@@ -105,7 +107,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   is a relative path, and `graph` does not search `DIR/-x`. For a bare `$ORIGIN` there, `graph`
   still searches `DIR`, which the loader does not. An entry such as `/x/$ORIGIN/lib` is read the
   same way first, and then with the `DIR` prefix. The loader does not do that second read. For a musl
-  program, `graph` warns if no other entry and no default system directory leads to a library found there.
+  program, `graph` warns if no other entry, no default system directory and no other system directory
+  that the program's libraries come from leads to a library found there.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
@@ -146,16 +149,20 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - A root with no database names no packages. An explicit `report` warns, and an explicit
   `sbom` or `image` fails the pack.
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
-  to a private directory in `$TMPDIR`, and the tool reads that copy. So nothing in `DIR` can make
-  the tool write a file outside the copy, and the lookup does not change `DIR`. Other files in the
-  database directory, such as a `DB_CONFIG` file of Berkeley DB, have no effect. A link that leads
-  nowhere is left out.
+  to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
+  `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
+  can send the tool to another file. A link that leads nowhere is left out. The copy protects only
+  this: the tool still runs as your user, and reads the data of the database.
+- The lookup and the root's `os-release` have
+  [limits](security-changes.md#sysroot-package-lookup-past-its-limit), such as 5 minutes for the lookup. Past a
+  limit, the lookup or the records fail.
 - If `$TMPDIR` is not usable or has too little room for the copy, scratchsmith makes the private
   directory in the first of these that works: the `--no-build` output directory, `/var/tmp`, `/tmp`
   and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
   of the last three names. `/dev/shm`, and on many systems `/tmp`, keep the copy in memory. If no
-  place works, the lookup fails. The directory is removed after the lookup, but
-  [can stay behind](reference.md#temporary-directories) if a signal ends scratchsmith.
+  place works, the lookup fails. The directory is removed after the lookup. If
+  [a signal](reference.md#temporary-directories) such as Ctrl-C ends scratchsmith, the removal has
+  2 seconds.
 - Scratchsmith refuses some databases, and the error names the file or directory. An explicit
   `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and names no
   packages. Fix what the error names, or pack with `--packages none`. It refuses:

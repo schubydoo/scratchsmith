@@ -27,6 +27,9 @@ the new one, as in "since 2.6.0".
 - Changed in 2.7.6:
     - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
       a library in the root that names a folder outside it
+    - [A `--sysroot` package lookup or `os-release` past its limit](#sysroot-package-lookup-past-its-limit)
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs):
+      a directory or link of another user in the place of one that the pack just made
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
       a search path entry of a musl program that `$ORIGIN` makes too long
@@ -635,6 +638,34 @@ details.
 
 </details>
 
+<details markdown="1" id="sysroot-package-lookup-past-its-limit">
+<summary markdown="block">
+
+### A `--sysroot` package lookup or `os-release` past its limit
+
+</summary>
+
+Through 2.7.5, `--packages` with `--sysroot` had no limit. So a crafted package database under the root
+could hold the pack forever, and an `os-release` of any size was read into memory and copied to the image.
+
+Now the lookup has these limits:
+
+- 5 minutes for the whole lookup, and 5 minutes for the `rpmdb --importdb` that then writes the records
+- 256 MiB of memory for the data of `rpm` or `rpmdb`, and 2 GiB for `dpkg-query`
+- 32 MiB of output from one run of `rpm` or `dpkg-query`, and 256 MiB of package headers that
+  scratchsmith keeps from `rpmdb`
+- 1 MiB for the root's `os-release`
+
+Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` key) fails the pack with
+exit `1`. Before, the pack did not end, or it exited `0`. The default and `report` warn, and the exit
+code stays `0`. To go around a limit, pack with `--packages none`.
+
+A valid root reaches a limit only with a far larger database than usual, or with an `os-release` far over
+the usual 1 KiB: a lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds. A lookup
+in the host's own database has no limit.
+
+</details>
+
 ## Other flags of `pack`
 
 These cases are about `--smoke`, about `--deny` and `--require`, about `--scan-fail-on` with `--upx` or
@@ -920,6 +951,10 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 - an entry of another user is in `DIR`, or in a directory that the pack filled there
 - another user [can change `DIR`](deprecations.md#output-staged-in-place), and something took a name that the pack
   copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
+- another user can change `DIR`, and a directory or link that the pack just made there belongs to another
+  user (since 2.7.6)
+
+In the last two cases, your group counts as another user also below a closed directory.
 
 `DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
 working pack depends on that.

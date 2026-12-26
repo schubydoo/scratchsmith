@@ -40,13 +40,57 @@ pub(super) fn chmod_fd(fd: &OwnedFd, mode: u32, shown_path: &Path) -> Result<()>
     })
 }
 
-// Open `rel` under `root` as if `root` were `/`, one component at a time. A symlink is followed
+// Open `rel` under `root` as if `root` were `/`. It gives what the walk gives: a symlink is followed
 // by its text (an absolute one restarts at `root`, and `..` stops there), as the image sees it.
-// Every step opens relative to the directory before it, with O_NOFOLLOW. O_PATH needs only
-// search permission, as `canonicalize` did. Returns the directory and its path in the image;
-// `None` means absent, not a directory, or a symlink loop.
+// `open_dir_in_root_at` tries `open_at_once` first, and the walk opens each part relative to the
+// directory before it, with O_NOFOLLOW. O_PATH needs only search permission, as `canonicalize` did.
+// Returns the directory and its path in the image; `None` means absent, not a directory, or a
+// symlink loop.
 pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>> {
-    walk_in_root(root, rel, Walk::Lookup, None)
+    let fd = open_root(root).with_context(|| opening_in(root, rel))?;
+    let root = Root {
+        path: root,
+        fd: fd.as_fd(),
+    };
+    open_dir_in_root_at(root, rel, Walk::Lookup)
+}
+
+// `open_dir_in_root` for the path in the image that a walk gave, with its leading `/`. Errors name that
+// path.
+pub(super) fn open_image_dir(root: &Path, image: &Path) -> Result<Option<Walked>> {
+    let fd = open_root(root).with_context(|| opening_in(root, image))?;
+    let root = Root {
+        path: root,
+        fd: fd.as_fd(),
+    };
+    let plain = image.strip_prefix("/").unwrap_or(image);
+    open_or_walk(root, plain, image, Walk::Lookup)
+}
+
+// The directory that `walk_in_root_at` finds with `mode`, which makes nothing: `Lookup` or `Strict`.
+pub(super) fn open_dir_in_root_at(
+    root: Root<'_>,
+    rel: &Path,
+    mode: Walk,
+) -> Result<Option<Walked>> {
+    open_or_walk(root, rel, rel, mode)
+}
+
+// `open_dir_in_root_at` with the path given twice: `plain` for `open_at_once`, and `rel`, which names
+// the same place, for the walk and its errors.
+// For a path of plain names, `open_at_once` answers first where every part is a directory. It reads
+// the parts in order, so if it finds one missing, no symlink came before that part, and the walk would
+// stop there too. Any other error is left to the walk, so every refusal stays the walk's.
+fn open_or_walk(root: Root<'_>, plain: &Path, rel: &Path, mode: Walk) -> Result<Option<Walked>> {
+    debug_assert!(mode != Walk::Make);
+    if plain_parts(plain) {
+        match open_at_once(root, plain) {
+            Ok(walked) => return Ok(Some(walked)),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(_) => {}
+        }
+    }
+    walk_in_root_at(root, rel, mode, None)
 }
 
 // The same walk for extraction, with `Walk::Make`: a missing directory is made, as tar made it, and
@@ -55,11 +99,12 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
 // follows only the symlinks in `own`, the ones this layer wrote (TASK-430). A link in an AUFS
 // directory (`AUFS_DIRS`) may lead only into such a directory, the same one or another.
 //
-// It first resolves the whole path with one openat2 that follows no symlink and stays beneath
+// It first resolves the whole path with `open_at_once`, which follows no symlink and stays beneath
 // the root. That answers what the walk answers when every part is a directory already. If the
 // first part that is no directory is missing, `make_missing` makes the rest. Any other case (a
 // symlink, a file, an old kernel) falls back to the walk, so every refusal stays the walk's
-// (TASK-466). After ENOSYS or EPERM, `fast` is cleared and the rest of the layer takes the walk.
+// (TASK-466). After ENOSYS or EPERM, `fast` is cleared, and the parents of the layer's other entries take
+// the walk. The parent of a whiteout and the target of a hard link try openat2 each time.
 pub(super) fn make_dir_in_root(
     root: Root<'_>,
     rel: &Path,
@@ -68,22 +113,8 @@ pub(super) fn make_dir_in_root(
 ) -> Result<Walked> {
     if *fast && plain_parts(rel) {
         use rustix::io::Errno;
-        let opened = match openat2_fails() {
-            Some(errno) => Err(errno),
-            None => open_beneath(root.fd, rel),
-        };
-        match opened {
-            Ok(dir) => {
-                #[cfg(test)]
-                OPENAT2_HITS.with(|n| n.set(n.get() + 1));
-                // From the parts, as the walk builds it, so `a/./b` gives `/a/b` here too.
-                let image = Path::new("/").join(rel.components().collect::<PathBuf>());
-                return Ok(Walked {
-                    dir,
-                    image,
-                    made: 0,
-                });
-            }
+        match open_at_once(root, rel) {
+            Ok(walked) => return Ok(walked),
             // No openat2 before Linux 5.6, and an older seccomp profile answers EPERM.
             Err(Errno::NOSYS | Errno::PERM) => *fast = false,
             Err(Errno::NOENT) => {
@@ -102,16 +133,70 @@ pub(super) fn make_dir_in_root(
     })
 }
 
-// Open the directory `rel` with one openat2 that follows no symlink and stays beneath `at`.
+// Open `rel`, for which `plain_parts` holds, without a walk. An error leaves it to the caller.
+fn open_at_once(root: Root<'_>, rel: &Path) -> rustix::io::Result<Walked> {
+    // From the parts, as the walk builds it, so `a/./b` gives `/a/b` here too.
+    let rel: PathBuf = rel.components().collect();
+    #[cfg(test)]
+    OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
+    let dir = match openat2_fails() {
+        Some(errno) => Err(errno),
+        None => open_beneath(root.fd, &rel),
+    }?;
+    #[cfg(test)]
+    OPENAT2_HITS.with(|n| n.set(n.get() + 1));
+    Ok(Walked {
+        dir,
+        image: Path::new("/").join(rel),
+        made: 0,
+    })
+}
+
+// The longest path that openat2 takes, with its NUL (PATH_MAX on Linux).
+const PATH_MAX: usize = 4096;
+
+// Open the directory `rel`, a clean path of plain names, with openat2, which follows no symlink and
+// stays beneath `at`. A path too long for one call takes one for each piece of whole names, from the
+// directory that the piece before it opened, so the same holds for every part.
 fn open_beneath(at: BorrowedFd<'_>, rel: &Path) -> rustix::io::Result<OwnedFd> {
     use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
-    openat2(at, rel, flags, Mode::empty(), resolve)
+    let mut rest = rel.as_os_str().as_bytes();
+    let mut held: Option<OwnedFd> = None;
+    loop {
+        let at = held.as_ref().map_or(at, |fd| fd.as_fd());
+        if rest.len() < PATH_MAX {
+            return openat2(at, rest, flags, Mode::empty(), resolve);
+        }
+        let cut = rest[..PATH_MAX].iter().rposition(|&byte| byte == b'/');
+        let cut = cut.ok_or(rustix::io::Errno::NAMETOOLONG)?;
+        held = Some(openat2(at, &rest[..cut], flags, Mode::empty(), resolve)?);
+        rest = &rest[cut + 1..];
+    }
 }
 
-// `make_dir_in_root` for a path in which openat2 found a part missing, and so no symlink before it. A
-// few more calls find the deepest directory that exists, where the walk opens each part: that took
+// The deepest directory on the way down the clean path `path` that `open_beneath` reaches, with where
+// its path ends, one of `ends`. A few calls find it, each from the deepest so far, so all of them read
+// the path about once.
+pub(super) fn deepest_dir(
+    root: BorrowedFd<'_>,
+    path: &[u8],
+    ends: &[usize],
+) -> Option<(usize, OwnedFd)> {
+    longest(ends, |deepest: Option<&(usize, OwnedFd)>, end| {
+        let (at, from) = deepest.map_or((root, 0), |(end, fd)| (fd.as_fd(), end + 1));
+        #[cfg(test)]
+        count_read(end - from);
+        match openat2_fails() {
+            Some(_) => None,
+            None => open_beneath(at, Path::new(OsStr::from_bytes(&path[from..end]))).ok(),
+        }
+    })
+}
+
+// `make_dir_in_root` for a path in which openat2 found a part missing, and so no symlink before it.
+// `deepest_dir` finds the deepest directory that exists, where the walk opens each part: that took
 // half a minute for 20,000 paths with 1,000 parts each (TASK-844). The rest is made from there as the
 // walk makes it. `None` leaves the path to the walk, with nothing made yet.
 fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
@@ -121,13 +206,7 @@ fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
     let bytes = rel.as_os_str().as_bytes();
     let part = |from: usize, to: usize| Path::new(OsStr::from_bytes(&bytes[from..to]));
     let ends: Vec<usize> = ends_above(bytes).chain([bytes.len()]).collect();
-    // Each call starts from the deepest directory so far, so all of them read the path about once.
-    let deepest = longest(&ends, |deepest: Option<&(usize, OwnedFd)>, end| {
-        let (at, from) = deepest.map_or((root.fd, 0), |(end, fd)| (fd.as_fd(), end + 1));
-        #[cfg(test)]
-        count_read(end - from);
-        open_beneath(at, part(from, end)).ok()
-    });
+    let deepest = deepest_dir(root.fd, bytes, &ends);
     let (mut from, mut dir) = deepest.map_or((0, None), |(end, fd)| (end + 1, Some(fd)));
     let missing = &ends[ends.partition_point(|end| *end < from)..];
     if missing.len() > MAX_DIRS_PER_ENTRY {
@@ -185,15 +264,12 @@ pub(super) fn held_root<'a>(
     })
 }
 
-// Whether the fast path may try `rel`: a path of plain names only, short enough for openat2
-// (under PATH_MAX, 4096 bytes on Linux), so a deeper path goes to the walk without a call that
-// must fail. That is far within MAX_IMAGE_PATH, so the walk stays the guard of TASK-351 and
-// TASK-352, and gives their errors.
+// Whether the fast path may try `rel`: a path of plain names only that stays within MAX_IMAGE_PATH
+// with its leading `/`, so the walk stays the guard of TASK-351 and TASK-352, and gives their errors.
 fn plain_parts(rel: &Path) -> bool {
-    const PATH_MAX: usize = 4096;
     let len = rel.as_os_str().len();
     len > 0
-        && len < PATH_MAX
+        && len < MAX_IMAGE_PATH
         && rel
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
@@ -216,17 +292,16 @@ thread_local!(static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
 #[cfg(test)]
 thread_local!(static OPENAT2_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
-// Counts the parts that a walk opens.
+// Counts the parts that a walk opens, and those that `still_absent` opens one by one.
 #[cfg(test)]
-thread_local!(static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+thread_local!(pub(super) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
-// Counts the openat2 attempts, so a test can show which path an entry took.
+// Counts the paths that `open_at_once` tried, so a test can show which path an entry took.
 #[cfg(test)]
 thread_local!(static OPENAT2_TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 #[cfg(test)]
 fn openat2_fails() -> Option<rustix::io::Errno> {
-    OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
     if UNPACK_FORCE_WALK.with(std::cell::Cell::get) {
         // Not ENOENT, which `make_missing` answers.
         return Some(rustix::io::Errno::LOOP);
@@ -244,7 +319,7 @@ fn openat2_fails() -> Option<rustix::io::Errno> {
 // like this, and compare no more.
 pub(super) const AUFS_DIRS: &[u8] = b".wh..wh.";
 
-// How `walk_in_root` treats what it meets. `Lookup` answers `None` for an absent part, a part
+// How `walk_in_root_at` treats what it meets. `Lookup` answers `None` for an absent part, a part
 // that is not a directory or a symlink loop, and keeps a `..` above the root at the root, as a
 // whiteout is read. `Strict` refuses that `..` and a loop instead, for an extracted path.
 // `Make` is `Strict` that also makes a missing directory.
@@ -255,9 +330,8 @@ pub(super) enum Walk {
     Make,
 }
 
-// `Walk::Make` refuses to make more than MAX_DIRS_PER_ENTRY directories, and every walk refuses a
-// resolved image path past MAX_IMAGE_PATH (TASK-351, 352). With `own`, the walk refuses to follow
-// a symlink not in it (TASK-430).
+// `walk_in_root_at` from the path of the root.
+#[cfg(test)]
 fn walk_in_root(
     root: &Path,
     rel: &Path,
@@ -288,8 +362,10 @@ fn opening_in(root: &Path, rel: &Path) -> String {
     format!("opening {}", shown(root.join(rel).display(), SHOWN_MAX))
 }
 
-// `walk_in_root` from a root already open.
-pub(super) fn walk_in_root_at(
+// Walk `rel` from the root, one part at a time. `Walk::Make` refuses to make more than
+// MAX_DIRS_PER_ENTRY directories, and every walk refuses a resolved image path past MAX_IMAGE_PATH
+// (TASK-351, 352). With `own`, the walk refuses to follow a symlink not in it (TASK-430).
+fn walk_in_root_at(
     root: Root<'_>,
     rel: &Path,
     mode: Walk,

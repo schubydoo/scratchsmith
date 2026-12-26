@@ -25,6 +25,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.7.6 | In a musl image, a library from `--add-binary` can bring [the copies of its libraries that a program in the image leads it to](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run). So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.5 | In a glibc image, a library from `--add-binary` can bring [another copy of a library that it needs](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run), or two copies. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.4 | `verify` ignores [cosign variables that replace what it checks](security-changes.md#cosign-variable-in-verify), such as `COSIGN_KEY`. A job that set it to check a signature by a key now fails | Run `cosign verify --key` for that image |
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |
@@ -90,7 +91,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A digest in the `--push` reference](#push-digest) (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
 | [A `diff` argument that is not a directory](#diff-file-argument), such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
-| [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "`. With `--no-build`, `pack` prints no warning about it | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0, 2.7.6 (with `--no-build`) | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
 | [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a `$` token) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
@@ -263,6 +264,11 @@ such as when a tool cannot work on the tree there, it stages in the output direc
 user can [change the tree during the pack](security-changes.md#output-directory-that-changes-while-pack-runs), if the
 directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
 link on the way to it.
+
+A directory of yours that only its group can write to, as with umask `002`, does not count if a directory
+above it is yours and closed to all others, such as a home directory of mode `700`. An ACL that the
+pack can see on either one makes it count. The pack cannot see a member of the group who reaches the
+directory another way, such as through a container that mounts it.
 
 </details>
 
@@ -498,6 +504,7 @@ This list has one line for each group and each case of
 - <a id="a-sysroot"></a>[A sysroot](security-changes.md#a-sysroot)
     - <a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a>[A `--sysroot` path that leads out of the root](security-changes.md#sysroot-path-that-leads-out-of-the-root)
     - <a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a>[A `--sysroot` package database that links out of the root or cannot be listed](security-changes.md#sysroot-package-database)
+    - <a id="sysroot-package-lookup-past-its-limit"></a>[A `--sysroot` package lookup or `os-release` past its limit](security-changes.md#sysroot-package-lookup-past-its-limit)
 - <a id="other-flags-of-pack"></a>[Other flags of `pack`](security-changes.md#other-flags-of-pack)
     - <a id="smoke-run-whose-loader-refused-a-library-version"></a><a id="a---smoke-run-whose-loader-refused-a-library-version"></a><a id="a-smoke-run-whose-loader-refused-a-library-version"></a>[A `--smoke` run whose loader refused a library version](security-changes.md#smoke-run-whose-loader-refused-a-library-version)
     - <a id="denied-library-under-another-name"></a><a id="a-library-on---deny-that-ships-under-another-name"></a><a id="a-library-on-deny-that-ships-under-another-name"></a>[A library on `--deny` that ships under another name](security-changes.md#denied-library-under-another-name)

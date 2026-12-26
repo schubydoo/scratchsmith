@@ -96,6 +96,21 @@ jobs:
           fi
           echo "has=$has" >> "$GITHUB_OUTPUT"
           echo "pending changeset fragments: $count; override: '${OVERRIDE:-}'"
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        if: ${{ steps.changesets.outputs.has == 'true' }}
+        with:
+          toolchain: 1.100.1
+          cache: false
+          rustflags: ""
+      - name: Configure git identity (scratchsmith-ci App)
+        if: ${{ steps.changesets.outputs.has == 'true' }}
+        run: |
+          git config user.name "scratchsmith-ci[bot]"
+          git config user.email "scratchsmith-ci[bot]@users.noreply.github.com"
+      - name: Install knope (sha256 pinned)
+        if: ${{ steps.changesets.outputs.has == 'true' }}
+        uses: $/.github/actions/install-knope
+      # After the last third-party action, so that none runs while the job holds the token (TASK-880).
       # Short-lived scratchsmith-ci App token: its identity is what lets CI run on the
       # release PR (a GITHUB_TOKEN push would not trigger it, due to recursion suppression).
       - name: Mint scratchsmith-ci App token
@@ -112,20 +127,6 @@ jobs:
         run: |
           echo "::error::scratchsmith-ci App token mint produced an empty token; check SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY and the App installation."
           exit 1
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        if: ${{ steps.changesets.outputs.has == 'true' }}
-        with:
-          toolchain: 1.100.1
-          cache: false
-          rustflags: ""
-      - name: Configure git identity (scratchsmith-ci App)
-        if: ${{ steps.changesets.outputs.has == 'true' }}
-        run: |
-          git config user.name "scratchsmith-ci[bot]"
-          git config user.email "scratchsmith-ci[bot]@users.noreply.github.com"
-      - name: Install knope (sha256 pinned)
-        if: ${{ steps.changesets.outputs.has == 'true' }}
-        uses: $/.github/actions/install-knope
       - name: Open or refresh the release PR
         if: ${{ steps.changesets.outputs.has == 'true' }}
         env:

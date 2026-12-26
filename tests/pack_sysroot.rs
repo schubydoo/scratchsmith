@@ -983,6 +983,198 @@ fn an_rpm_database_without_the_rpm_package_is_read() {
     }
 }
 
+// An answer of rpm that names no package, or not every one, is no quiet "owned by nobody".
+#[test]
+fn an_unusable_answer_from_rpm_is_a_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    let row = r"\t0\t1\t1\tx\ta-1-1.src.rpm\n";
+    let odd = "rpm gave an unusable answer for ";
+    let cases = [
+        ("good", format!("printf 'a{row}'"), None),
+        ("two owners", format!("printf 'a{row}b{row}'"), None),
+        ("tab", format!("printf 'a\\tb{row}'"), Some(odd)),
+        (
+            "rpm's words",
+            format!("printf 'is not owned by any package\\tglibc{row}'"),
+            Some(odd),
+        ),
+        ("break", format!("printf 'a\\nb{row}'"), Some(odd)),
+        (
+            "silent",
+            "echo 'error: skipping h# 1' >&2".into(),
+            Some("rpm said: error: skipping"),
+        ),
+        (
+            "empty",
+            format!("printf '{row}'"),
+            Some("rpm gives no name for the package"),
+        ),
+        (
+            "none",
+            format!("printf '(none){row}'"),
+            Some("rpm gives no name for the package"),
+        ),
+        (
+            "unowned",
+            "echo \"file $7 is not owned by any package\"; exit 1".into(),
+            Some("rpm finds no owner for any bundled file"),
+        ),
+    ];
+    for (name, answer, warning) in cases {
+        rpm.answer(&format!(
+            "  \"--root \"*\" --whatprovides rpm\") echo rpm ;;\n  \"--root \"*\" -qf \"*) {answer} ;;"
+        ));
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", "/var/lib/rpm")
+            .args(["pack", "--no-build", "--format", "json", "--sysroot"])
+            .args([&root, Path::new("-o"), &base.join(name), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{name}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        let said: Vec<&str> = report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .filter(|w| w.contains("rpm"))
+            .collect();
+        assert_eq!(
+            said.len(),
+            usize::from(warning.is_some()),
+            "{name}: {said:?}"
+        );
+        assert!(
+            said.iter().all(|w| w.contains(warning.unwrap())),
+            "{name}: {said:?}"
+        );
+        assert!(report["packages"].is_array(), "{name}: {report}");
+    }
+}
+
+// The error names the memory limit, which the tool's own words cannot explain.
+#[test]
+fn a_failed_tool_on_a_root_s_database_names_its_memory_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    let limited = "with its memory limited to 256 MiB by scratchsmith)";
+    let owner = r"printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n'";
+    for (out, answer, export, failed) in [
+        (
+            "a",
+            "echo why >&2; exit 3",
+            "exit 0",
+            "rpm -qf failed (exit status: 3, ",
+        ),
+        (
+            "b",
+            owner,
+            "echo why >&2; exit 3",
+            "rpmdb --exportdb failed (exit status: 3, ",
+        ),
+    ] {
+        rpm.answer(&format!(
+            "  \"--root \"*\" --whatprovides rpm\") echo rpm ;;\n  \"--root \"*\" -qf \"*) {answer} ;;"
+        ));
+        // For a root, the call starts with `--root`.
+        rpm.exportdb(&format!(":;;\n  --root) {export}"));
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", "/var/lib/rpm")
+            .args(["pack", "--no-build", "--packages", "image", "--sysroot"])
+            .args([&root, Path::new("-o"), &base.join(out), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert_eq!(packed.status.code(), Some(1), "{stderr}");
+        let said = format!("{failed}{limited}");
+        assert!(stderr.contains(&said) && stderr.contains("why"), "{stderr}");
+    }
+}
+
+// A signal that ends the pack in the middle of a lookup ends rpm too and removes the private copy.
+#[test]
+fn a_signal_during_a_lookup_in_a_root_leaves_no_rpm_and_no_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let (root, pids, copies) = (base.join("root"), base.join("pids"), base.join("copies"));
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    std::fs::create_dir(&copies).unwrap();
+    // Beside the tree that the pack stages there.
+    let left = || {
+        let made = std::fs::read_dir(&copies).unwrap();
+        made.filter(|made| {
+            let name = made.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("scratchsmith-db-")
+        })
+        .count()
+    };
+    // An rpm that ignores the signal.
+    rpm.answer(
+        r#"  "--root "*" --whatprovides rpm") trap '' TERM; echo $$ > "$PIDS.new"
+    /bin/mv "$PIDS.new" "$PIDS"; while :; do /bin/sleep 1; done ;;"#,
+    );
+    let mut pack = rpm
+        .command()
+        .env("FAKE_DB", "/var/lib/rpm")
+        .env("PIDS", &pids)
+        .env("TMPDIR", &copies)
+        .args(["pack", "--no-build", "--format", "json", "--sysroot"])
+        .args([&root, Path::new("-o"), &base.join("out"), &bin])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !pids.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let asked: i32 = std::fs::read_to_string(&pids)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(left(), 1, "no copy to remove");
+    // SAFETY: a plain system call on a child that is not reaped yet.
+    assert_eq!(
+        unsafe { libc::kill(pack.id().cast_signed(), libc::SIGTERM) },
+        0
+    );
+    let status = pack.wait().unwrap();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(libc::SIGTERM)
+    );
+    assert_eq!(left(), 0, "the copy stayed");
+    // SAFETY: as above. Signal 0 only checks, and ESRCH is "no such process".
+    while unsafe { libc::kill(asked, 0) } == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::kill(asked, 0) }, -1, "rpm runs on");
+}
+
 // `--sysroot` takes a directory, and anything else is a usage error before any pack.
 #[test]
 fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
