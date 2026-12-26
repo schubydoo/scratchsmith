@@ -1605,7 +1605,7 @@ entry anyway.
 Now `unpack` refuses a layer with a PAX record that has a wrong length or no `=`, and exits `1`. It
 refuses the layer before it writes any file from it, and the error names the entry. Docker's tar
 reader refuses such a record too. Docker also refuses some that `unpack` still reads, such as a user
-name with a zero byte, or an empty line after the last record.
+name with a zero byte, or an empty line where a record would start.
 
 From 2.0.1 through 2.7.4, `unpack` took each newline as the end of a record. So it refused a layer
 with a newline in the value of a record, which Docker loads. The binary value of the
