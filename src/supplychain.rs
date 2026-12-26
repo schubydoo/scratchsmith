@@ -593,10 +593,10 @@ impl NixDatabases {
         Some(loss).filter(|loss| *loss != Loss::NONE)
     }
 
-    // Makes the same copies as `tool`, and then lets it read the databases once more, and whether an entry
-    // came during that run. The databases are alone then, at the same paths, because the user's
-    // configuration can leave out a path. If they cannot be linked there, the tool reads the whole tree:
-    // copies of them would take the room that it needs for its own.
+    // Makes the same copies as `tool`, and then lets it read the databases once more. Returns what that
+    // showed, and whether an entry came during that run. The databases are alone then, at the same paths,
+    // because the user's configuration can leave out a path. If they cannot be linked there, the tool
+    // reads the whole tree: copies of them would take the room that it needs for its own.
     fn try_again(&self, tool: Tool) -> (Nix, bool) {
         let own = match crate::tempdir::private_tempdir(".tmp") {
             Ok(own) => own,
@@ -624,7 +624,9 @@ impl NixDatabases {
             _ => grype_json(tree),
         };
         match ran.map(|(_, loss)| loss.unwrap_or(Loss::NONE)) {
-            Ok(Loss { nix, late, .. }) if nix == Nix::NoPackage => (nix, late),
+            // First: the log is not read on after a lost file, so `nix` can be unset then.
+            Ok(loss) if is_lost(&loss) => (Nix::Incomplete((loss.reason, loss.hint)), loss.late),
+            Ok(loss) if loss.nix == Nix::NoPackage => (Nix::NoPackage, loss.late),
             Ok(loss) => (Nix::FoundAgain, loss.late),
             Err(e) => (Nix::Failed(format!("{e:#}")), false),
         }
@@ -762,7 +764,7 @@ pub enum Unwritten {
 /// What a tool lost of the Nix databases of the image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nix {
-    /// It found packages, or there is no such database.
+    /// It found packages, there is no such database, or a lost file already fails the gate.
     Fine,
     /// It found no package there, also in a second try.
     NoPackage,
@@ -770,6 +772,8 @@ pub enum Nix {
     NotCopied((&'static str, &'static str)),
     /// It found no package, but a second try did.
     FoundAgain,
+    /// It found no package, and the second try lost a file of the image: the error, and what helps.
+    Incomplete((&'static str, &'static str)),
     /// It found no package, and the second try failed with this error.
     Failed(String),
 }
@@ -1353,7 +1357,8 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
         .iter()
         .find_map(|e| path[at..].strip_prefix(e));
     // The error itself can be a part of the name. A name holds no `/`, so then the real error is before the
-    // next one.
+    // next one. Not only up to the end of the line, because a name can hold a line break. The log has
+    // `location=/` right after the error, so a later line does not count here.
     let ends = |rest: &str| !rest.split('/').next().unwrap_or_default().contains(": ");
     if reads && (long || no_place.is_some_and(ends)) {
         return None;

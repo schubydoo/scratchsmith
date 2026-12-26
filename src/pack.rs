@@ -167,6 +167,10 @@ fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
         Nix::NotCopied((reason, hint)) => said.push(format!(
             "{no_nix}, and its copy in {dir} failed ({reason}), {missed}{hint}"
         )),
+        Nix::Incomplete((reason, hint)) => said.push(format!(
+            "{no_nix}, and a second try could not unpack or copy a file of the image in {dir} \
+             ({reason}), {missed}{hint}"
+        )),
         Nix::FoundAgain => said.push(format!(
             "{no_nix}, but a second try did, {missed}{}",
             supplychain::MORE_ROOM

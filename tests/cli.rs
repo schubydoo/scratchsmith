@@ -5842,13 +5842,16 @@ fn a_nix_database_that_a_tool_lost_during_the_run_fails_the_scan_gate() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let tool = r#"tree=${1#dir:}; n=0
+    let tool = r#"tree=${1#dir:}; n=0; lost=
 if [ "$(ls "$tree")" = "${AT%%/*}" ]; then
   echo "$*" >> "$ASKED"; cmp "$tree/$AT" "$DB" >&2 || exit 9
   [ "$FINDS" != again ] || n=3
   [ "$FINDS" != fails ] || { echo 'no way' >&2; exit 1; }
+  lost="[0000] TRACE error=write $TMPDIR/syft-1/archive-a.jar: disk quota exceeded location=/a.jar"
+  [ "$FINDS" != loses ] || echo "$lost" >&2
 elif [ "$FINDS" = first ]; then n=3; fi
 echo "[0000] DEBUG discovered $n packages cataloger=nix-cataloger from=syft" >&2
+[ -z "$lost" ] || [ "$FINDS" != loses-last ] || echo "$lost" >&2
 for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
 echo '{"matches":[]}'"#;
     let old = format!("case \"$*\" in *--from*) echo no >&2; exit 1;; esac\n{tool}");
@@ -5862,6 +5865,7 @@ echo '{"matches":[]}'"#;
     let empty =
         "found no package in a Nix database of the image, which is empty, damaged or left out";
     let failed = "a Nix database of the image, and a second try failed, so the";
+    let loses = "and a second try could not unpack or copy a file of the image in";
     let gate = "--scan-fail-on=low";
     for (run, (path, flag, add, finds, asked, code, want)) in [
         (&tools, gate, nix, "first", 0, 0, ""),
@@ -5874,6 +5878,10 @@ echo '{"matches":[]}'"#;
         (&tools, gate, deep, "again", 1, 1, lost),
         (&tools, gate, nix, "fails", 1, 1, failed),
         (&tools, "--sbom", nix, "fails", 1, 0, failed),
+        (&tools, gate, nix, "loses", 1, 1, loses),
+        (&tools, gate, nix, "loses-last", 1, 1, loses),
+        (&tools, "--scan", nix, "loses-last", 1, 0, loses),
+        (&tools, "--sbom", nix, "loses", 1, 0, loses),
     ]
     .into_iter()
     .enumerate()
