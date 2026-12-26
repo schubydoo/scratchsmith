@@ -5,9 +5,10 @@
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
-    names_token, open_flags_in, open_in, push_unique, refuse_unless_library, refuse_unless_regular,
-    reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order,
-    Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
+    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
+    OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    LOOKUPS_MAX,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -202,9 +203,6 @@ const NAME_MAX: usize = 256;
 
 // The most directories that the `searches` line of `--verbose` shows.
 const SHOWN_DIRS: usize = 64;
-
-// The lookups in the directories of one search path after which the walk lists them.
-const LOOKUPS_MAX: usize = 10_000;
 
 // A part of a search path that is one directory once `$ORIGIN` is expanded. musl splits after it
 // expands, so an entry is several if the origin holds a separator.
@@ -401,7 +399,7 @@ impl<P: Copy> Dirs<P> {
         let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
         let (mut first, mut others) = (HashMap::new(), HashMap::<_, Vec<_>>::new());
         for (i, place) in self.places.iter().enumerate() {
-            let Some(dir) = dir_of(*place).and_then(|dir| open_dir(root, &dir)) else {
+            let Some(dir) = dir_of(*place).and_then(|dir| open_dir(root, &dir).ok()) else {
                 unlisted.push(i);
                 continue;
             };
@@ -712,14 +710,6 @@ fn found_dir(root: &Path, dir: &Path) -> FoundDir {
         Err(_) if exists_in(root, dir) => FoundDir::Unknown,
         Err(_) => FoundDir::Missing,
     }
-}
-
-// The directory `dir`, to list, opened as a file in the root is.
-fn open_dir(root: &Path, dir: &Path) -> Option<std::fs::File> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let host = |path: &Path| Ok(rustix::fs::open(path, flags, Mode::empty())?.into());
-    open_flags_in(root, dir, flags, host).ok()
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the

@@ -164,13 +164,16 @@ Scratchsmith also searches these entries, though `ld.so` does not:
 - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read again with the `DIR` prefix. An
   added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
+- Under `--sysroot DIR`, an entry that goes on with `..` from a file, such as `/lib/libfoo.so.1/..`.
+  Scratchsmith reads it as the folder of that file, only for a library that the program finds in no other
+  way.
 - An entry that is expanded twice, so that a `$LIB`, `$PLATFORM` or `$ORIGIN` in the name of the object's
   own directory counts too. `ld.so` expands an entry once. Scratchsmith searches this reading last.
 
 The image can load a library found only through such an entry from its `ld.so.cache`, by the
 [`ldconfig` rules above](#empty-entries-and-a-directory-whose-name-holds-a-colon). `pack` prints one
-note on stderr for the entry. The note names any library that the cache does not list, which the
-image then cannot load through it.
+note on stderr for the entry, or a warning for the one with the `..`. The note names any library that
+the cache does not list, which the image then cannot load through it.
 
 </details>
 

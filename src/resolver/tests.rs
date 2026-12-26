@@ -2749,8 +2749,8 @@ fn a_second_path_of_a_directory_keeps_its_effect() {
     assert_eq!(gaps(&run("lib")), 1);
     let both = run("lib:$ORIGIN/lib");
     assert_eq!((gaps(&both), both.libs.len(), hints(&both)), (0, 1, 1));
-    // One hint for each path of the directory that ld.so searches.
-    assert_eq!(hints(&run("$ORIGIN/lib:$ORIGIN/lib/../lib")), 2);
+    // One hint for the directory, however many paths lead to it.
+    assert_eq!(hints(&run("$ORIGIN/lib:$ORIGIN/lib/../lib")), 1);
     // A name makes the first path too long for the kernel, and not the second.
     let pad = PATH_MAX - 5 - dir.join("lib").as_os_str().len();
     let long = format!("$ORIGIN{}/lib", "/.".repeat(pad / 2));
@@ -2861,6 +2861,187 @@ fn a_chain_of_files_with_copies_in_the_root_takes_two_rounds() {
     let expected = (0..FOLDERS).flat_map(|i| [lib(i), outside(i)]).collect();
     assert_eq!(libs, expected);
     assert_eq!(ROUNDS.get(), 2);
+}
+
+// Here each round takes a copy in the root that hides the next folder, so it opens only one more. Each
+// round after the second one must still search again for a file that it refused.
+#[test]
+fn a_chain_that_opens_one_folder_a_round_ends_with_each_file_outside() {
+    const LEVELS: usize = 6;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let (mut infos, mut needs, mut expected) = (HashMap::new(), Vec::new(), HashSet::new());
+    for i in 1..=LEVELS {
+        let name = |lib: &str| format!("lib{lib}{i}.so");
+        let mut add = |file: PathBuf, needed: &[&str], search: &str, taken| {
+            infos.insert(file.clone(), elf(needed, &[], &[search], None));
+            if taken {
+                expected.insert(file);
+            }
+        };
+        let (first, hidden, opener, top, middle) =
+            (name("a"), name("x"), name("q"), name("y"), name("z"));
+        let own = format!("$ORIGIN/../f{i}:/opt/shadow");
+        add(root.join("opt/lib").join(&first), &[&hidden], &own, true);
+        add(base.join(format!("f{i}")).join(&hidden), &[], "/none", true);
+        add(
+            root.join("opt/shadow").join(&hidden),
+            &[&opener],
+            "/opt/shadow",
+            false,
+        );
+        add(root.join("opt/shadow").join(&opener), &[], "/none", false);
+        let next = format!("$ORIGIN/../f{}", i + 1);
+        add(base.join(format!("q{i}")).join(&opener), &[], &next, true);
+        let beside = format!("$ORIGIN/../q{i}");
+        add(base.join("work").join(&middle), &[&opener], &beside, true);
+        add(base.join("work").join(&top), &[&middle], "$ORIGIN", true);
+        needs.extend([first, top]);
+    }
+    let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
+    let search = "$ORIGIN:$ORIGIN/../f1";
+    infos.insert(exe.clone(), elf(&needs, &[], &[search], None));
+    for file in infos.keys() {
+        touch(file);
+    }
+    for i in 1..=LEVELS {
+        let name = format!("liba{i}.so");
+        let link = base.join("work").join(&name);
+        std::os::unix::fs::symlink(root.join("opt/lib").join(name), link).unwrap();
+    }
+    ROUNDS.set(0);
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    let libs: HashSet<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
+    assert_eq!(libs, expected);
+    assert_eq!(res.arch_warnings, Vec::<String>::new());
+    assert!(ROUNDS.get() > 3);
+}
+
+// The kernel follows no `..` after a file, so ld.so finds nothing there. Up to 2.7.6 the walk did, so it
+// falls back on that where the program could not pack otherwise.
+#[test]
+fn a_sysroot_entry_through_a_file_counts_only_if_nothing_else_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let at = |path: &str| root.join(path);
+    let exe = at("bin/exe");
+    let run = |entry: &str, files: &[(&str, &[&str])]| {
+        let _ = std::fs::remove_dir_all(at("opt"));
+        let _ = std::fs::remove_dir_all(at("usr"));
+        let mut infos = HashMap::from([(exe.clone(), elf(&["libv.so.1"], &[], &[entry], None))]);
+        for (file, needed) in files {
+            infos.insert(at(file), elf(needed, &[], &[], None));
+        }
+        for file in infos.keys() {
+            touch(file);
+        }
+        std::os::unix::fs::symlink("libv.so.1", at("opt/liblink.so")).unwrap();
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        let libs: Vec<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
+        (libs, res.arch_warnings, res.missing.len())
+    };
+    let (opt, usr) = ("opt/libv.so.1", "usr/lib/libv.so.1");
+    for entry in ["/opt/libv.so.1/..", "$ORIGIN/../opt/liblink.so/.."] {
+        let both = run(entry, &[(opt, &[]), (usr, &[])]);
+        assert_eq!(both, (vec![at(usr)], vec![], 0), "{entry}");
+        let gone: (&str, &[&str]) = (usr, &["libgone.so.1"]);
+        // No other copy, or one that cannot load.
+        for files in [&[(opt, &[][..])][..], &[(opt, &[]), gone]] {
+            let (libs, warnings, missing) = run(entry, files);
+            assert_eq!((libs, missing), (vec![at(opt)], 0), "{entry}");
+            let told = "ld.so does not search this entry, because it goes on with `..` from a file";
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains(told), "{warnings:?}");
+        }
+    }
+    // A `..` after a directory is as before.
+    let plain = run("/opt/../opt", &[(opt, &[]), (usr, &[])]);
+    assert_eq!(plain, (vec![at(opt)], vec![], 0));
+}
+
+// The image's ld.so finds a file in a directory whose name holds a `:` only through the cache, which
+// lists no such name.
+#[test]
+fn a_refused_file_that_ldconfig_does_not_cache_gives_no_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let lib = root.join("opt/libs.so");
+    for (name, warnings) in [("libp.so", 1), ("plug.so", 0)] {
+        let infos = HashMap::from([
+            (exe.clone(), elf(&["libs.so"], &[], &["$ORIGIN"], None)),
+            (lib.clone(), elf(&[name], &[], &["$ORIGIN/../f:x"], None)),
+            (base.join("f:x").join(name), elf(&[], &[], &[], None)),
+            (root.join("usr/lib").join(name), elf(&[], &[], &[], None)),
+        ]);
+        for file in infos.keys() {
+            touch(file);
+        }
+        let _ = std::os::unix::fs::symlink(&lib, base.join("work/libs.so"));
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.arch_warnings.len(), warnings, "{:?}", res.arch_warnings);
+        assert_eq!((res.missing.len(), res.libs.len()), (0, 2));
+    }
+}
+
+// After many lookups, a search reads the names in its directories in place of each path.
+#[test]
+fn a_listed_search_path_finds_what_each_lookup_finds() {
+    const DIRS: usize = 60;
+    let tmp = tempfile::tempdir().unwrap();
+    for sysroot in ["", "root"] {
+        let base = canonical(tmp.path()).join(sysroot);
+        let exe = base.join("exe");
+        let dir = |i: usize| base.join(format!("d{i}"));
+        let mut infos = HashMap::new();
+        let names: Vec<String> = (0..300).map(|i| format!("lib{i}.so")).collect();
+        for (i, name) in names.iter().enumerate() {
+            // Two copies, and the first one is of another arch for some.
+            let (first, second) = (i % DIRS, (i * 7 + 1) % DIRS);
+            infos.insert(dir(second).join(name), elf(&[], &[], &[], None));
+            let mut other = elf(&[], &[], &[], None);
+            if i % 5 == 0 {
+                other.machine = goblin::elf::header::EM_386;
+            }
+            infos.insert(dir(first).join(name), other);
+        }
+        let entries: Vec<_> = (0..DIRS).map(|i| format!("$ORIGIN/d{i}")).collect();
+        for file in infos.keys().chain([&exe]) {
+            touch(file);
+        }
+        let mut found = |needs: &[&str]| {
+            infos.insert(exe.clone(), elf(needs, &[], &[&entries.join(":")], None));
+            let root = if sysroot.is_empty() {
+                Path::new("/")
+            } else {
+                &base
+            };
+            let source = MapSource {
+                infos: infos.clone(),
+            };
+            let res = resolve_with(&exe, &Sysroot::new(root), &[], &source).unwrap();
+            res.edges
+                .into_iter()
+                .map(|edge| (edge.soname, edge.to, edge.searched))
+                .collect::<Vec<_>>()
+        };
+        let needs: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Enough names that do not exist to pass the limit first.
+        let misses: Vec<String> = (0..LOOKUPS_MAX / DIRS + 2)
+            .map(|i| format!("libno{i}.so"))
+            .collect();
+        let many: Vec<&str> = misses
+            .iter()
+            .map(String::as_str)
+            .chain(needs.clone())
+            .collect();
+        let mut listed = found(&many);
+        listed.retain(|(name, ..)| !name.starts_with("libno"));
+        let each: Vec<_> = needs.iter().flat_map(|name| found(&[name])).collect();
+        assert_eq!(each.len(), 300);
+        assert_eq!(listed, each);
+    }
 }
 
 // The CPU-copy fixture: `a/x86_64` ships `libfoo.so.1`, and `a/haswell` links to `cpu`.
