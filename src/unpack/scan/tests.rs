@@ -845,6 +845,93 @@ fn a_marker_beneath_a_link_that_the_layer_replaced_before_it_deletes_nothing() {
     }
 }
 
+// Runtimes delete or make other files for these. With an entry for each directory, before what lies
+// in it, they agree.
+#[test]
+fn a_marker_in_a_replaced_directory_that_lacks_an_entry_refuses_the_layer() {
+    use tar::EntryType::{Directory, Symlink};
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    let opaque = file("var/run/.wh..wh..opq");
+    let mut unpacked = Vec::new();
+    for (case, layer) in [
+        (
+            "its own directory",
+            vec![dir("var/run/"), file("var/run/c/.wh..wh..opq")],
+        ),
+        (
+            "its own directory, which comes later",
+            vec![dir("var/run/"), file("var/run/c/.wh.f"), dir("var/run/c/")],
+        ),
+        (
+            "a directory of an earlier entry",
+            vec![dir("var/run/"), file("var/run/i/f"), opaque],
+        ),
+        (
+            "a directory further down",
+            vec![
+                dir("var/run/"),
+                dir("var/run/a/"),
+                dir("var/run/a/i/b/"),
+                file("var/run/a/i/b/f"),
+                opaque,
+            ],
+        ),
+        (
+            "a directory whose entry comes after what lies in it",
+            vec![
+                dir("var/run/"),
+                file("var/run/i/f"),
+                dir("var/run/i/"),
+                opaque,
+            ],
+        ),
+        (
+            "an entry that a link of the layer leads there",
+            vec![
+                dir("var/run/"),
+                ("z", Some(Symlink), 0o777, "var/run"),
+                file("z/f"),
+                opaque,
+            ],
+        ),
+    ] {
+        for lower in [("var/run", Some(Symlink), 0o777, "/run"), file("var/run")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path();
+            let first = tar_entries(&[file("run/old.pid"), lower]);
+            apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
+            let before = tree_of(dest);
+            let layer = tar_entries(&layer);
+            match apply_layer(Cursor::new(&layer), dest, &mut Applied::default()) {
+                Ok(_) => unpacked.push(case),
+                Err(err) => {
+                    let err = format!("{err:#}");
+                    let why = err.contains("entry for each directory there");
+                    assert!(why, "{case}: {err}");
+                    assert_eq!(tree_of(dest), before, "{case}");
+                }
+            }
+        }
+    }
+    assert!(unpacked.is_empty(), "{unpacked:?}");
+    // Neither an implied directory elsewhere nor a deep whole tree matters.
+    let tmp = lower_var_run_link();
+    let layer = tar_entries(&[
+        file("q/i/f"),
+        dir("var/run/"),
+        dir("var/run/a/"),
+        dir("var/run/a/b/"),
+        file("var/run/a/b/f"),
+        file("var/run/a-b"),
+        file("var/run/a/.wh..wh..opq"),
+        opaque,
+    ]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert!(tmp.path().join("var/run/a/b/f").is_file());
+    assert!(tmp.path().join("run/old.pid").is_file());
+}
+
 // A runtime that applies a layer file by file deletes through the link that is still there.
 #[test]
 fn a_marker_before_the_directory_that_replaces_a_lower_symlink_refuses_the_layer() {
@@ -1353,7 +1440,7 @@ fn a_short_name_takes_little_memory_in_the_scan() {
     assert!(size_of::<LayerEntry>() <= 16);
     let names: Vec<String> = (0..4096).map(|i| format!("{i}.")).collect();
     let scan = scan_layer(Cursor::new(&layer_of(&names))).unwrap();
-    let Entries { bytes, list } = &scan.entries;
+    let Entries { bytes, list, .. } = &scan.entries;
     assert_eq!(list.len(), names.len());
     assert_eq!(bytes.len(), names.iter().map(String::len).sum::<usize>());
 }

@@ -1911,9 +1911,13 @@ entry beneath a lower symlink. Put the file at the target of the link, such as `
 
 An entry or marker beneath a link that the same layer replaces first with a directory unpacks. podman
 writes such a marker, `.wh..wh..opq`, when a build puts a directory in place of a link or file, and Docker
-can with its `overlay2` storage. From 2.6.0 through 2.7.5, `unpack` refused it. A directory over a lower
-directory does not count: it merges with the lower one and keeps a link beneath it. A path through a
-symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS directory (below).
+can with its `overlay2` storage. From 2.6.0 through 2.7.5, `unpack` refused it. It still refuses such a
+marker if a directory there has no entry before what lies in it, or if any entry of the layer lies beneath
+a link of that layer. Those tools do not write that, and runtimes can then keep different files.
+
+A directory over a lower directory does not count: it merges with the lower one and keeps a link beneath
+it. A path through a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS
+directory (below).
 
 Through 2.5.0, `unpack` also extracted a marker whose name is not UTF-8 as a file. Now it honors the
 marker, as Docker does.

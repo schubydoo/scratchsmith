@@ -88,6 +88,7 @@ enum Lower {
 }
 
 // One path that the layer adds, whose bytes `Entries` holds.
+#[allow(clippy::struct_excessive_bools)] // Each is a fact of its own.
 pub(super) struct LayerEntry {
     start: u32,
     len: u32,
@@ -99,6 +100,8 @@ pub(super) struct LayerEntry {
     first_dir: bool,
     // A symlink, or a hard link, which can be one, at some point.
     link: bool,
+    // Something beneath it lies in a directory that has no entry before it.
+    gaps: bool,
 }
 
 // The paths that a layer adds, each once, sorted by component, so what lies beneath a path comes
@@ -108,6 +111,8 @@ pub(super) struct LayerEntry {
 pub(super) struct Entries {
     bytes: Vec<u8>,
     list: Vec<LayerEntry>,
+    // An entry lies beneath a file or link of the layer, so it can land anywhere.
+    through_link: bool,
 }
 
 impl Entries {
@@ -121,13 +126,14 @@ impl Entries {
             dir,
             first_dir: dir,
             link,
+            gaps: false,
         });
         self.bytes.extend_from_slice(rel);
         Ok(())
     }
 
     fn sort(&mut self) {
-        let Self { bytes, list } = self;
+        let Self { bytes, list, .. } = self;
         let path = |entry: &LayerEntry| path_in(bytes, entry);
         list.sort_unstable_by(|a, b| path_order(path(a), path(b)).then(a.first.cmp(&b.first)));
         list.dedup_by(|later, first| {
@@ -138,6 +144,39 @@ impl Entries {
             }
             same
         });
+        self.find_gaps();
+    }
+
+    // Set `gaps` and `through_link`. What lies beneath a path comes right after it, so `above` holds
+    // the entries above the one at hand.
+    fn find_gaps(&mut self) {
+        let Self {
+            bytes,
+            list,
+            through_link,
+        } = self;
+        let mut above: Vec<usize> = Vec::new();
+        let mut last: &[u8] = b"";
+        for at in 0..list.len() {
+            let path = path_in(bytes, &list[at]);
+            let shared = shared_len(last, path);
+            last = path;
+            let holds = |end: usize| end <= shared && end < path.len() && ends_part(path, end);
+            while above.pop_if(|up| !holds(list[*up].len as usize)).is_some() {}
+            if let Some(up) = above.last().map(|up| &list[*up]) {
+                *through_link |= !up.dir;
+                let parent = path.iter().rposition(|&byte| byte == b'/');
+                if parent != Some(up.len as usize) || up.first > list[at].first {
+                    // Above one that is set, all are.
+                    for up in above.iter().rev() {
+                        if std::mem::replace(&mut list[*up].gaps, true) {
+                            break;
+                        }
+                    }
+                }
+            }
+            above.push(at);
+        }
     }
 
     fn path(&self, entry: &LayerEntry) -> &[u8] {
@@ -567,7 +606,10 @@ fn global_names_two_ways<'a>(
 //   that only get a warning.
 // Also returned are the count of `entries_two_ways` and the markers to honor. The others lie beneath a
 // link or file that this layer replaces before them. They delete nothing, and the link is still there
-// when the markers are honored, so to honor one would delete what the link leads to.
+// when the markers are honored, so to honor one would delete what the link leads to. Such a marker is
+// refused if a directory that matters to it has no entry of its own, or an entry goes through a link
+// of the layer: one runtime then deletes a file of this layer that another keeps. No tool that
+// writes a directory tree as a layer leaves out a directory.
 pub(super) fn read_paths_two_ways<'a>(
     dest: &'a Path,
     scan: &'a LayerScan,
@@ -651,7 +693,7 @@ fn marker_two_ways<'a>(
     let bytes = marker.as_os_str().as_bytes();
     lower.follow(bytes);
     let mut held = entries.all();
-    let mut replaced = false;
+    let mut replaced = None;
     for (depth, end) in ends_above(bytes).enumerate() {
         let part = as_path(&bytes[..end]);
         held.enter(&bytes[..end]);
@@ -663,15 +705,17 @@ fn marker_two_ways<'a>(
                 shown(part.display(), SHOWN_MAX)
             );
         }
-        if replaced {
+        if replaced.is_some() {
             continue;
         }
         // The layer put a directory there, since any other entry was refused above. So nothing of the
         // layers below lies beneath it.
         let below = lower.at(depth, end);
-        replaced = matches!(below, Lower::Link | Lower::Other)
-            && held.here().is_some_and(|e| e.first < before);
-        if below == Lower::Link && !replaced {
+        if matches!(below, Lower::Link | Lower::Other)
+            && held.here().is_some_and(|e| e.first < before)
+        {
+            replaced = Some(part);
+        } else if below == Lower::Link {
             bail!(
                 "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
                  which runtimes do not all follow",
@@ -680,7 +724,21 @@ fn marker_two_ways<'a>(
             );
         }
     }
-    Ok(!replaced)
+    let Some(part) = replaced else {
+        return Ok(true);
+    };
+    // `held` is now at the marker's own directory.
+    let whole = held.here().is_some_and(|e| e.first < before && !e.gaps);
+    if !whole || entries.through_link {
+        bail!(
+            "refusing whiteout {}: the same layer replaces {} with a directory, but has no earlier \
+             entry for each directory there, or has an entry beneath a link of its own, so \
+             container runtimes can place it another way",
+            shown_marker(),
+            shown(part.display(), SHOWN_MAX)
+        );
+    }
+    Ok(false)
 }
 
 // The part of `read_paths_two_ways` for the entries. It returns a number of files and directories
