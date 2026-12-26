@@ -2622,8 +2622,9 @@ fn a_list_of_directories_shows_only_the_start_of_a_long_one() {
 thread_local! {
     // How many times `walk_glibc_once` ran in this thread.
     pub(super) static ROUNDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    // How many entries were expanded and paths looked up in this thread.
+    // How many paths were looked up in this thread, and how many entries expanded.
     pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // TASK-1001. The lookups are a few per entry and a few per name, not entries times names.
@@ -2658,14 +2659,56 @@ fn a_long_search_path_is_not_searched_for_each_name() {
                 let mut infos = infos.clone();
                 infos.insert(exe.clone(), elf(&needed, &rpaths, &runpaths, None));
                 LOOKUPS.set(0);
+                EXPANDED.set(0);
                 let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos });
                 let res = res.unwrap();
-                let lookups = LOOKUPS.get();
+                let lookups = LOOKUPS.get() + EXPANDED.get();
                 assert_eq!(res.libs.len(), found.len());
                 assert_eq!(res.missing.len(), NAMES - found.len());
                 assert!(lookups < 10 * (ENTRIES + 10 * NAMES), "{lookups}");
             }
         }
+    }
+}
+
+// A directory after the one with the library can be on a mount that does not answer. So a search looks
+// at none of them, and a later name goes on where the last search ended.
+#[test]
+fn a_search_looks_no_further_than_the_directory_with_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let exe = dir.join("exe");
+    let libs = [dir.join("a/liba.so"), dir.join("b/libb.so")];
+    for file in libs.iter().chain([&exe]) {
+        touch(file);
+    }
+    let search = (0..100).fold("$ORIGIN/a:$ORIGIN/b".to_owned(), |list, i| {
+        list + &format!(":$ORIGIN/no/{i}")
+    });
+    let run = |needed: &[&str], search: &str, runpath: bool| {
+        let lists = [search];
+        let (rpaths, runpaths): (&[&str], &[&str]) = if runpath {
+            (&[], &lists)
+        } else {
+            (&lists, &[])
+        };
+        let mut infos = HashMap::from(libs.clone().map(|lib| (lib, elf(&[], &[], &[], None))));
+        infos.insert(exe.clone(), elf(needed, rpaths, runpaths, None));
+        LOOKUPS.set(0);
+        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &MapSource { infos }).unwrap();
+        (LOOKUPS.get(), res.missing.len())
+    };
+    for runpath in [false, true] {
+        for needed in [&["liba.so"][..], &["liba.so", "libb.so"]] {
+            let short = run(needed, "$ORIGIN/a:$ORIGIN/b", runpath);
+            assert_eq!(run(needed, &search, runpath), short, "{needed:?}");
+            assert_eq!(short.1, 0);
+        }
+        // The rest counts for a name that no directory has.
+        assert!(run(&["liba.so", "libno.so"], &search, runpath).0 > 100);
+        // The first name does not look at the second directory.
+        let one = run(&["liba.so"], &search, runpath).0;
+        assert_eq!(run(&["liba.so"], "$ORIGIN/a", runpath).0, one);
     }
 }
 

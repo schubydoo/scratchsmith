@@ -25,7 +25,7 @@ use crate::display::{escape_for_display, printable, quoted};
 use crate::elf::Elf;
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
@@ -2836,28 +2836,54 @@ struct Entries {
     places: [OnceCell<Places>; 2],
 }
 
-// The readings of some entries that can lead to a file, in order. Most of a long list names nothing,
-// and each needed name goes over it several times.
+// The readings of some entries, in order. Most of a long list names nothing, and each needed name goes
+// over it several times, so a search looks up each directory once.
 #[derive(Clone)]
 struct Places {
     hasher: RandomState,
-    list: Vec<Place>,
+    all: Vec<Place>,
+    looked: RefCell<Looked>,
 }
 
 // A `Reading` of the entry at `start..end` of `Entries::joined`. It holds no path, because the paths
 // of a list of 1 MiB can take gigabytes.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Place {
-    start: usize,
-    end: usize,
-    // The index in `Expand::libs`.
-    lib: usize,
-    origin: Origin,
-    old: Option<GapKind>,
+    start: u32,
+    end: u32,
     // The hash of the directory, as a `Path`.
     dir: u64,
-    // Whether the directory exists and no earlier place finds the same files in it.
-    first: bool,
+    // The index in `Expand::libs`.
+    lib: u8,
+    origin: Origin,
+    old: Option<GapKind>,
+    twice: bool,
+}
+
+impl Place {
+    fn reading<'a>(&self, entries: &'a Entries, by: Expand<'a>) -> Option<Reading<'a>> {
+        let joined = entries.joined.as_deref()?;
+        Some(Reading {
+            entry: joined.get(self.start as usize..self.end as usize)?,
+            lib: by.libs.get(usize::from(self.lib))?,
+            origin: self.origin,
+            old: self.old,
+            twice: self.twice,
+        })
+    }
+}
+
+// What the searches looked up so far: a search goes no further than its hit, because a directory
+// after it can be on a mount that does not answer.
+#[derive(Clone, Default)]
+struct Looked {
+    // How many of `Places::all`.
+    count: usize,
+    // Those that can lead to a file, each with whether its directory exists and no earlier one finds
+    // the same files in it.
+    found: Vec<(Place, bool)>,
+    // The length of the shortest path of each directory.
+    shortest: HashMap<u64, usize>,
 }
 
 impl Entries {
@@ -2910,13 +2936,13 @@ struct Expand<'a> {
 // The directories of a search path to go over.
 #[derive(Clone, Copy)]
 enum Which<'a> {
-    // Also those that do not exist, for a message.
+    // Also those that do not exist. This looks up none.
     Every,
     // Those that exist, or that exist with another `$PLATFORM` value.
     Existing,
     // Those that exist, without a second path of one directory.
     Once,
-    // Those of `Existing` that can be this path. The caller compares.
+    // Those of `Every` that can be this path. The caller compares.
     At(&'a Path),
 }
 
@@ -2944,80 +2970,95 @@ impl SearchPath {
         by: Expand<'a>,
         twice: bool,
     ) -> impl Iterator<Item = SearchDir<'a>> {
-        let every = matches!(by.which, Which::Every);
-        let every = every.then(|| readings(entries.iter(), by.libs, self.origins));
-        let places = every.is_none().then(|| self.places(entries, by, twice));
-        let places = places.into_iter().flat_map(move |places| {
-            let at = match by.which {
-                Which::At(dir) => Some(places.hasher.hash_one(dir)),
-                _ => None,
+        let places = self.places(entries, by, twice);
+        let at = match by.which {
+            Which::At(dir) => Some(places.hasher.hash_one(dir)),
+            _ => None,
+        };
+        let mut next = 0;
+        let places = std::iter::from_fn(move || {
+            let (place, first) = match by.which {
+                Which::Every | Which::At(_) => (*places.all.get(next)?, true),
+                Which::Existing | Which::Once => self.looked(places, next, entries, by)?,
             };
-            let once = matches!(by.which, Which::Once);
-            let list = places.list.iter();
-            list.filter(move |place| at.is_none_or(|at| place.dir == at) && (!once || place.first))
+            next += 1;
+            Some((place, first))
         });
-        let read = places.filter_map(move |place| {
-            Some(Reading {
-                entry: &entries.joined.as_deref()?[place.start..place.end],
-                lib: by.libs.get(place.lib)?,
-                origin: place.origin,
-                old: place.old,
-                twice,
-            })
-        });
-        let all = every.into_iter().flatten().chain(read);
-        all.filter_map(move |reading| self.dir(Reading { twice, ..reading }, by))
+        let once = matches!(by.which, Which::Once);
+        let places = places
+            .filter(move |(place, first)| at.is_none_or(|at| place.dir == at) && (!once || *first));
+        places.filter_map(move |(place, _)| self.dir(place.reading(entries, by)?, by))
     }
 
     fn places<'a>(&self, entries: &'a Entries, by: Expand, twice: bool) -> &'a Places {
         entries.places[usize::from(twice)].get_or_init(|| {
-            // The walk names each path of a file that `Outside` refuses.
-            let guarded = Outside::guards(by.root, &self.owner, &self.origin_dir);
             let hasher = RandomState::new();
-            // The length of the shortest path of each directory so far.
-            let mut shortest = HashMap::new();
-            let mut is_first = |real: &Path, dir: &SearchDir| {
-                let len = dir.path.as_os_str().len();
-                // ld.so searches no gap, so one stands in for no other entry.
-                let key = hasher.hash_one((real, dir.gap.is_none()));
-                let before = shortest.get(&key).copied().unwrap_or(usize::MAX);
-                shortest.insert(key, len.min(before));
-                // Where the name of a file makes a path too long, a shorter one can open it.
-                guarded || len < before && before.saturating_add(FILE_NAME_MAX) >= PATH_MAX
-            };
-            let mut list = Vec::new();
+            let mut all = Vec::new();
             let mut start = 0;
             for entry in entries.iter() {
-                let end = start + entry.len();
+                // An ELF holds no list longer than COPIED_BYTES_MAX.
+                let end = start + u32::try_from(entry.len()).unwrap_or(u32::MAX);
                 for reading in readings(std::iter::once(entry), by.libs, self.origins) {
                     let reading = Reading { twice, ..reading };
-                    let Some(dir) = self.dir(reading, by) else {
-                        continue;
-                    };
-                    let real = real_in(by.root, &dir.path);
-                    let real = real.and_then(|real| canonical_in(by.root, &real));
-                    let on_other_cpu = || {
-                        let entry = dir.cpu_entry(by);
-                        entry.is_some_and(|e| e.dirs.iter().any(|(_, at)| exists_in(by.root, at)))
-                    };
-                    if real.is_none() && !on_other_cpu() {
-                        continue;
-                    }
                     let lib = by.libs.iter().position(|lib| lib == reading.lib);
-                    list.push(Place {
+                    all.extend(self.dir(reading, by).map(|dir| Place {
                         start,
                         end,
-                        lib: lib.unwrap_or_default(),
+                        dir: hasher.hash_one(&dir.path),
+                        lib: lib.and_then(|lib| lib.try_into().ok()).unwrap_or_default(),
                         origin: reading.origin,
                         old: reading.old,
-                        dir: hasher.hash_one(&dir.path),
-                        first: real.is_some_and(|real| is_first(&real, &dir)),
-                    });
+                        twice,
+                    }));
                 }
                 start = end + 1;
             }
-            Places { hasher, list }
+            Places {
+                hasher,
+                all,
+                looked: RefCell::default(),
+            }
         })
+    }
+
+    // `Looked::found` at `index`, after a look at as many more places as that takes.
+    fn looked(
+        &self,
+        places: &Places,
+        index: usize,
+        entries: &Entries,
+        by: Expand,
+    ) -> Option<(Place, bool)> {
+        let mut looked = places.looked.borrow_mut();
+        while looked.found.len() <= index {
+            let place = *places.all.get(looked.count)?;
+            looked.count += 1;
+            let reading = place.reading(entries, by);
+            let Some(dir) = reading.and_then(|reading| self.dir(reading, by)) else {
+                continue;
+            };
+            let real = real_in(by.root, &dir.path);
+            let real = real.and_then(|real| canonical_in(by.root, &real));
+            let on_other_cpu = || {
+                let entry = dir.cpu_entry(by);
+                entry.is_some_and(|e| e.dirs.iter().any(|(_, at)| exists_in(by.root, at)))
+            };
+            if let Some(real) = real {
+                // ld.so searches no gap, so one stands in for no other entry.
+                let key = places.hasher.hash_one((real, dir.gap.is_none()));
+                let len = dir.path.as_os_str().len();
+                let before = looked.shortest.get(&key).copied().unwrap_or(usize::MAX);
+                looked.shortest.insert(key, len.min(before));
+                // The walk names each path of a file that `Outside` refuses. Where the name of a file
+                // makes a path too long, a shorter one can open it.
+                let first = Outside::guards(by.root, &self.owner, &self.origin_dir)
+                    || len < before && before.saturating_add(FILE_NAME_MAX) >= PATH_MAX;
+                looked.found.push((place, first));
+            } else if on_other_cpu() {
+                looked.found.push((place, false));
+            }
+        }
+        looked.found.get(index).copied()
     }
 
     fn dir<'a>(&'a self, reading: Reading<'a>, by: Expand) -> Option<SearchDir<'a>> {
@@ -5041,14 +5082,14 @@ fn cpu_copy_note(
         return None;
     }
     let real = canonical_in(by.root, found)?;
-    let searched = || {
-        let dirs = object.dirs(by).filter(|dir| dir.gap.is_none());
+    let searched = |which| {
+        let dirs = object.dirs(which).filter(|dir| dir.gap.is_none());
         dirs.map(|dir| (dir.cpu_entry(by), dir.path, dir.list))
     };
     let copies: Vec<(CpuEntry, &str, PathBuf)> = X86_64_CPU_PLATFORMS
         .iter()
         .filter_map(|&name| {
-            let (entry, copy) = searched()
+            let (entry, copy) = searched(by)
                 .filter_map(|(cpu, dir, list)| {
                     let dir = match &cpu {
                         Some(entry) => entry.dir_of(name)?,
@@ -5081,7 +5122,11 @@ fn cpu_copy_note(
         );
     }
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
-    let direct = searched().any(|(cpu, dir, _)| cpu.is_none() && dir == shipped_dir)
+    let at = Expand {
+        which: Which::At(shipped_dir),
+        ..by
+    };
+    let direct = searched(at).any(|(cpu, dir, _)| cpu.is_none() && dir == shipped_dir)
         || default_dirs.iter().any(|d| d == shipped_dir);
     match cache_miss(soname, found, source, by.root).filter(|_| !direct) {
         Some(miss) => {
@@ -5484,7 +5529,7 @@ fn entry_dir_as(
     platform: &str,
 ) -> Option<EntryDir> {
     #[cfg(test)]
-    tests::LOOKUPS.set(tests::LOOKUPS.get() + 1);
+    tests::EXPANDED.set(tests::EXPANDED.get() + 1);
     let Reading { entry, lib, .. } = *reading;
     let expand = if reading.twice {
         expand_twice
