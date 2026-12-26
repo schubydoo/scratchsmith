@@ -1287,7 +1287,7 @@ example <code>binary: app (/work/app)</code>. The tree shows each library in ful
 repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
 tree. If the binary has a loader (<code>PT_INTERP</code>) and <code>graph</code> finds it, a line after the tree names it.
-Any <code>warning:</code> lines come last.</p>
+Any <code>warning:</code> lines on standard output come last.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules

@@ -1356,6 +1356,14 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   resolves all of them in one walk, as up to 2.7.0. If that walk finds every library, the image gets
   exactly what that walk found. The loader does not search that way, so <code>pack</code> and <code>graph</code>
   <a href="../configure-image/#library-only-an-include-finds">warn</a> that the program can fail.</li>
+<li><strong>Other entries that load a library.</strong> glibc's loader also loads what a program or library names in a
+  <code>DT_FILTER</code> or <code>DT_AUXILIARY</code> entry, and from glibc 2.32 on what a program names in a <code>DT_AUDIT</code> or
+  <code>DT_DEPAUDIT</code> entry. musl's ignores all four, and Scratchsmith does not follow them. <code>pack</code> and
+  <code>graph</code> print a warning on stderr that says what the loader does. There is none if they can tell that
+  the image has the library where the loader looks, except for <code>DT_FILTER</code> and <code>DT_AUXILIARY</code> of a
+  program, which can crash the loader. Usually you add the library with
+  <a href="../configure-image/#add-a-library-loaded-with-dlopen"><code>--include</code></a>. A library that names a loader itself
+  counts as a program here. The NSS modules that <code>pack</code> adds are not checked for these entries.</li>
 <li><strong>Symlinks.</strong> A library found through a symlink expands <code>$ORIGIN</code> to the directory that holds the
   symlink, as <code>ld.so</code> does, and stages from its real file.</li>
 <li><strong>Another architecture.</strong> Like <code>ld.so</code>, the search skips a file of another ELF class or machine
