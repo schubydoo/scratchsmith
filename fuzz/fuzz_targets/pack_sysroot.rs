@@ -20,10 +20,11 @@
 //! `DT_FILTER` and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 //!
 //! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
-//! Such a library ships only if the program, or another library of that tree, searches its folder or names
-//! it in a path. More programs, and libraries at their own place in the image, can join. The image has
-//! each added file at its place. Where a file of the image needs a library by its path, the image has a
-//! file or a link at that path.
+//! Such a library ships only if the program, or a library of that tree, searches its folder or names it in
+//! a path. More programs, and libraries at their own place in the image, can join. The image has each
+//! added file at its place. Where a file of the image needs a library by its path there, without the
+//! root's prefix, the image has a file or a link at that path, unless an added file is where a folder must
+//! be.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
@@ -56,8 +57,8 @@ const OTHER_TAGS: [(u64, &str); 4] = [
 ];
 // The most libraries of a case.
 const LIBRARIES: usize = 8;
-// The folder of the program, in the root or in the host tree. Each search entry of the host tree starts
-// from a folder at this depth.
+// The folder of the program, in the root or in the host tree. The search entries of the host tree start
+// from a folder at this depth. Those of a library in `opt/a/sub` lead nowhere.
 const PROGRAM_DIR: &str = "opt/a";
 // At the end of each library of the host tree, before its folder. No loader reads it.
 const HOST_MARK: &[u8] = b"SSFZ-HOST:";
@@ -70,7 +71,7 @@ const DIRS: [&str; 7] = [
     "lib/x86_64-linux-gnu",
     "opt/\u{1b}c",
 ];
-// A folder that no search path can name, except where the resolver reads a whole string as one.
+// A folder that no entry of a list can spell, except where the resolver reads a whole string as one.
 const COLON_DIR: &str = "opt/x:y";
 // The last three cannot be pasted, or only in quotes.
 const NAMES: [&str; 7] = [
@@ -686,28 +687,31 @@ fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, opened: Option<&s
     })
 }
 
-// No file of the host tree ships, except from a folder that a file there names.
-fn check_hosted(input: &Input, files: &[PathBuf]) -> std::io::Result<()> {
+// No file of the host tree ships, except from a folder that a file there names. Only the end of a file
+// tells, because a search entry of any library can hold the mark.
+fn check_hosted(input: &Input, files: &[PathBuf]) {
     let Some(named) = input.named_by_host() else {
-        return Ok(());
+        return;
     };
     for file in files {
-        if !file.symlink_metadata()?.is_file() {
+        let is_file = file.symlink_metadata().is_ok_and(|meta| meta.is_file());
+        let Some(bytes) = is_file.then(|| std::fs::read(file)).and_then(Result::ok) else {
             continue;
-        }
-        let bytes = std::fs::read(file)?;
-        let mut parts = bytes.windows(HOST_MARK.len());
-        if let Some(at) = parts.rposition(|part| part == HOST_MARK) {
-            let dir = &bytes[at + HOST_MARK.len()..];
-            let is_named = named.iter().any(|name| name.as_bytes() == dir);
+        };
+        let is_from = |dir: &&&str| {
+            let rest = bytes.strip_suffix(dir.as_bytes());
+            rest.is_some_and(|rest| rest.ends_with(HOST_MARK))
+        };
+        if let Some(dir) = DIRS.iter().chain([&COLON_DIR]).find(is_from) {
+            let is_named = named.contains(dir);
             assert!(is_named, "{} ships from the host tree", file.display());
         }
     }
-    Ok(())
 }
 
-// Each added file is at its place. A path that a crafted file of the image needs, and at which the root has
-// a library, holds something in the image too. A warning tells if that is another file.
+// Each added file is at its place. A path without the root's prefix that a crafted file of the image needs,
+// and at which the root has a library, holds something in the image too, unless an added file is where a
+// folder must be. A warning tells if that is another file.
 fn check_places(root: &Path, image: &Path, opts: &PackOptions, files: &[PathBuf]) {
     for add in &opts.add_binaries {
         let [there, src] = [opened(image, &add.dst), canonical_in(root, &add.src)];
@@ -763,7 +767,7 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
         }
     };
     let files = files_of(&image)?;
-    check_hosted(input, &files)?;
+    check_hosted(input, &files);
     check_places(&root, &image, &opts, &files);
     let holds = |name: &str| files.iter().any(|file| file.ends_with(name));
     let opened_name = input.case.opened.as_ref();

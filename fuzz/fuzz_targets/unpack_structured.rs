@@ -682,8 +682,9 @@ struct Built {
     attribute: bool,
     // What its whiteout or its file in `deep_dir` makes of that file.
     deep: Option<bool>,
-    // Each entry and whiteout by its stored name, in the order of the tar. `None` if it holds an entry of
-    // another type.
+    // Each entry and whiteout by its stored name, in the order of the tar. `None` if it holds an extra entry
+    // of another type, or the file after a PAX header. A sparse entry counts as a folder, because unpack
+    // refuses the layer.
     placed: Option<Vec<(String, Node)>>,
 }
 

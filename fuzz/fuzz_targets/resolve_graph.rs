@@ -239,9 +239,10 @@ impl Pad {
         }
         let i = usize::from(self.list / 2) % lists.len();
         let dir = &mut *lists[i];
-        // A string with a `:` also counts as one directory, which a second entry would change.
+        // A string with a `:` also counts as one directory, which a second entry would change. No string of
+        // an ELF file holds a NUL, and with one the two paths can differ.
         let is_dir = dir.starts_with('/') || dir.starts_with("$ORIGIN");
-        if !is_dir || dir.contains(':') || dir.len() > RESPELLED_MAX {
+        if !is_dir || dir.contains([':', '\0']) || dir.len() > RESPELLED_MAX {
             return;
         }
         let more = PADDED_MIN + usize::from(self.len) - dir.len();
@@ -265,8 +266,7 @@ fn respell(info: &mut ElfInfo) {
     }
 }
 
-// After how many lookups the resolver lists the names in the directories. `None` is its own limit, which
-// no input reaches.
+// After how many lookups the resolver lists the names in the directories. `None`: never, in a fuzz build.
 fn list_after(lookups: Option<usize>) {
     #[cfg(fuzzing)]
     {
