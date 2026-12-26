@@ -905,7 +905,9 @@ So `--scan-fail-on` could pass without a check of them. Now such a pack with `--
 exits `1` before grype starts if the directory where you run `pack` holds an entry of any type at `dir:`
 plus the path of the output directory. For the output directory `/work/out`, that is `dir:/work/out`: a
 folder named `dir:`, with `work/out` in it. The message names the entry. Through 2.7.5, an entry added
-after that check still counted. Now it does not, with grype 0.104 or later.
+after that check still counted. Now `pack` names the tree to grype 0.104 or later in a form that such an
+entry does not change. Only after a failed run does it
+[try the older form](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself).
 
 No tool is known to make such an entry. If it is yours, rename the folder `dir:`, set `TMPDIR` to a
 writable directory with enough room, or run `pack` in another directory.
