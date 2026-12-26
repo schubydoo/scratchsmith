@@ -927,7 +927,10 @@ fn the_note_on_a_long_entry_says_which_reading_is_skipped() {
                        longer than 4096 bytes.";
     // An origin of 201 bytes in the chroot: 20 of them fit, and the root's path adds the rest.
     let root = base.join("r".repeat(100));
-    assert_eq!(hints(&root, 10), [""; 0]);
+    // The most that fit with the root's path too, whatever the length of `$TMPDIR` is. 256 bytes stay
+    // free for the name of a file.
+    let fit = (4096 - 256) / (root.as_os_str().len() + 201);
+    assert_eq!(hints(&root, fit), [""; 0]);
     assert_eq!(hints(&root, 20), [chroot_only]);
     assert_eq!(hints(&root, 21), [skipped]);
     // A `:` in the root's path splits only the host's reading, into short paths.

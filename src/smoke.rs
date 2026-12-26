@@ -638,12 +638,7 @@ mod tests {
                  run) echo $$ > \"$FAKE_LOG.pid\"; exec sleep 30 ;;\n\
                  rm) kill \"$(cat \"$FAKE_LOG.pid\")\" 2>/dev/null; {says} ;;\nesac\n"
             );
-            // Written by a child: see `fake_tools_dir` in tests/common/mod.rs (ETXTBSY).
-            let write = "printf '%s' \"$1\" > \"$0\" && chmod 755 \"$0\"";
-            let status = Command::new("sh")
-                .args(["-c", write, docker.to_str().unwrap(), &script])
-                .status();
-            assert!(status.unwrap().success());
+            crate::test_support::write_program(&docker, script);
             let path = format!(
                 "{}:{}",
                 dir.path().display(),
