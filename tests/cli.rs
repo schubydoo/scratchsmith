@@ -5775,7 +5775,7 @@ fn a_nix_database_without_room_in_tmpdir_fails_the_scan_gate() {
     }
 }
 
-// TASK-922: grype opens its argument `dir:/tree` as a file first. With a named configuration it starts in
+// TASK-922: a grype without `--from` gets `dir:/tree`, which it opens as a file first. With a named configuration it starts in
 // the project, and the path of the tree is known if the pack stages in the output directory.
 #[test]
 fn an_entry_in_the_place_of_the_tree_is_refused() {

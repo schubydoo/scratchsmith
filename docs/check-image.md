@@ -188,8 +188,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
 - Findings that your own grype configuration ignores.
-- The packages in a damaged archive, for which the report has a warning. See
-  [Files that syft and grype copy to `$TMPDIR`](#files-that-syft-and-grype-copy-to-tmpdir).
+- Packages in a damaged archive. The report has a warning if grype
+  [reports that it cannot read it](#files-that-syft-and-grype-copy-to-tmpdir).
 
 ## Scan for vulnerabilities
 
@@ -211,17 +211,17 @@ and still exit 0. So `pack` warns before they run if there is less room than fou
 tree and 16 MiB.
 
 It also looks in their log for a file that they could not unpack or copy there, because of the room
-or for any other reason, such as a missing or read-only `$TMPDIR`, or no free memory. If grype left out
-such a file, a pack with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a
-warning instead. For syft it is always a warning, because only grype decides the gate.
+or for any other reason, such as a missing or read-only `$TMPDIR`. If grype left out such a file, a
+pack with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
+For syft it is always a warning, because only grype decides the gate.
 
-syft and grype also leave out some or all of the packages in a damaged archive. The report has a
-warning, and the gate does not fail for that.
+Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
+report has a warning, and the gate does not fail.
 
 The log does not show a failed copy of a Nix database (`/nix/var/nix/db/db.sqlite`). So a pack with
 `--scan-fail-on` [exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
-grype starts if the database is larger than the room in `$TMPDIR`. Without a gate, only the warning about
-`$TMPDIR` on standard error tells you.
+grype starts if the database is larger than the room there. Without a gate, only the warning on standard
+error tells you.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
@@ -234,8 +234,8 @@ module that syft downloads for its license.
 The pack cannot see a loss in these cases:
 
 - Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
-- The copy of a Nix database fails for another reason than the free room, such as a disk quota, or
-  because something else fills `$TMPDIR` while grype runs.
+- The copy of a Nix database fails for another reason than the free room.
+- A damaged archive still reads as a valid one, as some jars that are cut short do.
 
 ### Files without owner read access
 
@@ -306,10 +306,10 @@ To use a file that is left out, for a project that you trust, set the variable o
 GRYPE_CONFIG=.grype.yaml scratchsmith pack --scan-fail-on high ./app
 ```
 
-The tool then reads only the files in that variable, not `~/.grype.yaml` or `~/.syft.yaml`, and it
-starts in the directory where you run `pack`. So a relative path inside such a file starts there, in the project, also when you set the variable for
-every project. Without the variable, the tool reads `~/.grype.yaml` or `~/.syft.yaml`, and the ones in an
-XDG configuration directory.
+The tool then reads only the files in that variable, not your own `~/.grype.yaml`, `~/.syft.yaml` or
+the ones in an XDG configuration directory. It starts in the directory where you run `pack`. So a
+relative path inside such a file starts there, in the project, also when you set the variable for every
+project.
 
 When the tools start in the directory where you run `pack`, a shim of a version manager, such as mise or
 asdf, starts the program that the files of the project choose, as for any command there. For a project that

@@ -56,7 +56,7 @@ fn unread_configuration(tool: &str, dir: &Path) -> Vec<String> {
 /// it could read as its configuration, or open in place of the tree that its argument `tree` names.
 /// That takes in more than the warning does, because a wrong guess only moves the start.
 pub(super) fn keeps_out(tool: &str, tree: &OsStr, dir: &Path) -> Option<String> {
-    // grype also opens `dir:/tree` as a path, so in a directory `dir:`.
+    // A grype without `--from` also opens `dir:/tree` as a path, so in a directory `dir:`.
     let first = match Path::new(tree).components().next() {
         Some(Component::Normal(first)) => first,
         _ => OsStr::new(""),
@@ -83,8 +83,8 @@ pub(super) fn keeps_out(tool: &str, tree: &OsStr, dir: &Path) -> Option<String> 
 }
 
 /// Refuses an entry of `dir`, the directory where grype starts, that has the whole argument `tree`
-/// (`dir:/tree`) as its path. grype opens the argument as a file before it reads the `dir:`, so it
-/// takes a file there for an SBOM and never looks at the tree.
+/// (`dir:/tree`) as its path. A grype without `--from` gets that argument. It opens it as a file before
+/// it reads the `dir:`, so it takes a file there for an SBOM and never looks at the tree.
 pub(super) fn refuse_in_place_of(tree: &OsStr, dir: &Path) -> Result<()> {
     // Of any type: grype follows a link, and a pipe blocks it.
     if std::fs::symlink_metadata(dir.join(tree)).is_err() {

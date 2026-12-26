@@ -25,7 +25,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 
 | New in | What changed | What to do |
 |---|---|---|
-| 2.7.6 | `--scan-fail-on` fails if a Nix database of the image [does not fit in `$TMPDIR`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir), or if grype could not copy a file [for any other reason](security-changes.md#scan-fail-on-file-not-checked), such as no free memory | Set `TMPDIR` to a writable directory with more room |
+| 2.7.6 | `--scan-fail-on` fails if a Nix database of the image [does not fit in `$TMPDIR`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir), or if grype could not copy a file [for any other reason](security-changes.md#scan-fail-on-file-not-checked) | Set `TMPDIR` to a writable directory with more room, or on another file system |
 | 2.7.5 | In a glibc image, a library from `--add-binary` can bring [another copy of a library that it needs](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run), or two copies. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.4 | `verify` ignores [cosign variables that replace what it checks](security-changes.md#cosign-variable-in-verify), such as `COSIGN_KEY`. A job that set it to check a signature by a key now fails | Run `cosign verify --key` for that image |
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |

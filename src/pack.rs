@@ -39,7 +39,7 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
-// write. A rootfs that goes to `output` has an SBOM that names that directory, not the private
+// write or read. A rootfs that goes to `output` has an SBOM that names that directory, not the private
 // folder. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
 fn maybe_sbom(
     rootfs: &Path,

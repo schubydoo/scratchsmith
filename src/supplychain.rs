@@ -59,8 +59,7 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft names the staging directory. Returns what syft could not write in
-/// `$TMPDIR`.
+/// version)`; without it syft names the staging directory. Returns what syft could not write or read.
 ///
 /// # Errors
 ///
@@ -437,9 +436,8 @@ impl ScanSummary {
 }
 
 /// Scan the staged `rootfs` with grype and return the severity breakdown, and what grype could not
-/// write in `$TMPDIR`. A missing grype is a clear error, never a
-/// silent skip. Gating is the caller's job (see `at_or_above`);
-/// grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
+/// write or read. A missing grype is a clear error, never a silent skip. Gating is the caller's job
+/// (see `at_or_above`); grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
@@ -454,7 +452,8 @@ pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
     let ran = run_cataloger(Tool::Grype, &grype_args(&rootfs));
     let (out, loss) = match ran {
         // A grype without `--from` stops there, and so can a script of the user in place of grype that
-        // looks for `dir:`. A gate of grype itself and a time limit have no `retry`.
+        // looks for `dir:`. Such a script fails with any text, so this does not look for "unknown flag". A
+        // gate of grype itself and a time limit have no `retry`.
         Err(e) if matches!(e.downcast_ref(), Some(ToolFailed { retry: Some(_), .. })) => {
             run_cataloger(Tool::Grype, &old_grype_args(&rootfs))
         }
@@ -487,11 +486,7 @@ const NIX_DATABASE: &str = "nix/var/nix/db/db.sqlite";
 pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
     let rootfs = absolute(rootfs);
     let stat = rustix::fs::statvfs(std::env::temp_dir().join(".")).ok()?;
-    // A file system without a limit has 0 blocks.
-    if stat.f_blocks == 0 {
-        return None;
-    }
-    let room = stat.f_bavail.saturating_mul(stat.f_frsize);
+    let room = room(&stat, rustix::process::geteuid().is_root())?;
     // grype finds one at any depth, and the first also behind a link to a directory.
     let below = crate::walk(&rootfs).into_iter().filter_map(Result::ok);
     let below = below.map(walkdir::DirEntry::into_path);
@@ -504,6 +499,13 @@ pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
         meta.is_file().then_some((shown, meta.len()))
     });
     sizes.into_iter().find(|(_, size)| *size > room)
+}
+
+// The free room of a file system, or `None` for one without a limit, which has 0 blocks. Root can also
+// use the blocks that are reserved for it.
+fn room(stat: &rustix::fs::StatVfs, root: bool) -> Option<u64> {
+    let free = if root { stat.f_bfree } else { stat.f_bavail };
+    (stat.f_blocks != 0).then(|| free.saturating_mul(stat.f_frsize))
 }
 
 fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
@@ -756,7 +758,7 @@ fn paths_from_here(name: &str, value: &OsStr, separator: Option<u8>) -> OsString
     OsString::from_vec(parts.join(&separator.unwrap_or_default()))
 }
 
-// Run syft or grype. Returns its stdout, and what it could not write.
+// Run syft or grype. Returns its stdout, and what it could not write or read.
 fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>)> {
     let limit = limit_for(tool);
     run_traced(tool.name(), args, &tool.install_hint(), limit)
@@ -765,7 +767,7 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
 // the image there. Only their trace log (`-vvv`) tells it, and not for a Nix database (TASK-781,
 // TASK-790). That log also shows their configuration, so an error quotes only its warnings, its
-// errors and a crash.
+// errors and the start of a crash.
 //
 // Both tools also take a configuration from their working directory, which can be a project of
 // someone else, so with one there they run in a private directory (TASK-857). Without one they run in
@@ -857,15 +859,16 @@ struct TraceLog<R> {
     recent: Vec<u8>,
     loss: Option<Loss>,
     unread_archive: bool,
+    /// Whether the entry so far has an `error=`.
+    in_error: bool,
     /// The start of a line, until it tells if the line passes.
     head: Vec<u8>,
     in_line: bool,
     /// Whether the entry that the text belongs to is a warning, an error or a crash. `None` before the
     /// first entry: a wrapper, or a tool that cannot start, prints plain text there.
     quoted: Option<bool>,
-    /// The lines of a crash so far, and whether the text belongs to it.
-    crash: usize,
-    in_crash: bool,
+    /// The lines so far of the crash that the text belongs to, if it does.
+    crash: Option<usize>,
     out: Vec<u8>,
 }
 
@@ -886,11 +889,11 @@ impl<R> TraceLog<R> {
             recent: Vec::new(),
             loss: None,
             unread_archive: false,
+            in_error: false,
             head: Vec::new(),
             in_line: false,
             quoted: None,
-            crash: 0,
-            in_crash: false,
+            crash: None,
             out: Vec::new(),
         }
     }
@@ -916,8 +919,16 @@ impl<R> TraceLog<R> {
                     break;
                 }
                 self.loss = self.loss.or(loss);
-            } else if rest.starts_with(b"unable to ") {
-                self.unread_archive |= UNREAD.iter().any(|text| rest.starts_with(text.as_bytes()));
+            } else if let Some(line) = rest.strip_prefix(b"\n[") {
+                let start = String::from_utf8_lossy(&line[..line.len().min(16)]);
+                self.in_error &= entry(&format!("[{start}")).is_none();
+            } else if rest.starts_with(b" error=") {
+                self.in_error = true;
+            } else if self.in_error && rest.starts_with(b"unable to ") {
+                // A path in the error can hold the text too, but there it follows a `/` or a `(`.
+                let starts = before.ends_with(b"error=") || before.ends_with(b": ");
+                let unread = UNREAD.iter().any(|text| rest.starts_with(text.as_bytes()));
+                self.unread_archive |= starts && unread;
             }
         }
         // With the ` mkdir` before the path.
@@ -966,12 +977,13 @@ impl<R> TraceLog<R> {
         let head = std::mem::take(&mut self.head);
         let line = plain(&String::from_utf8_lossy(&head));
         if let Some(said) = entry(&line) {
-            self.in_crash = false;
+            self.crash = None;
             self.quoted = Some(["WARN", "ERROR"].iter().any(|l| said.starts_with(l)));
         } else if CRASHES.iter().any(|l| line.starts_with(l)) || SIGNALS.contains(&line.trim_end())
         {
-            self.in_crash = true;
-        } else if self.quoted.is_none() && !self.in_crash {
+            // A name with such a line must not use up the lines of the real crash after it.
+            self.crash = Some(0);
+        } else if self.quoted.is_none() && self.crash.is_none() {
             // A log in a form that is not known here passes nothing, as it can hold a secret.
             let is_log = line.starts_with('{')
                 || ["TRACE", "DEBUG", "INFO", "level"]
@@ -979,9 +991,9 @@ impl<R> TraceLog<R> {
                     .any(|part| line.contains(part));
             self.quoted = is_log.then_some(false);
         }
-        if self.in_crash {
-            self.crash += 1;
-            self.quoted = Some(self.crash <= Self::CRASH_LINES);
+        if let Some(lines) = &mut self.crash {
+            *lines += 1;
+            self.quoted = Some(*lines <= Self::CRASH_LINES);
         }
         self.emit(&head);
     }
@@ -1528,8 +1540,13 @@ mod tests {
             file.set_len(size).unwrap();
             root
         };
-        // A sparse file, larger than any file system here has room for.
-        let huge = 1 << 43;
+        // A sparse file, larger than the room.
+        let stat = rustix::fs::statvfs(std::env::temp_dir().as_path()).unwrap();
+        let free = crate::test_support::optional!(room(&stat, true), "TMPDIR has no limit");
+        let huge = free + (1 << 30);
+        let probe = std::fs::File::create(tmp.path().join("probe")).unwrap();
+        let sparse = probe.set_len(huge).ok();
+        crate::test_support::optional!(sparse, "TMPDIR takes no sparse file of that size");
         let shown = |path: &str| Some((PathBuf::from(path), huge));
         let root = tree("root", "nix/var/nix/db", huge);
         let found = nix_database_without_room(&root);
@@ -1545,6 +1562,16 @@ mod tests {
             let root = tree(name, dir, size);
             assert_eq!(nix_database_without_room(&root), None, "{name}");
         }
+    }
+
+    #[test]
+    fn root_can_also_use_the_reserved_blocks() {
+        let mut stat = rustix::fs::statvfs("/").unwrap();
+        (stat.f_blocks, stat.f_bfree, stat.f_bavail, stat.f_frsize) = (9, 5, 3, 4096);
+        assert_eq!(room(&stat, true), Some(5 * 4096));
+        assert_eq!(room(&stat, false), Some(3 * 4096));
+        stat.f_blocks = 0;
+        assert_eq!(room(&stat, true), None);
     }
 
     #[test]
@@ -1817,8 +1844,16 @@ mod tests {
             "[0000] TRACE cataloger returned errors cataloger=java-archive-cataloger error=/x.jar: no \
              package identified in archive location=/x.jar",
             "[0000] TRACE error attempting to find licenses error=unable to resolve pom a b 1",
+            // The name of a healthy archive.
+            "[0000] TRACE parsing file contents path=/unable to extract java manifests (x).jar",
+            "[0000] TRACE parsing file contents path=/a: unable to extract java manifests (x).jar",
+            "[0000] TRACE error=/unable to extract java manifests (x).jar: no package identified in \
+             archive location=/unable to extract java manifests (x).jar",
+            "[0000] TRACE error=x\n[0001] TRACE path=/a: unable to extract java manifests (x).jar",
         ] {
-            assert_eq!(read_log(entry.as_bytes(), 8192).0, None, "{entry}");
+            for step in [1, 8192] {
+                assert_eq!(read_log(entry.as_bytes(), step).0, None, "{step}: {entry}");
+            }
         }
     }
 
@@ -1966,6 +2001,10 @@ mod tests {
         for step in [1, 8192] {
             assert_eq!(read_log(log.as_bytes(), step).1, want, "{step}");
         }
+        // A file name with such lines does not use up the lines of the real crash.
+        let name = format!("[0000] TRACE path=/a{}\n", "\npanic: x".repeat(20));
+        let (_, passed) = read_log(format!("{name}{crash}").as_bytes(), 8192);
+        assert!(passed.ends_with(&start), "{passed}");
         // The configuration in the log is indented, and a signal is a whole line.
         for line in [
             "\x1b[35m  SIGABRT: abort",
