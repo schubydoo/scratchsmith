@@ -100,8 +100,8 @@ mod tests {
             let make = || private_tempdir_in(outside.path(), ".tmp");
             let (mut dir, mut at_signal) = (None, None);
             let path = if how == "drop at signal" {
-                let made = at_signal.insert(crate::proc::DirAtSignal::new(make).unwrap());
-                made.path().to_path_buf()
+                let held = at_signal.insert(crate::proc::DirAtSignal::new(make).unwrap());
+                held.path().to_path_buf()
             } else {
                 dir.insert(make().unwrap()).path().to_path_buf()
             };
