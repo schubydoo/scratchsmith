@@ -31,7 +31,9 @@ What changes for a musl binary:
 - **One libc per image.** An `--add-binary` program or library of the other libc fails the pack.
 - **Added libraries follow musl's rules.** An `--add-binary` shared library resolves as the
   packed program sees it when it `dlopen`s the library, with the program's search path after the
-  library's own.
+  library's own. The image also gets what
+  [an `--add-binary` program](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run)
+  leads the library to.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
@@ -104,7 +106,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   is a relative path, and `graph` does not search `DIR/-x`. For a bare `$ORIGIN` there, `graph`
   still searches `DIR`, which the loader does not. An entry such as `/x/$ORIGIN/lib` is read the
   same way first, and then with the `DIR` prefix. The loader does not do that second read. For a musl
-  program, `graph` warns if no other entry and no default system directory leads to a library found there.
+  program, `graph` warns if no other entry, no default system directory and no other system directory
+  that the program's libraries come from leads to a library found there.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
