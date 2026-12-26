@@ -391,7 +391,7 @@ silent since an earlier wait, such as the one after its hook, there is no second
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [Workflow commands in GitHub Actions](#in-ci)). An archive at a path that opens the filter's
 own pipe does not go through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
-`/dev/stderr` and `/dev/fd/1`.
+`/dev/stderr`, `/dev/fd/1` and `/dev/fd/2`.
 
 Another path can lead to the real stream too, such as `/dev/fd/3` after `3>&1`. An archive there
 skips the check and the wait below. When the stream goes to a file, the archive replaces what the

@@ -601,7 +601,8 @@ worked before, and now give the root's own file or exit `1`:
   use a path that goes through no link in the root.
 - A library in the root that a program outside finds through a link of yours, and that needs a file in a
   folder outside the root that only this library names. If you want that file, add the folder to the
-  `RUNPATH` of the program, or copy the file into a directory in the root that the library searches.
+  `RUNPATH` of the program as a path from `$ORIGIN`, or copy the file into a directory in the root that the
+  library searches. An absolute path is read under the root.
 
 What changed, by the last version with the old behavior:
 
@@ -971,7 +972,7 @@ The archive was then broken, and the pack still exited `0`.
 
 Now the archive does not go through the filter. A stream that the step sends to a file or to `/dev/null`
 gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow command
-in the archive acts on the job. There, for `/dev/stdout`, `/dev/stderr` and `/dev/fd/1`, the pack stops
+in the archive acts on the job. There, for `/dev/stdout`, `/dev/stderr`, `/dev/fd/1` and `/dev/fd/2`, the pack stops
 before the first text that the filter would change, and exits `1`. Such text comes about once in each 5 to
 6 MiB of archive, so a pipe suits only a very small image. Releases before 2.6.0 had no filter: they wrote
 the exact archive, and a workflow command in it acted on the job. Another path to the stream, such as
@@ -1004,8 +1005,8 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 
 In the last two cases, your group counts as another user also below a closed directory.
 
-`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree. So only a
-pack into a directory that another user changes can stop.
+`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree. So a pack
+can stop only if another user can change the directory, or puts an entry in it.
 
 If only you can change `DIR`, the pack only warns about a replaced or removed entry. It also warns
 about any other entry of your own user, which stays in `DIR`. The usual cause is a cache that syft
@@ -1933,7 +1934,8 @@ writes such a marker, `.wh..wh..opq`, when a build puts a directory in place of 
 through 2.7.5, `unpack` refused it. It still refuses a marker beneath such a link if the marker's own
 directory, or one beneath it, has no entry before what lies in it, or if any entry of the layer lies
 beneath a file or link of that layer. podman does not write that, and runtimes can then keep different
-files. If the layer replaces a file and not a link, `unpack` handles such a marker as 2.7.5 did.
+files. If the layer replaces a file and not a link, `unpack` refuses no marker for these two reasons, and
+handles it as 2.7.5 did.
 
 A directory over a lower directory does not count: it merges with the lower one and keeps a link beneath
 it. A path through a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS
