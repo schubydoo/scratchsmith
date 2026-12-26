@@ -346,8 +346,15 @@ scratchsmith's own output, and that of the other programs it runs, keeps no comm
 printed `::add-mask::sha256:` blanks every job output that holds a digest.
 
 Each line goes out whole, so a hook's line and scratchsmith's never join into one line. A line
-longer than 64 KiB is ended there. The other programs that scratchsmith runs can share its standard
-error, so a message there over 4096 bytes can mix with their output.
+longer than 64 KiB is ended there, but not in a JSON report. The other programs that scratchsmith runs
+can share its standard error, so a message there over 4096 bytes can mix with their output.
+
+The filter does not stop a [problem
+matcher](https://github.com/actions/toolkit/blob/main/docs/problem-matchers.md), which an earlier step
+such as `actions/setup-go` can register: it can turn any line of the output into an annotation, so
+check the log before you trust an annotation on a scratchsmith step.
+
+If the filter cannot start, scratchsmith prints a warning and goes on without it.
 
 File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
 `$GITHUB_STEP_SUMMARY`.
@@ -365,7 +372,8 @@ from the runner.
 
 At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
 as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
-reads holds the run until the step's timeout.
+reads holds the run until the step's timeout. When a signal to scratchsmith ends the run,
+[the wait is short](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 
 <details markdown="1">
 <summary markdown="block">

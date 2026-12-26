@@ -2849,7 +2849,9 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use crate::ldcache::TooManySonames;
     use std::os::unix::fs::FileExt;
     for entry in crate::walk(root) {
-        let entry = entry.with_context(|| format!("reading {}", printable(root)))?;
+        let entry = entry
+            .map_err(crate::walk_error)
+            .with_context(|| format!("reading {}", printable(root)))?;
         if !entry.file_type().is_file() {
             continue;
         }

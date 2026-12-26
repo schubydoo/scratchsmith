@@ -3659,6 +3659,11 @@ fn a_library_with_too_many_sonames_is_refused_before_ldconfig_runs() {
     );
 }
 
+#[test]
+fn a_walk_error_of_the_soname_check_is_escaped() {
+    crate::tests::escapes_a_walk_error(refuse_climbing_sonames);
+}
+
 // A file this user may not read is skipped, as in 2.6.1: ldconfig, run as the same user,
 // cannot read it either. Its soname would fail the check if the file were read.
 #[test]
