@@ -272,8 +272,11 @@ impl<'a> Output<'a> {
         let dirs = copy.tree(rootfs)?;
         let mut taken = copy.taken;
         let (mut own, mut clash) = self.unstaged(rootfs, &dirs, copied.owner)?;
-        if clash.is_none() && !taken.is_empty() && self.is_shared() {
-            clash = taken.first().cloned();
+        if clash.is_none() {
+            let theirs = replaced_at_once(&copied);
+            if let Some(at) = theirs.or(taken.first()).filter(|_| self.is_shared()) {
+                clash = Some(at.clone());
+            }
         }
         // `--tmp` sets the mode of /tmp itself, which lets each user write there, so it comes last.
         for (at, id, mode) in dirs {
@@ -841,6 +844,14 @@ fn has_acl(dir: &Path) -> bool {
         Ok(len) => names[..len].windows(3).any(|part| part == b"acl"),
         Err(e) => e != Errno::NOTSUP,
     }
+}
+
+// The first entry that got another owner than the copied files between its creation and the look at
+// it, which only a directory or a link can: a file is known by the descriptor that made it.
+fn replaced_at_once(copied: &Copied) -> Option<&PathBuf> {
+    let owner = copied.owner?;
+    let theirs = copied.made.iter().filter(|(_, id)| id.owner != owner);
+    theirs.map(|(at, _)| at).min()
 }
 
 // The context of a failed write to the user's SBOM file, which is not in the private directory.
@@ -1834,6 +1845,51 @@ mod tests {
             set => set.unwrap(),
         }
         assert!(deprecated(&out), "an ACL");
+    }
+
+    // TASK-823: the owner of the copied files stands for this user, so with another one there each
+    // directory and link of the copy is as if someone had replaced it at once.
+    #[test]
+    fn a_new_directory_or_link_with_another_owner_is_a_clash() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (mode, dir, link, want) in [
+            (0o777, true, false, true),
+            (0o777, false, true, true),
+            (0o777, false, false, false),
+            // Nobody else can have done it, so the file system shows it that way.
+            (0o755, true, false, false),
+        ] {
+            let case = tempfile::tempdir_in(tmp.path()).unwrap();
+            let up = std::fs::canonicalize(case.path()).unwrap();
+            let (rootfs, out) = (up.join("rootfs"), up.join("out"));
+            for made in [&rootfs, &out] {
+                std::fs::create_dir(made).unwrap();
+            }
+            // Whatever the umask.
+            for (at, mode) in [(tmp.path(), 0o755), (&up, 0o755), (&out, mode)] {
+                std::fs::set_permissions(at, PermissionsExt::from_mode(mode)).unwrap();
+            }
+            std::fs::write(rootfs.join("file"), "x").unwrap();
+            if dir {
+                std::fs::create_dir(rootfs.join("a")).unwrap();
+            }
+            if link {
+                symlink("file", rootfs.join("a")).unwrap();
+            }
+            let output = Output::open(&out).unwrap();
+            output.copy(&rootfs, false, None).unwrap();
+            if dir || link {
+                *output.copied.borrow_mut().owner.as_mut().unwrap() += 1;
+            }
+            let filled = output.fill(&rootfs, false);
+            if want {
+                let err = filled.unwrap_err().to_string();
+                assert!(err.contains("something else changed"), "{err}");
+                assert!(err.contains("out/a while"), "{err}");
+            } else {
+                assert_eq!(filled.unwrap(), [""; 0]);
+            }
+        }
     }
 
     // Each path of the tree with its mode and its link target or bytes.
