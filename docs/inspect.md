@@ -440,6 +440,9 @@ of the layer. So a gzip layer that inflates to less still counts what `unpack` r
 the host's path limit (4096 bytes) unpacks. It reaches that directory through `/proc`, which a
 container runtime mounts by default. Without `/proc`, `unpack` fails and names the entry.
 
+Unpack into a directory that other local users cannot enter. A user who can write in the tree while
+`unpack` runs, for example in an image directory that is open to all, can change what it holds.
+
 `unpack` applies the mode of each directory after the last layer, so a directory without owner
 write permission, such as `/root` in a Fedora image, unpacks for a user who is not root. Until
 then such a directory stays open to its owner, so a failed unpack leaves a tree that its owner
