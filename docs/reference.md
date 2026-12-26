@@ -194,7 +194,7 @@ These cases differ:
 
 Under GitHub Actions, scratchsmith's output goes through [its own output filter](ci.md#in-ci). From 2.6.5,
 at the end of the run, scratchsmith waits until the filter has written everything, however slow the
-reader is.
+reader is. When a signal ends the run, [the wait is short](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 
 A process that scratchsmith started can still hold the stream open. The wait then ends after 5 seconds
 with no progress, or at once when the filter can tell that it gets text from that process. The filter
@@ -459,7 +459,8 @@ them, but scratchsmith passes none on.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.
+SIGKILL, and waits up to 2 seconds more until its reader has taken the last output. Then it ends by the
+signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.
 
 `cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C
 or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
@@ -537,6 +538,8 @@ out. So text that a registry gave cosign cannot pass for a line of scratchsmith'
   escaped, but not a tab. Bytes that are not UTF-8 show as `�`.
 - A line of more than about 21 KiB goes on in a new line behind `|`.
 - In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.
+
+The output of `go install` in `pack go` follows the same rules.
 
 For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
 more lines than it quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in

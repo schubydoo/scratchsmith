@@ -671,8 +671,8 @@ pub fn escape_parse_error(err: &mut clap::Error) {
     }
 }
 
-/// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
-/// or a parse error, happens before the output is routed through a filter it would bypass.
+/// Run an already parsed command line. `main` parses first and prints clap's own text, for `--help`
+/// or a parse error, itself, because a failed write of that text keeps the exit code.
 ///
 /// # Errors
 ///
@@ -1449,7 +1449,9 @@ fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
             let post_pack = || -> Result<()> {
                 let mut file = tempfile::NamedTempFile::new()
                     .context("creating the report file for the post-pack hook")?;
-                serde_json::to_writer_pretty(&mut file, &report)
+                crate::report::to_json(&report)
+                    .map_err(std::io::Error::from)
+                    .and_then(|json| std::io::Write::write_all(&mut file, json.as_bytes()))
                     .context("writing the report file for the post-pack hook")?;
                 hooks.run(crate::hooks::Stage::PostPack, &binary, Some(file.path()))
             };
@@ -1470,11 +1472,7 @@ fn emit(report: &impl JsonReport, format: Format) -> Result<()> {
     // A failed write is kept for main, which reports it.
     match format {
         Format::Text => writeln!(crate::stdout::Stdout, "{}", report.to_text())?,
-        Format::Json => writeln!(
-            crate::stdout::Stdout,
-            "{}",
-            serde_json::to_string_pretty(report)?
-        )?,
+        Format::Json => crate::actions::print_json(&crate::report::to_json(report)?),
     }
     Ok(())
 }

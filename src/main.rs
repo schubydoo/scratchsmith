@@ -4,13 +4,14 @@ use std::process::ExitCode;
 // Errors print with their full cause chain so a failure names its own fix.
 // A usage refusal made after the parse exits 2, the same code clap uses for a parse error.
 fn main() -> ExitCode {
-    // clap's text names only what was typed. Its exit skips destructors, which would lose
-    // output still in the filter's pipe, so it runs first.
     let cli = match <scratchsmith::cli::Cli as clap::Parser>::try_parse() {
         Ok(cli) => cli,
         Err(mut err) => {
             scratchsmith::cli::escape_parse_error(&mut err);
+            // clap's text repeats what was typed. A failed write of it keeps the exit code.
+            let routed = scratchsmith::actions::route_if_actions();
             let _ = err.print();
+            drop(routed);
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
         }
     };

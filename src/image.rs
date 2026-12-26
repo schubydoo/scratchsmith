@@ -426,7 +426,7 @@ fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
             // Name the entry that could not be read, not just the root: walkdir reports the
             // failing path, and that is the one thing the user can act on.
             let at = e.path().map_or_else(|| printable(root), printable);
-            anyhow::Error::new(e).context(format!("reading the staged rootfs entry {at}"))
+            crate::walk_error(e).context(format!("reading the staged rootfs entry {at}"))
         })?;
         let path = entry.into_path();
         if path != root {
@@ -795,6 +795,11 @@ mod tests {
         // diff_id is the uncompressed hash, digest the gzip hash — never equal.
         assert_ne!(layer.diff_id, layer.digest);
         assert_ne!(layer.gzip, [] as [u8; 0]);
+    }
+
+    #[test]
+    fn a_walk_error_of_the_layer_is_escaped() {
+        crate::tests::escapes_a_walk_error(sorted_entries);
     }
 
     #[test]

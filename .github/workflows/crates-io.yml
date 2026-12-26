@@ -19,8 +19,9 @@ name: Publish to crates.io
 # + the `crates-io` environment) in the crates.io UI and every release after flows through here
 # with no stored secret.
 #
-# Separate from knope-release.yml (builds+signs the tarballs, pre-tag) and release.yml (the GHCR
-# image, post-release) — crates.io is a third, independent distribution channel of the same release.
+# Separate from knope-release.yml (builds+signs the tarballs, pre-tag) and release.yml (the
+# images on GHCR and Docker Hub, post-release) — crates.io is an independent distribution channel
+# of the same release.
 #
 # Action refs are SHA-pinned (repo Actions policy + Scorecard Pinned-Dependencies; Renovate keeps
 # them current). No Actions cache in a publishing workflow (cache-poisoning vector; zizmor).
