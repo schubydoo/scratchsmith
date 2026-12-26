@@ -28,6 +28,8 @@ A breaking change to any of these requires a new **major** version. No other sur
     - **A value from something new that you use**: a new accepted value of a flag, a config key or an
       Action input, such as the name of a new `--fail-on` gate in `violations`. Only a run that uses that
       value gets it.
+
+  Any other field that holds one of a fixed set of words gets no new word within a major version.
 - **Hook environment**: the variables that a `[hooks]` command gets beside scratchsmith's own
   environment, and what they hold. [Hooks](docs/ci.md#run-your-own-steps-before-and-after-a-pack) has
   their names. A minor release can add a variable, and its name starts with `SCRATCHSMITH_`.
@@ -61,8 +63,8 @@ The exceptions:
   This is outside the `0`/`1`/`2` contract.
 - `pack --watch` goes on after a later pack that fails, and after a round whose report it could not
   write.
-- A run that exits `2` still exits `2` if a write fails too. clap's own text (`--help`, `--version` and
-  a parse error) keeps its own exit code.
+- A run that exits `2` still exits `2` if a write fails too. If the text of `--help` or `--version`
+  cannot be written, the run still exits `0`, and a parse error still exits `2`.
 - A closed standard output (`>&-`) does not count as a failed write. The output is dropped, and the
   exit code stays the same.
 - A failed write of a message to standard error does not change the exit code.
@@ -102,18 +104,17 @@ field, hook variable, or Action input or output), or a changed default.
 For you, this means: a minor or patch release can make a run exit `1` that exited `0` before, if
 scratchsmith met an error in that run, did not tell you, and did not deliver what you asked for.
 
-A wrong exit `0` is a bug, not a contract. In such a run, an operation that scratchsmith attempted
-returned an error. The run dropped that error and exited `0`. A minor or patch can make such a run
-exit `1`. The rule applies only when the run did not deliver what the command line asked for, such
-as its output, image, push or signature. Output that did not reach its reader, a closed pipe
-included, counts as not delivered. It also applies only when nothing told the user. If the docs say
-that `scratchsmith` goes on after such an error, or a warning says so in the run, that is behavior,
-not a dropped error. Examples are a best-effort default, a warning after which the run goes on, and
-a fallback. To make such a run fail is a major change. The rule does not cover input that
-scratchsmith accepted and now refuses. That is tightened validation and a major change, or the
-security exception. It does not cover a change between two non-zero codes. Each use needs a `patch`
-changeset that names the old and the new code, and an entry in [History of the exit
-codes](docs/reference.md#history-of-the-exit-codes).
+Such a run is a bug, not a contract. The rule applies only if all three hold:
+
+- An operation that scratchsmith attempted returned an error, and the run still exited `0`.
+- The run did not deliver what the command line asked for, such as its output, image, push or
+  signature. Output that did not reach its reader, a closed pipe included, counts as not delivered.
+- Nothing told the user. If the docs say that `scratchsmith` goes on after such an error, or a warning
+  says so in the run, that is behavior. To make such a run fail is a major change.
+
+The rule does not cover input that scratchsmith accepted and now refuses. That is tightened validation
+and a major change, or the security exception. It does not cover a change between two non-zero codes.
+[History of the exit codes](docs/reference.md#history-of-the-exit-codes) lists each use.
 
 ## The deprecation cycle
 
