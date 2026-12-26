@@ -180,21 +180,6 @@ jobs:
     permissions:
       contents: read # the App token (below) carries contents:write for the publish
     steps:
-      # Short-lived scratchsmith-ci App token: its identity is what lets `knope
-      # release` trigger release.yml, through the published release, and the workflows that
-      # start on its tag (with GITHUB_TOKEN neither would, due to recursion suppression).
-      - name: Mint scratchsmith-ci App token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          permission-contents: write
-      - name: Verify App token was minted
-        if: ${{ steps.app-token.outputs.token == '' }}
-        run: |
-          echo "::error::scratchsmith-ci App token mint produced an empty token; check SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY and the App installation."
-          exit 1
       # Check out the squash commit that landed on main (github.sha), NOT the
       # orphaned PR head — knope must tag a commit that is actually on main. Full
       # history + tags so knope can compare the bumped version against the last tag.
@@ -251,6 +236,22 @@ jobs:
           echo "staged and checked ${total} assets"
       - name: Install knope (sha256 pinned)
         uses: $/.github/actions/install-knope
+      # After the last third-party action, so that none runs while the job holds the token (TASK-880).
+      # Short-lived scratchsmith-ci App token: its identity is what lets `knope
+      # release` trigger release.yml, through the published release, and the workflows that
+      # start on its tag (with GITHUB_TOKEN neither would, due to recursion suppression).
+      - name: Mint scratchsmith-ci App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Verify App token was minted
+        if: ${{ steps.app-token.outputs.token == '' }}
+        run: |
+          echo "::error::scratchsmith-ci App token mint produced an empty token; check SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY and the App installation."
+          exit 1
       # knope creates the draft, uploads dist/release-assets/*, and publishes (the
       # tag is created at publish). The App token (not GITHUB_TOKEN) is what lets the
       # published release trigger release.yml. No-op when the version already has a
