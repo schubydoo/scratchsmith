@@ -935,7 +935,8 @@ pub struct Resolution {
     /// and stages the library as it did before. `graph` lists them in its report. Also, if only the
     /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
     /// or the file that it meets and that is refused. For musl, also those of
-    /// `MuslWalk::opened_in`.
+    /// `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
+    /// refuses while another copy of the name ships.
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
@@ -3250,6 +3251,23 @@ struct Outside {
     refused: Vec<Refused>,
 }
 
+struct Passed {
+    refused: Refused,
+    // The real path of the refused file.
+    real: PathBuf,
+    // The file that the walk took.
+    copy: PathBuf,
+}
+
+impl Passed {
+    fn warning(&self, program: &Path) -> String {
+        self.refused.hint(program, Some(&self.copy))
+    }
+}
+
+// The most warnings of one walk for a refused file (`GlibcWalk::passed`), as `OTHER_LOADS_MAX`.
+const PASSED_SHOWN: usize = 16;
+
 #[derive(Clone)]
 struct Refused {
     // The object that needs `soname`, by its real path.
@@ -3260,14 +3278,24 @@ struct Refused {
 }
 
 impl Refused {
-    fn hint(&self, program: &Path) -> String {
+    // For a name that the walk did not find, or found only as `copy`.
+    fn hint(&self, program: &Path, copy: Option<&Path>) -> String {
         let (name, from) = (escape_for_display(&self.soname), printable(&self.from));
+        let (taken, or) = match copy.map(printable) {
+            Some(copy) => (
+                format!(" Scratchsmith takes {copy} instead."),
+                format!("put it in the place of {copy}"),
+            ),
+            None => (
+                String::new(),
+                format!("copy it into a directory in the root that {from} searches"),
+            ),
+        };
         format!(
-            "{from} needs `{name}`, and its own search path leads to {}, outside the --sysroot root. \
-             A library in the root can take a file outside it only from a directory that {} or \
+            "{from} needs `{name}`, and its own search path leads to {}, outside the --sysroot \
+             root.{taken} A library in the root can take a file outside it only from a directory that {} or \
              another file outside the root searches or names in a path. If you want that file, add \
-             its directory to the RUNPATH of {1}, or copy it into a directory in the root that \
-             {from} searches.",
+             its directory to the RUNPATH of {1}, or {or}.",
             printable(&self.at),
             printable(program)
         )
@@ -3415,6 +3443,8 @@ fn walk_glibc_once(
         },
         told: HashSet::new(),
         waiting: Vec::new(),
+        passed: Vec::new(),
+        held: None,
     };
     walk.log(|| {
         format!(
@@ -3431,6 +3461,7 @@ fn walk_glibc_once(
         loaded: true,
     });
     let outside = std::mem::take(&mut walk.outside);
+    let walked = walk.held.take().map_or(walked, Err);
     let walked = walked.map(|inherited| {
         let at_start = LoadedAtStart {
             loaded: std::mem::take(&mut walk.loaded),
@@ -3482,6 +3513,10 @@ struct GlibcWalk<'a> {
     // Each search that refused a file outside the root: the object, the index of the name, and the
     // folders. It goes again if the walk comes to trust one of them (`drain`).
     waiting: Vec<(std::rc::Rc<GlibcObject>, usize, Vec<PathBuf>)>,
+    // Each refused file whose name another file answers. Each file and name once.
+    passed: Vec<Passed>,
+    // The first error after a refused file (see `hold`).
+    held: Option<anyhow::Error>,
 }
 
 // A library of another arch, with its warning less the effect, which waits for the whole walk: a
@@ -3719,7 +3754,10 @@ impl<'a> GlibcWalk<'a> {
 
     // One object off the queue: its search list, then each name it needs, in order.
     fn object(&mut self, item: WalkItem<RpathView<SearchPath>>) -> Result<()> {
-        let object = std::rc::Rc::new(self.search_list(item)?);
+        let object = match self.search_list(item) {
+            Ok(object) => std::rc::Rc::new(object),
+            Err(error) => return self.hold(error),
+        };
         for (i, soname) in object.obj.needed.iter().enumerate() {
             self.needed(&object, i, soname)?;
         }
@@ -3917,8 +3955,11 @@ impl<'a> GlibcWalk<'a> {
             let folders = refused.iter().map(|refused| refused.folder.clone());
             self.waiting.push((object.clone(), i, folders.collect()));
         }
-        self.outside.refused.extend(refused);
         let hit = self.walk_pick(found, &skipped);
+        if let Some(hit) = &hit {
+            self.note_passed(&refused, &hit.real);
+        }
+        self.outside.refused.extend(refused);
         self.note_misfit(soname, matched, hit.as_ref());
         let Some(hit) = hit else {
             self.note_miss(object, declared, soname, not_cached);
@@ -3938,8 +3979,59 @@ impl<'a> GlibcWalk<'a> {
         if !self.record_hit(object, soname, &hit, matched, declared) {
             return Ok(());
         }
-        if let Some(child) = self.refuse_and_pin(object, soname, &hit.real, declared)? {
-            self.queue_child(object, hit, child, loaded);
+        match self.refuse_and_pin(object, soname, &hit.real, declared) {
+            Ok(Some(child)) => self.queue_child(object, hit, child, loaded),
+            Ok(None) => {}
+            Err(error) => return self.hold(error),
+        }
+        Ok(())
+    }
+
+    fn note_passed(&mut self, refused: &[Refused], copy: &Path) {
+        for new in refused {
+            // One more than the warnings that show.
+            if self.passed.len() > PASSED_SHOWN {
+                return;
+            }
+            let real = real_in(self.root(), &new.at).unwrap_or_else(|| new.at.clone());
+            let same = |old: &Passed| old.real == real && old.refused.soname == new.soname;
+            if real != copy && !self.passed.iter().any(same) {
+                self.passed.push(Passed {
+                    refused: new.clone(),
+                    real,
+                    copy: copy.to_path_buf(),
+                });
+            }
+        }
+    }
+
+    fn passed_warnings(&self) -> impl Iterator<Item = String> + '_ {
+        let shown = self.passed.iter().take(PASSED_SHOWN);
+        let shown = shown.map(|passed| passed.warning(self.root_path));
+        let more = (self.passed.len() > PASSED_SHOWN).then(|| {
+            format!(
+                "{} needs more than {PASSED_SHOWN} libraries for which Scratchsmith takes another copy \
+                 than one outside the --sysroot root. It shows no warning for the others",
+                printable(self.root_path)
+            )
+        });
+        shown.chain(more)
+    }
+
+    // An error after a refused file can come from a copy that a round with more folders does not take. So
+    // the walk goes on to find them, and returns the first error at its end. Before a refused file, each
+    // round meets the same error.
+    fn hold(&mut self, error: anyhow::Error) -> Result<()> {
+        if self.outside.refused.is_empty() {
+            return Err(error);
+        }
+        if self.held.is_none() {
+            let why = self.passed.last();
+            let why = why.map(|passed| passed.warning(self.root_path));
+            self.held = Some(match why {
+                Some(why) => error.context(why.trim_end_matches('.').to_owned()),
+                None => error,
+            });
         }
         Ok(())
     }
@@ -4195,7 +4287,11 @@ impl<'a> GlibcWalk<'a> {
         let by = self.expand();
         let refused = self.outside.refused.iter();
         let mut refused = refused.filter(|r| r.from == object.obj_path && r.soname == soname);
-        hints.extend(refused.next().map(|refused| refused.hint(self.root_path)));
+        hints.extend(
+            refused
+                .next()
+                .map(|refused| refused.hint(self.root_path, None)),
+        );
         hints.extend(cpu_copy_hints(soname, object, by, &self.outside));
         let searched = self.searched(object);
         hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
@@ -4439,7 +4535,8 @@ impl<'a> GlibcWalk<'a> {
     // The resolution, with the notes in their order: the gap notes, then the CPU copy notes,
     // then the glibc-hwcaps notes.
     fn finish(self) -> Resolution {
-        let arch_warnings = self.arch_warnings();
+        let mut arch_warnings = self.arch_warnings();
+        arch_warnings.extend(self.passed_warnings());
         let mut resolution = self.resolution;
         resolution.arch_warnings = arch_warnings;
         resolution.needs_host_dir = self.gaps.iter().any(|(gap, libs)| {

@@ -1434,6 +1434,21 @@ impl FromOutside {
         cc(&args);
     }
 
+    // `graph` and `pack` of the program end with `code` and give the warning once.
+    fn warns(&self, warning: &str, code: Option<i32>) {
+        let (prog, out) = (self.path("work/prog"), self.path("out"));
+        let _ = std::fs::remove_dir_all(&out);
+        for args in [
+            &["graph", &prog][..],
+            &["graph", &prog, "--format", "json"],
+            &["pack", "-n", "-o", &out, &prog],
+        ] {
+            let (ended, output) = self.run(args);
+            assert_eq!(output.matches(warning).count(), 1, "{args:?}: {output}");
+            assert_eq!(ended, code, "{args:?}: {output}");
+        }
+    }
+
     fn run(&self, args: &[&str]) -> (Option<i32>, String) {
         let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(args)
@@ -1511,6 +1526,17 @@ fn a_library_in_the_root_leads_to_no_file_outside_that_only_it_names() {
     at.link("$ORIGIN/../host", "libh.so", "host/libh.so");
     at.library("root/usr/lib/libh.so", "libh.so", "/none", &["f.c"]);
     at.check(Some("/usr/lib/libh.so"), "the root has a copy");
+    let warning = format!(
+        "{}, outside the --sysroot root. Scratchsmith takes {} instead. A library in the root can",
+        at.path("work/../host/libh.so"),
+        at.path("root/usr/lib/libh.so")
+    );
+    at.warns(&warning, Some(0));
+    // The copy needs a library that the host's file does not.
+    at.library("root/opt/none/libgone.so", "libgone.so", "/none", &["f.c"]);
+    let needs = ["f.c", "root/opt/none/libgone.so"];
+    at.library("root/usr/lib/libh.so", "libh.so", "/none", &needs);
+    at.warns(&warning, Some(1));
     std::fs::remove_file(at.path("root/usr/lib/libh.so")).unwrap();
     // No hint names a glibc-hwcaps copy there either.
     std::fs::create_dir_all(at.path("host/glibc-hwcaps/x86-64-v3")).unwrap();
@@ -1552,6 +1578,35 @@ fn a_library_in_the_root_finds_the_files_beside_a_program_outside_it() {
     );
     at.program("$ORIGIN", &["root/opt/lib/libs.so", "work/liblate.so"]);
     at.check(Some(&host), "a later library names the folder");
+    let (code, graph) = at.run(&["graph", &at.path("work/prog")]);
+    assert!(code == Some(0) && !graph.contains("instead"), "{graph}");
+
+    // Also if the copy in the root, or a library that it needs, is no library.
+    let copy = at.path("root/usr/lib/libh.so");
+    let script = "GROUP ( libh.so.1 )";
+    std::fs::create_dir_all(at.path("root/usr/lib")).unwrap();
+    std::fs::write(&copy, script).unwrap();
+    at.check(Some(&host), "the copy is a linker script");
+    at.library("root/usr/lib/libbad.so", "libbad.so", "/none", &["f.c"]);
+    let needs = ["f.c", "root/usr/lib/libbad.so"];
+    at.library("root/usr/lib/libh.so", "libh.so", "/none", &needs);
+    std::fs::write(at.path("root/usr/lib/libbad.so"), script).unwrap();
+    at.check(Some(&host), "the copy needs a linker script");
+    // If nothing names the folder, the error says why the copy counts.
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
+    let (code, graph) = at.run(&["graph", &at.path("work/prog")]);
+    let taken = format!("Scratchsmith takes {copy} instead.");
+    let told = graph.contains(&taken) && graph.contains("libbad.so");
+    assert!(code == Some(1) && told, "{graph}");
+    std::fs::remove_file(&copy).unwrap();
+
+    // The same file, first by a refused path and then by a link beside the program.
+    std::os::unix::fs::symlink(&host, at.path("work/libh.so")).unwrap();
+    at.link("$ORIGIN/../host:$ORIGIN", "libh.so", "host/libh.so");
+    at.check(Some(&host), "one file at two paths");
+    let (_, graph) = at.run(&["graph", &at.path("work/prog")]);
+    assert!(!graph.contains("instead"), "{graph}");
+    std::fs::remove_file(at.path("work/libh.so")).unwrap();
 
     // A folder outside that only `libs.so` names, with a link into the root.
     at.link("$ORIGIN/../host", "libh.so", "root/opt/other/libh.so");
@@ -1999,6 +2054,55 @@ fn a_long_search_path_packs_in_little_memory() {
     let dirs = line.strip_suffix(" and more before the default dirs");
     assert_eq!(dirs.unwrap().split(", ").count(), 64);
     assert!(line.len() < 64 * 4200, "{}", line.len());
+}
+
+// The whole list leads to the library, and its two lengths are just under and just over the limit.
+#[test]
+fn a_search_path_over_4_mib_finds_no_library_in_a_sysroot() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    // Each round goes down `$ORIGIN` from `/x:y` and back up.
+    let dir = (0..8).fold(root.clone(), |dir, _| dir.join("d".repeat(200)));
+    let (origin, prog) = (dir.display().to_string(), dir.join("prog"));
+    let round = format!(
+        "$ORIGIN{}/../x:y",
+        "/..".repeat(origin.matches('/').count())
+    );
+    let length = round.len() - "$ORIGIN".len() + origin.len();
+    let fits = ((4 << 20) - "/x:y".len()) / length;
+    std::fs::create_dir_all(root.join(format!("x:y{origin}"))).unwrap();
+    for (rounds, code) in [(fits, 0), (fits + 1, 1)] {
+        let options = base.join("options");
+        std::fs::write(&options, format!("-rpath\n/x:y{}", round.repeat(rounds))).unwrap();
+        let search = format!("-Wl,@{}", options.display());
+        link_with(&prog, &root.join("x:y/libf.so"), "libf.so", &search);
+        let out = base.join(format!("out{code}")).display().to_string();
+        for args in [
+            &["graph"][..],
+            &["pack", "-n", "--packages", "none", "-o", &out],
+        ] {
+            let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(args)
+                .args([&prog, Path::new("--sysroot"), &root])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(code), "{rounds}: {}", text(&run));
+            let missing = text(&run).contains("unresolved dependencies: \"libf.so\"");
+            assert!(
+                args == ["graph"] || missing == (code == 1),
+                "{}",
+                text(&run)
+            );
+        }
+    }
 }
 
 // Two readings of a search path that ld.so does not have, each the only one that finds the library.

@@ -2660,6 +2660,35 @@ fn a_chain_of_folders_outside_the_root_takes_two_rounds() {
     assert_eq!(ROUNDS.get(), 2);
 }
 
+// A crafted root can name any number of files outside it.
+#[test]
+fn a_walk_warns_of_a_few_refused_files_only() {
+    const FILES: usize = PASSED_SHOWN + 3;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let lib = root.join("opt/libs.so");
+    let names: Vec<String> = (0..FILES).map(|i| format!("libx{i}.so")).collect();
+    let needs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut infos = HashMap::from([
+        (exe.clone(), elf(&["libs.so"], &[], &["$ORIGIN"], None)),
+        (lib.clone(), elf(&needs, &[], &["$ORIGIN/../f"], None)),
+    ]);
+    for name in &names {
+        infos.insert(base.join("f").join(name), elf(&[], &[], &[], None));
+        infos.insert(root.join("usr/lib").join(name), elf(&[], &[], &[], None));
+    }
+    for file in infos.keys() {
+        touch(file);
+    }
+    std::os::unix::fs::symlink(&lib, base.join("work/libs.so")).unwrap();
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    let (last, shown) = res.arch_warnings.split_last().unwrap();
+    assert_eq!((res.missing.len(), shown.len()), (0, PASSED_SHOWN));
+    assert!(shown.iter().all(|w| w.contains(" instead. ")), "{shown:?}");
+    assert!(last.contains("more than 16 libraries"), "{last}");
+}
+
 // As above, but each file has a copy in the root, which the walk takes until it trusts the folder. The
 // files outside open the next folder, their copies do not.
 #[test]
