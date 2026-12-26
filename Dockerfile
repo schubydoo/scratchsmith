@@ -6,10 +6,11 @@
 # Built with buildx, NOT by scratchsmith: bootstrapping its own release image with
 # itself is a milestone it has not taken, though `scratchsmith index` does assemble a
 # multi-arch index daemonlessly. The rule for what runs here: every subcommand that
-# needs no external tool. `pack` needs ldconfig for a glibc binary (plus docker for the
-# default sink, and syft/grype/cosign/strip/upx/tini for the options that use them), so it
-# does not work here. `index` without `--sign` does: with no certificate store in the
-# image, it falls back to the Mozilla roots compiled into the binary.
+# needs no external tool. `pack` needs ldconfig for a glibc binary of this architecture
+# (plus docker for the default sink, and syft/grype/cosign/strip/upx/tini for the options
+# that use them), so here it works only without them, such as for a static program. `index`
+# without `--sign` works: with no certificate store in the image, it falls back to the
+# Mozilla roots compiled into the binary.
 # Everything else does too except `verify`, which needs cosign. `doctor` runs here as
 # well: it probes for each tool and reports them all missing, which is the right answer. To run `pack` in a container, use the
 # `:toolbox` image instead (Dockerfile.toolbox, a Wolfi base with the

@@ -219,10 +219,10 @@ fn stream_of(i: usize, out: &std::process::Output) -> &[u8] {
 
 #[test]
 fn an_oci_archive_on_a_stream_redirected_to_a_file_is_exact() {
-    if small_fixture().is_none() {
-        return skip_required("no /usr/bin/id to pack");
-    }
     let tmp = tempfile::tempdir().unwrap();
+    if small_program(tmp.path()).is_none() {
+        return skip_required("no program to pack");
+    }
     let archive = file_archive(tmp.path(), true);
     assert!(archive.windows(3).any(|w| w == b"##["));
     for (i, path) in STREAMS.into_iter().enumerate() {
@@ -275,10 +275,10 @@ fn before_the_error<'a>(i: usize, got: &'a [u8], archive: &[u8]) -> &'a [u8] {
 fn an_oci_archive_on_a_piped_stream_is_exact_or_refused_as_the_filter_decides() {
     // The compressed layer can hold a command by chance, and a new build of the fixture is a
     // new draw. So the filter's own verdict on the file archive says which outcome is right.
-    if small_fixture().is_none() {
-        return skip_required("no /usr/bin/id to pack");
-    }
     let tmp = tempfile::tempdir().unwrap();
+    if small_program(tmp.path()).is_none() {
+        return skip_required("no program to pack");
+    }
     let archive = file_archive(tmp.path(), false);
     let clean = scratchsmith::actions::neutralise(&archive) == archive;
     for (i, path) in STREAMS.into_iter().enumerate() {
@@ -311,10 +311,10 @@ fn an_oci_archive_on_a_piped_stream_is_exact_or_refused_as_the_filter_decides() 
 #[test]
 fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
     // A pipe may be the runner's log, so the command never reaches it.
-    if small_fixture().is_none() {
-        return skip_required("no /usr/bin/id to pack");
-    }
     let tmp = tempfile::tempdir().unwrap();
+    if small_program(tmp.path()).is_none() {
+        return skip_required("no program to pack");
+    }
     for (i, path) in STREAMS.into_iter().enumerate() {
         let at = std::process::Stdio::piped();
         let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
@@ -494,10 +494,10 @@ fn starts_the_file(
 #[test]
 fn an_oci_archive_on_a_stream_sent_to_the_null_device_is_not_refused() {
     // No runner reads the null device as a log, so the archive goes there as it is.
-    if small_fixture().is_none() {
-        return skip_required("no /usr/bin/id to pack");
-    }
     let tmp = tempfile::tempdir().unwrap();
+    if small_program(tmp.path()).is_none() {
+        return skip_required("no program to pack");
+    }
     for (i, path) in STREAMS.into_iter().enumerate() {
         let at = std::process::Stdio::null();
         let out = pack_archive(tmp.path(), path, true, streams_for(i, at));

@@ -102,11 +102,12 @@ From v2.7.0 on, each release is also on Docker Hub, as `docker.io/scratchsmith/s
 the same tags and the same digests. A release reaches GHCR first.
 
 `:latest` is a minimal `FROM scratch` image. It runs every subcommand that needs no external
-tool, `index` included. It does **not** run `pack`, because a scratch image carries none of the
-tools `pack` needs. To run `pack` inside a container, pull
-the **`:toolbox`** image instead (Wolfi base + the tools `pack` uses, without Go, so not
-`pack go`). The [toolbox section in CI and automation](ci.md#run-pack-in-a-container-the-toolbox-image)
-lists which subcommands run where.
+tool, `index` included. It has none of the tools that `pack` can need, so `pack` works there
+[only in simple cases](ci.md#run-pack-in-a-container-the-toolbox-image), such as a static program with
+`--oci-archive`. To run `pack` inside a container, pull the **`:toolbox`** image instead (Wolfi base +
+the tools `pack` uses, without Go, so not `pack go`). The
+[toolbox section in CI and automation](ci.md#run-pack-in-a-container-the-toolbox-image) lists which
+subcommands run where.
 
 To pin a release, use `:X.Y.Z` or `:X.Y` (for example `:2.2.0` or `:2.2`). The toolbox
 equivalents are `:X.Y.Z-toolbox` and `:X.Y-toolbox`. There is no major-only tag. A pre-release

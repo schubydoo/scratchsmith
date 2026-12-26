@@ -248,9 +248,9 @@ library only from there, which can happen with an entry such as `/x/$ORIGIN/lib`
 path if a needed name with `$ORIGIN` does not start with `$ORIGIN/` or has another token.
 
 This check accepts the path with the prefix for every such file, and a bare `SRC` gives that path
-[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start, or its
-pack can fail with `unresolved dependencies`, because its libraries belong at paths without the
-prefix. If the loader there finds no copy of one, `pack`
+[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start, a
+library can fail to load, or the pack can fail with `unresolved dependencies`, because the libraries
+that the file needs belong at paths without the prefix. If the loader there finds no copy of one, `pack`
 [warns](platforms.md#pack-against-a-sysroot).
 
 <details markdown="1">
@@ -275,6 +275,17 @@ link in the image, `pack` makes it. `pack` warns if another file is at the path 
 knows the added library by its soname. For any other name, and always for musl, a search path must lead
 back to it.
 
+An added library can need another one that no search finds. In a glibc image, the pack still works if another
+`--add-binary` library has that soname, or loads such a library, with the versions that are needed. `pack`
+then warns that a program can open the first one only after the other. The pack fails if `pack` finds no such
+order, as when each of the two needs the other one first. A file that `dlopen` refuses, such as a static
+program or a library linked with `-z nodlopen`, does not count. In a musl image the pack always fails,
+because musl does not look at the soname.
+
+A `DST` through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, can give the
+image a second copy of a library that it already has. `pack` warns if a program can load both. Set `DST` to
+the path that the warning gives for it, and open the library there.
+
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:
 
@@ -283,8 +294,9 @@ the added library needs from the first of these that works:
 2. **What a search for the library alone finds.** `pack` then warns.
 3. **Copies that a program leads it to, but that lack a needed symbol version.** `pack` then warns.
 
-If none of them finds every library, the pack fails. `pack` does not accept a copy that would fail `--deny` or
-`--require`, or one at whose path you add another file with `--add-file` or `--add-binary`.
+If none of them finds every library, and no other added library brings what is missing, the pack fails.
+`pack` does not accept a copy that would fail `--deny` or `--require`, or one at whose path you add another
+file with `--add-file` or `--add-binary`.
 
 In a musl image, `pack` takes the libraries that the packed program leads the added library to, and also
 those that an `--add-binary` program leads it to. It leaves out copies of an `--add-binary` program that are not

@@ -182,9 +182,9 @@ It also does so if there is too little room for:
   and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
-A second run does not build or download the program of `pack go` or `pack github` again. That
-program has no such fallback. Without a writable `$TMPDIR` that [has room for it](reference.md#temporary-directories),
-the pack exits `1`.
+A second run does not build or download the program of `pack go` or `pack github` again. The program
+itself has no fallback to the output directory. Without a writable `$TMPDIR` that
+[has room for it](reference.md#temporary-directories), the pack exits `1`.
 
 </details>
 
@@ -511,8 +511,9 @@ For a glibc program, `pack` reads the versions that the program, each `--add-bin
 library need. It reads four kinds: `GLIBC_`, `GLIBCXX_` and `CXXABI_` (both of libstdc++), and `GCC_`
 (of libgcc_s). When the library in the image does not define a needed version, `pack` prints one
 warning for each object and each kind, with the highest missing version. If the image holds two copies
-of a library, `pack` checks each object against the copy that the loader gives it. A version that is
-needed only weakly does not count, because the program starts without it.
+of a library, `pack` checks each object against the copy that it found for that object. The loader in the
+image can take another one, and `pack` then warns if it can tell. A version that is needed only weakly
+does not count, because the program starts without it.
 
 </details>
 

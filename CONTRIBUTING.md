@@ -202,6 +202,9 @@ A change that breaks one of these is wrong, even with every test green:
   A further part of an existing case needs the changeset, a new row, and the text and the "Changed in" line of
   the case brought up to date.
 
+  Each use of the fix of a wrong exit `0` needs a `patch` changeset that names the old and the new code,
+  and an entry in [History of the exit codes](docs/reference.md#history-of-the-exit-codes).
+
 ## Making a change
 
 1. **Fork the repo and branch from `main`.** All PRs target `main`. Use a short prefixed name

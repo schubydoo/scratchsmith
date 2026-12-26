@@ -49,8 +49,8 @@ pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
 
 // The most directories that all of an image's layers may make for whiteouts alone. No image needs more
-// than a few. Past it `unpack` makes none and warns, as an image with more unpacked before it made any
-// (TASK-1016).
+// than a few. Past it `unpack` makes none for the layer and warns, as an image with more unpacked before
+// it made any (TASK-1016).
 pub(super) const MAX_MARKER_DIRS: u64 = 100_000;
 
 // The most bytes of image paths that the setuid/setgid, held directory-mode, device and FIFO, hard

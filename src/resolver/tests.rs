@@ -781,6 +781,7 @@ pub(super) fn elf(
         loader_name: None,
         e_type: goblin::elf::header::ET_DYN,
         pie: false,
+        no_open: false,
         libc: None,
     }
 }

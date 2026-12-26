@@ -14,11 +14,11 @@
 
 mod musl;
 
-pub(crate) use self::musl::MuslOpener;
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
 };
+pub(crate) use self::musl::{musl_image_dirs, musl_lists, other_token, MuslOpener};
 
 use self::musl::{resolve_musl, MuslStart};
 use crate::display::{escape_for_display, printable, quoted};
@@ -50,6 +50,7 @@ pub enum Linking {
 /// precedence and scope, and conflating them is the classic resolution bug —
 /// RUNPATH is not inherited by a library's own dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Each is a fact of its own.
 pub struct ElfInfo {
     /// Program interpreter (`PT_INTERP`) — the dynamic loader. Absent for static
     /// binaries and shared objects. Not listed in `DT_NEEDED`, so it must be staged
@@ -80,6 +81,8 @@ pub struct ElfInfo {
     pub e_type: u16,
     /// `DF_1_PIE`, the mark of a position-independent program, which glibc's `dlopen` refuses.
     pub pie: bool,
+    /// `DF_1_NOOPEN` (`-z nodlopen`), which glibc's `dlopen` refuses too.
+    pub no_open: bool,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -359,7 +362,7 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 // `parse_elf_info`, and with `with_versions` the symbol versions from the same parse. A version
 // list that `symbol_versions` refuses reads as none, as pack's own read of it did (TASK-455).
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
-    use goblin::elf::dynamic::{DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
+    use goblin::elf::dynamic::{DF_1_NOOPEN, DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
     if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
         return Err(TwoReadings(why).into());
@@ -393,6 +396,7 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
     let loader_name = elf
         .loader_name()
         .map(|name| OsStr::from_bytes(&name[..name.len().min(NAME_MAX + 1)]).to_owned());
+    let flags_1 = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
     let info = ElfInfo {
         interpreter,
         loader_name,
@@ -404,10 +408,8 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         machine: elf.header.e_machine,
         uses_dlopen: references_dlopen(&elf),
         e_type: elf.header.e_type,
-        pie: elf
-            .dynamic
-            .as_ref()
-            .is_some_and(|d| d.info.flags_1 & DF_1_PIE != 0),
+        pie: flags_1 & DF_1_PIE != 0,
+        no_open: flags_1 & DF_1_NOOPEN != 0,
         libc: libc_kind(&elf),
     };
     let other_loads = other_loads_of(&elf);
@@ -2345,12 +2347,19 @@ impl Opener {
         })
     }
 
-    /// Resolve `library`, which the program opens by its path.
+    /// Resolve `library`, which the program opens by its path after others, so that each name of `loaded`
+    /// needs no search. The result does not have the files of `staged` as libraries.
     ///
     /// # Errors
     ///
     /// Fails as [`resolve_with`] does.
-    pub(crate) fn resolve(&self, library: &StartFile, sysroot: &Sysroot) -> Result<Resolution> {
+    pub(crate) fn resolve(
+        &self,
+        library: &StartFile,
+        sysroot: &Sysroot,
+        loaded: &HashMap<String, PathBuf>,
+        staged: &HashSet<PathBuf>,
+    ) -> Result<Resolution> {
         let once = started(library);
         crate::verbose::line(|| {
             let (library, program) = (library.path.display(), self.program.display());
@@ -2363,10 +2372,15 @@ impl Opener {
         };
         let how = (library.keeps_host_dir, false, Order::AsLoaded);
         let root = (library.path.as_path(), &info, info.needed.len());
-        let start = LoadedAtStart {
+        let mut start = LoadedAtStart {
             own_name: OwnName::First,
+            staged: staged.clone(),
             ..self.at_start.clone()
         };
+        for (name, file) in loaded {
+            let known = start.loaded.entry(name.clone());
+            known.or_insert_with(|| file.clone());
+        }
         let walked = walk_glibc(root, how, sysroot, &[], start, &once)?;
         Ok(with_start(walked.0, library, &once))
     }
@@ -3805,6 +3819,8 @@ struct LoadedAtStart {
     // As in `Outside`.
     folders: HashSet<PathBuf>,
     own_name: OwnName,
+    // Files that the image gets in another way, so the walk does not take them.
+    staged: HashSet<PathBuf>,
 }
 
 // Whether the DT_SONAME of the root answers a need. glibc has loaded the root before what it needs, so
@@ -3967,6 +3983,7 @@ fn walk_glibc_once(
         inherited,
         folders,
         own_name,
+        staged,
     }: LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<Round> {
@@ -4020,7 +4037,7 @@ fn walk_glibc_once(
         root_info,
         libs: &libs,
         resolution,
-        visited: HashSet::from([root_path.to_path_buf()]),
+        visited: staged.into_iter().chain([root_path.into()]).collect(),
         taken: HashSet::new(),
         loaded,
         own_name,
@@ -4063,6 +4080,7 @@ fn walk_glibc_once(
             inherited,
             folders: outside.folders.clone(),
             own_name: OwnName::Unused,
+            staged: HashSet::new(),
         };
         (walk.finish(), at_start)
     });

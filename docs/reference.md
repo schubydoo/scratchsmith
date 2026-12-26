@@ -343,7 +343,8 @@ In 2.7.1 to 2.7.3, `graph` warned and exited `0` when a FIFO named with `--inclu
 Up to 2.7.6, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the program
 never started. From 2.7.7, they exit `1`:
 
-- docker or podman says that the container never started, and its command ended with a code other than `125`
+- docker or podman says that the container never started, before the 15 second limit, and its command
+  did not end with code `125`
 - the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
 - glibc's loader refused a library version, and more than 64 KiB of other messages followed
 
