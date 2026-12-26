@@ -672,7 +672,7 @@ details.
 
 </summary>
 
-Through 2.7.5, `--packages` with `--sysroot` had no limit. So a crafted package database under the root
+Through 2.7.5, this lookup had no limit on its time, memory or output. So a crafted package database under the root
 could hold the pack forever, and an `os-release` of any size was read into memory and copied to the image.
 
 Now the lookup has these limits:
@@ -686,6 +686,7 @@ Now the lookup has these limits:
 Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` key) fails the pack with
 exit `1`. Before, the pack did not end, or it exited `0`. The default and `report` warn, and the exit
 code stays `0`. To go around a limit, pack with `--packages none`.
+`report` does not read `os-release`, so it goes around that limit too.
 
 A valid root reaches a limit only with a far larger database than usual, or with an `os-release` far over
 the usual 1 KiB: a lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds. A lookup
@@ -904,7 +905,9 @@ So `--scan-fail-on` could pass without a check of them. Now such a pack with `--
 exits `1` before grype starts if the directory where you run `pack` holds an entry of any type at `dir:`
 plus the path of the output directory. For the output directory `/work/out`, that is `dir:/work/out`: a
 folder named `dir:`, with `work/out` in it. The message names the entry. Through 2.7.5, an entry added
-after that check still counted. Now it does not, with grype 0.104 or later.
+after that check still counted. Now `pack` names the tree to grype 0.104 or later in a form that such an
+entry does not change. Only after a failed run does it
+[try the older form](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself).
 
 No tool is known to make such an entry. If it is yours, rename the folder `dir:`, set `TMPDIR` to a
 writable directory with enough room, or run `pack` in another directory.
