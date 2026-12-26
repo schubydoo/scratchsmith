@@ -1265,8 +1265,8 @@ through Go's own resolver.</p>
 <p><strong>Confine the build.</strong> With <code>--cgo-confine</code> too, the kernel's Landlock limits the build:</p>
 <ul>
 <li>It reads only <code>/usr</code>, <code>/bin</code>, <code>/lib</code>, <code>/lib64</code>, the loader's library settings in <code>/etc</code>,
-  the Go root, the module cache, Go's checksum database files and its own temporary
-  directory.</li>
+  clang's settings in <code>/etc/clang</code> or a versioned folder such as <code>/etc/clang23</code>, the Go root, the
+  module cache, Go's checksum database files and its own temporary directory.</li>
 <li>It writes only <code>/dev/null</code> and that directory. It compiles everything again, without your
   build cache.</li>
 <li>It cannot connect out over plain TCP. A step before it, which is not confined and compiles

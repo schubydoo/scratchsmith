@@ -1566,6 +1566,11 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 <tbody>
 <tr>
 <td>2.7.7</td>
+<td>With <code>--sysroot</code>, <code>pack</code> finds <a href="../platforms/#packages-from-the-database-of-the-root">the rpm database of more roots</a>, such as a Rocky Linux 9 root on a Fedora or Ubuntu host. So <code>--scan-fail-on</code> also checks the packages of these roots</td>
+<td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.7</td>
 <td><a href="../check-image/#smoke-run-the-image"><code>--smoke</code></a> fails in <a href="../reference/#up-to-276-a-smoke-run-whose-program-never-started">three more cases</a> in which the program never started</td>
 <td>Fix what the messages in the error name</td>
 </tr>

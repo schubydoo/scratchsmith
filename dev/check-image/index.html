@@ -1818,6 +1818,8 @@ before. The scan did not see them.</p>
 <li>On a dpkg host, a file whose host path contains <code>*</code>, <code>?</code>, <code>[</code> or <code>\</code> is not in the list.
   <code>dpkg-query</code> reads those characters as a pattern, so scratchsmith does not ask about that
   path, and it prints a warning that names the file.</li>
+<li>If <code>dpkg-query</code> gives no usable name or architecture for an owner, or a name with a character such as
+  <code>_</code>, the pack warns, with the same exit code. The list, the SBOM and the scan then miss that package.</li>
 <li>Scratchsmith asks which package owns the path. It does not compare the file's contents with
   the package's. If a file on the host was replaced by hand, the report still names the package.</li>
 </ul>
@@ -1836,7 +1838,7 @@ before. The scan did not see them.</p>
 </tr>
 <tr>
 <td>An empty list</td>
-<td>The host was asked, and no package owns a bundled file</td>
+<td>The host was asked, and no package owns a bundled file, or a warning names the owner that is left out</td>
 </tr>
 <tr>
 <td><code>null</code></td>
@@ -1868,7 +1870,7 @@ Without it, a scanner cannot match a package to an advisory.</p>
 </tr>
 <tr>
 <td>rpm (Fedora, RHEL and their relatives)</td>
-<td>One rpm database that holds only the owning packages, at the host's database path</td>
+<td>One rpm database that holds only the owning packages, at the path that this host's <code>rpm</code> uses. With <code>--sysroot</code>, it is at <code>/var/lib/rpm</code> unless that path is <code>/usr/lib/sysimage/rpm</code></td>
 </tr>
 </tbody>
 </table>
@@ -1914,6 +1916,10 @@ Without it, a scanner cannot match a package to an advisory.</p>
   <code>sbom</code> or <code>image</code> that you set then fails the pack, and the error says which output to
   remove. The default <code>sbom</code> leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.</li>
+<li>A link or a file in place of <code>/etc</code> or of a parent directory of the rpm records also fails the default.
+  With <code>--sysroot</code>, the default gives that warning instead if the root's database is at another path than
+  this host's <code>rpm</code> uses. For the rpm records, it also does if the host's path is neither <code>/var/lib/rpm</code>
+  nor <code>/usr/lib/sysimage/rpm</code>, as on Ubuntu.</li>
 </ul>
 </details>
 <details>

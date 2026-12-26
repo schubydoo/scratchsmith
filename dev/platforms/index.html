@@ -1293,6 +1293,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <ul>
 <li>The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
   message names the one to install.</li>
+<li>An rpm database is read from the path that this host's <code>rpm</code> uses (in your home on Ubuntu), or
+  else from <code>/var/lib/rpm</code> or <code>/usr/lib/sysimage/rpm</code> under <code>DIR</code>.</li>
 <li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
   <code>sbom</code> or <code>image</code> fails the pack.</li>
 <li>The tool never opens the database under <code>DIR</code>. Scratchsmith copies the files that the tool needs
