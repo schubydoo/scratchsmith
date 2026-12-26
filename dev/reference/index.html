@@ -744,10 +744,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-smoke-run-that-nerdctl-ends-with-exit-code-1" class="md-nav__link">
+  <a href="#a-smoke-run-whose-container-never-started" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A smoke run that nerdctl ends with exit code 1
+        A smoke run whose container never started
       
     </span>
   </a>
@@ -842,6 +842,17 @@
     <span class="md-ellipsis">
       
         2.7.1 to 2.7.3: a FIFO that graph refuses
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#up-to-276-a-smoke-run-whose-program-never-started" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.7.6: a smoke run whose program never started
       
     </span>
   </a>
@@ -1305,10 +1316,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-smoke-run-that-nerdctl-ends-with-exit-code-1" class="md-nav__link">
+  <a href="#a-smoke-run-whose-container-never-started" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A smoke run that nerdctl ends with exit code 1
+        A smoke run whose container never started
       
     </span>
   </a>
@@ -1403,6 +1414,17 @@
     <span class="md-ellipsis">
       
         2.7.1 to 2.7.3: a FIFO that graph refuses
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#up-to-276-a-smoke-run-whose-program-never-started" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Up to 2.7.6: a smoke run whose program never started
       
     </span>
   </a>
@@ -1665,7 +1687,8 @@ the same between releases. Four of its rules matter for a script:</p>
   or change the terminal. Some warnings go only to standard error,
   such as those of a <code>--smoke</code> run, those about the <code>--output</code> directory, the one about too little
   room for syft and grype, and some deprecations.</li>
-<li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, otherwise null.</li>
+<li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, also when a warning says that the program may not have
+  run, otherwise null.</li>
 <li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
 <li><code>scan</code>: with <code>--scan</code>, the finding counts <code>critical</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>negligible</code>,
   <code>unknown</code> and <code>total</code>. Otherwise null.</li>
@@ -1812,9 +1835,11 @@ container, the kernel drops that signal. There, scratchsmith exits <code>128</co
 that the contract promises.</p>
 <p><a href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool">How scratchsmith passes a signal on to a running tool</a>
 says what the running tool gets.</p>
-<h3 id="a-smoke-run-that-nerdctl-ends-with-exit-code-1">A smoke run that nerdctl ends with exit code 1<a class="headerlink" href="#a-smoke-run-that-nerdctl-ends-with-exit-code-1" title="Permanent link">&para;</a></h3>
-<p>From 2.7.0, a <code>pack --smoke --runtime nerdctl</code> run that nerdctl ends with exit code <code>1</code> exits <code>1</code> if
-nerdctl's messages show that the container never started.
+<h3 id="a-smoke-run-whose-container-never-started">A smoke run whose container never started<a class="headerlink" href="#a-smoke-run-whose-container-never-started" title="Permanent link">&para;</a></h3>
+<p><a id="a-smoke-run-that-nerdctl-ends-with-exit-code-1"></a>
+<code>pack --smoke</code> exits <code>1</code> if the engine says that the container never started. nerdctl has this rule from
+2.7.0, docker and podman from 2.7.7. Two cases only warn: a run that ends with exit code <code>125</code>,
+<a href="../deprecations/#smoke-exit-125">until 3.0</a>, and a container that has not started after 15 seconds.
 <a href="../check-image/#smoke-run-the-image">Smoke-run the image</a> has the other results of a smoke run.</p>
 <h2 id="history-of-the-exit-codes">History of the exit codes<a class="headerlink" href="#history-of-the-exit-codes" title="Permanent link">&para;</a></h2>
 <p>These releases changed an exit code or fixed one. The "wrong-exit-<code>0</code> rule" is
@@ -1873,7 +1898,7 @@ its report. From 2.6.5, such a run exits <code>1</code>. This shipped as a fix u
 <p>Up to 2.6.5, <code>pack --smoke --runtime nerdctl</code> could print <code>smoke-run ok</code> and exit <code>0</code> although
 nerdctl never started the container, as with <code>--user</code> and a name that the image does not have.
 nerdctl exits <code>1</code> for its own failure, and scratchsmith read that as the program's exit code. From
-2.7.0, <a href="#a-smoke-run-that-nerdctl-ends-with-exit-code-1">the rule above</a> holds, and such a run exits <code>1</code>.
+2.7.0, <a href="#a-smoke-run-whose-container-never-started">the rule above</a> holds, and such a run exits <code>1</code>.
 This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </details>
 <details>
@@ -1882,6 +1907,19 @@ This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </summary>
 <p>In 2.7.1 to 2.7.3, <code>graph</code> warned and exited <code>0</code> when a FIFO named with <code>--include</code> gave more than
 256 MiB or a damaged ELF. From 2.7.4 it exits <code>1</code>, as in 2.0.0 to 2.7.0.</p>
+</details>
+<details>
+<summary>
+<h3 id="up-to-276-a-smoke-run-whose-program-never-started">Up to 2.7.6: a smoke run whose program never started<a class="headerlink" href="#up-to-276-a-smoke-run-whose-program-never-started" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Up to 2.7.6, <code>pack --smoke</code> could print <code>smoke-run ok</code> and exit <code>0</code> in these cases, although the program
+never started. From 2.7.7, they exit <code>1</code>:</p>
+<ul>
+<li>docker or podman says that the container never started, and its command ended with a code other than <code>125</code></li>
+<li>the kernel refused the entrypoint with <code>exec format error</code>, in an image for the host's architecture</li>
+<li>glibc's loader refused a library version, and more than 64 KiB of other messages followed</li>
+</ul>
+<p>This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 </details>
 <h2 id="how-scratchsmith-escapes-a-path-in-its-messages">How scratchsmith escapes a path in its messages<a class="headerlink" href="#how-scratchsmith-escapes-a-path-in-its-messages" title="Permanent link">&para;</a></h2>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings. This includes a
@@ -2013,8 +2051,8 @@ names and that configuration, which can include a secret, such as a database URL
 <code>verify</code>, <code>rpmdb</code> (for the rpm package records), <code>rpm</code> and <code>dpkg-query</code> on the copy of a <code>--sysroot</code>
 root's database, the <code>go install</code> of <code>pack go</code> and each hook run in a process group of their own. So a
 terminal's Ctrl-C does not reach them directly.</p>
-<p>The following runs do not end with scratchsmith: <code>strip</code>, <code>upx</code>, <code>localedef</code>, the engine's load, <code>rpm</code> and
-<code>dpkg-query</code> on the host's own database, a registry's credential helper, and short checks such as
+<p>The following runs do not end with scratchsmith: <code>strip</code>, <code>upx</code>, <code>localedef</code>, the engine's load without
+<code>--smoke</code>, <code>rpm</code> and <code>dpkg-query</code> on the host's own database, a registry's credential helper, and short checks such as
 <code>go env</code>. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\, reaches
 them, but scratchsmith passes none on.</p>
 <p>scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
@@ -2028,8 +2066,9 @@ or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. 
 that <code>kill</code> sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the
 2 seconds.</p>
 <p>The container engine's command of a <code>--smoke</code> run shares the process group too, and gets the same
-signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
-it with <code>rm -f</code> before it ends.</p>
+signals and the same 2 seconds. So does the engine's <code>load</code> before such a run. The container belongs to
+the engine, so scratchsmith then removes it with <code>rm -f</code>, and the image's second name with <code>rmi</code>,
+before it ends.</p>
 <p>Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
 <code>cosign sign</code> or <code>strip</code>. The container of a <code>--smoke</code> run goes on, and its program can get the
 Ctrl-Z from the engine. A tool in a process group of its own runs on. But a tool whose output
@@ -2043,9 +2082,10 @@ go on until they finish, unless the runner's end-of-job cleanup stops them first
 runs above that do not end with scratchsmith. A process that a killed tool started runs on until it finishes. The kernel does not kill <code>rpmdb --exportdb</code> on the
 host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks.
 It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
-kill the engine's command of a <code>--smoke</code> run, and nothing removes the container. Its name starts
+kill the engine's command of a <code>--smoke</code> run or the <code>load</code> before it, and nothing removes the container. Its name starts
 with <code>scratchsmith-smoke-</code>, so <code>docker ps -a --filter name=scratchsmith-smoke-</code> finds it, and
-<code>docker rm -f</code> with that name removes it.</p>
+<code>docker rm -f</code> with that name removes it. The image can keep its second name too:
+<code>docker images localhost/scratchsmith-smoke</code> finds it, and <code>docker rmi</code> with that name and tag removes it.</p>
 <p>scratchsmith can be PID 1 in a container, as in the toolbox image started by <code>docker run</code> without
 <code>--init</code>. There the kernel does not let it end by its own signal. Once a tool or hook has started,
 it exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM. Ctrl-Z
