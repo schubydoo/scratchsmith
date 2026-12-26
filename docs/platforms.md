@@ -62,7 +62,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **A library that the loader misses.** A program can name a library or its directory by a path with
   the `DIR` prefix, which the image does not have. If the image's loader then finds no copy of the
   library, `pack` warns and names the `--add-file` to add. If the loader finds the copy of another
-  program in the image instead, `pack` warns too.
+  program in the image instead, `pack` warns too. For a glibc program, it also gives both warnings
+  without `--sysroot`.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release

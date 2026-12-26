@@ -29,6 +29,13 @@ const FLAG_ELF_LIBC6: i32 = 0x0003;
 const FLAG_X8664_LIB64: i32 = 0x0300;
 const FLAG_X8664_LIBX32: i32 = 0x0800;
 const FLAG_AARCH64_LIB64: i32 = 0x0a00;
+const FLAG_ARM_LIBHF: i32 = 0x0900;
+const FLAG_ARM_LIBSF: i32 = 0x0b00;
+// The ABI of a 32-bit Arm file, in its `e_flags`.
+const EF_ARM_EABIMASK: u32 = 0xff00_0000;
+const EF_ARM_EABI_VER5: u32 = 0x0500_0000;
+const EF_ARM_ABI_FLOAT_SOFT: u32 = 0x200;
+const EF_ARM_ABI_FLOAT_HARD: u32 = 0x400;
 
 /// One cache entry: ld.so looks up `soname` and opens `path` (an image path).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,9 +51,10 @@ impl Entry {
         Path::new(std::ffi::OsStr::from_bytes(&self.path)).parent()
     }
 
-    // Whether a loader for `machine` takes the entry. Only a scan for x86_64 tells types apart.
+    // Whether a loader for `machine` takes the entry. A scan for another machine than those of
+    // `target` tells no types apart.
     fn fits(&self, machine: u16) -> bool {
-        machine != EM_X86_64 || self.flags == FLAG_ELF_LIBC6 | FLAG_X8664_LIB64
+        target(machine).is_none_or(|(flags, ..)| self.flags == flags)
     }
 }
 
@@ -104,14 +112,7 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
         conf_dirs,
         triplet,
         signed,
-        // The ldconfig of x86_64 takes the three x86 ABIs. Most others do not check the machine.
-        |elf| match (elf.header.e_machine, elf.is_64) {
-            _ if machine != EM_X86_64 => Some(FLAG_ELF_LIBC6),
-            (EM_386, false) => Some(FLAG_ELF_LIBC6),
-            (EM_X86_64, true) => Some(FLAG_ELF_LIBC6 | FLAG_X8664_LIB64),
-            (EM_X86_64, false) => Some(FLAG_ELF_LIBC6 | FLAG_X8664_LIBX32),
-            _ => None,
-        },
+        |elf| host_flags(machine, elf),
         |root, dir, name, soname| match link_soname(root, dir, name, soname) {
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
@@ -122,8 +123,31 @@ pub(crate) fn link_sonames(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> 
             made => made,
         },
     )?;
-    scan.mixed &= machine == EM_X86_64;
+    scan.mixed &= target(machine).is_some();
     Ok(scan)
+}
+
+// The flags that the ldconfig of a `machine` host gives a library, or `None` if it takes none such.
+// That of x86_64 takes the three x86 ABIs. Most others do not check the machine, and that of arm64
+// tells only the class and the 32-bit Arm ABI apart.
+fn host_flags(machine: u16, elf: &Elf) -> Option<i32> {
+    let abi = match (machine, elf.is_64) {
+        (EM_X86_64, wide) => match (elf.header.e_machine, wide) {
+            (EM_386, false) => 0,
+            (EM_X86_64, true) => FLAG_X8664_LIB64,
+            (EM_X86_64, false) => FLAG_X8664_LIBX32,
+            _ => return None,
+        },
+        (EM_AARCH64, true) => FLAG_AARCH64_LIB64,
+        (EM_AARCH64, false) => match elf.header.e_flags {
+            f if f & EF_ARM_EABIMASK != EF_ARM_EABI_VER5 => 0,
+            f if f & EF_ARM_ABI_FLOAT_HARD != 0 => FLAG_ARM_LIBHF,
+            f if f & EF_ARM_ABI_FLOAT_SOFT != 0 => FLAG_ARM_LIBSF,
+            _ => 0,
+        },
+        _ => 0,
+    };
+    Some(FLAG_ELF_LIBC6 | abi)
 }
 
 /// The entries of `build`, in cache order. Like `build`, it leaves out an entry that leads to a file
@@ -176,7 +200,8 @@ fn positions(dirs: &[PathBuf]) -> HashMap<&Path, usize> {
 /// The libraries that a scan found.
 pub(crate) struct Scan {
     /// In the order of the directories. The flags are those of the file that the path leads to, or 0
-    /// for a file that the scan does not take. For a host other than `x86_64`, they name no type.
+    /// for a file that the scan does not take. For a host other than `x86_64` and `aarch64`, they name
+    /// no type.
     pub(crate) entries: Vec<Entry>,
     /// Whether a soname in one directory has files of two types, or its name is held by a file of
     /// another kind. False if the flags name no type.
@@ -904,25 +929,14 @@ pub(crate) fn search_order<'a>(
     order
 }
 
-/// The path that a loader for `machine` takes for each soname of `entries`, which are in the order
-/// of the cache.
-pub(crate) fn taken(entries: &[Entry], machine: u16) -> HashMap<&[u8], &Path> {
-    let mut taken = HashMap::new();
-    for e in entries.iter().filter(|e| e.fits(machine)) {
-        let path = Path::new(std::ffi::OsStr::from_bytes(&e.path));
-        taken.entry(&e.soname[..]).or_insert(path);
-    }
-    taken
-}
-
 /// Set the type of each entry of `cache`, which the host's `ldconfig` wrote, to that of the file its
 /// path leads to, as `entries` from [`link_sonames`] say it. For libraries of two types with one soname
 /// in one directory, `ldconfig` records the type of the one that the file system lists first.
 ///
 /// # Errors
 ///
-/// Fails if `cache` is not a new-format cache.
-pub(crate) fn set_types(cache: &mut [u8], entries: &[Entry]) -> Result<()> {
+/// Fails if `cache` is not a new-format cache, or if it would pass 4 GiB.
+pub(crate) fn set_types(cache: &mut Vec<u8>, entries: &[Entry]) -> Result<()> {
     let known: HashMap<&[u8], (usize, i32)> = entries
         .iter()
         .enumerate()
@@ -960,6 +974,23 @@ pub(crate) fn set_types(cache: &mut [u8], entries: &[Entry]) -> Result<()> {
     });
     for (to, (_, _, row)) in table.as_chunks_mut::<ENTRY>().0.iter_mut().zip(&rows) {
         *to = *row;
+    }
+    // ldconfig before glibc 2.33, which writes no extension, puts the strings in the order that its own
+    // types gave the entries, so they go in the new order too. A later one sorts them.
+    if cache[32..36] == [0; 4] {
+        let strings = HEADER + rows.len() * ENTRY;
+        cache.truncate(strings);
+        for (row, (e, ..)) in rows.iter().enumerate() {
+            for (field, text) in [(4, &e.soname), (8, &e.path)] {
+                let at = word(cache.len())?.to_le_bytes();
+                let field = HEADER + row * ENTRY + field;
+                cache[field..field + 4].copy_from_slice(&at);
+                cache.extend_from_slice(text);
+                cache.push(0);
+            }
+        }
+        let len = word(cache.len() - strings)?.to_le_bytes();
+        cache[24..28].copy_from_slice(&len);
     }
     Ok(())
 }
@@ -1063,11 +1094,14 @@ pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
     (at(a, i) - at(b, j)).cmp(&0)
 }
 
+// The format holds each offset and count in 32 bits.
+fn word(n: usize) -> Result<u32> {
+    u32::try_from(n).context("the loader cache is larger than 4 GiB")
+}
+
 /// The cache file: header, entries, then the string table they point into. String offsets
 /// count from the start of the file. No extension directory (offset 0), which ld.so allows.
 pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
-    // The format holds each offset and count in 32 bits.
-    let word = |n: usize| u32::try_from(n).context("the loader cache is larger than 4 GiB");
     let str_offset = HEADER + entries.len() * ENTRY;
     let mut strings: Vec<u8> = Vec::new();
     let mut intern = |s: &[u8]| -> Result<u32> {
@@ -1491,6 +1525,19 @@ pub(crate) mod tests {
             let mut cache = encode(&written).unwrap();
             set_types(&mut cache, &found).unwrap();
             assert_eq!(parse(&cache).unwrap(), want, "{recorded}");
+            // The bytes too, and they are those of `encode`.
+            assert_eq!(cache, encode(&want).unwrap(), "{recorded}");
+            // A cache with an extension keeps all that follows the table.
+            let mut cache = encode(&written).unwrap();
+            let end = u32::try_from(cache.len()).unwrap();
+            cache[32..36].copy_from_slice(&end.to_le_bytes());
+            cache.extend_from_slice(b"an extension");
+            let rest = cache[HEADER + want.len() * ENTRY..].to_vec();
+            let header = cache[..HEADER].to_vec();
+            set_types(&mut cache, &found).unwrap();
+            assert_eq!(parse(&cache).unwrap(), want, "{recorded}");
+            assert_eq!(cache[..HEADER], header);
+            assert_eq!(cache[HEADER + want.len() * ENTRY..], rest);
         }
         assert!(set_types(&mut b"ld.so-1.7.0".to_vec(), &found).is_err());
     }
@@ -1592,8 +1639,6 @@ pub(crate) mod tests {
             entry("libz.so.1", "/usr/lib", 0x0303),
         ];
         assert_eq!(order(&types, &[("libz.so.1", "/usr/lib")]), sorted);
-        let path = taken(&types, EM_X86_64)[&b"libz.so.1"[..]];
-        assert_eq!(path, Path::new("/usr/lib/libz.so.1"));
     }
 
     // Each directory must go before the one that sorts before it, so the order turns around, whichever
@@ -1618,8 +1663,9 @@ pub(crate) mod tests {
 
     // The ldconfig of another host writes types that this scan does not know, so they must stay.
     #[test]
-    fn only_a_scan_for_x86_64_corrects_the_types_of_ldconfig() {
-        for (machine, mixed) in [(EM_X86_64, true), (EM_AARCH64, false)] {
+    fn only_a_scan_for_a_known_host_corrects_the_types_of_ldconfig() {
+        let other = goblin::elf::header::EM_NONE;
+        for (machine, mixed) in [(EM_X86_64, true), (EM_AARCH64, true), (other, false)] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
             put(root, "/a/libz.so.1", b"\x7fELF of another kind");
@@ -1631,6 +1677,59 @@ pub(crate) mod tests {
             put(root, "/a/libq.so.1", &tiny_dso(machine, Some("libq.so.1")));
             let scan = link_sonames(root, &["/a".into()], machine).unwrap();
             assert_eq!(scan.mixed, mixed, "{machine}");
+        }
+    }
+
+    // The types that the ldconfig of arm64 records: it reads the class and the 32-bit Arm ABI, and no
+    // machine.
+    #[test]
+    fn a_scan_for_arm64_gives_the_types_of_its_ldconfig() {
+        use goblin::elf::header::{EM_ARM, EM_RISCV};
+        let arm = |e_flags: u32| {
+            let mut bytes = dso32_bytes(EM_ARM, "libz.so.1");
+            bytes[36..40].copy_from_slice(&e_flags.to_le_bytes());
+            bytes
+        };
+        for (bytes, flags) in [
+            (tiny_dso(EM_AARCH64, Some("libz.so.1")), 0x0a03),
+            (tiny_dso(EM_RISCV, Some("libz.so.1")), 0x0a03),
+            (arm(0x0500_0400), 0x0903),
+            (arm(0x0500_0200), 0x0b03),
+            (arm(0x0500_0000), 0x0003),
+            (arm(0x0400_0400), 0x0003),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            put(tmp.path(), "/a/libz.so.1.0", &bytes);
+            let scan = link_sonames(tmp.path(), &["/a".into()], EM_AARCH64).unwrap();
+            assert_eq!(scan.entries, [entry("libz.so.1", "/a", flags)]);
+            assert!(!scan.mixed);
+        }
+    }
+
+    // On an arm64 host, a soname that a 32-bit and a 64-bit library share gets the type of the file that
+    // its link leads to, whatever type ldconfig recorded, and only the 64-bit copy counts for the order.
+    #[test]
+    fn an_arm64_soname_of_two_types_gets_the_type_of_its_file() {
+        let wide = tiny_dso(EM_AARCH64, Some("libz.so.1"));
+        let narrow = dso32_bytes(goblin::elf::header::EM_ARM, "libz.so.1");
+        for (old, new, flags) in [(&wide, &narrow, 0x0003), (&narrow, &wide, 0x0a03)] {
+            let tmp = tempfile::tempdir().unwrap();
+            put(tmp.path(), "/a/libz.so.1.0", old);
+            put(tmp.path(), "/a/libz.so.1.2", new);
+            put(tmp.path(), "/b/libz.so.1", &wide);
+            let dirs = ["/a", "/b"].map(PathBuf::from);
+            assert!(link_sonames(tmp.path(), &dirs, EM_AARCH64).unwrap().mixed);
+            for types in [[0x0003, 0x0a03], [0x0a03, 0x0003], [0x0a03, 0x0a03]] {
+                let wishes = [("libz.so.1", Path::new("/b"))];
+                let made = host_cache(tmp.path(), &dirs, EM_AARCH64, &wishes, &types).unwrap();
+                let (a, b) = (
+                    entry("libz.so.1", "/a", flags),
+                    entry("libz.so.1", "/b", 0x0a03),
+                );
+                assert_eq!(parse(&made.cache).unwrap(), [b, a]);
+                let moved = flags == 0x0a03;
+                assert_eq!(made.order[0], Path::new(if moved { "/b" } else { "/a" }));
+            }
         }
     }
 
