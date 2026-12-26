@@ -1114,7 +1114,8 @@ the script cannot change what the job runs:</p>
 <li>Without cosign, the script warns and verifies only the SHA-256.</li>
 <li>With cosign installed, a missing signature bundle stops the install. The
   <code>INSECURE_ALLOW_MISSING_SIGNATURE=1</code> env var installs anyway and verifies only the SHA-256.</li>
-<li>A signature that fails to verify still stops the install.</li>
+<li>A signature that fails to verify still stops the install. If <code>TUF_MIRROR</code> or <code>TUF_ROOT</code> is set and
+  does not work, a good release fails too, and the script names the variable.</li>
 </ul>
 <p>If a download stalls for 30 seconds, the script stops with an error. It does not retry. That limit
 needs curl, or a wget that takes <code>-T</code>. A BusyBox wget that was built with no timeout feature can
