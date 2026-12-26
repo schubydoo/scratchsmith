@@ -1037,7 +1037,7 @@ struct Misfit {
 struct Misread {
     // The directories that have the library, as the image names them.
     dirs: Vec<PathBuf>,
-    // The longest one that musl opens the library in.
+    // The most bytes of a directory that musl opens the library in.
     max: usize,
     warning: String,
 }

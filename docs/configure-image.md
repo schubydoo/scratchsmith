@@ -286,7 +286,7 @@ In a musl image, `pack` takes the libraries that the packed program leads the ad
 those that an `--add-binary` program leads it to. It leaves out copies of an `--add-binary` program that are not
 complete, that bring a warning, or that `pack` does not accept. If the packed program does not lead the library
 to all that it needs, and all complete copies bring a warning or are not accepted, `pack` takes those of one
-program. If no copies are complete, the pack fails.
+program, and fails if it does not accept them. If no copies are complete, the pack fails too.
 
 A library that also names a loader, such as `libcap.so.2`, can start as a program. So the image also has what
 it needs to start, and the pack fails if a search for the library alone does not find all of that. A

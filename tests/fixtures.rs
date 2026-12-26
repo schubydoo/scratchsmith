@@ -2675,8 +2675,8 @@ fn an_added_musl_library_that_starts_must_find_its_libraries_alone() {
     assert_eq!(code, Some(1), "{stderr}");
     let missing = "unresolved dependencies: \"libdep.so\"";
     assert!(stderr.contains(missing), "{stderr}");
-    let (code, stderr, has_own) = pack("alone");
-    assert_eq!((code, has_own), (Some(0), true), "{stderr}");
+    let (code, stderr, has_dep) = pack("alone");
+    assert_eq!((code, has_dep), (Some(0), true), "{stderr}");
 }
 
 // TASK-705: the other direction. A musl library needs `libc.so`, which on a glibc host is a linker
