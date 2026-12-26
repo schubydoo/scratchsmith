@@ -1212,12 +1212,15 @@ pub fn stage_records_in(
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
             // A scanner looks for the database of a root only where distributions keep it. The path
-            // of this host's rpm can be in the user's home, as on Ubuntu 24.04.
+            // of this host's rpm can be in the user's home, as on Ubuntu.
             let known = RPM_DB_DIRS.map(|dir| rootfs.join(dir));
             let db_dir = if crate::resolver::is_host(root) || known.contains(&db_dir) {
                 db_dir
             } else {
-                rootfs.join(RPM_DB_DIRS[0])
+                let dir = rootfs.join(RPM_DB_DIRS[0]);
+                // The user did not choose this path, so what a file there blocks is only the records.
+                dirs_free(rootfs, &dir).map_err(skipped)?;
+                dir
             };
             create_dirs(rootfs, &db_dir, &mut staged.dirs)?;
             for (name, bytes) in files {
@@ -1319,6 +1322,33 @@ fn write_record(path: &Path, image: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
+fn through_a_link(path: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "cannot record packages: {} is a symlink in the staged tree, and writing through it would \
+         leave the image",
+        crate::display::printable(path)
+    )
+}
+
+// Whether `dir` is, or can become, a directory in the staged tree with no link on the way.
+fn dirs_free(rootfs: &Path, dir: &Path) -> Result<()> {
+    let mut walked = rootfs.to_path_buf();
+    for part in dir.strip_prefix(rootfs).unwrap_or(dir).components() {
+        walked.push(part);
+        match walked.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => return Err(through_a_link(&walked)),
+            Ok(meta) if !meta.is_dir() => bail!(
+                "cannot record packages: {} is a file in the staged tree, and the package records \
+                 need a directory there",
+                crate::display::printable(&walked)
+            ),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 // Create `dir` and record each directory that did not exist before, so a later removal takes
 // away exactly what this call added.
 //
@@ -1331,11 +1361,7 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
     for part in relative.components() {
         walked.push(part);
         if walked.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-            bail!(
-                "cannot record packages: {} is a symlink in the staged tree, and writing \
-                 through it would leave the image",
-                crate::display::printable(&walked)
-            );
+            return Err(through_a_link(&walked));
         }
         if !walked.exists() {
             std::fs::create_dir(&walked)

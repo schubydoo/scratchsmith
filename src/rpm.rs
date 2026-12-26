@@ -76,9 +76,10 @@ pub(crate) fn contents(from: Source) -> Result<Contents> {
     }
 }
 
-/// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
-/// `--sysroot` root is read, and where `rpmdb --importdb --root` puts one. `None` when there
-/// is no working rpm, or when rpm answers a path that is not absolute.
+/// The host rpm's database directory (`%{_dbpath}`) under `root`: where this host's rpm looks for a
+/// database, and where `rpmdb --importdb --root` puts one. A `--sysroot` root can keep its own at
+/// another path. `None` when there is no working rpm, or when rpm answers a path that is not
+/// absolute.
 #[must_use]
 pub fn db_dir_in(root: &Path) -> Option<PathBuf> {
     let db = db_path()?;

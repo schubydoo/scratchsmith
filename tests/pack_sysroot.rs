@@ -17,7 +17,7 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_rpm, fake_tools, glibc_fixture, skip_optional, skip_required,
-    small_fixture, small_program, with_small_tmpdir,
+    small_fixture, small_program, with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -974,6 +974,42 @@ fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
             assert_eq!(there, dir == in_image, "{host_path}: {dir}");
         }
         assert!(!out.join("home").exists(), "{host_path}");
+    }
+
+    // An added link or file on the way to that path: the default goes on without the records.
+    fake_tools(&base, &[("syft", FAKE_SYFT)]);
+    std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
+    std::fs::write(base.join("file"), "x").unwrap();
+    for (i, (kind, at)) in ["link", "file"]
+        .into_iter()
+        .flat_map(|kind| ["/var", "/var/lib", "/var/lib/rpm"].map(|at| (kind, at)))
+        .enumerate()
+    {
+        let packed = |name: &str, extra: &[&str]| {
+            rpm.command()
+                .env("FAKE_DB", "/home/me/.rpmdb")
+                // Where `--sbom` writes its file.
+                .current_dir(&base)
+                .args(["pack", "--no-build", "--symlinks", "preserve", "--add-file"])
+                .arg(format!("{}:{at}", base.join(kind).display()))
+                .args(extra)
+                .arg("--sbom")
+                .args([Path::new("--sysroot"), &root, Path::new("-o")])
+                .args([&base.join(format!("{name}{i}")), &bin])
+                .output()
+                .unwrap()
+        };
+        let default = packed("default", &[]);
+        let stderr = String::from_utf8_lossy(&default.stderr);
+        assert!(default.status.success(), "{kind} {at}: {stderr}");
+        let report = String::from_utf8_lossy(&default.stdout);
+        let warned = report.contains("the SBOM and the scan see no package records");
+        assert!(warned && report.contains(at), "{kind} {at}: {report}");
+        let explicit = packed("explicit", &["--packages", "sbom"]);
+        let stderr = String::from_utf8_lossy(&explicit.stderr);
+        assert_eq!(explicit.status.code(), Some(1), "{kind} {at}: {stderr}");
+        let way_out = stderr.contains("Remove sbom from --packages");
+        assert!(way_out, "{kind} {at}: {stderr}");
     }
 }
 

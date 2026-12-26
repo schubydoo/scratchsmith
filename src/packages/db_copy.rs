@@ -152,7 +152,7 @@ impl DbCopy {
     }
 
     /// Move the files of `dir`, a directory under `root`, to `path`, where this host's rpm looks for a
-    /// database. That can be in the user's home, as on Ubuntu 24.04.
+    /// database. That can be in the user's home, as on Ubuntu.
     pub(super) fn moved_to(self, root: &Path, dir: &Path, path: &Path) -> Result<Self> {
         use std::path::Component;
         let now = self.root.join(dir.strip_prefix(root).unwrap_or(dir));
