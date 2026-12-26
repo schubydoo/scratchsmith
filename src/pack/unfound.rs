@@ -50,7 +50,7 @@ fn whole_dirs(
         let (info, at) = (&object.info, resolution.image_path(real));
         let lists = [&info.rpaths, &info.runpaths].into_iter();
         let lists = lists.flat_map(|raw| last_list(raw));
-        // A longer one names no directory.
+        // A longer one can expand to gigabytes, so this does not look at it.
         for list in lists.filter(|list| list.contains(':') && list.len() < 4096) {
             for dir in resolver::loader_paths(list, &at, info, lib) {
                 if stager::end_of_links(root, &dir).is_some_and(|end| end.is_dir()) {

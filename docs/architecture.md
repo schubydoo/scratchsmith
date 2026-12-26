@@ -223,7 +223,8 @@ only. With no such `libc.so.6`, the old value is the only one.
   host's `ldconfig` writes it. For [another architecture](platforms.md#pack-for-another-architecture),
   Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load. If the image holds
   two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found, if one order of the directories can do that for each program.
+  Scratchsmith found, if one order of the directories can do that for each program. If none can,
+  `pack` warns.
   For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
   64-bit library share gets the type of the file that its link leads to. On any other host, its type
   is the one that `ldconfig` records, which can depend on the order of the files in the directory.
