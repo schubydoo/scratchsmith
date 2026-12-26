@@ -34,6 +34,24 @@ fn shown(text: &str) -> std::borrow::Cow<'_, str> {
     crate::display::escape_if_line_breaking(text)
 }
 
+/// `value` as the JSON of a report, or of the report file of a `post-pack` hook. A character that
+/// breaks or reorders a line gets a `\u` escape, which reads back as the same text. JSON has one only
+/// inside a string, but for the line breaks of the layout: inside a string, serde escapes those.
+pub(crate) fn to_json(value: &impl Serialize) -> serde_json::Result<String> {
+    use std::fmt::Write as _;
+    let raw = serde_json::to_string_pretty(value)?;
+    let mut json = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c != '\n' && crate::display::breaks_a_line(c) {
+            // Each is in the basic plane, so one escape of four digits holds it.
+            let _ = write!(json, "\\u{:04x}", u32::from(c));
+        } else {
+            json.push(c);
+        }
+    }
+    Ok(json)
+}
+
 /// A report that `cli::emit` may print. Only `json_reports!` implements it, so a report with no
 /// schema golden does not compile there.
 pub(crate) trait JsonReport: TextReport + Serialize {

@@ -524,7 +524,7 @@ fn go_install(
         ),
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
-    let (mut command, output, hint) = if cgo == Cgo::Confined {
+    let (mut command, hint) = if cgo == Cgo::Confined {
         let all = all_settings(&settings)?;
         let mut command = go_command_at(go_in_its_root(&all)?);
         crate::stderr::line(format_args!("downloading the modules of {target}"));
@@ -537,12 +537,13 @@ fn go_install(
                     as /usr, the Go root and the module cache, so it finds no compiler, header or \
                     library elsewhere. It also gets few of your environment variables: --verbose \
                     names those that it does not get, or gets with another value";
-        (command, crate::proc::Output::Private, hint)
+        (command, hint)
     } else {
-        (go_command(), crate::proc::Output::Step, "")
+        (go_command(), "")
     };
     command.args(["install", target]).envs(settings);
     crate::stderr::line(format_args!("building {target} with go install"));
+    let output = crate::proc::Output::Step;
     let status = crate::proc::run_streaming(&mut command, "go install", &go_hint(), limit, output)
         .map_err(|e| match cgo {
             // The kernel can refuse the confinement in the child, as under a seccomp profile.

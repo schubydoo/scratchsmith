@@ -278,6 +278,25 @@ fn pack_and_index_text_escape_every_untrusted_value() {
     assert_eq!(v["manifests"][0]["source"], evil("source"));
 }
 
+// The JSON shows no such character raw, in a key or a value, and reads back as the same text.
+#[test]
+fn json_escapes_what_breaks_a_line_and_reads_back_the_same() {
+    let all: String = ('\0'..='\u{ffff}').collect::<String>() + "\u{1f600}\\u009b\"";
+    let value = serde_json::json!({ all.clone(): [all], "n": 1 });
+    let json = to_json(&value).unwrap();
+    let raw: String = json.chars().filter(|c| breaks_a_line(*c)).collect();
+    assert_eq!(raw, "\n".repeat(json.lines().count() - 1));
+    assert_eq!(json.lines().count(), 6);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+        value
+    );
+    // Text with none of them stays as serde writes it.
+    let honest = serde_json::json!({ "name": "na\u{ef}ve\u{200b} \u{1f600}\n" });
+    let plain = serde_json::to_string_pretty(&honest).unwrap();
+    assert_eq!(to_json(&honest).unwrap(), plain);
+}
+
 // The `--format json` contract: each report's JSON Schema, as serde writes it, against
 // its golden. See `check_schema_goldens` for the failure and the regen. The list is
 // `json_reports!`.
