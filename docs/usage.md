@@ -503,8 +503,9 @@ loader refuses the program.
 For a glibc program, `pack` reads the versions that the program, each `--add-binary` file and each
 library need. It reads four kinds: `GLIBC_`, `GLIBCXX_` and `CXXABI_` (both of libstdc++), and `GCC_`
 (of libgcc_s). When the library in the image does not define a needed version, `pack` prints one
-warning for each object and each kind, with the highest missing version. A version that is needed
-only weakly does not count, because the program starts without it.
+warning for each object and each kind, with the highest missing version. If the image holds two copies
+of a library, `pack` checks each object against the copy that the loader gives it. A version that is
+needed only weakly does not count, because the program starts without it.
 
 </details>
 
@@ -515,8 +516,8 @@ Read the warnings of the pack:
 
 - If one says that the loader opens a path from the working directory, set the `--workdir` that it
   names.
-- If one says that a file will not start or cannot start, or that a program cannot open a file, do
-  what that warning says.
+- If one says that a file will not start or cannot start, that a program cannot open a file, or that
+  the loader can fail to load a library, do what that warning says.
 - Otherwise the program probably opens the library while it runs. See
   [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 

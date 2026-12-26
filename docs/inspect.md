@@ -77,6 +77,8 @@ The command then prints one line on standard error for each decision, each start
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
+- for `pack` with `--add-binary`: that a search for a library as one program opens it starts. The
+  image does not always get what such a search finds.
 - for `pack`: each link it makes
 - for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file
   it writes)
