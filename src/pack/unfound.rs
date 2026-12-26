@@ -3,7 +3,7 @@
 //! Under a root, a search entry can also lead elsewhere: the root's prefix in it is no directory in the
 //! image, and `$ORIGIN` follows the place of an added file.
 
-use super::add_binary::Finds;
+use super::add_binary::{Finds, OpenedBy};
 use super::{prose, shell_pair, PackOptions};
 use crate::display::{escape_for_display, printable};
 use crate::ldcache;
@@ -23,7 +23,7 @@ pub(super) struct Loads {
     // The real path and the image path of the packed binary, then of each `--add-binary` file.
     files: Vec<(PathBuf, PathBuf)>,
     // For each `--add-binary` file, the indexes in `files` of `AddedLibs::openers`.
-    openers: Vec<Vec<(usize, Finds)>>,
+    openers: Vec<OpenedBy>,
     // By real path.
     objects: BTreeMap<PathBuf, ElfInfo>,
     // The edges of each object, by its real path, each with the image path of the library.
@@ -180,7 +180,7 @@ impl Loads {
     /// `None` for a musl program of the host, which this does not check.
     pub(super) fn new(
         program: &StartFile,
-        (added, openers): (&[StartFile], Vec<Vec<(usize, Finds)>>),
+        (added, openers): (&[StartFile], Vec<OpenedBy>),
         resolution: &resolver::Resolution,
         opts: &PackOptions,
     ) -> Option<Self> {

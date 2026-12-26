@@ -24,11 +24,14 @@ pub(super) struct AddedLibs {
     pub(super) files: Vec<StartFile>,
     /// For each added file of a glibc image, the programs that find all that it needs, and whose copies
     /// the image has, with what they find: 0 is the packed binary, and `n + 1` the added file `n`.
-    pub(super) openers: Vec<Vec<(usize, Finds)>>,
+    pub(super) openers: Vec<OpenedBy>,
 }
 
 /// Each need of a walk, with the file that meets it.
 pub(super) type Finds = HashSet<(PathBuf, String, Option<PathBuf>)>;
+
+/// The programs that open one added file, each with what it finds.
+pub(super) type OpenedBy = Vec<(usize, Finds)>;
 
 // `--add-binary`: each added ELF has its own walk, a program by its own loader's rules and a library
 // by the `dlopen` rules of the packed binary's libc, with `$ORIGIN` naming the added file's own
@@ -519,10 +522,7 @@ impl<'a> Openers<'a> {
     }
 
     // See `AddedLibs::openers`. `shipped` has what the image's walk of each added file finds.
-    fn of_each(
-        &self,
-        shipped: &[HashSet<(&Path, &str, Option<&Path>)>],
-    ) -> Vec<Vec<(usize, Finds)>> {
+    fn of_each(&self, shipped: &[HashSet<(&Path, &str, Option<&Path>)>]) -> Vec<OpenedBy> {
         let mut openers = vec![Vec::new(); shipped.len()];
         for (i, program, finds) in self.complete.take() {
             if finds
