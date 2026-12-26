@@ -834,7 +834,7 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result
         bail!(
             "dpkg-query {} failed ({}):{}",
             flags[0],
-            out.status,
+            tool::ended(out.status, "dpkg-query", from.deadline),
             crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }

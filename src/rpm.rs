@@ -71,7 +71,8 @@ pub(crate) fn contents(from: Source) -> Result<Contents> {
         Ok(Contents::Nothing)
     } else {
         let said = crate::proc::quote_output(&all.stderr, crate::proc::QUOTED_LINES);
-        bail!("rpm -qa failed ({}):{said}", all.status)
+        let ended = tool::ended(all.status, "rpm", from.deadline);
+        bail!("rpm -qa failed ({ended}):{said}")
     }
 }
 
@@ -369,6 +370,12 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let status = crate::proc::wait_within(&mut child, "rpmdb --exportdb", Duration::MAX)?
         .context("waiting for rpmdb --exportdb")?;
     let said = said_text(&messages, messages_cut);
+    // Before the quote of rpmdb's words, which ends the error.
+    let way_out = match &kept {
+        Err(e) if e.is::<tool::PastLimit>() => tool::WAY_OUT,
+        _ => "",
+    };
+    let ended = tool::ended(status, "rpmdb", from.deadline);
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
     // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. Once the
     // output reached its end, a signalled rpmdb that fails at all was stopped: one that catches
@@ -389,7 +396,7 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 crate::proc::limit_text(EXIT_AFTER_EXPORT)
             ),
         };
-        bail!("{cause:#}, so scratchsmith stopped rpmdb --exportdb ({status}). {said}");
+        bail!("{cause:#}, so scratchsmith stopped rpmdb --exportdb ({status}){way_out}. {said}");
     }
     if !status.success() {
         // Not stopped, yet signalled: only after an early error, so `kept` holds the cause. An
@@ -404,7 +411,7 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
             // Output cut short inside a header is what the failure explains, so the failure
             // wins. Bytes that are no header list are a cause of their own: both are named.
             Err(cause) if !cut_short => {
-                bail!("{cause:#}, and rpmdb --exportdb failed ({status}){after}. {said}")
+                bail!("{cause:#}, and rpmdb --exportdb failed ({ended}){after}{way_out}. {said}")
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
             // every `rpm -qf`, then prints no header, exits 1, and popt's one line is "rpmdb:
@@ -424,10 +431,13 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 ))
                 .into())
             }
-            _ => bail!("rpmdb --exportdb failed ({status}). {said}"),
+            _ => bail!("rpmdb --exportdb failed ({ended}). {said}"),
         }
     }
-    let (kept, matched) = kept?;
+    let (kept, matched) = match kept {
+        Err(e) if !way_out.is_empty() => bail!("{e:#}{way_out}"),
+        kept => kept?,
+    };
     no_header_lost(wanted, &matched)?;
     Ok(kept)
 }
@@ -750,7 +760,7 @@ fn rpm_query(
         _ => bail!(
             "rpm {} failed ({}):{}",
             args[0],
-            out.status,
+            tool::ended(out.status, "rpm", from.deadline),
             crate::proc::quote_output(
                 format!("{}\n{}", stdout.trim(), stderr.trim()).as_bytes(),
                 crate::proc::QUOTED_LINES
@@ -938,10 +948,10 @@ fn keep_wanted<R: std::io::Read>(
     while let Some(header) = headers.next_header()? {
         if let Some(nevra) = header_nevra(&header).filter(|n| wanted.contains(&n)) {
             if header.len() > most.saturating_sub(kept.len()) {
-                bail!(
+                bail!(tool::PastLimit(format!(
                     "the headers of the owning packages take more than {} MiB",
                     most >> 20
-                );
+                )));
             }
             kept.extend_from_slice(&header);
             if !matched.contains(&nevra) {
@@ -1093,7 +1103,7 @@ pub(crate) fn build_database(
     if !out.status.success() {
         bail!(
             "rpmdb --importdb failed ({}):{}",
-            out.status,
+            tool::ended(out.status, "rpmdb", deadline),
             crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
@@ -1518,6 +1528,8 @@ mod tests {
         assert_eq!((kept, matched.len()), (list.clone(), 1));
         let err = keep(list.len() - 1).unwrap_err();
         assert!(err.to_string().contains("take more than"), "{err}");
+        // The kind that `export_headers` gives a way out for.
+        assert!(err.is::<tool::PastLimit>());
     }
 
     // Without a C library among the files, "no owner" can be the plain truth.

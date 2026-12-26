@@ -1062,6 +1062,53 @@ fn an_unusable_answer_from_rpm_is_a_warning() {
     }
 }
 
+// The error names the memory limit, which the tool's own words cannot explain.
+#[test]
+fn a_failed_tool_on_a_root_s_database_names_its_memory_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    let limited = "with its memory limited to 256 MiB by scratchsmith)";
+    let owner = r"printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n'";
+    for (out, answer, export, failed) in [
+        (
+            "a",
+            "echo why >&2; exit 3",
+            "exit 0",
+            "rpm -qf failed (exit status: 3, ",
+        ),
+        (
+            "b",
+            owner,
+            "echo why >&2; exit 3",
+            "rpmdb --exportdb failed (exit status: 3, ",
+        ),
+    ] {
+        rpm.answer(&format!(
+            "  \"--root \"*\" --whatprovides rpm\") echo rpm ;;\n  \"--root \"*\" -qf \"*) {answer} ;;"
+        ));
+        // For a root, the call starts with `--root`.
+        rpm.exportdb(&format!(":;;\n  --root) {export}"));
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", "/var/lib/rpm")
+            .args(["pack", "--no-build", "--packages", "image", "--sysroot"])
+            .args([&root, Path::new("-o"), &base.join(out), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert_eq!(packed.status.code(), Some(1), "{stderr}");
+        let said = format!("{failed}{limited}");
+        assert!(stderr.contains(&said) && stderr.contains("why"), "{stderr}");
+    }
+}
+
 // A signal that ends the pack in the middle of a lookup ends rpm too and removes the private copy.
 #[test]
 fn a_signal_during_a_lookup_in_a_root_leaves_no_rpm_and_no_copy() {

@@ -5,10 +5,10 @@
 //! `crate::rpm`). In a private directory those harm nobody.
 
 use crate::rpm::{until_sent, Unsent};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// For a whole lookup, however many files it asks about. With 9,000 rpm packages, or dpkg packages
@@ -49,10 +49,42 @@ impl Deadline {
 
     /// Why a tool is stopped at the deadline.
     pub(crate) fn error(self) -> anyhow::Error {
-        anyhow!(
-            "the lookup did not finish within {}",
-            crate::proc::limit_text(self.limit)
-        )
+        let limit = crate::proc::limit_text(self.limit);
+        PastLimit(format!("the lookup did not finish within {limit}")).into()
+    }
+}
+
+/// A run or its output went past a limit of this module.
+#[derive(Debug)]
+pub(crate) struct PastLimit(pub(crate) String);
+
+impl std::fmt::Display for PastLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PastLimit {}
+
+/// The way out of a lookup past a limit, to end its error with. The import of the records needs
+/// none: `pack` adds one of its own to that error.
+pub(crate) const WAY_OUT: &str = ". To pack without the lookup, use --packages none";
+
+/// `status` of a failed `program`, with its memory limit if a `deadline` gave it one. Only a hint:
+/// a tool can fail for any other reason too.
+pub(crate) fn ended(status: ExitStatus, program: &str, deadline: Option<Deadline>) -> String {
+    if deadline.is_none() {
+        return status.to_string();
+    }
+    let most = memory(program) >> 20;
+    format!("{status}, with its memory limited to {most} MiB by scratchsmith")
+}
+
+fn memory(program: &str) -> u64 {
+    if program == "dpkg-query" {
+        DPKG_MEMORY
+    } else {
+        RPM_MEMORY
     }
 }
 
@@ -89,11 +121,7 @@ pub(crate) fn confine(command: &mut Command) {
 fn cap_memory(command: &mut Command) {
     use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
     use std::os::unix::process::CommandExt;
-    let memory = if command.get_program() == "dpkg-query" {
-        DPKG_MEMORY
-    } else {
-        RPM_MEMORY
-    };
+    let memory = memory(&command.get_program().to_string_lossy());
     let capped = |resource, most: u64| {
         let now = getrlimit(resource);
         let cap = |old: Option<u64>| Some(old.map_or(most, |old| old.min(most)));
@@ -124,7 +152,10 @@ pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Resul
     let tool = command.get_program().to_string_lossy().into_owned();
     match deadline {
         None => command.output().with_context(|| format!("running {tool}")),
-        Some(_) => run(command, &tool, None, deadline).map(|(out, _)| out),
+        Some(_) => match run(command, &tool, None, deadline) {
+            Err(e) if e.is::<PastLimit>() => bail!("{e:#}{WAY_OUT}"),
+            ran => ran.map(|(out, _)| out),
+        },
     }
 }
 
@@ -146,7 +177,9 @@ fn run(
     input: Option<Vec<u8>>,
     deadline: Option<Deadline>,
 ) -> Result<(Output, std::io::Result<()>)> {
-    let late = |deadline: Deadline| anyhow!("{tool} was stopped, because {}", deadline.error());
+    let late = |deadline: Deadline| -> anyhow::Error {
+        PastLimit(format!("{tool} was stopped, because {}", deadline.error())).into()
+    };
     if let Some(deadline) = deadline.filter(|d| d.passed()) {
         return Err(late(deadline));
     }
@@ -187,10 +220,10 @@ fn run(
         Err(Unsent::ReaderFailed) => bail!("the reader of the output of {tool} failed"),
     };
     if deadline.is_some() && stdout.len() as u64 > MAX_OUTPUT {
-        bail!(
+        bail!(PastLimit(format!(
             "{tool} printed more than {} MiB, so it was stopped",
             MAX_OUTPUT >> 20
-        );
+        )));
     }
     let status = match (status, deadline) {
         (Some(status), _) => status,
@@ -291,7 +324,8 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(20));
         assert_eq!(
             err.to_string(),
-            "/bin/sh was stopped, because the lookup did not finish within 0 seconds"
+            "/bin/sh was stopped, because the lookup did not finish within 0 seconds. To pack \
+             without the lookup, use --packages none"
         );
         for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
             assert!(ended(pid.parse().unwrap()), "{pid} runs on");
@@ -319,9 +353,10 @@ mod tests {
         assert_eq!(out.stdout, b"headers");
         fed.unwrap();
         let err = output(&mut sh("exec /usr/bin/yes"), Some(limit)).unwrap_err();
-        assert!(
-            err.to_string().contains("printed more than 32 MiB"),
-            "{err}"
+        assert_eq!(
+            err.to_string(),
+            "/bin/sh printed more than 32 MiB, so it was stopped. To pack without the lookup, use \
+             --packages none"
         );
     }
 

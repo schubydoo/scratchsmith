@@ -357,10 +357,13 @@ mod tests {
             warnings[0].contains("did not finish within"),
             "{warnings:?}"
         );
+        let way_out = ". To pack without the lookup, use --packages none";
+        assert_eq!(warnings[0].matches(way_out).count(), 1, "{warnings:?}");
         for output in [Sbom, Image] {
             let explicit = PackagesSelection::from_outputs(&[output]).unwrap();
             let err = ask(explicit, &mut Vec::new()).unwrap_err().to_string();
             assert!(err.contains("did not finish within"), "{err}");
+            assert_eq!(err.matches(way_out).count(), 1, "{err}");
         }
         assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
 
