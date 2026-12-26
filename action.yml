@@ -299,7 +299,13 @@ runs:
           done && COSIGN_NEW_BUNDLE_FORMAT=true cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
             --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com )
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com ) || {
+          # As in install.sh: they stay, because an offline runner can need them.
+          for v in TUF_MIRROR TUF_ROOT; do
+            [ -z "${!v:-}" ] || echo "::error::${v} is set, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good scratchsmith release fails the signature check too. Then set it only on the steps that need it."
+          done
+          exit 1
+        }
         ( cd "$tmp" && sha256sum --ignore-missing --strict -c checksums.txt )
         tar -xzf "${tmp}/${tarball}" -C "$tmp"
         # Install to a fixed runner path the pack step reads directly. Avoids writing
