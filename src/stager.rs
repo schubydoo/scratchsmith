@@ -4,9 +4,7 @@
 
 use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
-use crate::resolver::{
-    DepEdge, MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS,
-};
+use crate::resolver::{DepEdge, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -822,7 +820,7 @@ pub(crate) fn lexical_image_path(base_dir: &Path, value: &Path) -> PathBuf {
 // Express `target` relative to `from_dir`, both absolute image paths. A staged link must
 // resolve inside the rootfs: an absolute value resolves against the HOST root whenever the
 // tree is not mounted as `/`, which is exactly the `--no-build --output DIR` case.
-fn relative_link_value(from_dir: &Path, target: &Path) -> PathBuf {
+pub(crate) fn relative_link_value(from_dir: &Path, target: &Path) -> PathBuf {
     let mut from = from_dir.components().peekable();
     let mut to = target.components().peekable();
     while from.peek().is_some() && from.peek() == to.peek() {
@@ -2288,7 +2286,13 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // packs. Returns warnings for the report.
 fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<Vec<String>> {
     match &resolution.musl {
-        Some(search) => write_musl_path_file(dest, search),
+        Some(search) => {
+            let mut warnings = Vec::new();
+            for (path_file, system_dirs) in search.path_files() {
+                warnings.extend(write_musl_path_file(dest, path_file, system_dirs)?);
+            }
+            Ok(warnings)
+        }
         None if is_static(resolution) => {
             crate::verbose::line(|| "no loader cache: the binary is static".to_string());
             Ok(Vec::new())
@@ -2336,23 +2340,26 @@ fn lines(dirs: &[PathBuf]) -> Vec<u8> {
 // default directories. Once the file exists, musl searches only what it lists, so it lists
 // those directories and the defaults, sorted, one per line. A library found through the
 // binary's own search path needs no entry, because that search path works in the image too.
-fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<Vec<String>> {
+fn write_musl_path_file(
+    dest: &Path,
+    path_file: &Path,
+    system_dirs: &[PathBuf],
+) -> Result<Vec<String>> {
     let defaults: Vec<PathBuf> = MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
-    if search.system_dirs.iter().all(|dir| defaults.contains(dir)) {
+    if system_dirs.iter().all(|dir| defaults.contains(dir)) {
         return Ok(Vec::new());
     }
-    let dirs = search
-        .system_dirs
+    let dirs = system_dirs
         .iter()
         .chain(&defaults)
         .cloned()
         .collect::<BTreeSet<_>>();
-    let (dirs, warnings) = listable(dirs, &search.path_file);
-    write_into(dest, &search.path_file, &lines(&dirs))?;
+    let (dirs, warnings) = listable(dirs, path_file);
+    write_into(dest, path_file, &lines(&dirs))?;
     crate::verbose::line(|| {
         format!(
             "wrote {} for {}",
-            search.path_file.display(),
+            path_file.display(),
             dirs.iter()
                 .map(|d| d.display().to_string())
                 .collect::<Vec<_>>()

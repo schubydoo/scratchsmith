@@ -566,6 +566,63 @@ fn the_loader_goes_by_the_name_at_the_address_of_pt_interp() {
     let name = format!("{}/lib/ld-musl-x86_64.so.1", dir.display());
     named(&app, name.as_bytes());
     assert_eq!(foo_of(&app), (Some(dir.join("c/libfoo.so")), Some(2)));
+
+    // TASK-984. The image has a list for each name.
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::write(at("main.c"), "int main(void) { return 0; }").unwrap();
+    musl_gcc(&["-o", &at("main"), &at("main.c")]);
+    let rootfs = dir.join("rootfs");
+    for [packed, added] in [["main", "app"], ["app", "main"]] {
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(&rootfs)
+            .args(["--add-binary", &at(added), &at(packed)])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert!(rootfs.join(list.strip_prefix("/").unwrap()).exists());
+        // `main` finds no library with its own.
+        assert!(!rootfs.join("etc/ld-musl-x86_64.path").exists());
+        if !chroot_available() {
+            skip_required("no unprivileged user namespace for `unshare -r chroot`");
+            return;
+        }
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let status = in_rootfs(&rootfs, &app).output().unwrap().status;
+        assert_eq!(status.code(), Some(2));
+    }
+}
+
+// TASK-984. The loader answers to the name that the program gives it, so no file is missing.
+#[test]
+fn an_added_program_with_its_own_loader_name_gets_no_warning() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let app = two_copies(&dir, cc::<String>, "-Wl,--enable-new-dtags");
+    named(&app, b"libfoo.so");
+    let app = app.to_str().unwrap();
+    for args in [
+        ["/usr/bin/id", "--add-binary", app],
+        [app, "--add-binary", "/usr/bin/id"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(dir.join("rootfs"))
+            .args(args)
+            .output()
+            .unwrap();
+        let said = [&out.stdout[..], &out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains(" needs `libfoo.so`"), "{said}");
+        std::fs::remove_dir_all(dir.join("rootfs")).unwrap();
+    }
 }
 
 // musl refuses a library with the two symbols of a libc, which it looks up in the hash table. Here only
@@ -2622,6 +2679,73 @@ fn an_added_musl_library_gets_what_each_program_leads_it_to() {
     assert_eq!(packed, ran(1));
 }
 
+// TASK-985. musl finds a loaded library again by its file, so the image needs the path that leads there.
+#[test]
+fn a_musl_library_that_is_needed_back_is_found_at_its_other_path() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    for sub in ["plugins", "deps"] {
+        std::fs::create_dir(at(sub)).unwrap();
+    }
+    std::os::unix::fs::symlink("plugins", at("link")).unwrap();
+    let write = |name: &str, code: &str| std::fs::write(at(name), code).unwrap();
+    write("empty.c", "");
+    write("dep.c", "int dep(void){return 6;}");
+    write("plugin.c", "int dep(void);int plugin(void){return dep();}");
+    write(
+        "main.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int c,char**v){void*h=dlopen(v[1],RTLD_NOW);if(!h){puts(dlerror());return 9;}\
+         return ((int(*)(void))dlsym(h,\"plugin\"))();}",
+    );
+    let (plugin, dep, app) = (at("plugins/libplugin.so"), at("deps/libdep.so"), at("app"));
+    let rpath = |sub: &str| format!("-Wl,-rpath,{}", at(sub));
+    let shared = ["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"];
+    let soname = "-Wl,-soname,libplugin.so";
+    let lib = |out: &str, more: &[&str]| musl_gcc(&[&shared[..], &[out], more].concat());
+    lib(&plugin, &[soname, &at("empty.c")]);
+    lib(&dep, &[&at("dep.c"), &plugin, &rpath("plugins")]);
+    lib(&plugin, &[soname, &at("plugin.c"), &dep, &rpath("deps")]);
+    musl_gcc(&["-o", &app, &at("main.c")]);
+    let runs = chroot_available();
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let pack = |added: &str| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(&rootfs)
+            .args(["--add-binary", added, &app])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let back = rootfs.join(&plugin[1..]);
+        assert!(back.symlink_metadata().unwrap().is_symlink());
+        if runs {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut ran = in_rootfs(&rootfs, Path::new(&app));
+            let ran = ran.arg(added).output().unwrap();
+            let stdout = String::from_utf8_lossy(&ran.stdout);
+            assert_eq!(ran.status.code(), Some(6), "{stdout}");
+        }
+    };
+    // Through a link to its directory.
+    pack(&at("link/libplugin.so"));
+    // Through a link in another directory.
+    let versioned = at("libplugin-1.so");
+    std::fs::rename(&plugin, &versioned).unwrap();
+    std::os::unix::fs::symlink("../libplugin-1.so", &plugin).unwrap();
+    pack(&versioned);
+}
+
 // A library that names a loader must also find all that it needs as a program, whatever a program that
 // opens it finds.
 #[test]
@@ -4169,6 +4293,80 @@ fn a_program_that_gets_its_own_or_an_added_library_is_not_named() {
          list {d}/far in the RPATH of {d}/bin/copy, or in its RUNPATH if it has one."
     );
     check(&["whole", "copy"], &[], &[10, 10], &[copy]);
+}
+
+// TASK-972. A library that a program opens can also get another library there.
+#[test]
+fn a_program_whose_added_library_gets_another_library_is_named() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    versions_of_a_library(
+        &dir,
+        &[
+            ("sys/libv.so.1.0", "libv.so.1", '0'),
+            ("sys/libv.so.1.2", "libv.so.1", '2'),
+        ],
+        &[
+            ("opt/libv.so.1", "../sys/libv.so.1.0"),
+            ("sys/libv.so.1", "libv.so.1.2"),
+            ("col:on/libv.so.1", "../sys/libv.so.1.0"),
+        ],
+        &[("b", "sys")],
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let source = format!(
+        "#include <dlfcn.h>\nint main(void){{void*z=dlopen(\"{}\",RTLD_NOW);\
+         return z?((int(*)(void))dlsym(z,\"plugin\"))():3;}}",
+        p("bin/plugin.so")
+    );
+    std::fs::write(p("open.c"), source).unwrap();
+    let source = "int ver(void);int plugin(void){return ver();}";
+    std::fs::write(p("plugin.c"), source).unwrap();
+    let rpath = |to: &str| format!("-Wl,--disable-new-dtags,-rpath,{}", p(to));
+    let plugin = |to: &str| {
+        let shared = ["-shared", "-fPIC", "-o", &p("bin/plugin.so")];
+        cc(&[
+            &shared[..],
+            &[&p("plugin.c"), &p("stub/libv.so.1"), &rpath(to)],
+        ]
+        .concat());
+    };
+    let opener = |to: &str| {
+        cc(&["-o", &p("bin/open"), &p("open.c"), "-ldl", &rpath(to)]);
+    };
+    let added = p("bin/plugin.so");
+    let check = |programs: &[&str], codes: &[i32], want: &[String]| {
+        let (got, warnings) = library_warnings_of(&dir, programs, &["--add-binary", &added]);
+        let codes: Vec<_> = codes.iter().copied().map(Some).collect();
+        assert_eq!(got, codes, "{programs:?}: {warnings:?}");
+        assert_eq!(warnings, want, "{programs:?}");
+    };
+    let named = |program: &str, of: &str| {
+        let whole = other_library(&dir, of, "sys/libv.so.1", "sys/libv.so.1.0");
+        let start = format!("in the image, {} loads", p(&format!("bin/{of}")));
+        let (program, of) = (p(&format!("bin/{program}")), p(&format!("bin/{of}")));
+        whole.replace(
+            &start,
+            &format!("in the image, if {program} opens {of}, it loads"),
+        )
+    };
+    plugin("opt");
+    opener("none");
+    // `b` has loaded the other one, so it needs no search.
+    let warning = [named("open", "plugin.so")];
+    check(&["open", "b"], &[12, 12], &warning);
+    check(&["open"], &[10], &[]);
+    // The two programs lead it to two files.
+    plugin("none");
+    opener("opt");
+    check(&["open", "b"], &[12, 12], &warning);
+    check(&["b", "open"], &[12, 12], &warning);
+    // As for a program, `pack` can have found it where the loader of the host does not look.
+    opener("col:on");
+    check(&["open", "b"], &[12, 12], &[]);
 }
 
 // The cache has no entry for a name that is no soname, so the loader finds it in a default directory.
