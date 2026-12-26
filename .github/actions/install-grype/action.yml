@@ -16,8 +16,8 @@ runs:
         # `scripts/check_binary_dep_pins.py --fix`, which writes the digest that GitHub
         # publishes for the asset. binary-dep-pins.yml verifies it.
         # renovate: datasource=github-releases depName=anchore/grype
-        GRYPE_VERSION: "0.122.1"
-        GRYPE_SHA256: "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538" # for 0.122.1
+        GRYPE_VERSION: "0.124.0"
+        GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe" # for 0.124.0
       run: |
         set -euo pipefail
         name="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
