@@ -730,8 +730,8 @@ fn marker_two_ways<'a>(
     // `held` is now at the marker's own directory.
     let whole = held.here().is_some_and(|e| e.first < before && !e.gaps);
     if !whole || entries.through_link {
-        // Beneath a lower file is nothing to delete, and no link that could lead elsewhere. The layer
-        // unpacked before, so it still does.
+        // Beneath a lower file is nothing to delete, and no link that could lead elsewhere. So
+        // the layer is handled as in 2.7.5: it unpacks, or fails with "Not a directory".
         if below == Lower::Other {
             return Ok(true);
         }

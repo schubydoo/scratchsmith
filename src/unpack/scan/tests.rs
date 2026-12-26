@@ -928,8 +928,8 @@ fn a_marker_in_a_replaced_directory_that_lacks_an_entry_refuses_the_layer() {
     assert!(tmp.path().join("run/old.pid").is_file());
 }
 
-// Such a layer over a lower file has always unpacked, unless the marker is in the very directory that
-// replaces the file.
+// 2.7.5 unpacked such a layer over a lower file, unless the marker is in the very directory that
+// replaces the file and no earlier marker cleared that file.
 #[test]
 fn a_marker_in_a_replaced_file_that_lacks_an_entry_deletes_nothing() {
     use tar::EntryType::{Directory, Symlink};
