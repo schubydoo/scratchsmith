@@ -964,6 +964,48 @@ pub(crate) fn set_types(cache: &mut [u8], entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
+/// What [`host_cache`] made.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct HostCache {
+    pub order: Vec<PathBuf>,
+    /// What the scan found, in the order of the cache.
+    pub entries: Vec<Entry>,
+    pub cache: Vec<u8>,
+}
+
+/// For the `ld_cache` fuzz target, not a stable API: the cache steps of a pack for a loader of the
+/// host's architecture, with `machine` as that one. There the host's `ldconfig` writes the cache. Here
+/// `encode` does, and it records `types` in turn as the types of the entries.
+/// It always runs `set_types`, where a pack does so only for a tree with libraries of mixed types.
+///
+/// # Errors
+///
+/// Fails as `link_sonames` does, or if the cache would pass 4 GiB.
+#[doc(hidden)]
+pub fn host_cache(
+    root: &Path,
+    dirs: &[PathBuf],
+    machine: u16,
+    wishes: &[(&str, &Path)],
+    types: &[i32],
+) -> Result<HostCache> {
+    let mut entries = link_sonames(root, dirs, machine)?.entries;
+    let order = search_order(dirs, &entries, machine, wishes.iter().copied());
+    reorder(&mut entries, &order, machine);
+    let mut written = entries.clone();
+    for (e, recorded) in written.iter_mut().zip(types.iter().cycle()) {
+        e.flags = *recorded;
+    }
+    let mut cache = encode(&written)?;
+    set_types(&mut cache, &entries)?;
+    Ok(HostCache {
+        order,
+        entries,
+        cache,
+    })
+}
+
 // `skip_dso_based_on_name`: prelink, rpm and dpkg temporary files.
 fn skipped(name: &[u8]) -> bool {
     // `.#prelink#.XXXXXX`: the marker, then six characters.
@@ -1451,6 +1493,22 @@ pub(crate) mod tests {
             assert_eq!(parse(&cache).unwrap(), want, "{recorded}");
         }
         assert!(set_types(&mut b"ld.so-1.7.0".to_vec(), &found).is_err());
+    }
+
+    // The steps in the order of a pack: the wish moves `/b` first, and the recorded types do not count.
+    #[test]
+    fn host_cache_leads_to_the_wished_copy_with_the_type_of_its_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        for at in ["/a/libz.so.1", "/b/libz.so.1.2"] {
+            put(tmp.path(), at, &tiny_dso(EM_X86_64, Some("libz.so.1")));
+        }
+        let dirs = ["/a", "/b"].map(PathBuf::from);
+        let wishes = [("libz.so.1", Path::new("/b"))];
+        let made = host_cache(tmp.path(), &dirs, EM_X86_64, &wishes, &[0x0003, 0x0803]).unwrap();
+        assert_eq!(made.order, ["/b", "/a"].map(PathBuf::from));
+        let want = ["/b", "/a"].map(|dir| entry("libz.so.1", dir, 0x0303));
+        assert_eq!(made.entries, want);
+        assert_eq!(parse(&made.cache).unwrap(), want);
     }
 
     // A file that holds the soname's name stays, so the path leads to it and not to the newer library.
