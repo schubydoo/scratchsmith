@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Compare lists in the docs with the code.
 
-Two comparisons fail: the ``src/*.rs`` files with the architecture map of AGENTS.md, and the limits
-table of docs/inspect.md with ``src/unpack/limits.rs``. The rest only prints notes: a limit that the
-script cannot compare, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not
-name.
-Exit codes: ``0`` no difference found in the first two; ``1`` a difference, and each one is printed.
+Three comparisons fail: the ``src/*.rs`` files with the architecture map of AGENTS.md, the limits
+table of docs/inspect.md with ``src/unpack/limits.rs``, and the cases of docs/security-changes.md with
+its table, with "All cases" in docs/deprecations.md and with the ``security`` changesets. The rest only
+prints notes: a limit that the script cannot compare, and the tools in the skip reasons of the tests
+that CONTRIBUTING.md does not name.
+Exit codes: ``0`` no difference found in the first three; ``1`` a difference, and each one is printed.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import os
 import re
 import sys
 from pathlib import Path
+
+from check_markdown_links import slugs
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMITS = {
@@ -31,6 +34,7 @@ LIMITS = {
     "One archive entry": "MAX_ENTRY_BYTES",
     "`index.json`, `manifest.json`": "MAX_JSON_BYTES",
 }
+TABLE = ("docs/security-changes.md", "The cases by version")
 UNITS = {"bytes": 0, "KiB": 10, "MiB": 20, "GiB": 30}
 AMOUNT = r"\d+ (?:bytes|[KMG]iB)"
 # "500", "2 GiB plus 2 MiB (2050 MiB)", or the row on a pipe. Another form is not compared.
@@ -109,6 +113,110 @@ def limits() -> list[str]:
     return found
 
 
+def version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def listed(versions: set[str]) -> str:
+    names = sorted(versions, key=version)
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
+def security() -> list[str]:
+    page = read(TABLE[0])
+    # Each case with its anchors and its text. The anchors of a case can stand in the lines before its
+    # heading, down from its <details> line.
+    cases: dict[str, tuple[set[str], str]] = {}
+    for part in re.split(r"^(?=<details\b|## )", page, flags=re.M):
+        for title in re.findall(r"^### (.+)$", part, re.M):
+            cases[title] = (set().union(*slugs(part)), part)
+    table = re.findall(r"^\|(?! Version |-)(.*)$", section(*TABLE), re.M)
+    rows = [m.groups() for row in table if (m := re.fullmatch(r" (\d+\.\d+\.\d+) \| (.+) \|\s*", row))]
+    if not cases or not rows:
+        return [f"{TABLE[0]} has no cases, or no table under '{TABLE[1]}'"]
+    versions = [version(number) for number, _ in rows]
+    found = []
+    if len(rows) != len(table):
+        found.append(f"a row of the table in {TABLE[0]} does not start with a version such as 2.7.0")
+    if versions != sorted(versions, reverse=True):
+        found.append(f"the table in {TABLE[0]} is not in the order of the versions, newest first")
+    for number, cells in rows:
+        if len(re.split(r" \| ", cells)) != 3:
+            found.append(f"a row for {number} in the table of {TABLE[0]} does not have four cells")
+        if not any(f"](#{anchor})" in cells for anchors, _ in cases.values() for anchor in anchors):
+            found.append(f"a row for {number} in the table of {TABLE[0]} links to no case")
+    in_list = section("docs/deprecations.md", "All cases")
+    of_case = {}
+    for title, (anchors, text) in cases.items():
+        of_case[title] = {n for n, cells in rows if any(f"](#{a})" in cells for a in anchors)}
+        if not of_case[title]:
+            found.append(f'the table in {TABLE[0]} has no row for the case "{title}"')
+        elif f"\n- **Changed in:** {listed(of_case[title])}\n" not in text:
+            found.append(
+                f'the case "{title}" needs the line "- **Changed in:** {listed(of_case[title])}", '
+                "the versions of its rows in the table"
+            )
+        for name in ("Before", "Now", "Also hits"):
+            if f"\n- **{name}:** " not in text:
+                found.append(f'the case "{title}" in {TABLE[0]} has no part "- **{name}:**"')
+        if not any(f"](security-changes.md#{anchor})" in in_list for anchor in anchors):
+            found.append(f'"All cases" in docs/deprecations.md has no line for the case "{title}"')
+    return found + fragments(cases, of_case)
+
+
+def fragments(cases: dict[str, tuple[set[str], str]], of_case: dict[str, set[str]]) -> list[str]:
+    """Compare the rows with the released versions and with the changesets of the next one."""
+    texts = {p: p.read_text("utf-8") for p in sorted((ROOT / ".changeset").glob("*.md"))}
+    # The same front matter as in check_changesets.py.
+    kinds = {p: set(re.findall(r"\A---\s*\ndefault: (\S+)\s*\n", t)) for p, t in texts.items()}
+    released = set(re.findall(r"^## (\d+\.\d+\.\d+)\b", read("CHANGELOG.md"), re.M))
+    number = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"', read("Cargo.toml"), re.M)
+    if not number or not released:
+        return ["Cargo.toml or CHANGELOG.md has no version: update scripts/check_doc_lists.py"]
+    major, minor, patch = map(int, number.groups())
+    pending = set().union(*kinds.values())
+    if "major" in pending:
+        after = f"{major + 1}.0.0"
+    elif "minor" in pending:
+        after = f"{major}.{minor + 1}.0"
+    else:
+        after = f"{major}.{minor}.{patch + 1}"
+    found = []
+    linked: set[str] = set()
+    for path, text in texts.items():
+        if "security" not in kinds[path]:
+            continue
+        links = set(re.findall(r"/security-changes/#([\w-]+)", text))
+        titles = [title for title, (anchors, _) in cases.items() if anchors & links]
+        linked.update(titles)
+        name = path.relative_to(ROOT)
+        if not titles:
+            note(
+                f"{name} links to no case of {TABLE[0]}. If it uses the security exception, write the "
+                "case, and link to it with "
+                "https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>"
+            )
+        elif not any(after in of_case[title] for title in titles):
+            found.append(
+                f'{name} links to the case "{titles[0]}", and the table in {TABLE[0]} has no row for it '
+                f"with the version {after}"
+            )
+    for title, numbers in of_case.items():
+        for n in sorted(numbers - released):
+            if n != after:
+                found.append(
+                    f'the table in {TABLE[0]} has a row for {n} on the case "{title}". CHANGELOG.md has no '
+                    f"such version. Name the release that has the change (the last one is {number[0][11:-1]}, "
+                    f"the next one {after})"
+                )
+            elif title not in linked:
+                found.append(
+                    f'the table in {TABLE[0]} has a row for {n} on the case "{title}", '
+                    "and no changeset of the type security links to that case"
+                )
+    return found
+
+
 def skips() -> None:
     setup = section("CONTRIBUTING.md", "Development setup")
     if not setup:
@@ -129,12 +237,12 @@ def skips() -> None:
 
 def main() -> int:
     skips()
-    faults = module_map() + limits()
+    faults = module_map() + limits() + security()
     for fault in faults:
         print(f"FAIL {fault}")
     if faults:
         return 1
-    print("OK   no difference found in the architecture map and the limits table")
+    print("OK   no difference found in the architecture map, the limits table and the security cases")
     return 0
 
 

@@ -428,10 +428,13 @@ names and that configuration, which can include a secret, such as a database URL
 If scratchsmith ends early, most running tools end too. syft, grype, ldconfig, the cosign checks of
 `verify`, `rpmdb` (for the rpm package records), `rpm` and `dpkg-query` on the copy of a `--sysroot`
 root's database, the `go install` of `pack go` and each hook run in a process group of their own. So a
-terminal's Ctrl-C does not reach them directly. These runs do not end with scratchsmith: `strip`,
-`upx`, `localedef`, the engine's load, `rpm` and `dpkg-query` on the host's own database, and short checks
-such as `go env`. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\,
-reaches them, but scratchsmith passes none on.
+terminal's Ctrl-C does not reach them directly.
+
+The following runs do not end with scratchsmith: `strip`, `upx`, `localedef`, the engine's load, `rpm` and
+`dpkg-query` on the host's own database, a registry's credential helper, and short checks such as
+`go env`. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\, reaches
+them, but scratchsmith passes none on.
+
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
@@ -459,8 +462,8 @@ SIGINT, stays ignored.
 Cancelling a GitHub Actions run stops the step's shell, not scratchsmith. scratchsmith and the tool
 go on until they finish, unless the runner's end-of-job cleanup stops them first.
 
-If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool except those runs, but a
-process that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb` on the
+If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, except the
+runs above that do not end with scratchsmith. A process that a killed tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb` on the
 host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks.
 It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
 kill the engine's command of a `--smoke` run, and nothing removes the container. Its name starts
