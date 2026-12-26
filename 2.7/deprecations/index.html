@@ -1564,9 +1564,29 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </thead>
 <tbody>
 <tr>
+<td>2.7.6</td>
+<td><code>--scan-fail-on</code> fails if a Nix database of the image <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">does not fit in <code>$TMPDIR</code></a>, or if grype could not copy a file <a href="../security-changes/#scan-fail-on-file-not-checked">for any other reason</a></td>
+<td>Set <code>TMPDIR</code> to a writable directory with more room, or on another file system</td>
+</tr>
+<tr>
+<td>2.7.6</td>
+<td>In a musl image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">the copies of its libraries that a program in the image leads it to</a>. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
+<td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.6</td>
+<td>With <code>--sysroot</code>, <code>pack</code> and <code>graph</code> fail if a library in the root, found through a link outside it, <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">needs a file outside the root</a> in a folder that only this library names</td>
+<td>Add the folder to the <code>RUNPATH</code> of the program as a path from <code>$ORIGIN</code>, or copy the file into a directory in the root that the library searches</td>
+</tr>
+<tr>
 <td>2.7.5</td>
 <td>In a glibc image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">another copy of a library that it needs</a>, or two copies. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
 <td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
+<td>2.7.5</td>
+<td>With <code>--sysroot</code>, a library that a program outside the root finds through <code>$ORIGIN</code>, a relative <code>--include</code> or, since 2.7.4, the path of a program or added file no longer goes <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">through a link in the root to a host file</a></td>
+<td>Use a path to the host file that goes through no link in the root</td>
 </tr>
 <tr>
 <td>2.7.4</td>
@@ -1605,6 +1625,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.7.2</td>
+<td>With <code>--symlinks preserve</code>, <code>copy-unsafe</code> or <code>skip-unsafe</code>, <code>--scan-fail-on</code> fails if a kept link has a <code>..</code> part and <code>pack</code> <a href="../security-changes/#scan-with-a-dot-dot-link">cannot make a second tree</a> for the scan</td>
+<td>Use a link with no <code>..</code>, or set <code>TMPDIR</code> to a directory with room for two copies of the image</td>
+</tr>
+<tr>
+<td>2.7.2</td>
 <td>A link at the default <code>sbom.json</code> is <a href="../security-changes/#link-at-the-default-sbom-path">replaced by a file</a></td>
 <td>To write through the link, pass <code>--sbom-file sbom.json</code></td>
 </tr>
@@ -1614,13 +1639,18 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <td>Set the owner and the mode where you deploy the files</td>
 </tr>
 <tr>
+<td>2.7.1</td>
+<td>With a stored password, <code>--push</code>, <code>index</code> and <code>verify</code> fail if the registry redirects <code>/v2/</code> <a href="../security-changes/#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">through an <code>http</code> address</a>, also if the token server has <code>https</code></td>
+<td>Make the registry, or the proxy before it, redirect to <code>https</code></td>
+</tr>
+<tr>
 <td>2.7.0</td>
 <td><code>--scan-fail-on</code> fails if grype <a href="../security-changes/#scan-fail-on-file-not-checked">could not unpack or copy a file</a> of the image</td>
 <td>Set <code>TMPDIR</code> to a writable directory with more room</td>
 </tr>
 <tr>
 <td>2.7.0</td>
-<td><code>--no-build</code> fails if the output directory <a href="../security-changes/#output-directory-that-changes-while-pack-runs">holds a file or directory of another user</a>, or if another user adds, replaces or removes files there while <code>pack</code> runs</td>
+<td><code>--no-build</code> fails if another user <a href="../security-changes/#output-directory-that-changes-while-pack-runs">adds, replaces or removes files</a> in the output directory while <code>pack</code> runs</td>
 <td>Use a new directory that only you can change</td>
 </tr>
 <tr>
@@ -1634,9 +1664,24 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <td>Fix what the engine's message names</td>
 </tr>
 <tr>
+<td>2.7.0</td>
+<td><code>pack go --cgo</code> no longer finds a library <a href="../security-changes/#library-through-the-directory-of-a-go-build">through the temporary directory of the build</a>, such as <code>$TMPDIR/lib</code></td>
+<td>Install the library in a directory that the search path names from <code>/usr/local/bin</code>, or in <code>/usr/lib</code></td>
+</tr>
+<tr>
 <td>2.6.5</td>
 <td>Outside GitHub Actions, a <a href="../reference/#when-output-cannot-be-written">failed write to standard output</a> exits <code>1</code>. Before, it exited <code>134</code>, or <code>0</code> for an output that was open only for reading</td>
 <td>Do not close the pipe early, as a pipe into <code>head</code> does</td>
+</tr>
+<tr>
+<td>2.6.5</td>
+<td>In GitHub Actions, <code>--oci-archive /dev/stdout</code> into a pipe fails if the archive <a href="../security-changes/#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">holds the text of a workflow command</a>. A compressed layer can hold it by chance</td>
+<td>Give <code>--oci-archive</code> a file path</td>
+</tr>
+<tr>
+<td>2.6.5</td>
+<td><code>pack</code> fails if the program or, since 2.6.3, a library <a href="../security-changes/#a-library-loader-or-included-file-swapped-while-pack-runs">is written while <code>pack</code> runs</a>. A <code>touch</code> is enough</td>
+<td>Pack after the build is done</td>
 </tr>
 <tr>
 <td>2.6.4</td>
@@ -1670,6 +1715,31 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </tr>
 <tr>
 <td>2.6.0</td>
+<td><code>pack</code> fails for a library whose soname <a href="../security-changes/#soname-with-a-dot-dot-part">has a <code>..</code> part</a>, such as <code>../lib/libx.so</code></td>
+<td>Build the library with a plain soname</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>With <code>--sysroot</code>, a link in the root that names the program or an added file <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">by its host path</a> no longer works</td>
+<td>Make the link relative, or name the real file</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td>With <code>--sysroot</code> and an explicit <code>sbom</code> or <code>image</code> in <code>--packages</code>, <code>pack</code> fails if the package database <a href="../security-changes/#sysroot-package-database">has an absolute link or a directory that it cannot list</a></td>
+<td>Make the link relative and the directory readable, or use <code>--packages none</code></td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>unpack</code> refuses an archive that <code>docker save</code> wrote from <a href="../security-changes/#an-oci-archive-whose-manifestjson-names-another-image">two images for one platform</a></td>
+<td>Save each image to its own archive</td>
+</tr>
+<tr>
+<td>2.6.0</td>
+<td><code>unpack</code> refuses a layer with an entry <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">beneath a symlink of a lower layer</a>, such as <code>var/run/app.pid</code> on Debian</td>
+<td>Put the file at the target of the link, such as <code>run/app.pid</code></td>
+</tr>
+<tr>
+<td>2.6.0</td>
 <td>In GitHub Actions, <a href="../ci/#in-ci">workflow commands</a> in the output of a hook do nothing, except <code>::add-mask::</code></td>
 <td>Write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> or <code>$GITHUB_STEP_SUMMARY</code>, or print the command in a step of its own</td>
 </tr>
@@ -1697,6 +1767,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 <td>2.0.3</td>
 <td>With a login that is an identity token, <code>--push</code> and <code>index</code> fail if the token server <a href="../security-changes/#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">has only <code>http</code>, or redirects</a>. A server on <code>localhost</code> can use <code>http</code></td>
 <td>Give the token server an <code>https</code> address that does not redirect</td>
+</tr>
+<tr>
+<td>2.0.2</td>
+<td><code>unpack</code> refuses an image whose layers hold <a href="../security-changes/#an-image-whose-layers-decompress-past-16-gib-in-all">more than 16 GiB in all</a> once decompressed</td>
+<td><code>unpack</code> has no way around the limit</td>
 </tr>
 </tbody>
 </table>
@@ -1756,8 +1831,8 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code>, or as <code>pushed</code> with <code>--push-untagged</code></td>
 </tr>
 <tr>
-<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code>. With <code>--no-build</code>, <code>pack</code> prints no warning about it</td>
-<td>2.6.0</td>
+<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code></td>
+<td>2.6.0, 2.7.6 (with <code>--no-build</code>)</td>
 <td>Refused</td>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
 </tr>
@@ -1930,6 +2005,10 @@ such as when a tool cannot work on the tree there, it stages in the output direc
 user can <a href="../security-changes/#output-directory-that-changes-while-pack-runs">change the tree during the pack</a>, if the
 directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
 link on the way to it.</p>
+<p>A directory of yours that only its group can write to, as with umask <code>002</code>, does not count if a directory
+above it is yours and closed to all others, such as a home directory of mode <code>700</code>. An ACL that the
+pack can see on either one makes it count. The pack cannot see a member of the group who reaches the
+directory another way, such as through a container that mounts it.</p>
 </details>
 <details id="relative-loader-path">
 <summary>
@@ -2213,6 +2292,7 @@ missing if <code>ldconfig</code> does not cache it under the needed name. Archit
 <li><a id="a-sysroot"></a><a href="../security-changes/#a-sysroot">A sysroot</a><ul>
 <li><a id="sysroot-path-that-leads-out-of-the-root"></a><a id="a---sysroot-path-that-leads-out-of-the-root"></a><a id="a-sysroot-path-that-leads-out-of-the-root"></a><a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a></li>
 <li><a id="sysroot-package-database"></a><a id="a---sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed"></a><a href="../security-changes/#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a></li>
+<li><a id="sysroot-package-lookup-past-its-limit"></a><a href="../security-changes/#sysroot-package-lookup-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit</a></li>
 </ul>
 </li>
 <li><a id="other-flags-of-pack"></a><a href="../security-changes/#other-flags-of-pack">Other flags of <code>pack</code></a><ul>
@@ -2221,6 +2301,7 @@ missing if <code>ldconfig</code> does not cache it under the needed name. Archit
 <li><a id="upx-with-scan-fail-on-on-a-go-program"></a><a id="--upx-with---scan-fail-on-on-a-go-program"></a><a id="-upx-with-scan-fail-on-on-a-go-program"></a><a href="../security-changes/#upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program</a></li>
 <li><a id="scan-fail-on-file-not-checked"></a><a id="--scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a id="-scan-fail-on-with-a-file-that-grype-could-not-unpack-or-copy"></a><a href="../security-changes/#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
 <li><a id="scan-file-without-owner-read"></a><a id="--sbom-or---scan-with-a-file-that-its-owner-cannot-read"></a><a id="-sbom-or-scan-with-a-file-that-its-owner-cannot-read"></a><a href="../security-changes/#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
+<li><a id="a-nix-database-that-does-not-fit-in-tmpdir"></a><a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">A Nix database that does not fit in <code>$TMPDIR</code></a></li>
 <li><a id="scan-with-a-dot-dot-link"></a><a id="--scan-fail-on-with-a-kept-link-that-has-a--in-its-value"></a><a id="-scan-fail-on-with-a-kept-link-that-has-a-in-its-value"></a><a href="../security-changes/#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
 <li><a id="scanner-configuration-in-the-working-directory"></a><a id="a-configuration-of-syft-or-grype-in-the-directory-where-pack-runs"></a><a href="../security-changes/#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
 <li><a id="a-project-entry-that-grype-reads-in-place-of-the-image"></a><a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
@@ -2274,6 +2355,7 @@ missing if <code>ldconfig</code> does not cache it under the needed name. Archit
 <li><a id="a-whiteout-or-entry-that-runtimes-place-differently"></a><a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a></li>
 <li><a id="an-image-whose-layers-decompress-past-16-gib-in-all"></a><a id="an-image-whose-layers-decompress-past-16-gib-in-all-or-a-manifest-of-more-than-500-layers"></a><a href="../security-changes/#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a></li>
 <li><a id="an-image-that-makes-more-files-or-longer-paths-than-any-image-holds"></a><a href="../security-changes/#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a></li>
+<li><a id="a-target-directory-that-another-user-changes-while-unpack-runs"></a><a href="../security-changes/#a-target-directory-that-another-user-changes-while-unpack-runs">A target directory that another user changes while <code>unpack</code> runs</a></li>
 </ul>
 </li>
 <li><a id="a-scratchsmith-release"></a><a href="../security-changes/#a-scratchsmith-release">A scratchsmith release</a><ul>

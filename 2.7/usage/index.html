@@ -1733,7 +1733,9 @@ loader can miss a library found through <code>$ORIGIN</code>.</p>
 <p>Scratchsmith stages in a <a href="../reference/#temporary-directories">private folder</a> first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set <code>TMPDIR</code> to one of them, or the pack runs twice. Name such a folder by its path,
-not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syft-and-grype">can start in another directory</a>.</p>
+not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syft-and-grype">can start in another directory</a>.
+syft gets <code>dir:</code> and the path of the tree. grype gets the path with <code>--from dir</code>, and after a failure the
+<code>dir:</code> form.</p>
 <p>The pack warns and stages in the output directory itself in these cases:</p>
 <ul>
 <li><code>$TMPDIR</code> is the output directory, or the pack cannot make the private folder.</li>
@@ -1741,8 +1743,8 @@ not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syf
   second time, and a tool that fails again fails the pack. There is no second run after a time limit,
   for a missing tool, or when <code>--scan-fail-on</code> or a severity limit in grype's own configuration
   refuses the tree.</li>
-<li>An entry of your own takes a name of the tree before the pack copies it, in a directory that only
-  you can change.</li>
+<li>An entry of your own takes a name of the tree before the pack copies it, in a directory that neither
+  another user nor your group can change.</li>
 </ul>
 <p>It also does so if there is too little room for:</p>
 <ul>
@@ -2018,8 +2020,8 @@ succeeded</strong></p>
 <ul>
 <li>If one says that the loader opens a path from the working directory, set the <code>--workdir</code> that it
   names.</li>
-<li>If one says that a file will not start or cannot start, that a program cannot open a file, or that
-  the loader can fail to load a library, do what that warning says.</li>
+<li>If one says that a file will not start or cannot start, that a program cannot open a file, that
+  the loader can fail to load a library, or that the loader can load both files, do what that warning says.</li>
 <li>Otherwise the program probably opens the library while it runs. See
   <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</li>
 </ul>
@@ -2042,6 +2044,8 @@ signed by unknown authority</code></strong></p>
 <p>The image has no shell, so <code>docker exec … sh</code> and <code>--entrypoint sh</code> cannot work. Start the program
 directly, with no <code>sh -c</code>.</p>
 <p><strong>The program starts, then stops with its own error</strong></p>
+<p>If <code>pack</code> warned that a program, or a library that it opens, loads another library than the one it found,
+the warning names the fix.</p>
 <p>A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in
 <a href="../configure-image/#find-what-the-program-opens">Find what the program opens</a>, and add what the image lacks:</p>

@@ -1331,7 +1331,7 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 </tr>
 <tr>
 <td><code>warnings</code></td>
-<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or skips the entry</td>
+<td>A line for each library of another ELF class or machine than the binary. Only if one search for the program and all <code>--include</code> libraries together is needed to find every library, also one for each object and each library it needs that <a href="../configure-image/#library-only-an-include-finds">the loader can fail to find</a>, or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written, and with <code>--sysroot</code>, one for each of the first 16 files outside the root that <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">a library in the root may not take</a> while another copy is found. For a musl program, also one for each library that its loader can miss, because it reads <code>$ORIGIN</code> as another directory, or skips an entry that is too long</td>
 </tr>
 </tbody>
 </table>
@@ -1373,9 +1373,12 @@ or after the subcommand:</p>
 <p>The command then prints one line on standard error for each decision, each starting
 <code>verbose:</code>. Each line says one of these:</p>
 <ul>
-<li>the directories that an object searches (for a musl program, at most the first 64)</li>
+<li>the loader that the program names, and the default directories that it searches</li>
+<li>the directories that an object searches, at most the first 64, and only the start of a path of
+  more than 4,096 bytes</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded</li>
+<li>with <code>--sysroot</code>: that a file outside the root is not taken, or that a name is searched again</li>
 <li>that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the <code>--include</code> libraries together with the program</li>
 <li>for <code>pack</code>: the binary, interpreter, libraries and name-service files it stages</li>
@@ -1383,7 +1386,7 @@ or after the subcommand:</p>
   image does not always get what such a search finds.</li>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
-  it writes)</li>
+  it writes), or that a static program needs no cache</li>
 <li>for <code>pack --push</code>: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded</li>
 <li>for <code>pack --push</code>, <code>index</code> and <code>verify</code>: that the stored username and password are not used,
@@ -1566,13 +1569,18 @@ bits, with the mode and the owner that the image gives it. The <code>privileged_
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.</p>
 <p><code>unpack</code> writes an empty file in place of a device or FIFO, and prints one warning line on standard
-error for each one in the final image, with its path and type. It also warns about
-<a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a PAX global header</a> for which some
-container runtimes make a directory that the unpacked tree lacks, about
-<a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">files in AUFS directories</a> of an
-old image, such as <code>.wh..wh.plnk</code>, which some container runtimes leave out, and about
-<a href="../security-changes/#a-layer-that-the-image-config-does-not-name">an image config that names no layers</a>, as
-that of an OCI artifact such as a Helm chart.</p>
+error for each one in the final image, with its path and type. It also warns about:</p>
+<ul>
+<li><a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header</a> for which some
+  container runtimes make a directory that the unpacked tree lacks.</li>
+<li><a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">Files in AUFS directories</a> of an
+  old image, such as <code>.wh..wh.plnk</code>, which some container runtimes leave out.</li>
+<li>A <code>user.fuseoverlayfs.origin</code> attribute that names another path. A container on fuse-overlayfs can then
+  show other files than the unpacked tree. <code>unpack</code> prints one line, also for several such attributes,
+  or if the image has more of them than it can check.</li>
+<li><a href="../security-changes/#a-layer-that-the-image-config-does-not-name">An image config that names no layers</a>, as
+  that of an OCI artifact such as a Helm chart.</li>
+</ul>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
 names what it refused. Some can hit honest input, such as:</p>
@@ -1752,7 +1760,9 @@ of the layer. So a gzip layer that inflates to less still counts what <code>unpa
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
 <p>Unpack into a directory that other local users cannot enter. A user who can write in the tree while
-<code>unpack</code> runs, for example in an image directory that is open to all, can change what it holds.</p>
+<code>unpack</code> runs, for example in an image directory that is open to all, can change what it holds.
+In some cases <code>unpack</code> notices that and
+<a href="../security-changes/#a-target-directory-that-another-user-changes-while-unpack-runs">stops</a> with exit <code>1</code>.</p>
 <p>If the mode of a directory lacks read, write or execute permission for the owner, such as <code>/root</code> in a
 Fedora image, <code>unpack</code> sets it only after the last layer. So a user who is not root can unpack the image,
 and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may
@@ -1788,7 +1798,7 @@ bits and owners. To pack against the root of a distro image, see
 </tr>
 <tr>
 <td><code>files</code></td>
-<td>How many files and symlinks were written</td>
+<td>How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too</td>
 </tr>
 <tr>
 <td><code>stripped_setid</code></td>
@@ -1870,8 +1880,11 @@ over the link. Other runtimes follow the link. For example:</p>
 </ol>
 <p>These cases are fine or need care:</p>
 <ul>
-<li>An entry is fine there when the same layer replaces that path itself earlier in the tar, such
-  as a directory over the link.</li>
+<li>An entry or whiteout is fine there when the same layer replaces the link itself earlier in the
+  tar with a directory, as podman writes it. A whiteout there deletes nothing. <code>unpack</code> still refuses
+  it if the whiteout's directory, or one beneath it,
+  <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">lacks an entry</a>, or if any
+  entry of the layer lies beneath a file or link of the layer itself.</li>
 <li>A directory over a lower directory, such as <code>var/</code> above <code>var/run</code>, merges with it and
   replaces nothing.</li>
 <li>A symlink that the same layer adds is followed only while it leads through no symlink from a

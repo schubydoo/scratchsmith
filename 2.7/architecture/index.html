@@ -1425,6 +1425,8 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
   added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>
+<li>An entry that is expanded twice, so that a <code>$LIB</code>, <code>$PLATFORM</code> or <code>$ORIGIN</code> in the name of the object's
+  own directory counts too. <code>ld.so</code> expands an entry once. Scratchsmith searches this reading last.</li>
 </ul>
 <p>The image can load a library found only through such an entry from its <code>ld.so.cache</code>, by the
 <a href="#empty-entries-and-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> rules above</a>. <code>pack</code> prints one
@@ -1476,7 +1478,11 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   host's <code>ldconfig</code> writes it. For <a href="../platforms/#pack-for-another-architecture">another architecture</a>,
   Scratchsmith writes it itself, since <code>ldconfig</code> skips libraries it cannot load. If the image holds
   two copies of a library, the cache leads each program that takes the library from it to the copy that
-  Scratchsmith found. If one cache cannot give each program its own copy, <code>pack</code> warns.</li>
+  Scratchsmith found, if one order of the directories can do that for each program. If none can,
+  <code>pack</code> warns.
+  For a binary of the host's architecture, on an x86_64 or arm64 host, a soname that a 32-bit and a
+  64-bit library share gets the type of the file that its link leads to. On any other host, its type
+  is the one that <code>ldconfig</code> records, which can depend on the order of the files in the directory.</li>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
@@ -1485,11 +1491,16 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, and
   an <code>--add-binary</code> library that brings libraries of its own.</li>
 <li><strong>Soname links.</strong> For a glibc image, Scratchsmith makes a link named for each library's soname
-  next to the library, but not for a file that <code>--add-file</code> or <code>--add-binary</code> names. For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
+  next to the library, but not for a file that only <code>--add-file</code> or <code>--add-binary</code> brings.
+  An <code>--add-binary</code> library that no other file in the image needs gets a link only where a library that
+  it loads needs it back.
+  For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
   so it makes no link itself. The links follow the rules of <code>ldconfig</code>, but they are not always the
   same: a soname that holds a <code>/</code>, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its <code>ldconfig</code> makes. So can a subdirectory of <code>glibc-hwcaps</code> that holds a staged
-  library, and a directory whose name <code>ldconfig</code> cuts short, such as at a <code>#</code>.</li>
+  library, and a directory whose name <code>ldconfig</code> cuts short, such as at a <code>#</code>.
+  A link can lead to another version than on the host. If a program or library then gets another
+  library, or finds none, <code>pack</code> warns if it can tell.</li>
 <li><strong>Soname check.</strong> Before <code>ldconfig</code> runs, Scratchsmith also checks every ELF in the tree. It
   refuses one whose soname has
   <a href="../security-changes/#soname-with-a-dot-dot-part">a <code>..</code> part</a>, or that has
@@ -1590,15 +1601,15 @@ other differences in the image.</p>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
    <code>$ORIGIN</code> included. musl skips an entry that is over 511 bytes with the name of the library.
-   Scratchsmith skips one that expands to more than 4096 bytes, and still finds a library through one
-   between the two. For <code>$ORIGIN</code>, <code>pack</code> and <code>graph</code> can also search
+   Scratchsmith skips one that expands to more than 4096 bytes. It still finds a library through one
+   between the two, and warns if no shorter entry leads to it. For <code>$ORIGIN</code>, <code>pack</code> and <code>graph</code> can also search
    <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>, such as <code>/</code>
    for a program at the top of <code>/</code>, and warn.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
    finds a library outside those defaults, the image gets its own path file that lists that directory
-   and the defaults.</li>
+   and the defaults. If an added program gives the loader another name, its path file is another one.</li>
 <li><strong>"Already loaded" goes by file name.</strong> musl never reads <code>DT_SONAME</code>. A name matches an
    object found under the same file name, or the same file by device and inode.</li>
 <li><strong>A glibc libc is not loaded.</strong> musl takes a library that defines <code>__libc_start_main</code> and
