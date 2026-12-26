@@ -485,12 +485,13 @@ const NIX_DATABASE: &str = "nix/var/nix/db/db.sqlite";
 #[must_use]
 pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
     let rootfs = absolute(rootfs);
-    let temp = std::env::temp_dir().join(".");
-    let ext = rustix::fs::statfs(&temp).is_ok_and(|stat| stat.f_type == 0xEF53);
-    let is_root = rustix::process::geteuid().is_root();
-    let users = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
-    let stat = rustix::fs::statvfs(&temp).ok()?;
-    let room = room(&stat, gets_reserved_blocks(is_root, &users, ext))?;
+    let stat = rustix::fs::statvfs(std::env::temp_dir().join(".")).ok()?;
+    // A file system without a limit has 0 blocks.
+    if stat.f_blocks == 0 {
+        return None;
+    }
+    // Not `f_bfree`, which can count blocks that no process gets.
+    let room = stat.f_bavail.saturating_mul(stat.f_frsize);
     // grype finds one at any depth, and the first also behind a link to a directory.
     let below = crate::walk(&rootfs).into_iter().filter_map(Result::ok);
     let below = below.map(walkdir::DirEntry::into_path);
@@ -503,23 +504,6 @@ pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
         meta.is_file().then_some((shown, meta.len()))
     });
     sizes.into_iter().find(|(_, size)| *size > room)
-}
-
-// Whether this process can use the blocks that a file system reserves for root. `users` is its
-// `/proc/self/uid_map`: root of another user namespace than the first one cannot. `ext` is ext2, ext3 or
-// ext4. On another file system, such as btrfs, `f_bfree` can count blocks that nobody gets.
-fn gets_reserved_blocks(root: bool, users: &str, ext: bool) -> bool {
-    root && ext && users.split_whitespace().eq(["0", "0", "4294967295"])
-}
-
-// The free room of a file system, or `None` for one without a limit, which has 0 blocks.
-fn room(stat: &rustix::fs::StatVfs, reserved: bool) -> Option<u64> {
-    let free = if reserved {
-        stat.f_bfree
-    } else {
-        stat.f_bavail
-    };
-    (stat.f_blocks != 0).then(|| free.saturating_mul(stat.f_frsize))
 }
 
 fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
@@ -886,7 +870,7 @@ struct TraceLog<R> {
 }
 
 impl<R> TraceLog<R> {
-    // The longest rest of an error after `temp`: a path, and the reason.
+    // How much of an error after `temp` is read.
     const REST: usize = 8192;
     // More than `[0012] DEBUG`, also behind the time that a wrapper can put before it.
     const HEAD: usize = 1024;
@@ -1090,18 +1074,18 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     if what != Unwritten::ImageFile || !writes {
         return None;
     }
-    // A name with a zero byte in it never reaches the system. Only an archive can hold one.
-    // A name in an archive can have 65535 bytes, so the reason can stand after `REST`. The system takes
-    // no name of that length.
+    // A name in an archive can have 65535 bytes, so the reason can stand after `REST` or be cut there.
+    // The system takes no path of more than 4096 bytes.
     let end = path.find(": ");
-    let cut = end.is_none() && rest.len() == TraceLog::<()>::REST;
+    let long = end.map_or(rest.len() == TraceLog::<()>::REST, |at| at > 4096);
     let at = end
-        .or(cut.then_some(path.len()))
+        .or(long.then_some(path.len()))
         .filter(|at| of_path(*at))?;
+    // A name with a zero byte in it never reaches the system. Only an archive can hold one.
     if path[..at].contains('\0') {
         return None;
     }
-    if cut {
+    if long {
         return Some(loss(what, &TOO_LONG));
     }
     let errors = UNUSABLE.iter().chain(&MORE_ERRORS);
@@ -1560,8 +1544,9 @@ mod tests {
         };
         // A sparse file, larger than the room.
         let stat = rustix::fs::statvfs(std::env::temp_dir().as_path()).unwrap();
-        let free = crate::test_support::optional!(room(&stat, true), "TMPDIR has no limit");
-        let huge = free + (1 << 30);
+        let limited = (stat.f_blocks > 0).then_some(());
+        crate::test_support::optional!(limited, "TMPDIR has no limit");
+        let huge = stat.f_bavail * stat.f_frsize + (1 << 30);
         let probe = std::fs::File::create(tmp.path().join("probe")).unwrap();
         let sparse = probe.set_len(huge).ok();
         crate::test_support::optional!(sparse, "TMPDIR takes no sparse file of that size");
@@ -1580,29 +1565,6 @@ mod tests {
             let root = tree(name, dir, size);
             assert_eq!(nix_database_without_room(&root), None, "{name}");
         }
-    }
-
-    #[test]
-    fn only_root_of_the_first_namespace_gets_the_reserved_blocks_of_ext4() {
-        let all = "         0          0 4294967295\n";
-        for (root, users, ext, want) in [
-            (true, all, true, true),
-            (false, all, true, false),
-            (true, "0 1000 1\n", true, false),
-            (true, "0 0 1000\n1000 1000 4294966295\n", true, false),
-            (true, "", true, false),
-            (true, all, false, false),
-        ] {
-            let got = gets_reserved_blocks(root, users, ext);
-            assert_eq!(got, want, "{root} {users} {ext}");
-        }
-
-        let mut stat = rustix::fs::statvfs("/").unwrap();
-        (stat.f_blocks, stat.f_bfree, stat.f_bavail, stat.f_frsize) = (9, 5, 3, 4096);
-        assert_eq!(room(&stat, true), Some(5 * 4096));
-        assert_eq!(room(&stat, false), Some(3 * 4096));
-        stat.f_blocks = 0;
-        assert_eq!(room(&stat, true), None);
     }
 
     #[test]
@@ -1843,7 +1805,7 @@ mod tests {
     #[test]
     fn a_failed_copy_with_a_very_long_name_is_a_loss() {
         let copy = "/t/.tmpAb/syft-1/archive-contents-2/contents/";
-        for len in [255, 8100, 8192, 9000, 65535] {
+        for len in (8100..8200).chain([255, 9000, 65535]) {
             let name = "n".repeat(len);
             let error = format!("error=unable to create temp file: open {copy}{name}-3");
             let log = format!(
