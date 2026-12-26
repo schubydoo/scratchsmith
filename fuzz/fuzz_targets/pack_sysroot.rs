@@ -8,8 +8,8 @@
 //! to the copy that the resolver found. A needed path with the root's prefix, or a search entry over
 //! a link that the image lacks, is the usual way to miss one.
 //!
-//! No warning may hold a character that breaks a line. For the first two that give an `--add-file` to
-//! paste, the image has no file at that path, and a pack with that option does not give the warning
+//! No warning may hold a character that breaks a line. For the first two that one `--add-file` alone
+//! fixes, the image has no file at that path, and a pack with that option does not give the warning
 //! again. If one says that a program loads another copy, the first path of the cache is that copy, and
 //! the image has both.
 use arbitrary::Arbitrary;
