@@ -96,7 +96,9 @@ impl LinkInfoSource for Deep {
 // The glibc library `<n>` needs `<n + 1>`, up to CHAIN, and finds it through two `$ORIGIN`.
 struct Chain;
 
-const CHAIN: usize = 40;
+// Enough to pass the limit of the test if each path doubles, and few enough that the test then fails
+// in seconds.
+const CHAIN: usize = 18;
 
 impl LinkInfoSource for Chain {
     fn read(&self, path: &Path) -> anyhow::Result<Option<ElfInfo>> {
@@ -113,7 +115,7 @@ impl LinkInfoSource for Chain {
     }
 }
 
-// Each library doubles the path of the next one, so 40 of them would need terabytes.
+// Each library could double the path of the next one.
 fn a_chain_of_origins_does_not_double_the_path(root: &Path) {
     std::fs::create_dir(root.join("c")).unwrap();
     std::os::unix::fs::symlink(".", root.join("c/c")).unwrap();
@@ -125,7 +127,7 @@ fn a_chain_of_origins_does_not_double_the_path(root: &Path) {
     let walked = resolve_with(&root.join("c/0"), &Sysroot::new(root), &[], &Chain).unwrap();
     let peak = PEAK.load(Relaxed) - before;
     assert_eq!((walked.libs.len(), walked.missing.len()), (CHAIN, 0));
-    assert!(peak < 8 << 20, "peak {peak}");
+    assert!(peak < 1 << 20, "peak {peak}");
 }
 
 // The CPU time of this process, which other work on the host does not add to.

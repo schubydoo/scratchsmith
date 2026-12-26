@@ -2807,6 +2807,19 @@ fn keep_new<T: Clone + Eq + std::hash::Hash>(
 // The longest path that the kernel opens, with the NUL at its end.
 const PATH_MAX: usize = 4096;
 
+// The longest path that an entry or a whole list expands to. The kernel opens none past PATH_MAX. The
+// walk in a `--sysroot` root does, because it goes one part at a time, and a library found there can
+// load through the image's ld.so.cache. There the limit is only for memory: an ELF holds no list
+// longer than COPIED_BYTES_MAX, and it takes about 1,000 `$ORIGIN` in one path to get past four times
+// that.
+fn expanded_max(root: &Path) -> usize {
+    if is_host(root) {
+        PATH_MAX
+    } else {
+        4 * COPIED_BYTES_MAX
+    }
+}
+
 // The entries of some RPATH or RUNPATH lists, joined with `:`, each text once: a repeat finds nothing
 // new. `None` holds no entry, because one entry can be empty.
 #[derive(Clone, Default)]
@@ -2877,18 +2890,14 @@ impl SearchPath {
         &'a self,
         entries: &'a Entries,
         by: Expand<'a>,
+        twice: bool,
     ) -> impl Iterator<Item = SearchDir<'a>> {
-        // The kernel opens no longer path. The walk in a `--sysroot` root does, because a library
-        // found there can load through the image's ld.so.cache.
-        let max = if is_host(by.root) {
-            PATH_MAX
-        } else {
-            usize::MAX
-        };
         readings(entries.iter(), by.libs, self.origins).filter_map(move |reading| {
-            let platform = by.root_info.platform();
-            let dir = entry_dir_as(&reading, &self.origin_dir, by.root, platform, max)?;
-            let gap = if reading.entry.is_empty() {
+            let reading = Reading { twice, ..reading };
+            let dir = entry_dir_as(&reading, &self.origin_dir, by.root, by.root_info.platform())?;
+            let gap = if twice {
+                Some(GapKind::Twice)
+            } else if reading.entry.is_empty() {
                 // `search_entries` drops an empty entry of a list, so this is a whole string.
                 Some(GapKind::Empty)
             } else if holds_unknown_token(reading.entry) {
@@ -2920,6 +2929,7 @@ impl SearchPath {
         &'a self,
         whole: &'a [String],
         by: Expand<'a>,
+        twice: bool,
     ) -> impl Iterator<Item = PathBuf> + 'a {
         whole.iter().filter_map(move |list| {
             let reading = Reading {
@@ -2927,11 +2937,17 @@ impl SearchPath {
                 lib: &by.libs[0],
                 origin: Origin::Host,
                 old: None,
+                twice,
             };
             let platform = by.root_info.platform();
-            let dir = entry_dir_as(&reading, &self.origin_dir, by.root, platform, PATH_MAX)?;
-            Some(dir.path)
+            Some(entry_dir_as(&reading, &self.origin_dir, by.root, platform)?.path)
         })
+    }
+
+    // Whether a value that a token stands for can hold a token itself (see `GapKind::Twice`).
+    fn nests_tokens(&self, by: Expand) -> bool {
+        let in_origin = self.origin_dir.as_os_str().as_encoded_bytes();
+        in_origin.contains(&b'$') || by.libs.iter().any(|lib| lib.contains('$'))
     }
 }
 
@@ -2968,7 +2984,7 @@ impl SearchDir<'_> {
             && self.gap.is_none();
         let dir = |platform| {
             let origin_dir = &self.list.origin_dir;
-            entry_dir_as(&self.reading, origin_dir, by.root, platform, usize::MAX)
+            entry_dir_as(&self.reading, origin_dir, by.root, platform)
         };
         names_cpu.then(|| CpuEntry {
             owner: self.list.owner.clone(),
@@ -3386,17 +3402,36 @@ impl GlibcObject {
 
     // The split entries of `lists`. The whole-string fallbacks come after them, in the same order.
     fn dirs<'a>(&'a self, by: Expand<'a>) -> impl Iterator<Item = SearchDir<'a>> {
-        self.lists().flat_map(move |list| list.dirs(&list.last, by))
+        self.lists()
+            .flat_map(move |list| list.dirs(&list.last, by, false))
     }
 
     // Those of the lists that ld.so does not use, because they are not the last one of their file.
     fn earlier_dirs<'a>(&'a self, by: Expand<'a>) -> impl Iterator<Item = SearchDir<'a>> {
         let dirs = self
             .lists()
-            .flat_map(move |list| list.dirs(&list.earlier, by));
+            .flat_map(move |list| list.dirs(&list.earlier, by, false));
         dirs.map(|dir| SearchDir {
             gap: dir.gap.or(Some(GapKind::EarlierList)),
             ..dir
+        })
+    }
+
+    // The entries of all the lists again, each expanded as `GapKind::Twice` says.
+    fn twice_dirs<'a>(&'a self, by: Expand<'a>) -> impl Iterator<Item = SearchDir<'a>> {
+        let lists = self.lists().filter(move |list| list.nests_tokens(by));
+        lists.flat_map(move |list| {
+            let entries = [&list.last, &list.earlier].into_iter();
+            entries.flat_map(move |entries| list.dirs(entries, by, true))
+        })
+    }
+
+    // As `twice_dirs`, for the whole strings.
+    fn twice_whole_dirs<'a>(&'a self, by: Expand<'a>) -> impl Iterator<Item = PathBuf> + 'a {
+        let lists = self.lists().filter(move |list| list.nests_tokens(by));
+        lists.flat_map(move |list| {
+            let whole = [&list.last_whole, &list.earlier_whole].into_iter();
+            whole.flat_map(move |whole| list.whole_dirs(whole, by, true))
         })
     }
 
@@ -3428,23 +3463,27 @@ impl GlibcObject {
             };
             // Whole-string dirs (a `:` inside one entry) are searched after the
             // split ones, so list them in that order.
-            let mut dirs = self.dirs(by).map(|dir| dir.path);
-            let first: Vec<_> = dirs.by_ref().take(SHOWN_DIRS).collect();
-            let mut shown = dirs_for_display(&first);
-            if dirs.next().is_some() {
-                shown.push_str(" and more");
-            }
+            let split = self.dirs(by).map(|dir| (false, dir.path));
             let whole = self
                 .lists()
-                .flat_map(|list| list.whole_dirs(&list.last_whole, by));
-            let whole: Vec<_> = whole.collect();
+                .flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
+            let mut dirs = split.chain(whole.map(|dir| (true, dir)));
+            let (whole, split): (Vec<_>, Vec<_>) = dirs
+                .by_ref()
+                .take(SHOWN_DIRS)
+                .map(|(whole, dir)| (whole, cut_for_display(&dir)))
+                .partition(|(whole, _)| *whole);
+            let join = |dirs: Vec<(bool, String)>| {
+                let dirs: Vec<_> = dirs.into_iter().map(|(_, dir)| dir).collect();
+                dirs.join(", ")
+            };
+            let mut shown = join(split);
             if !whole.is_empty() {
-                let whole = dirs_for_display(&whole);
-                shown = if shown.is_empty() {
-                    format!("the whole-string dirs {whole}")
-                } else {
-                    format!("{shown}, then the whole-string dirs {whole}")
-                };
+                let then = if shown.is_empty() { "" } else { ", then " };
+                shown = format!("{shown}{then}the whole-string dirs {}", join(whole));
+            }
+            if dirs.next().is_some() {
+                shown.push_str(" and more");
             }
             if shown.is_empty() {
                 format!(
@@ -3725,7 +3764,7 @@ impl<'a> GlibcWalk<'a> {
             })
             .or_else(|| {
                 let lists = object.lists();
-                let whole = lists.flat_map(|list| list.whole_dirs(&list.last_whole, by));
+                let whole = lists.flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
                 self.in_whole_dirs(object, declared, soname, whole, &mut not_cached)
             })
             .or_else(|| {
@@ -3746,7 +3785,15 @@ impl<'a> GlibcWalk<'a> {
             })
             .or_else(|| {
                 let lists = object.lists();
-                let whole = lists.flat_map(|list| list.whole_dirs(&list.earlier_whole, by));
+                let whole = lists.flat_map(|list| list.whole_dirs(&list.earlier_whole, by, false));
+                self.in_whole_dirs(object, declared, soname, whole, &mut not_cached)
+            })
+            .or_else(|| {
+                let twice = object.twice_dirs(by).map(|dir| dir.path);
+                find_fitting(soname, twice, obj_dir, root, &fits, &mut skipped)
+            })
+            .or_else(|| {
+                let whole = object.twice_whole_dirs(by);
                 self.in_whole_dirs(object, declared, soname, whole, &mut not_cached)
             })
             .or_else(|| skipped.first().cloned());
@@ -3807,7 +3854,10 @@ impl<'a> GlibcWalk<'a> {
             return None;
         }
         let by = self.expand();
-        let mut entries = object.dirs(by).chain(object.earlier_dirs(by));
+        let mut entries = object
+            .dirs(by)
+            .chain(object.earlier_dirs(by))
+            .chain(object.twice_dirs(by));
         let hit = entries.find(|dir| dir.path.join(soname) == found)?;
         let gap = hit.describe_gap(by)?;
         let mut searched = object.searched_dirs(by, &self.sysroot.default_dirs);
@@ -3927,12 +3977,12 @@ impl<'a> GlibcWalk<'a> {
         // whole-string dir counts only as a RUNPATH entry of this object would count.
         if !object.searches_rpath && built.is_none() {
             let lists = || object.inherited.lists();
-            let dirs = lists().flat_map(|list| list.dirs(&list.last, by));
+            let dirs = lists().flat_map(|list| list.dirs(&list.last, by, false));
             let dirs = dirs.map(|dir| dir.path);
             let (obj_dir, any) = (object.obj_dir(), |_: &Path| true);
             let probe = find_fitting(soname, dirs, obj_dir, root, &any, &mut Vec::new());
             let probe = probe.or_else(|| {
-                let whole = lists().flat_map(|list| list.whole_dirs(&list.last_whole, by));
+                let whole = lists().flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
                 self.in_whole_dirs(object, declared, soname, whole, &mut Vec::new())
             });
             if let Some(hit) = probe {
@@ -4263,6 +4313,10 @@ enum GapKind {
     // An entry of a list that is not the last RPATH or RUNPATH of its file. Up to 2.7.4 it was
     // searched before the last list.
     EarlierList,
+    // An entry whose expanded text is expanded again, so a token in the name of the directory that
+    // `$ORIGIN` stands for counts too. ld.so expands an entry once. Up to 2.7.5 this was the only
+    // reading.
+    Twice,
 }
 
 impl Gap {
@@ -4332,6 +4386,15 @@ impl Gap {
                     escape_for_display(&self.entry)
                 ),
                 format!("the file has more than one {tag} list and it uses only the last"),
+            ),
+            GapKind::Twice => (
+                format!(
+                    "{tag} entry `{}` of {owner}, expanded twice",
+                    escape_for_display(&self.entry)
+                ),
+                "it expands an entry once, so a token in the name of the object's own directory \
+                 stays as it is"
+                    .to_string(),
             ),
         };
         let mut note = format!("{entry}: ld.so does not search this entry, because {why}");
@@ -4669,6 +4732,32 @@ fn expand_tokens_as(
     (expanded.len() <= max).then_some(expanded)
 }
 
+// The old reading of an entry (see `GapKind::Twice`): one token after the other, each in the text that
+// the last one left. `None` if that text goes past `max` bytes.
+fn expand_twice(
+    raw: &str,
+    origin_dir: &Path,
+    platform: &str,
+    lib: &str,
+    max: usize,
+) -> Option<String> {
+    let origin = origin_dir.to_string_lossy();
+    let tokens = [
+        ("${ORIGIN}", &*origin),
+        ("$ORIGIN", &*origin),
+        ("${LIB}", lib),
+        ("$LIB", lib),
+        ("${PLATFORM}", platform),
+        ("$PLATFORM", platform),
+    ];
+    let mut tokens = tokens.into_iter();
+    tokens.try_fold(raw.to_owned(), |text, (token, value)| {
+        let found = text.matches(token).count();
+        let len = text.len() - found * token.len() + found * value.len();
+        (len <= max).then(|| text.replace(token, value))
+    })
+}
+
 // The values `$LIB` takes, in search order. glibc fixes `$LIB` at build time to the directory
 // its libc sits in, without `usr/`: `lib/x86_64-linux-gnu` on Debian, `lib64` on Fedora, `lib`
 // on Arch. The libc must match the binary, or a foreign one earlier in the default dirs would
@@ -4710,6 +4799,8 @@ struct Reading<'a> {
     origin: Origin,
     // Set for a reading that only this resolver has.
     old: Option<GapKind>,
+    // Whether to expand the tokens as `GapKind::Twice` says.
+    twice: bool,
 }
 
 // The readings of `entries`, in search order. An entry that names `$LIB` comes once for each of
@@ -4737,6 +4828,7 @@ fn readings<'a>(
                 } else {
                     Some(GapKind::HostOrigin)
                 },
+                twice: false,
             })
         })
     })
@@ -4850,15 +4942,20 @@ struct EntryDir {
 
 // One reading of a search-path entry as a concrete directory: tokens expanded, an absolute path rooted
 // inside the sysroot, and anything relative taken as origin-relative. `platform` is the value of
-// `$PLATFORM`. `None` if it expands to more than `max` bytes.
+// `$PLATFORM`. `None` if it expands to more than `expanded_max`.
 fn entry_dir_as(
     reading: &Reading,
     origin_dir: &Path,
     root: &Path,
     platform: &str,
-    max: usize,
 ) -> Option<EntryDir> {
     let Reading { entry, lib, .. } = *reading;
+    let expand = if reading.twice {
+        expand_twice
+    } else {
+        expand_tokens_as
+    };
+    let max = expanded_max(root);
     let from_origin = leads_with_origin(entry);
     // For an object under the root, ld.so in a chroot of the root expands `$ORIGIN` to the
     // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
@@ -4868,7 +4965,7 @@ fn entry_dir_as(
     if as_image && !is_host(root) {
         if let Ok(rel) = origin_dir.strip_prefix(root) {
             let chroot_origin = Path::new("/").join(rel);
-            let expanded = expand_tokens_as(entry, &chroot_origin, platform, lib, max)?;
+            let expanded = expand(entry, &chroot_origin, platform, lib, max)?;
             let inside = expanded.trim_start_matches('/');
             return Some(EntryDir {
                 path: root.join(inside),
@@ -4877,7 +4974,7 @@ fn entry_dir_as(
             });
         }
     }
-    let expanded = expand_tokens_as(entry, origin_dir, platform, lib, max)?;
+    let expanded = expand(entry, origin_dir, platform, lib, max)?;
     let p = Path::new(&expanded);
     // `origin_dir` is a host path already: under the root for a file found there, or the
     // binary's own directory outside it, which rerooting would send into the root.
@@ -5165,6 +5262,15 @@ fn reroot(root: &Path, path: &Path) -> PathBuf {
         Ok(rel) => root.join(rel),
         Err(_) => path.to_path_buf(),
     }
+}
+
+// `dir` for a message, cut after the longest path that opens.
+fn cut_for_display(dir: &Path) -> String {
+    let shown = dir.to_string_lossy();
+    if shown.len() <= PATH_MAX {
+        return shown.into_owned();
+    }
+    format!("{}...", &shown[..shown.floor_char_boundary(PATH_MAX)])
 }
 
 // A list of directories for a `--verbose` line.

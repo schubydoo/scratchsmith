@@ -1537,6 +1537,7 @@ fn a_long_search_path_packs_in_little_memory() {
     let dir = (0..12).fold(root.clone(), |dir, _| dir.join("d".repeat(200)));
     // Too long for one argument of a command.
     let mut list = String::from("-rpath\n");
+    list.extend((0..70).map(|i| "$ORIGIN".repeat(500) + &format!("{i}:")));
     list.extend((0..20_000).map(|i| format!("$ORIGIN/{i}:")));
     list.push_str("$ORIGIN/lib\n");
     let options = base.join("options");
@@ -1548,14 +1549,79 @@ fn a_long_search_path_packs_in_little_memory() {
         "libf.so",
         &format!("-Wl,@{}", options.display()),
     );
-    let packed = Command::new("sh")
-        .args(["-c", "ulimit -v 300000 && exec \"$0\" \"$@\""])
-        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args(["pack", "-n", "--packages", "none", "--sysroot"])
-        .args([&root, Path::new("-o"), &base.join("out"), &prog])
-        .output()
-        .unwrap();
-    assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
+    let run = |args: &[&str]| {
+        let run = Command::new("sh")
+            .args(["-c", "ulimit -v 100000 && exec \"$0\" \"$@\""])
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .args([&prog, Path::new("--sysroot"), &root])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+        String::from_utf8(run.stderr).unwrap()
+    };
+    let out = base.join("out").display().to_string();
+    run(&["pack", "-n", "--packages", "none", "-o", &out]);
+    // The whole string is one more directory, and counts too.
+    let shown = run(&["graph", "--verbose"]);
+    let line = format!("verbose: {} searches ", prog.display());
+    let line = shown.lines().find_map(|l| l.strip_prefix(&line)).unwrap();
+    let dirs = line.strip_suffix(" and more before the default dirs");
+    assert_eq!(dirs.unwrap().split(", ").count(), 64);
+    assert!(line.len() < 64 * 4200, "{}", line.len());
+}
+
+// Two readings of a search path that ld.so does not have, each the only one that finds the library.
+// The pack still ships it, and the image loads it through its ld.so.cache.
+#[test]
+fn a_sysroot_pack_finds_a_library_through_a_long_whole_list_and_a_token_in_a_directory_name() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    // Longer than a path that the kernel opens.
+    let whole = format!("/opt/w/x:y{}", "/../x:y".repeat(710));
+    let arch = std::env::consts::ARCH;
+    let (first, old) = ("opt/$PLATFORM/lib", format!("opt/{arch}/lib"));
+    std::fs::create_dir_all(root.join(format!("opt/{arch}/bin"))).unwrap();
+    // The program, its search path, the library's directory, and whether a note comes. The last
+    // program has a copy where ld.so looks, and that one wins.
+    for (prog, search, lib_dir, note) in [
+        ("opt/w/prog", whole.as_str(), "opt/w/x:y", false),
+        ("opt/$PLATFORM/bin/prog", "$ORIGIN/../lib", &old, true),
+        ("opt/$PLATFORM/bin/prog", "$ORIGIN/../lib", first, false),
+    ] {
+        let host = root.join(prog);
+        let link = format!("-Wl,--enable-new-dtags,-rpath,{search}");
+        link_with(&host, &root.join(lib_dir).join("libf.so"), "libf.so", &link);
+        let out = base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sysroot"])
+            .args([&root, Path::new("-o"), &out, &host])
+            .output()
+            .unwrap();
+        assert_eq!(packed.status.code(), Some(0), "{}", text(&packed));
+        let expanded_once = "expanded twice: ld.so does not search this entry, because it expands \
+                             an entry once";
+        let stderr = text(&packed);
+        assert_eq!(stderr.contains(expanded_once), note, "{stderr}");
+        assert!(out.join(lib_dir).join("libf.so").is_file(), "{lib_dir}");
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let ran = in_rootfs(&out, &Path::new("/").join(prog))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(7), "{prog}: {}", text(&ran));
+    }
 }
 
 // The search path and the names under the root can come from a crafted file. The warning gives an
