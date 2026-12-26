@@ -1566,13 +1566,18 @@ bits, with the mode and the owner that the image gives it. The <code>privileged_
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.</p>
 <p><code>unpack</code> writes an empty file in place of a device or FIFO, and prints one warning line on standard
-error for each one in the final image, with its path and type. It also warns about
-<a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a PAX global header</a> for which some
-container runtimes make a directory that the unpacked tree lacks, about
-<a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">files in AUFS directories</a> of an
-old image, such as <code>.wh..wh.plnk</code>, which some container runtimes leave out, and about
-<a href="../security-changes/#a-layer-that-the-image-config-does-not-name">an image config that names no layers</a>, as
-that of an OCI artifact such as a Helm chart.</p>
+error for each one in the final image, with its path and type. It also warns about:</p>
+<ul>
+<li><a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header</a> for which some
+  container runtimes make a directory that the unpacked tree lacks.</li>
+<li><a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">Files in AUFS directories</a> of an
+  old image, such as <code>.wh..wh.plnk</code>, which some container runtimes leave out.</li>
+<li>A <code>user.fuseoverlayfs.origin</code> attribute that names another path. A container on fuse-overlayfs can then
+  show other files than the unpacked tree. <code>unpack</code> prints one line, also for several such attributes,
+  or if the image has more of them than it can check.</li>
+<li><a href="../security-changes/#a-layer-that-the-image-config-does-not-name">An image config that names no layers</a>, as
+  that of an OCI artifact such as a Helm chart.</li>
+</ul>
 <p><a href="#what-unpack-refuses-in-a-layer-or-an-archive">What <code>unpack</code> refuses in a layer or an archive</a>
 lists malformed and ambiguous content that <code>unpack</code> refuses. Each of these refusals exits <code>1</code> and
 names what it refused. Some can hit honest input, such as:</p>
@@ -1752,7 +1757,9 @@ of the layer. So a gzip layer that inflates to less still counts what <code>unpa
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
 <p>Unpack into a directory that other local users cannot enter. A user who can write in the tree while
-<code>unpack</code> runs, for example in an image directory that is open to all, can change what it holds.</p>
+<code>unpack</code> runs, for example in an image directory that is open to all, can change what it holds.
+In some cases <code>unpack</code> notices that and
+<a href="../security-changes/#a-target-directory-that-another-user-changes-while-unpack-runs">stops</a> with exit <code>1</code>.</p>
 <p>If the mode of a directory lacks read, write or execute permission for the owner, such as <code>/root</code> in a
 Fedora image, <code>unpack</code> sets it only after the last layer. So a user who is not root can unpack the image,
 and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may

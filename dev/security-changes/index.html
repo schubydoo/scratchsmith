@@ -1531,6 +1531,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-target-directory-that-another-user-changes-while-unpack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A target directory that another user changes while unpack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2578,6 +2589,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-target-directory-that-another-user-changes-while-unpack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A target directory that another user changes while unpack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2656,6 +2678,7 @@ the new one, as in "since 2.6.0".</p>
 <li><a href="#sysroot-package-lookup-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit</a></li>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a>:
   a directory or link of another user in the place of one that the pack just made</li>
+<li><a href="#a-target-directory-that-another-user-changes-while-unpack-runs">A target directory that another user changes while <code>unpack</code> runs</a></li>
 </ul>
 </li>
 <li>Changed in 2.7.5:<ul>
@@ -3944,7 +3967,7 @@ entry anyway.</p>
 <p>Now <code>unpack</code> refuses a layer with a PAX record that has a wrong length or no <code>=</code>, and exits <code>1</code>. It
 refuses the layer before it writes any file from it, and the error names the entry. Docker's tar
 reader refuses such a record too. Docker also refuses some that <code>unpack</code> still reads, such as a user
-name with a zero byte, or an empty line after the last record.</p>
+name with a zero byte, or an empty line where a record would start.</p>
 <p>From 2.0.1 through 2.7.4, <code>unpack</code> took each newline as the end of a record. So it refused a layer
 with a newline in the value of a record, which Docker loads. The binary value of the
 <code>security.capability</code> attribute can hold such a byte. Now <code>unpack</code> reads that layer too. It still
@@ -4214,6 +4237,17 @@ whose paths, whiteouts and PAX global header names included, take more than 256 
 same way. A layer of 2.6 million files with paths of 100 bytes stays under that limit.</p>
 <p>Through 2.7.1, the limits on paths did not count the names of PAX global headers, and the 64 MiB did
 not count device, FIFO and AUFS file paths.</p>
+</details>
+<details>
+<summary>
+<h3 id="a-target-directory-that-another-user-changes-while-unpack-runs">A target directory that another user changes while <code>unpack</code> runs<a class="headerlink" href="#a-target-directory-that-another-user-changes-while-unpack-runs" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Through 2.7.5, <code>unpack</code> could set the mode of an entry on a file or directory that is not from the
+image, if another user of the machine changed the target directory while it ran. Now the mode of a hard
+link goes to the file that it was made from. If another directory, with something in it, takes the place
+of one that <code>unpack</code> just made, <code>unpack</code> can stop with exit <code>1</code>.</p>
+<p>Only something else that writes in the target while <code>unpack</code> runs can cause this, so no working unpack
+depends on it. Unpack into a directory that other users cannot enter.</p>
 </details>
 <h2 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h2>
 <details id="checksums-signed-from-another-branch">
