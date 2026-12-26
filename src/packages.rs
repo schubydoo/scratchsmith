@@ -717,9 +717,7 @@ fn left_out(refused: &[(String, String)], rowless: &[(String, String)]) -> Vec<S
     let name = |owner: &str| {
         format!("scratchsmith accepts only a Debian package name, and that of {owner}, is not one")
     };
-    let row = |owner: &str| {
-        format!("dpkg-query gave no usable name, version or architecture for {owner}")
-    };
+    let row = |owner: &str| format!("dpkg-query gave no usable name or architecture for {owner}");
     [
         warning(refused, &name, ""),
         warning(rowless, &row, ". The database can be damaged"),
@@ -1172,8 +1170,8 @@ pub fn stage_records(
 ///
 /// # Errors
 ///
-/// As [`stage_records`]. A link or a file on the way to the rpm records is a [`RecordsSkipped`] too,
-/// if 2.7.6 wrote no records at that path.
+/// As [`stage_records`]. A link or a file on the way to the rpm records or the os-release is a
+/// [`RecordsSkipped`] too, if 2.7.6 did not write there.
 pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,
@@ -1269,7 +1267,12 @@ pub fn stage_records_in(
             .map_err(skipped)?
             .with_context(|| format!("reading {whose} os-release, which names the distribution"))
             .map_err(skipped)?;
-        create_dirs(rootfs, &rootfs.join("etc"), &mut staged.dirs)?;
+        let etc = rootfs.join("etc");
+        // As above: 2.7.6 found no database in such a root, so it wrote no os-release either.
+        if owners.elsewhere {
+            dirs_free(rootfs, &etc).map_err(skipped)?;
+        }
+        create_dirs(rootfs, &etc, &mut staged.dirs)?;
         write(&os_release, &host)?;
         staged.files.push(os_release);
     }
@@ -1705,9 +1708,9 @@ mod tests {
         assert!(refused.ends_with("can miss them"), "{refused}");
         assert_eq!(
             rowless,
-            "--packages: dpkg-query gave no usable name, version or architecture for the package \
-             \"a\", which owns /a (and 2 more packages), so the report, the SBOM and the scan can \
-             miss them. The database can be damaged"
+            "--packages: dpkg-query gave no usable name or architecture for the package \"a\", which \
+             owns /a (and 2 more packages), so the report, the SBOM and the scan can miss them. The \
+             database can be damaged"
         );
         assert_eq!(left_out(&[], &[]), Vec::<String>::new());
     }

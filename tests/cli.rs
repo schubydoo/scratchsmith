@@ -12,7 +12,8 @@ mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
     cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_optional,
-    skip_required, small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
+    skip_required, small_program, tiny_static_elf, walk_contains, with_small_tmpdir, FAKE_SYFT,
+    RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -8226,24 +8227,6 @@ fn a_glibc_pack_is_unchanged_by_the_musl_backend() {
     assert_eq!(first["libc"], "glibc");
     assert_eq!(first["libc"], second["libc"]);
     assert!(a == b, "two packs of {bin} built different archives");
-}
-
-// A minimal static x86-64 ELF: an ELF header and nothing else, so no PT_INTERP and no
-// DT_NEEDED.
-fn tiny_static_elf() -> Vec<u8> {
-    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
-    b.resize(16, 0);
-    b.extend(2u16.to_le_bytes()); // ET_EXEC
-    b.extend(62u16.to_le_bytes()); // EM_X86_64
-    b.extend(1u32.to_le_bytes());
-    for _ in 0..3 {
-        b.extend(0u64.to_le_bytes()); // e_entry, e_phoff, e_shoff
-    }
-    b.extend(0u32.to_le_bytes());
-    for half in [64u16, 56, 0, 64, 0, 0] {
-        b.extend(half.to_le_bytes());
-    }
-    b
 }
 
 // TASK-302: Alpine's `ldconfig` is a stub that writes no cache. It exits 1 up to Alpine 3.22, and

@@ -1056,6 +1056,63 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
     }
 }
 
+// As above, for the os-release. Only a static program without NSS files leaves `/etc` to the records.
+#[test]
+fn a_file_at_the_etc_of_the_records_of_a_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    fake_tools(&base, &[("syft", FAKE_SYFT)]);
+    std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
+    std::fs::write(base.join("file"), "x").unwrap();
+    let root = base.join("root");
+    // In the root, so that a package owns it.
+    let bin = root.join("usr/bin/program");
+    for (path, bytes) in [
+        ("usr/bin/program", &common::tiny_static_elf()[..]),
+        ("var/lib/rpm/rpmdb.sqlite", b"x"),
+        ("etc/os-release", b"ID=root\n"),
+    ] {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    for kind in ["link", "file"] {
+        // Where the host's rpm keeps its database. The root has its own in `/var/lib/rpm`.
+        for (host_path, passes) in [("/usr/lib/sysimage/rpm", true), ("/var/lib/rpm", false)] {
+            let packed = rpm
+                .command()
+                .env("FAKE_DB", host_path)
+                .current_dir(&base)
+                .args(["pack", "--no-build", "--nss", "none", "--sbom"])
+                .args(["--symlinks", "preserve", "--add-file"])
+                .arg(format!("{}:/etc", base.join(kind).display()))
+                .arg("--sysroot")
+                .args([
+                    &root,
+                    Path::new("-o"),
+                    &base.join(format!("{kind}-{passes}")),
+                ])
+                .arg(&bin)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&packed.stderr);
+            assert_eq!(
+                packed.status.success(),
+                passes,
+                "{kind} {host_path}: {stderr}"
+            );
+            if passes {
+                let report = String::from_utf8_lossy(&packed.stdout);
+                let warned = report.contains("the SBOM and the scan see no package records");
+                assert!(warned && report.contains("/etc"), "{kind}: {report}");
+            }
+        }
+    }
+}
+
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
 // are still named. A database that rpm fails on is no longer quiet, and one that reads as empty is.
 #[test]
