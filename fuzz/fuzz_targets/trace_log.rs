@@ -50,9 +50,16 @@ fuzz_target!(|data: &[u8]| {
     let name: String = String::from_utf8_lossy(log).replace(['/', '\0'], "");
     let name: String = name.chars().take(1000).collect();
     let path = format!("{TEMP}/syft-1/archive-contents-2/archive-{name}-3");
+    let long = format!(
+        "{TEMP}/syft-1/archive-contents-2/contents/{}",
+        "n".repeat(9000)
+    );
     for full in [
         format!("[0001] TRACE error=write {path}: no space left on device location=/app/{name}"),
         format!("[0001] TRACE error=open {path}: file name too long location=/app/{name}"),
+        format!("[0001] TRACE error=open {path}: stale NFS file handle location=/app/{name}"),
+        format!("[0001] TRACE error=write {path}: errno 524 location=/app/{name}"),
+        format!("[0001] TRACE error=open {long}{name}-3: file name too long location=/app/x"),
         format!("[0001] TRACE {name}\nerror=mkdir {TEMP}/syft-1: permission denied"),
         format!("[0001] TRACE error=open {TEMP}/syft-1: too many open files location=/{name}/x"),
     ] {
@@ -60,12 +67,15 @@ fuzz_target!(|data: &[u8]| {
         let what = lost.map(|loss| loss.what);
         assert_eq!(what, Some(Unwritten::ImageFile), "{full:?}");
     }
-    // The next entry is about another file, and its error is no loss of this one.
+    // A damaged archive is no loss, and neither is an error about another file.
     let fine = format!(
-        "[0001] TRACE error=open {path}: zip: checksum error location=/app/{name}/x\n\
+        "[0001] TRACE error=unable to read files from java archive: zip: checksum error \
+         zip=\"{path}\" location=/app/{name}/x\n\
          [0001] TRACE error=write /cache/{name}: no space left on device"
     );
-    if let Some(loss) = read(fine.as_bytes()).0 {
-        assert!(name.contains(&format!(": {}", loss.reason)), "{fine:?}");
-    }
+    let found = read(fine.as_bytes())
+        .0
+        .expect("an archive that was not read");
+    assert_eq!(found.what, Unwritten::Nothing, "{fine:?}");
+    assert!(found.unread_archive);
 });
