@@ -148,8 +148,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 - The database is read with this host's `dpkg-query` or `rpm`. If that tool is missing, the
   message names the one to install.
-- An rpm database is read from the path that this host's `rpm` uses, or else from `/var/lib/rpm` or
-  `/usr/lib/sysimage/rpm` under `DIR`.
+- An rpm database is read from the path that this host's `rpm` uses (in your home on Ubuntu 24.04), or
+  else from `/var/lib/rpm` or `/usr/lib/sysimage/rpm` under `DIR`.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
   `sbom` or `image` fails the pack.
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs

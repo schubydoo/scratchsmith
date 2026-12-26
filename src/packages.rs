@@ -18,7 +18,7 @@
 use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -220,7 +220,10 @@ impl Database {
             database_in_root(root, dir, manager.tool())
                 .and_then(|()| db_copy::DbCopy::new(manager, root, dir, spare))
                 .and_then(|copy| match manager {
-                    Manager::Rpm => copy.at_the_host_s_path(root, dir),
+                    Manager::Rpm => match crate::rpm::db_dir_in(Path::new("/")) {
+                        Some(path) => copy.moved_to(root, dir, &path),
+                        None => Ok(copy),
+                    },
                     Manager::Dpkg => Ok(copy),
                 })
                 .map(Some)
@@ -605,7 +608,7 @@ fn dpkg_owners(
     // One host file can be in the image twice: the loader is staged where PT_INTERP names
     // it, and again at its real path when libc lists it as a library. Both are named.
     let mut by_package: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let (found, mut unnamed) = search(root, tools, &host_paths)?;
+    let (found, refused) = search(root, tools, &host_paths)?;
     for (package, host) in found {
         let image_paths = files
             .iter()
@@ -635,7 +638,7 @@ fn dpkg_owners(
     if by_package.is_empty() {
         return Ok(Owners {
             unasked,
-            missed: unnamed_warning(&unnamed).into_iter().collect(),
+            missed: left_out(&refused, &[]),
             ..Owners::default()
         });
     }
@@ -655,11 +658,10 @@ fn dpkg_owners(
     let mut packages = parse_show(&shown, &mut by_package);
     packages.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
     // What is left got no usable row.
-    unnamed.extend(
-        by_package
-            .into_iter()
-            .filter_map(|(package, files)| Some((package, files.into_iter().next()?))),
-    );
+    let rowless: OwnerPairs = by_package
+        .into_iter()
+        .filter_map(|(package, files)| Some((package, files.into_iter().next()?)))
+        .collect();
 
     // Keep a record only for a package the report names, so the SBOM and the report cannot
     // disagree about what is in the image. A report-only pack reads none, as rpm's half does
@@ -676,25 +678,45 @@ fn dpkg_owners(
     Ok(Owners {
         packages,
         unasked,
-        missed: unnamed_warning(&unnamed).into_iter().collect(),
+        missed: left_out(&refused, &rowless),
         records: Records::Dpkg(records),
     })
 }
 
-// `unnamed` holds the owners that the report cannot name, each with a file.
-fn unnamed_warning(unnamed: &[(String, String)]) -> Option<String> {
-    let (package, file) = unnamed.first()?;
-    let more = match unnamed.len() {
-        1 => String::new(),
-        n => format!(" (and {} more)", n - 1),
+// One warning for each reason that the report leaves out an owner: a name in `refused`, or no usable
+// row for one in `rowless`.
+fn left_out(refused: &[(String, String)], rowless: &[(String, String)]) -> Vec<String> {
+    let warning = |owners: &[(String, String)], why: &dyn Fn(&str) -> String, hint: &str| {
+        let (package, file) = owners.first()?;
+        let packages: BTreeSet<&str> = owners.iter().map(|(name, _)| name.as_str()).collect();
+        let (more, missed) = match packages.len() - 1 {
+            0 => (String::new(), "it"),
+            1 => (" (and 1 more package)".to_string(), "them"),
+            n => (format!(" (and {n} more packages)"), "them"),
+        };
+        let owner = format!(
+            "the package {}, which owns {}{more}",
+            crate::display::quoted(package),
+            crate::display::printable(Path::new(file)),
+        );
+        Some(format!(
+            "--packages: {}, so the report, the SBOM and the scan can miss {missed}{hint}",
+            why(&owner)
+        ))
     };
-    Some(format!(
-        "--packages: dpkg-query gave no usable name, version or architecture for the package {}, \
-         which owns {}{more}, so the report, the SBOM and the scan can miss it. The database can be \
-         damaged",
-        crate::display::quoted(package),
-        crate::display::printable(Path::new(file)),
-    ))
+    let name = |owner: &str| {
+        format!("scratchsmith accepts only a Debian package name, and that of {owner}, is not one")
+    };
+    let row = |owner: &str| {
+        format!("dpkg-query gave no usable name, version or architecture for {owner}")
+    };
+    [
+        warning(refused, &name, ""),
+        warning(rowless, &row, ". The database can be damaged"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 // `(qualified package, path as asked)` pairs.
@@ -950,7 +972,7 @@ fn parse_show(stdout: &str, files: &mut BTreeMap<String, Vec<String>>) -> Vec<Pa
             continue;
         };
         // The name and the architecture go into the report as they are, so each must be one
-        // bare name. dpkg prints nothing else there; a row that differs is not a package row.
+        // bare name. dpkg prints an empty one for a package that has no architecture.
         let bare = |field: &str| !field.contains(':') && is_package_name(field);
         if !bare(name) || !bare(arch) {
             continue;
@@ -1574,13 +1596,14 @@ mod tests {
     fn a_dpkg_owner_without_a_usable_answer_is_a_warning() {
         let dpkg_query = Command::new("dpkg-query").arg("--version").output();
         required!(dpkg_query.ok(), "dpkg-query is not installed");
-        for (from, to, list, named) in [
-            ("Architecture: arm64\n", "", "libfake1", "libfake1"),
+        for (from, to, list, named, damaged) in [
+            ("Architecture: arm64\n", "", "libfake1", "libfake1", true),
             (
                 "Package: libfake1",
                 "Package: lib_fake1",
                 "lib_fake1:arm64",
                 "lib_fake1:arm64",
+                false,
             ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1604,10 +1627,42 @@ mod tests {
                 let [missed] = &owners.missed[..] else {
                     panic!("{named}: {:?}", owners.missed);
                 };
-                let said = format!("the package \"{named}\", which owns /{lib}, so");
+                let said = format!("the package \"{named}\", which owns /{lib},");
                 assert!(missed.contains(&said), "{missed}");
+                assert_eq!(missed.contains("damaged"), damaged, "{missed}");
             }
         }
+    }
+
+    // `search` gives one pair for each file, so a package with more files still counts once.
+    #[test]
+    fn a_warning_of_left_out_owners_counts_packages() {
+        let pairs = |owners: &[(&str, &str)]| -> OwnerPairs {
+            let pair = |(package, file): &(&str, &str)| (package.to_string(), file.to_string());
+            owners.iter().map(pair).collect()
+        };
+        let one = pairs(&[("my_pkg", "/a"), ("my_pkg", "/b"), ("my_pkg", "/c")]);
+        assert_eq!(
+            left_out(&one, &[]),
+            [
+                "--packages: scratchsmith accepts only a Debian package name, and that of the package \
+              \"my_pkg\", which owns /a, is not one, so the report, the SBOM and the scan can miss it"
+            ]
+        );
+        let two = pairs(&[("my_pkg", "/a"), ("my_pkg", "/b"), ("b_c", "/c")]);
+        let three = pairs(&[("a", "/a"), ("b", "/b"), ("c", "/c")]);
+        let [refused, rowless] = &left_out(&two, &three)[..] else {
+            panic!("not two warnings");
+        };
+        assert!(refused.contains("/a (and 1 more package), is"), "{refused}");
+        assert!(refused.ends_with("can miss them"), "{refused}");
+        assert_eq!(
+            rowless,
+            "--packages: dpkg-query gave no usable name, version or architecture for the package \
+             \"a\", which owns /a (and 2 more packages), so the report, the SBOM and the scan can \
+             miss them. The database can be damaged"
+        );
+        assert_eq!(left_out(&[], &[]), Vec::<String>::new());
     }
 
     // TASK-426 (TASK-357): a status file that holds nothing is a database that knows no

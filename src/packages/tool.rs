@@ -437,7 +437,7 @@ mod tests {
     }
 
     // The words name the limit only if the tool had it. Here a lower one of the user makes the system
-    // refuse it, except to root.
+    // refuse it, except to a process with CAP_SYS_RESOURCE.
     #[test]
     fn a_failed_run_names_only_a_memory_limit_that_was_set() {
         use rustix::process::{setrlimit, Resource, Rlimit};
@@ -460,7 +460,6 @@ mod tests {
         assert_eq!(failed(false, None).ended(), "exit status: 3");
         let refused = failed(true, limit);
         if refused.stdout == b"262144\n" {
-            assert!(rustix::process::geteuid().is_root());
             assert_eq!(refused.ended(), named);
         } else {
             assert_eq!(refused.stdout, b"102400\n");
