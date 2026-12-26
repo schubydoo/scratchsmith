@@ -26,6 +26,10 @@
 //! PAX global headers, modes, AUFS names, overlay attributes, image names, and odd image configs. Some
 //! links aim at a folder beside the output, by a relative or an absolute path, and nothing there may
 //! change.
+//!
+//! Each input also gives one `PaxEntry`: a file or link after a PAX header of arbitrary records, also
+//! with newlines and wrong lengths. It unpacks from an image of its own, and what unpack makes of it
+//! is compared with a second reading of the header, as Go's tar reader splits it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -33,10 +37,12 @@ use scratchsmith::display::breaks_a_line;
 use scratchsmith::platform::Platform;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 // Each bool is one byte of the input, so an enum in its place would change what the stored corpus
 // decodes to.
@@ -83,6 +89,36 @@ struct Spec {
     // Last, and a `Vec`, so an input from before this field still decodes to the same layers, flags
     // and images, and is not too short. An input with extras has a sound layout (`sound_for_extras`).
     extras: Vec<Extra>,
+}
+
+// An input is read twice from its start: as an image, and as one PAX entry, which `run_pax` unpacks
+// alone. A field after the others of `Spec` would rarely get two records, which most of the checks need.
+#[derive(Debug)]
+struct Input {
+    spec: Spec,
+    pax: PaxEntry,
+}
+
+impl<'a> Arbitrary<'a> for Input {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let bytes = u.peek_bytes(u.len()).unwrap_or_default();
+        Ok(Input {
+            pax: PaxEntry::arbitrary_take_rest(arbitrary::Unstructured::new(bytes))?,
+            spec: Spec::arbitrary(u)?,
+        })
+    }
+
+    fn arbitrary_take_rest(u: arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let bytes = u.peek_bytes(u.len()).unwrap_or_default();
+        Ok(Input {
+            pax: PaxEntry::arbitrary_take_rest(arbitrary::Unstructured::new(bytes))?,
+            spec: Spec::arbitrary_take_rest(u)?,
+        })
+    }
+
+    fn size_hint(depth: usize) -> (usize, Option<usize>) {
+        Spec::size_hint(depth)
+    }
 }
 
 // One more entry of a layer, a name for an image, or an odd config for the first image. A few bits
@@ -161,7 +197,7 @@ const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
 // One extended attribute, or one given twice, and whether unpack must refuse it on a file.
 type Attribute = (&'static [(&'static str, &'static str)], bool);
-const ATTRIBUTES: [Attribute; 24] = [
+const ATTRIBUTES: [Attribute; 25] = [
     (&[("trusted.overlay.opaque", "y")], true),
     (&[("user.overlay.opaque", "yy")], true),
     (&[("trusted.overlay.redirect", "/b")], true),
@@ -195,6 +231,8 @@ const ATTRIBUTES: [Attribute; 24] = [
     (&[("user.fuseoverlayfs.opaque", "x")], false),
     (&[("user.fuseoverlayfs.origin", "b")], false),
     (&[("user.fuseoverlayfs.origin", "../b")], false),
+    // At the end, so that the fixed cases below keep their numbers.
+    (&[("user.overlay.whiteouts", "")], true),
 ];
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
 const HOST: &str = "host";
@@ -508,6 +546,8 @@ struct ImageSpec {
     os: u8,
     arch: u8,
     variant: u8,
+    // The low 3 bits. With both `SHARES` bits, a held image has the config and the layer of the held
+    // one before it. No other field reads those bits.
     place: u8,
     // List it in a nested image index, as skopeo writes a multi-arch image.
     nested: bool,
@@ -525,6 +565,8 @@ enum Place {
     // An image index with no image. One in the nested index is a level too deep.
     EmptyIndex,
 }
+
+const SHARES: u8 = 0x60;
 
 // Names that Docker reads as another one are here too (`x86_64` is amd64, `8` is v8).
 const OSES: [&str; 4] = ["linux", "windows", "macos", "darwin"];
@@ -1001,6 +1043,27 @@ fn images(spec: &Spec) -> impl Iterator<Item = (usize, &ImageSpec)> {
     spec.images.iter().take(MAX_IMAGES).enumerate()
 }
 
+// The place in the list of the image whose config and layer the held image at `i` has: its own, or
+// that of the held one before it.
+fn config_owner(spec: &Spec, i: usize) -> usize {
+    let held = |i: &usize| spec.images[*i].place() == Place::Held;
+    let own = |i: &usize| spec.images[*i].place & SHARES != SHARES;
+    let mut before = (0..=i).rev().filter(held);
+    before.find(own).unwrap_or_else(|| {
+        // Not one has a config of its own, so the first one does after all.
+        (0..=i).find(held).unwrap_or(i)
+    })
+}
+
+// Whether `--platform wanted` matches the held image at `i`, by its descriptor or by its config.
+fn held_matches(spec: &Spec, i: usize, wanted: &Platform) -> bool {
+    if !spec.images[i].by_config {
+        return spec.images[i].matches(wanted);
+    }
+    let owner = &spec.images[config_owner(spec, i)];
+    owner.by_config && owner.matches(wanted)
+}
+
 // The image config `config` with the diff IDs of the image's layers.
 fn config_of(
     mut config: serde_json::Map<String, serde_json::Value>,
@@ -1019,6 +1082,8 @@ fn more_images(spec: &Spec, blobs: &mut Vec<(String, Vec<u8>)>) -> Vec<serde_jso
         format!("sha256:{digest}")
     };
     let (mut top, mut nested) = (Vec::new(), Vec::new());
+    // The config and the layer of each image that has its own, by place.
+    let mut stored = BTreeMap::new();
     for (i, image) in images(spec) {
         let digest = match image.place() {
             Place::Absent => format!("sha256:{}", image.text),
@@ -1028,21 +1093,27 @@ fn more_images(spec: &Spec, blobs: &mut Vec<(String, Vec<u8>)>) -> Vec<serde_jso
                     .into(),
             ),
             Place::Held => {
-                let mut ar = tar::Builder::new(Vec::new());
-                put_file(&mut ar, "img", i.to_string().as_bytes());
-                let layer = store(ar.into_inner().unwrap_or_default());
-                let mut config = serde_json::Map::new();
-                if image.by_config {
-                    config = image.platform_json();
-                }
-                config.insert("n".into(), i.into());
-                // The layer is not compressed, so its digest is its diff ID.
-                let config = store(config_of(config, std::slice::from_ref(&layer)));
+                let owner = config_owner(spec, i);
+                let (config, layer) = stored.entry(owner).or_insert_with(|| {
+                    let mut ar = tar::Builder::new(Vec::new());
+                    put_file(&mut ar, "img", owner.to_string().as_bytes());
+                    let layer = store(ar.into_inner().unwrap_or_default());
+                    let mut config = serde_json::Map::new();
+                    if image.by_config {
+                        config = image.platform_json();
+                    }
+                    config.insert("n".into(), i.into());
+                    // The layer is not compressed, so its digest is its diff ID.
+                    let config = store(config_of(config, std::slice::from_ref(&layer)));
+                    (config, layer)
+                });
                 let media = "application/vnd.oci.image.layer.v1.tar";
                 store(
                     serde_json::json!({
                         "config": { "digest": config },
                         "layers": [{ "mediaType": media, "digest": layer }],
+                        // Images that share a config are still two manifests.
+                        "annotations": { "n": i },
                     })
                     .to_string()
                     .into(),
@@ -1094,7 +1165,7 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
         .as_deref()
         .filter(|p| !spec.manifest_is_index && wanted.matches(p, p, Some(p)));
     let held = images(spec)
-        .filter(|(_, image)| image.place() == Place::Held && image.matches(wanted))
+        .filter(|(i, image)| image.place() == Place::Held && held_matches(spec, *i, wanted))
         .map(|(i, _)| Pick::Image(i));
     let mut found: Vec<Pick> = first.map(|_| Pick::First).into_iter().chain(held).collect();
     match found.len() {
@@ -1114,7 +1185,7 @@ fn pick_warning(spec: &Spec, expect: &Expect, pick: &Pick) -> Option<&'static st
         // manifest.json then lists the first image, whose config names no platform.
         Pick::Image(i) if spec.docker_manifest % 32 == 11 => {
             assert!(
-                spec.images[*i].by_config,
+                spec.images[config_owner(spec, *i)].by_config,
                 "unpack applied an image whose config names no platform either, so docker load could \
                  run the one in manifest.json"
             );
@@ -1396,6 +1467,14 @@ fn outside(dir: &Path, skip: &[&Path], found: &mut Outside) -> std::io::Result<(
     Ok(())
 }
 
+fn assert_same(before: &Outside, after: &Outside) {
+    if after != before {
+        let paths = before.keys().chain(after.keys());
+        let changed: Vec<_> = paths.filter(|p| before.get(*p) != after.get(*p)).collect();
+        panic!("unpack changed {changed:?} outside its output");
+    }
+}
+
 // Opens every folder under `dir` to its owner, so that the temporary folder can go.
 fn open_up(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -1455,11 +1534,7 @@ fn run(spec: &Spec) -> Outcome {
 
     let mut after = Outside::new();
     outside(&base, &[&out, &picked], &mut after).expect("the surroundings stay readable");
-    if after != before {
-        let paths = before.keys().chain(after.keys());
-        let changed: Vec<_> = paths.filter(|p| before.get(*p) != after.get(*p)).collect();
-        panic!("unpack changed {changed:?} outside its output");
-    }
+    assert_same(&before, &after);
     if expect.closed {
         open_up(&base)?;
     }
@@ -1575,7 +1650,7 @@ fn unpack_and_check(
                 }
                 Pick::Image(i) => assert_eq!(
                     std::fs::read(to[1].join("img")).ok(),
-                    Some(i.to_string().into_bytes()),
+                    Some(config_owner(spec, i).to_string().into_bytes()),
                     "unpack --platform applied another image"
                 ),
                 _ => panic!("{wanted}: {expected:?} expected, not an unpacked image"),
@@ -1595,6 +1670,468 @@ fn unpack_and_check(
         }
     }
     Ok(outcome)
+}
+
+// One file or link after a PAX header of `records`.
+#[derive(Arbitrary, Debug)]
+struct PaxEntry {
+    // The low 2 bits pick the kind. Then one bit gives a file 3 bytes of data, and one leaves the size
+    // of the tar header at 0, as a writer does that gives it in a record.
+    what: u8,
+    records: Vec<PaxRecord>,
+}
+
+#[derive(Debug)]
+struct PaxRecord {
+    // A key and a value of the lists below, or past their end that of `raw`. With both `AGAIN` bits,
+    // the key is that of the record before, which random picks rarely repeat.
+    key: u8,
+    value: u8,
+    // How the record is written, as `write` reads it.
+    how: u8,
+    // `key=value`, or only a value. Empty if no list ends before its pick.
+    raw: Vec<u8>,
+}
+
+// Not derived: a `raw` that nothing reads would take the bytes of the records after it.
+impl<'a> Arbitrary<'a> for PaxRecord {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let [key, value, how] = u.arbitrary()?;
+        let listed = usize::from(key) % 32 < KEYS.len() + OVERLAY.len()
+            && usize::from(value) % 32 < VALUES.len();
+        let raw = if listed { Vec::new() } else { u.arbitrary()? };
+        Ok(PaxRecord {
+            key,
+            value,
+            how,
+            raw,
+        })
+    }
+}
+
+const AGAIN: u8 = 0xc0;
+const AFTER_NEWLINE: u8 = 0x30;
+
+// The attributes that unpack must refuse, less the prefix. An `opaque` one only with a `y`.
+const OVERLAY: [&str; 11] = [
+    "trusted.overlay.metacopy",
+    "trusted.overlay.opaque",
+    "trusted.overlay.redirect",
+    "trusted.overlay.whiteout",
+    "trusted.overlay.whiteouts",
+    "user.fuseoverlayfs.opaque",
+    "user.overlay.metacopy",
+    "user.overlay.opaque",
+    "user.overlay.redirect",
+    "user.overlay.whiteout",
+    "user.overlay.whiteouts",
+];
+const XATTR: &str = "SCHILY.xattr.";
+// `OVERLAY` follows these.
+const KEYS: [&str; 19] = [
+    "path",
+    "linkpath",
+    "size",
+    "uid",
+    "gid",
+    "comment",
+    // Twice, as most checks are about them.
+    "path",
+    "size",
+    "uid",
+    "uname",
+    "",
+    "SCHILY.xattr.user.a",
+    "SCHILY.xattr.security.capability",
+    "SCHILY.xattr.user.overlay.origin",
+    "SCHILY.xattr.user.fuseoverlayfs.origin",
+    "LIBARCHIVE.xattr.trusted.overlay.opaque",
+    "GNU.sparse.major",
+    "GNU.sparse.name",
+    "GNU.sparse.map",
+];
+const VALUES: [&[u8]; 28] = [
+    b"",
+    b"0",
+    b"3",
+    b"7",
+    b"1000",
+    b"-1",
+    b"4294967295",
+    b"4294967297",
+    b"+3",
+    b"03",
+    b"x",
+    b"y",
+    b"yy",
+    b"a",
+    b"b",
+    b"b/c",
+    b"b/",
+    b".wh.a",
+    b"../b",
+    b"a\0b",
+    b"a\nb",
+    b"\n",
+    b"a\n\nb",
+    // From here on, a line of the value is a record to the tar crate.
+    b"a\n12 path=tar",
+    b"a\n10 size=3",
+    b"a\n8 uid=5",
+    b"a\n22 GNU.sparse.major=1",
+    b"a\n41 SCHILY.xattr.trusted.overlay.opaque=y",
+];
+
+type Records<'a> = Vec<(&'a [u8], &'a [u8])>;
+
+impl PaxRecord {
+    fn key_and_value(&self) -> (Vec<u8>, &[u8]) {
+        let raw = &self.raw[..self.raw.len().min(64)];
+        let equals = raw.iter().position(|&b| b == b'=');
+        let (raw_key, raw_value) =
+            equals.map_or((&b"a"[..], raw), |at| (&raw[..at], &raw[at + 1..]));
+        let at = usize::from(self.key) % 32;
+        let key = match (KEYS.get(at), OVERLAY.get(at.wrapping_sub(KEYS.len()))) {
+            (Some(key), _) => key.as_bytes().to_vec(),
+            (_, Some(name)) => format!("{XATTR}{name}").into_bytes(),
+            _ => raw_key.to_vec(),
+        };
+        let value = VALUES.get(usize::from(self.value) % 32);
+        (key, value.copied().unwrap_or(raw_value))
+    }
+
+    // Most records are right. The others have a wrong length, no newline, or an empty line after them.
+    fn write(&self, body: &mut Vec<u8>, before: &mut Vec<u8>) {
+        let (mut key, value) = self.key_and_value();
+        if self.key & AGAIN == AGAIN && !before.is_empty() {
+            key.clone_from(before);
+        }
+        before.clone_from(&key);
+        // The tar crate takes no size after such a value, and Go does.
+        if self.how & AFTER_NEWLINE == AFTER_NEWLINE {
+            body.extend_from_slice(b"15 comment=a\nb\n");
+        }
+        let form = self.how % 8;
+        let end: &[u8] = if form == 6 { b"" } else { b"\n" };
+        let rest = [b" ", &key[..], b"=", value, end].concat();
+        // A length counts its own digits. One bit writes it with a zero in front.
+        let zero = if self.how & 8 == 0 { "" } else { "0" };
+        let mut len = rest.len();
+        while format!("{zero}{len}").len() + rest.len() != len {
+            len += 1;
+        }
+        let len = match form {
+            4 => len + 1,
+            5 => len - 1,
+            _ => len,
+        };
+        body.extend_from_slice(format!("{zero}{len}").as_bytes());
+        body.extend_from_slice(&rest);
+        if form == 7 {
+            body.push(b'\n');
+        }
+    }
+}
+
+// The records as Go splits them, each by its length. `None` if Go refuses the header.
+fn go_records(mut body: &[u8]) -> Option<Records<'_>> {
+    let mut records = Vec::new();
+    while !body.is_empty() {
+        let digits = body.split(|&b| b == b' ').next()?;
+        let len: i64 = std::str::from_utf8(digits).ok()?.parse().ok()?;
+        let len = usize::try_from(len).ok().filter(|len| *len >= 5)?;
+        let record = body.get(digits.len() + 1..len)?.strip_suffix(b"\n")?;
+        let equals = record.iter().position(|&b| b == b'=')?;
+        let (key, value) = (&record[..equals], &record[equals + 1..]);
+        let names = [&b"path"[..], b"linkpath", b"uname", b"gname"].contains(&key);
+        if key.is_empty() || (if names { value } else { key }).contains(&0) {
+            return None;
+        }
+        records.push((key, value));
+        body = &body[len..];
+    }
+    Some(records)
+}
+
+// The value of the last record of `key`, and none if that one is empty.
+fn last<'a>(records: &Records<'a>, key: &str) -> Option<&'a [u8]> {
+    let (_, value) = records.iter().rfind(|(k, _)| *k == key.as_bytes())?;
+    Some(*value).filter(|value| !value.is_empty())
+}
+
+fn number(value: &[u8]) -> Option<i64> {
+    std::str::from_utf8(value).ok()?.parse().ok()
+}
+
+// Whether a runtime sets an attribute that unpack must refuse.
+fn overlays(records: &Records) -> bool {
+    OVERLAY.iter().any(|name| {
+        let key = format!("{XATTR}{name}");
+        let set = records.iter().rfind(|(k, _)| *k == key.as_bytes());
+        set.is_some_and(|(_, value)| !name.ends_with(".opaque") || value.starts_with(b"y"))
+    })
+}
+
+// The records that decide what is extracted, and where.
+fn deciding<'a>(records: &Records<'a>) -> Records<'a> {
+    let decides = |key: &[u8]| {
+        [&b"path"[..], b"linkpath", b"size"].contains(&key) || key.starts_with(b"GNU.sparse.")
+    };
+    records
+        .iter()
+        .copied()
+        .filter(|(k, _)| decides(k))
+        .collect()
+}
+
+// Letters and digits between single slashes, and not beneath the first file.
+fn is_plain_path(path: &[u8]) -> bool {
+    let mut parts = path.split(|&b| b == b'/');
+    parts.all(|part| !part.is_empty() && part.iter().all(u8::is_ascii_alphanumeric))
+        && path.split(|&b| b == b'/').next() != Some(b"a")
+}
+
+impl PaxEntry {
+    // The IDs that the tar header gives.
+    const OWNER: [(&'static str, u32); 2] = [("uid", 1000), ("gid", 1001)];
+
+    fn kind(&self) -> tar::EntryType {
+        match self.what % 4 {
+            0 | 1 => tar::EntryType::Regular,
+            2 => tar::EntryType::Symlink,
+            _ => tar::EntryType::Link,
+        }
+    }
+
+    fn data(&self) -> &'static [u8] {
+        let has = self.kind() == tar::EntryType::Regular && self.what & 4 != 0;
+        if has {
+            b"abc"
+        } else {
+            b""
+        }
+    }
+
+    fn header_size(&self) -> u64 {
+        if self.what & 8 == 0 {
+            self.data().len() as u64
+        } else {
+            0
+        }
+    }
+
+    fn body(&self) -> Vec<u8> {
+        let (mut body, mut before) = (Vec::new(), Vec::new());
+        // Few, because one bad record refuses the entry, and hides what the others do.
+        for record in self.records.iter().take(3) {
+            record.write(&mut body, &mut before);
+        }
+        body
+    }
+
+    // A layer with the file `a`, and then the entry. Its own header names it `own`, and `a` as the
+    // target of a link.
+    fn layer(&self) -> Vec<u8> {
+        let mut ar = tar::Builder::new(Vec::new());
+        put_file(&mut ar, "a", b"first");
+        let body = self.body();
+        let mut h = header(body.len() as u64, tar::EntryType::XHeader);
+        h.set_cksum();
+        let _ = ar.append(&h, &body[..]);
+        let mut h = header(self.header_size(), self.kind());
+        h.as_old_mut().name[..3].copy_from_slice(b"own");
+        if self.kind() != tar::EntryType::Regular {
+            h.as_old_mut().linkname[0] = b'a';
+        }
+        // The report gives the owner of a setuid file only.
+        h.set_mode(0o4755);
+        h.set_uid(Self::OWNER[0].1.into());
+        h.set_gid(Self::OWNER[1].1.into());
+        h.set_cksum();
+        let _ = ar.append(&h, self.data());
+        ar.into_inner().unwrap_or_default()
+    }
+
+    // Whether Go and tar read the same sound entry, so that unpack must take it.
+    fn is_plain(&self) -> bool {
+        let body = self.body();
+        let Some(records) = go_records(&body) else {
+            return false;
+        };
+        let by_tar: Records = tar_records(&body);
+        let decide = deciding(&records);
+        let once = |key: &str| {
+            let mut values = decide.iter().filter(|(k, _)| *k == key.as_bytes());
+            let value = values.next().map(|(_, value)| *value);
+            (values.next().is_none() && value != Some(b"")).then_some(value)
+        };
+        let (Some(path), Some(link), Some(size)) = (once("path"), once("linkpath"), once("size"))
+        else {
+            return false;
+        };
+        // tar takes no size after a line that is no record.
+        let sized = tar::PaxExtensions::new(&body)
+            .map_while(Result::ok)
+            .any(|record| record.key_bytes() == b"size");
+        let sound_size = size.is_none_or(|size| {
+            size.iter().all(u8::is_ascii_digit)
+                && number(size) == i64::try_from(self.data().len()).ok()
+                && (sized || self.header_size() == self.data().len() as u64)
+        });
+        let sound_id = |key| last(&records, key).is_none_or(|value| number(value).is_some());
+        decide == deciding(&by_tar)
+            && decide.iter().all(|(key, _)| !key.starts_with(b"GNU."))
+            && !records.iter().any(|(key, _)| key.ends_with(b"time"))
+            && !overlays(&records)
+            && path.is_none_or(is_plain_path)
+            && link.is_none_or(|link| link == b"a")
+            && sound_size
+            && (size.is_some() || self.header_size() == self.data().len() as u64)
+            && sound_id("uid")
+            && sound_id("gid")
+    }
+
+    // What unpack wrote to `out` must be what Go makes of the entry.
+    fn check(&self, out: &Path, report: &scratchsmith::report::UnpackReport) {
+        let body = self.body();
+        let by_tar = tar_records(&body);
+        let Some(records) = go_records(&body) else {
+            // A runtime fails on the header, so only what tar reads can be checked.
+            let split = tar::PaxExtensions::new(&body).all(|record| record.is_ok());
+            assert!(split, "unpack accepted a header that no reader can split");
+            let marker = by_tar.iter().find(|(key, _)| *key == b"path");
+            let marker = marker.is_some_and(|(_, path)| is_marker(&String::from_utf8_lossy(path)));
+            assert!(marker || !overlays(&by_tar), "unpack accepted an attribute");
+            return;
+        };
+        assert!(
+            !records
+                .iter()
+                .any(|(key, _)| key.starts_with(b"GNU.sparse.")),
+            "unpack accepted a sparse entry"
+        );
+        let name = last(&records, "path").unwrap_or(b"own");
+        if is_marker(&String::from_utf8_lossy(name)) {
+            return;
+        }
+        assert!(!overlays(&records), "unpack accepted an attribute");
+        // Without a `/` or `./` at its start.
+        let inside = |path: &[u8]| {
+            let mut path = Path::new(OsStr::from_bytes(path)).components();
+            while matches!(
+                path.clone().next(),
+                Some(Component::RootDir | Component::CurDir)
+            ) {
+                path.next();
+            }
+            path.as_path().to_path_buf()
+        };
+        let name = inside(name);
+        let at = out.join(&name);
+        let meta = at.symlink_metadata();
+        let meta =
+            meta.unwrap_or_else(|e| panic!("Go reads another name, {}: {e}", name.display()));
+        let link = last(&records, "linkpath").unwrap_or(b"a");
+        match self.kind() {
+            tar::EntryType::Symlink => {
+                let target = std::fs::read_link(&at).expect("a symlink");
+                assert_eq!(
+                    target.as_os_str().as_bytes(),
+                    link,
+                    "Go reads another target"
+                );
+                return;
+            }
+            tar::EntryType::Link => {
+                let target = out.join(inside(link)).symlink_metadata();
+                assert_eq!(
+                    target.ok().map(|target| target.ino()),
+                    Some(meta.ino()),
+                    "Go reads another target"
+                );
+                return;
+            }
+            _ => {}
+        }
+        let size = last(&records, "size").map_or(i64::try_from(self.header_size()).ok(), number);
+        assert_eq!(
+            size,
+            i64::try_from(meta.len()).ok(),
+            "Go reads another size"
+        );
+        let mut paths = report.privileged_paths.iter();
+        let given = paths.find(|given| inside(given.path.as_os_str().as_bytes()) == name);
+        let given = given.expect("a setuid file is in the report");
+        for ((key, header), reported) in Self::OWNER.into_iter().zip([given.uid, given.gid]) {
+            // Go refuses a value that is no number, and lchown leaves the owner alone for -1.
+            let id = last(&records, key).map_or(Some(header.into()), number);
+            let id = id.and_then(|id| u32::try_from(id & 0xffff_ffff).ok());
+            let id = id.filter(|id| *id != u32::MAX);
+            assert!(
+                reported.is_none() || reported == id,
+                "{key}: {reported:?} reported, but Go reads {id:?}"
+            );
+            // unpack may not tell if the last record is empty, or if only tar sees one.
+            let seen = |records: &Records| records.iter().any(|(k, _)| *k == key.as_bytes());
+            let sure = last(&records, key).is_some() || !seen(&records) && !seen(&by_tar);
+            assert!(!sure || reported == id, "{key}: {id:?} is not reported");
+        }
+    }
+}
+
+// The records as the tar crate finds them, one a line up to an empty one.
+fn tar_records(body: &[u8]) -> Records<'_> {
+    let records = tar::PaxExtensions::new(body).flatten();
+    records
+        .map(|record| (record.key_bytes(), record.value_bytes()))
+        .collect()
+}
+
+// An archive of one image with one plain layer.
+fn one_layer(layer: Vec<u8>) -> Vec<u8> {
+    let digest = |bytes: &[u8]| format!("sha256:{}", hex(Sha256::digest(bytes)));
+    let config = config_of(serde_json::Map::new(), &[digest(&layer)]);
+    let media = "application/vnd.oci.image.layer.v1.tar";
+    let manifest = serde_json::json!({
+        "config": { "digest": digest(&config) },
+        "layers": [{ "mediaType": media, "digest": digest(&layer) }],
+    });
+    let manifest = manifest.to_string().into_bytes();
+    let index = serde_json::json!({ "manifests": [{ "digest": digest(&manifest) }] });
+    let mut ar = tar::Builder::new(Vec::new());
+    put_file(&mut ar, "oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#);
+    put_file(&mut ar, "index.json", index.to_string().as_bytes());
+    for blob in [layer, config, manifest] {
+        let name = digest(&blob).replace(':', "/");
+        put_file(&mut ar, &format!("blobs/{name}"), &blob);
+    }
+    ar.into_inner().unwrap_or_default()
+}
+
+fn run_pax(entry: &PaxEntry) -> std::io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let archive = tmp.path().join("img.tar");
+    std::fs::write(&archive, one_layer(entry.layer()))?;
+    let out = tmp.path().join(DEEP).join("out");
+    std::fs::create_dir_all(tmp.path().join(DEEP))?;
+    let mut before = Outside::new();
+    outside(tmp.path(), &[], &mut before)?;
+    let unpacked = scratchsmith::unpack::run(&archive, &out);
+    let mut after = Outside::new();
+    outside(tmp.path(), &[&out], &mut after).expect("the surroundings stay readable");
+    assert_same(&before, &after);
+    match unpacked {
+        Ok(report) => {
+            report.warnings.iter().for_each(|w| assert_one_line(w));
+            entry.check(&out, &report);
+        }
+        Err(err) => {
+            let shown = format!("{err:#}");
+            assert_one_line(&shown);
+            assert!(!entry.is_plain(), "unpack refused a sound entry: {shown}");
+        }
+    }
+    Ok(())
 }
 
 // An input that holds nothing but these extras.
@@ -1651,7 +2188,8 @@ fn before_the_first_run() {
         what: extra.what | 0x80,
         ..extra
     };
-    // With the overlay attribute at `at` + `to` in the list, whose first half unpack must refuse.
+    // With the overlay attribute at `at` + `to` in the list. unpack must refuse the first 11 and the
+    // last.
     let with = |extra: Extra| Extra {
         what: extra.what | 0x40,
         how: extra.how | 0x80,
@@ -1708,16 +2246,17 @@ fn before_the_first_run() {
                 with(extra(What::File, 0o20, 0, 0)),
                 with(extra(What::HardLink, 1, 0o20, 1)),
                 with(extra(What::Dir, 2, 0o11, 0)),
-                with(extra(What::Marker, 0, 0o254, 0)),
+                with(extra(What::Marker, 0, 0o154, 0)),
             ],
             Ok(3),
         ),
         // The origin of fuse-overlayfs, which names the first file.
         (vec![extra(What::File, 1, 0, 0), origin], Ok(2)),
         (vec![with(extra(What::File, 0, 0, 0))], Err(attribute)),
-        // The two `metacopy` forms, and the name of fuse-overlayfs.
+        // The two `metacopy` forms, the name of fuse-overlayfs, and `whiteouts`.
         (vec![with(extra(What::File, 0, 7, 0))], Err(attribute)),
         (vec![with(extra(What::File, 0, 8, 0))], Err(attribute)),
+        (vec![with(extra(What::File, 0, 24, 0))], Err(attribute)),
         (vec![with(extra(What::Dir, 0, 10, 0))], Err(attribute)),
         (vec![with(extra(What::Dir, 0, 0, 0))], Err(attribute)),
         (
@@ -1735,10 +2274,42 @@ fn before_the_first_run() {
         };
         assert!(right, "{expected:?} expected, not {outcome:?}: {spec:?}");
     }
+    a_sound_pax_entry_unpacks();
 }
 
-fuzz_target!(init: before_the_first_run(), |spec: Spec| {
-    let mut spec = spec;
+// Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short
+// run.
+fn a_sound_pax_entry_unpacks() {
+    let record = |key: &[u8], value: &[u8]| PaxRecord {
+        key: 31,
+        value: u8::MAX,
+        how: 0,
+        raw: [key, b"=", value].concat(),
+    };
+    let headers = [
+        vec![
+            record(b"comment", b"a\nb"),
+            record(b"path", b"b/c"),
+            record(b"uid", b"7"),
+        ],
+        // Only tar sees an owner.
+        vec![record(b"comment", b"a\n8 uid=5")],
+    ];
+    for records in headers {
+        let entry = PaxEntry {
+            what: 0b100,
+            records,
+        };
+        assert!(entry.is_plain(), "{entry:?}");
+        run_pax(&entry).expect("the target's own files");
+    }
+}
+
+fuzz_target!(init: before_the_first_run(), |input: Input| {
+    let mut spec = input.spec;
     sound_for_extras(&mut spec);
     let _ = run(&spec);
+    if !input.pax.records.is_empty() {
+        let _ = run_pax(&input.pax);
+    }
 });

@@ -90,7 +90,7 @@ impl Content {
                 let soname = soname.as_ref().map(Name::bytes);
                 let soname = soname.filter(|name| name.len() <= 300 && !name.contains(&0));
                 let soname: Vec<_> = soname.map(|name| (DT_SONAME, name)).into_iter().collect();
-                elf::dynamic(*wide, machine, None, &soname)
+                elf::dynamic(*wide, machine, None, &soname, &[])
             }
             Content::Elf(rest) => {
                 [b"\x7fELF\x02\x01\x01", &rest[..rest.len().min(1 << 16)]].concat()

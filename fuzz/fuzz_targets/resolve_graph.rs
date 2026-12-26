@@ -14,15 +14,20 @@
 //! seeds the walk from the library and inherits the program's directories.
 //! The throwaway sysroot is a `--sysroot`, so every lookup goes through `canonical_in`. Links
 //! with arbitrary values drive its walk, and each one must resolve inside the root.
+//! The loader can know itself by another name than `PT_INTERP`. A needed name that equals it (for
+//! glibc, a name without a `/`) must lead to the loader, and musl's search path file must lie where that
+//! name puts it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::resolver::{
     canonical_in, parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc,
-    LinkInfoSource, Sysroot, UnparsableElf,
+    LinkInfoSource, Resolution, Sysroot, UnparsableElf,
 };
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 // The dynamic-linking facts the fuzzer controls for one object. Strings stay arbitrary — they drive
@@ -203,6 +208,34 @@ struct Scenario {
     bare_names: Vec<BareName>,
     // Put the binary at the top of the root, where musl's loader reads `$ORIGIN` as empty.
     at_top: bool,
+    // The first is the name that the loader takes for itself. Last, and a `Vec`, so an input from
+    // before this field still decodes to the same graph, and is not too short.
+    loader_names: Vec<LoaderName>,
+}
+
+// A name that is not PT_INTERP's.
+#[derive(Arbitrary, Debug)]
+struct LoaderName {
+    // The low 2 bits pick a form. The next one makes the binary need the name.
+    how: u8,
+    lib: u8,
+    raw: Vec<u8>,
+}
+
+impl LoaderName {
+    fn name(&self, placed: &[PathBuf]) -> OsString {
+        let raw = || OsString::from_vec(self.raw.iter().copied().take(64).collect());
+        match self.how % 4 {
+            // The name of a placed library, which the loader then answers in its place.
+            0 if !placed.is_empty() => {
+                let library = &placed[usize::from(self.lib) % placed.len()];
+                library.file_name().unwrap_or_default().to_owned()
+            }
+            1 => OTHER_MUSL.into(),
+            2 => "ld-fuzz.so".into(),
+            _ => raw(),
+        }
+    }
 }
 
 // The file name of a placed library, and an entry for the binary's RUNPATH.
@@ -242,6 +275,17 @@ struct Link {
 const INTERP: &str = "/lib64/ld-fuzz.so.2";
 // The musl loader, where Alpine puts it. Its name is what selects the musl walk.
 const MUSL_INTERP: &str = "/lib/ld-musl-x86_64.so.1";
+// A name of musl's loader that puts its search path file in `/opt/etc`.
+const OTHER_MUSL: &str = "/opt/lib/ld-musl-x86_64.so.1";
+
+// Where musl's loader looks for its search path file: `etc` beside the folder of its own name, if that
+// is an absolute path with two slashes or more.
+fn path_file(own: &OsStr) -> OsString {
+    let own = own.as_bytes();
+    let folder = own.rsplitn(3, |&b| b == b'/').nth(2);
+    let folder = folder.filter(|_| own.starts_with(b"/")).unwrap_or_default();
+    OsString::from_vec([folder, b"/etc/ld-musl-x86_64.path"].concat())
+}
 
 // An in-memory link-info source, keyed exactly as the resolver looks up (canonical real path).
 struct MapSource {
@@ -299,6 +343,35 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+// `own` is the name that the loader takes for itself. It answers a needed name that equals it, with no
+// search. glibc's compares only a name without a slash.
+fn check_own_name(resolution: &Resolution, own: Option<&OsStr>) {
+    let Some(own) = own else { return };
+    if let Some(musl) = &resolution.musl {
+        assert_eq!(
+            musl.path_file.as_os_str(),
+            path_file(own),
+            "musl reads another path file"
+        );
+    }
+    let Some(loader) = &resolution.interpreter else {
+        return;
+    };
+    let answers = resolution.musl.is_some() || !own.as_bytes().contains(&b'/');
+    for edge in resolution
+        .edges
+        .iter()
+        .filter(|edge| edge.declared && answers)
+    {
+        assert!(
+            OsStr::new(&edge.soname) != own || edge.to.as_ref() == Some(&loader.source),
+            "the loader answers {}, but it led to {:?}",
+            own.display(),
+            edge.to
+        );
+    }
+}
+
 // The warnings of the walk, or none if it fails.
 #[allow(clippy::too_many_lines)] // one straight run: build the root, resolve, check
 fn check(scn: Scenario) -> Vec<String> {
@@ -343,7 +416,9 @@ fn check(scn: Scenario) -> Vec<String> {
                 entry.display()
             );
         }
-        let _ = write(&root.join("etc/ld-musl-x86_64.path"), bytes);
+        for at in ["etc/ld-musl-x86_64.path", "opt/etc/ld-musl-x86_64.path"] {
+            let _ = write(&root.join(at), bytes);
+        }
     }
 
     let mut infos: HashMap<PathBuf, ElfInfo> = HashMap::new();
@@ -451,10 +526,23 @@ fn check(scn: Scenario) -> Vec<String> {
                 .extend(name.entry.as_ref().map(|entry| entry.text().to_owned()));
         }
     }
+    // `ElfInfo` holds the name only if it is another one.
+    let own = infos.get_mut(&canonical(&exe)).and_then(|info| {
+        let interp = info.interpreter.as_ref().map(OsString::from);
+        if let Some(given) = scn.loader_names.first() {
+            let name = given.name(&placed);
+            if given.how & 4 != 0 {
+                info.needed.extend(name.to_str().map(String::from));
+            }
+            info.loader_name = Some(name).filter(|name| Some(name) != interp.as_ref());
+        }
+        info.loader_name.clone().or(interp)
+    });
     let source = MapSource { infos, unreadable };
     if scn.musl && !placed.is_empty() {
         let library = &placed[usize::from(scn.added) % placed.len()];
         if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
+            check_own_name(&added, own.as_deref());
             let lines = added.hints.iter().chain(&added.notes);
             for line in lines.chain(&added.arch_warnings) {
                 assert!(
@@ -490,6 +578,7 @@ fn check(scn: Scenario) -> Vec<String> {
             return Vec::new();
         }
     };
+    check_own_name(&resolution, own.as_deref());
     for hint in &resolution.hints {
         assert!(
             !hint.chars().any(breaks_a_line),

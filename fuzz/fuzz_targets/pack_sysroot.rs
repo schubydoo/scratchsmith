@@ -8,16 +8,22 @@
 //! resolver found. A needed path with the root's prefix, or a search entry over a link that the image
 //! lacks, is the usual way to miss one.
 //!
-//! No warning may hold a character that breaks a line. For the first two that one `--add-file` alone
-//! fixes, the image has no file at that path, and a pack with that option does not give the warning
-//! again. If one says that a program loads another library, the image has both, and they are two files.
-//! If it blames the shared cache, the loaded path is also the first one that the cache lists.
+//! No warning and no refusal may hold a character that breaks a line. For the first two warnings that
+//! one `--add-file` alone fixes, the image has no file at that path, and a pack with that option does
+//! not give the warning again. If one says that a program loads another library, the image has both, and
+//! they are two files. If it blames the shared cache, the loaded path is also the first one that the
+//! cache lists.
+//!
+//! A program can be marked as a PIE, which makes it no library. A packed image holds each name of
+//! `--require` and none of `--deny`. It can lack a required name that is only the `DT_SONAME` of a
+//! library that the loader finds under another name. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
+//! `DT_FILTER` and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::pack::{stage_only, PackOptions};
 use scratchsmith::packages::PackagesSelection;
-use scratchsmith::resolver::{canonical_in, Root};
+use scratchsmith::resolver::{canonical_in, other_loads, parse_elf_info, Root};
 use scratchsmith::stager::{AddFile, NssSelection};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -31,6 +37,18 @@ const DT_NEEDED: u64 = 1;
 const DT_SONAME: u64 = 14;
 const DT_RPATH: u64 = 15;
 const DT_RUNPATH: u64 = 29;
+const DT_FLAGS_1: u64 = 0x6fff_fffb;
+const DF_1_PIE: usize = 0x0800_0000;
+// `other_loads` gives the first two first, in this order, and only for a program. The others keep the
+// order of the file.
+const OTHER_TAGS: [(u64, &str); 4] = [
+    (0x6fff_fefc, "DT_AUDIT"),
+    (0x6fff_fefb, "DT_DEPAUDIT"),
+    (0x7fff_fffd, "DT_AUXILIARY"),
+    (0x7fff_ffff, "DT_FILTER"),
+];
+// The most libraries of a case.
+const LIBRARIES: usize = 8;
 const DIRS: [&str; 7] = [
     "usr/lib",
     "opt/a",
@@ -129,6 +147,7 @@ impl Object {
         machine: u16,
         interp: Option<&str>,
         soname: Option<&str>,
+        more: &More,
     ) -> Vec<u8> {
         let search = self.search.iter().take(4).map(|entry| entry.text(root));
         let search = search.collect::<Vec<_>>().join(":");
@@ -140,7 +159,54 @@ impl Object {
             let tag = if self.runpath { DT_RUNPATH } else { DT_RPATH };
             strings.push((tag, search.as_bytes()));
         }
-        elf::dynamic(true, machine, interp, &strings)
+        let loads = more.loads.iter();
+        strings.extend(loads.map(|(tag, names)| (OTHER_TAGS[*tag].0, names.as_bytes())));
+        let pie = more.pie.then_some((DT_FLAGS_1, DF_1_PIE));
+        let bytes = elf::dynamic(true, machine, interp, &strings, pie.as_slice());
+        more.check(&bytes, interp.is_some());
+        bytes
+    }
+}
+
+// What the extras of an input give one file.
+#[derive(Default)]
+struct More {
+    pie: bool,
+    // An index of `OTHER_TAGS`, and the text.
+    loads: Vec<(usize, String)>,
+}
+
+impl More {
+    // `file` counts the program, the added one, and then the libraries.
+    fn of(input: &Input, file: usize) -> Self {
+        let files = 2 + input.case.libraries.len().min(LIBRARIES);
+        let mut more = Self::default();
+        for extra in input.extras() {
+            let of = usize::from(extra.of);
+            match extra.what() {
+                What::Pie => more.pie |= of % 2 == file,
+                What::Load(tag) if of % files == file => more.loads.push((tag, extra.list())),
+                _ => {}
+            }
+        }
+        more
+    }
+
+    fn check(&self, bytes: &[u8], program: bool) {
+        let named = |(tag, names): &(usize, String)| (OTHER_TAGS[*tag].1, names.clone());
+        let named: Vec<_> = self.loads.iter().map(named).collect();
+        // The last one of each, unless it lists nothing.
+        let audits = OTHER_TAGS[..2].iter().filter(|_| program);
+        let audits = audits.filter_map(|(_, kind)| named.iter().rfind(|(own, _)| own == kind));
+        let mut want: Vec<_> = audits.filter(|(_, names)| !names.is_empty()).collect();
+        let filters = named.iter();
+        want.extend(filters.filter(|(kind, _)| OTHER_TAGS[2..].iter().any(|(_, own)| own == kind)));
+        let read = other_loads(bytes).expect("the crafted file is an ELF");
+        assert!(read.entries.iter().eq(want), "{read:?} of {named:?}");
+        for (kind, name) in &read.entries {
+            let warning = read.warning(Path::new("/usr/lib/libh\n.so"), kind, name);
+            assert!(!warning.chars().any(breaks_a_line), "{warning:?}");
+        }
     }
 }
 
@@ -151,7 +217,46 @@ struct Library {
     object: Object,
 }
 
-#[derive(Arbitrary, Debug)]
+// One more property of a case. Only four bytes, because libFuzzer starts with short inputs.
+#[derive(Arbitrary, Clone, Copy, Debug)]
+struct Extra {
+    what: u8,
+    of: u8,
+    names: [u8; 2],
+}
+
+enum What {
+    // Of the packed program, or of the added one.
+    Pie,
+    Require(&'static str),
+    Deny(&'static str),
+    // An entry of the `OTHER_TAGS`, in the file `of`.
+    Load(usize),
+}
+
+impl Extra {
+    fn what(self) -> What {
+        let name = pick(&NAMES, self.names[0]);
+        match self.what % 8 {
+            0 => What::Pie,
+            1 => What::Require(name),
+            2 => What::Deny(name),
+            tag => What::Load(usize::from(tag) % OTHER_TAGS.len()),
+        }
+    }
+
+    // What an entry holds: one name, a list of two, or a list of none.
+    fn list(self) -> String {
+        let [first, second] = self.names.map(|name| pick(&NAMES, name));
+        match self.names[1] % 4 {
+            0 => format!("{first}:{second}"),
+            1 if self.names[0].is_multiple_of(4) => String::new(),
+            _ => first.into(),
+        }
+    }
+}
+
+#[derive(Arbitrary, Debug, Default)]
 struct Case {
     program: Object,
     libraries: Vec<Library>,
@@ -162,6 +267,55 @@ struct Case {
     // Each at the first place, to the second one from the image's root.
     links: Vec<(Place, Place)>,
     library_path: Vec<Entry>,
+}
+
+// An input is read twice from its start, as a case and as its extras. After the other fields, the
+// extras would rarely get a byte.
+#[derive(Debug)]
+struct Input {
+    case: Case,
+    extras: Vec<Extra>,
+}
+
+impl<'a> Arbitrary<'a> for Input {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let bytes = u.peek_bytes(u.len()).unwrap_or_default();
+        Ok(Input {
+            extras: Vec::arbitrary_take_rest(arbitrary::Unstructured::new(bytes))?,
+            case: Case::arbitrary(u)?,
+        })
+    }
+
+    fn arbitrary_take_rest(u: arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let bytes = u.peek_bytes(u.len()).unwrap_or_default();
+        Ok(Input {
+            extras: Vec::arbitrary_take_rest(arbitrary::Unstructured::new(bytes))?,
+            case: Case::arbitrary_take_rest(u)?,
+        })
+    }
+
+    fn size_hint(depth: usize) -> (usize, Option<usize>) {
+        Case::size_hint(depth)
+    }
+}
+
+impl Input {
+    fn extras(&self) -> impl Iterator<Item = Extra> + '_ {
+        self.extras.iter().copied().take(8)
+    }
+
+    // The names of `--require`, and those of `--deny`.
+    fn policy(&self) -> [Vec<String>; 2] {
+        let mut lists = [Vec::new(), Vec::new()];
+        for extra in self.extras() {
+            match extra.what() {
+                What::Require(name) => lists[0].push(name.into()),
+                What::Deny(name) => lists[1].push(name.into()),
+                What::Pie | What::Load(_) => {}
+            }
+        }
+        lists
+    }
 }
 
 fn link_to(dir: &str) -> String {
@@ -182,7 +336,8 @@ const fn target() -> (u16, &'static str) {
 }
 
 // Writes the root, and returns the program and the options to pack it.
-fn write_root(case: &Case, root: &Path) -> std::io::Result<(PathBuf, PackOptions)> {
+fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptions)> {
+    let case = &input.case;
     let (machine, loader) = target();
     let write = |at: &Path, bytes: Vec<u8>| {
         std::fs::create_dir_all(at.parent().unwrap_or(root))?;
@@ -195,10 +350,15 @@ fn write_root(case: &Case, root: &Path) -> std::io::Result<(PathBuf, PackOptions
     let file = loader.trim_start_matches('/');
     let own_name = file.rsplit('/').next();
     let plain = Object::default();
-    write(&root.join(file), plain.bytes(root, machine, None, own_name))?;
-    for library in case.libraries.iter().take(8) {
+    write(
+        &root.join(file),
+        plain.bytes(root, machine, None, own_name, &More::default()),
+    )?;
+    for (i, library) in case.libraries.iter().take(LIBRARIES).enumerate() {
         let soname = library.soname.map(|name| pick(&NAMES, name));
-        let bytes = library.object.bytes(root, machine, None, soname);
+        let bytes = library
+            .object
+            .bytes(root, machine, None, soname, &More::of(input, 2 + i));
         write(&root.join(library.at.path()), bytes)?;
     }
     for (at, to) in case.links.iter().take(4) {
@@ -209,7 +369,8 @@ fn write_root(case: &Case, root: &Path) -> std::io::Result<(PathBuf, PackOptions
     let program = root.join("opt/a/ssfz-app");
     write(
         &program,
-        case.program.bytes(root, machine, Some(loader), None),
+        case.program
+            .bytes(root, machine, Some(loader), None, &More::of(input, 0)),
     )?;
     let mut added = Vec::new();
     let mut add = |at: PathBuf, prefixed: bool| {
@@ -229,7 +390,7 @@ fn write_root(case: &Case, root: &Path) -> std::io::Result<(PathBuf, PackOptions
         let at = "opt/b/ssfz-tool";
         write(
             &root.join(at),
-            object.bytes(root, machine, Some(loader), None),
+            object.bytes(root, machine, Some(loader), None, &More::of(input, 1)),
         )?;
         add(at.into(), *prefixed);
     }
@@ -239,7 +400,10 @@ fn write_root(case: &Case, root: &Path) -> std::io::Result<(PathBuf, PackOptions
         Some((at, false)) => includes.push(format!("/{}", at.path().display())),
         None => {}
     }
+    let [require, deny] = input.policy();
     let mut opts = PackOptions {
+        require,
+        deny,
         add_binaries: added,
         includes,
         nss: NssSelection::NONE,
@@ -306,15 +470,69 @@ fn check_other_copy(image: &Path, warning: &str) {
     assert_ne!(loaded, found, "{warning}");
 }
 
+// Each file and link of the image.
+fn files_of(image: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut files, mut dirs) = (Vec::new(), vec![image.to_path_buf()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let found = if entry.file_type()?.is_dir() {
+                &mut dirs
+            } else {
+                &mut files
+            };
+            found.push(entry.path());
+        }
+    }
+    Ok(files)
+}
+
+// Whether `name` is the `DT_SONAME` of a library that the image holds under another name that a file
+// needs, or under `opened`. `--require` counts it, but no loader has to open a file of that name.
+fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, opened: Option<&str>) -> bool {
+    let read = |file: &PathBuf| {
+        let is_file = file.symlink_metadata().ok()?.is_file();
+        let bytes = is_file.then(|| std::fs::read(file)).and_then(Result::ok)?;
+        Some((file.clone(), parse_elf_info(&bytes).ok()?))
+    };
+    let objects: Vec<_> = files.iter().filter_map(read).collect();
+    let needed = objects.iter().flat_map(|(_, info)| &info.needed);
+    let needed = needed.filter_map(|need| need.rsplit('/').next());
+    let others: Vec<_> = needed.chain(opened).filter(|need| *need != name).collect();
+    objects.iter().any(|(file, info)| {
+        let leads = |at: &&PathBuf| {
+            others.iter().any(|other| at.ends_with(other))
+                && canonical_in(image, at).as_ref() == Some(file)
+        };
+        info.soname.as_deref() == Some(name) && files.iter().any(|at| leads(&at))
+    })
+}
+
 // The warnings of the pack, or `None` if it refused the case. The outer error is the target's own.
-fn run(case: &Case) -> std::io::Result<Option<Vec<String>>> {
+fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().canonicalize()?;
     let (root, image) = (base.join("root"), base.join("image"));
-    let (program, mut opts) = write_root(case, &root)?;
-    let Ok(report) = stage_only(&program, &image, &opts) else {
-        return Ok(None);
+    let (program, mut opts) = write_root(input, &root)?;
+    let report = match stage_only(&program, &image, &opts) {
+        Ok(report) => report,
+        Err(e) => {
+            let refusal = format!("{e:#}");
+            assert!(!refusal.chars().any(breaks_a_line), "{refusal:?}");
+            return Ok(None);
+        }
     };
+    let files = files_of(&image)?;
+    let holds = |name: &str| files.iter().any(|file| file.ends_with(name));
+    let opened_name = input.case.opened.as_ref();
+    let opened_name = opened_name.map(|(at, _)| pick(&NAMES, at.name));
+    for name in &opts.require {
+        let right = holds(name) || is_only_soname(&image, &files, name, opened_name);
+        assert!(right, "the image lacks the required {name:?}");
+    }
+    for name in &opts.deny {
+        assert!(!holds(name), "the image holds the denied {name:?}");
+    }
     for warning in &report.warnings {
         assert!(!warning.chars().any(breaks_a_line), "{warning:?}");
         check_other_copy(&image, warning);
@@ -335,6 +553,10 @@ fn run(case: &Case) -> std::io::Result<Option<Vec<String>>> {
     Ok(Some(report.warnings))
 }
 
+fn run_plain(case: Case, extras: Vec<Extra>) -> Option<Vec<String>> {
+    run(&Input { case, extras }).expect("the target's own files")
+}
+
 // Without this, a pack that refuses each case, or that never warns, would pass. `dir` holds the second
 // copy of the library `name`.
 fn check_plain_cases(dir: u8, name: u8) -> [String; 2] {
@@ -348,25 +570,23 @@ fn check_plain_cases(dir: u8, name: u8) -> [String; 2] {
         search: vec![Entry::Linked(dir)],
         runpath: true,
     };
-    let mut case = Case {
-        program: program(1),
+    let case = |needed: Option<Need>, added| Case {
+        program: Object {
+            needed: vec![needed.unwrap_or(Need::Name(name))],
+            ..program(1)
+        },
         libraries: vec![library(1), library(dir)],
-        added: Some((program(dir), false)),
-        opened: None,
-        links: Vec::new(),
-        library_path: Vec::new(),
+        added,
+        ..Case::default()
     };
-    let warning = |case: &Case| {
-        let ran = run(case).expect("the target's own files");
-        let ran = ran.expect("a plain case packs");
+    let warning = |case: Case| {
+        let ran = run_plain(case, Vec::new()).expect("a plain case packs");
         <[String; 1]>::try_from(ran).expect("one warning")
     };
     // One cache for two programs, each with its own copy.
-    let [copy] = warning(&case);
+    let [copy] = warning(case(None, Some((program(dir), false))));
     // A needed path with the root's prefix.
-    case.added = None;
-    case.program.needed = vec![Need::Prefixed(Place { dir, name })];
-    let [missed] = warning(&case);
+    let [missed] = warning(case(Some(Need::Prefixed(Place { dir, name })), None));
     [copy, missed]
 }
 
@@ -388,12 +608,10 @@ fn check_crossed_links() {
         program: program(1),
         libraries: vec![library(1), library(2)],
         added: Some((program(2), false)),
-        opened: None,
         links: vec![(place(1, 0), place(2, 3)), (place(2, 0), place(1, 3))],
-        library_path: Vec::new(),
+        ..Case::default()
     };
-    let ran = run(&case).expect("the target's own files");
-    let ran = ran.expect("a plain case packs");
+    let ran = run_plain(case, Vec::new()).expect("a plain case packs");
     let copies: Vec<_> = ran.iter().filter_map(|w| other_copy(w)).collect();
     let one = |a, b| (a, "liba.so.1", b);
     let want = [
@@ -402,6 +620,89 @@ fn check_crossed_links() {
     ];
     assert_eq!(copies, want);
     assert!(!ran.iter().any(|w| w.contains(SHARED_CACHE)), "{ran:?}");
+}
+
+// Each option and tag on its own, with two programs that load the library `name`.
+fn check_extras(name: u8) {
+    let (other, soname) = (name + 1, name + 2);
+    let program = || Object {
+        needed: vec![Need::Name(name)],
+        search: vec![Entry::Dir(1)],
+        runpath: true,
+    };
+    let packs = |what, of, names| {
+        let case = Case {
+            program: program(),
+            libraries: vec![Library {
+                at: Place { dir: 1, name },
+                soname: Some(soname),
+                object: Object::default(),
+            }],
+            added: Some((program(), false)),
+            ..Case::default()
+        };
+        run_plain(case, vec![Extra { what, of, names }]).is_some()
+    };
+    let [pie, require, deny] = [0, 1, 2];
+    for shipped in [name, soname] {
+        assert!(packs(require, 0, [shipped, 0]));
+        assert!(!packs(deny, 0, [shipped, 0]));
+    }
+    assert!(!packs(require, 0, [other, 0]));
+    assert!(packs(deny, 0, [other, 0]));
+    assert!(packs(pie, 0, [0, 0]) && packs(pie, 1, [0, 0]));
+    for tag in 4..8 {
+        for file in [0, 2] {
+            assert!(packs(tag, file, [name, 2]));
+        }
+    }
+}
+
+// A required name that only a link in the root has. The image holds that link.
+fn check_required_link() {
+    let place = |name| Place { dir: 1, name };
+    let case = Case {
+        program: Object {
+            needed: vec![Need::Name(0)],
+            search: vec![Entry::Dir(1)],
+            runpath: true,
+        },
+        libraries: vec![Library {
+            at: place(3),
+            soname: None,
+            object: Object::default(),
+        }],
+        links: vec![(place(0), place(3))],
+        ..Case::default()
+    };
+    let require = Extra {
+        what: 1,
+        of: 0,
+        names: [0, 0],
+    };
+    assert!(run_plain(case, vec![require]).is_some());
+}
+
+// A library that finds another through `$ORIGIN`, added over a link in `dir`: ld.so would look there.
+fn check_origin(dir: u8) {
+    let library = |name, object| Library {
+        at: Place { dir: 1, name },
+        soname: None,
+        object,
+    };
+    let through_origin = Object {
+        needed: vec![Need::Name(1)],
+        search: vec![Entry::Origin],
+        runpath: true,
+    };
+    let link = Place { dir, name: 0 };
+    let case = Case {
+        libraries: vec![library(0, through_origin), library(1, Object::default())],
+        opened: Some((link, true)),
+        links: vec![(link, Place { dir: 1, name: 0 })],
+        ..Case::default()
+    };
+    assert_eq!(run_plain(case, Vec::new()), None);
 }
 
 fn before_the_first_run() {
@@ -418,8 +719,14 @@ fn before_the_first_run() {
     check_crossed_links();
     // With characters that break a line in the directory and the name.
     check_plain_cases(6, 6);
+    check_extras(0);
+    check_extras(6);
+    // The image has no link by the `DT_SONAME` of `e f.so`.
+    check_extras(4);
+    check_required_link();
+    check_origin(6);
 }
 
-fuzz_target!(init: before_the_first_run(), |case: Case| {
-    run(&case).expect("the target's own files");
+fuzz_target!(init: before_the_first_run(), |input: Input| {
+    run(&input).expect("the target's own files");
 });

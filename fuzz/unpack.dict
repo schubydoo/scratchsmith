@@ -1,6 +1,7 @@
-# libFuzzer dictionary for unpack: the OCI-layout and whiteout tokens the unpacker matches.
-# Seeding them lets the engine reach the index/manifest/layer and whiteout branches directly
-# instead of discovering the literal strings byte-by-byte.
+# libFuzzer dictionary for unpack: the OCI-layout tokens the unpacker matches.
+# Seeding them lets the engine reach the index and manifest branches directly instead of
+# discovering the literal strings byte-by-byte. A changed layer no longer matches its digest, so
+# the tokens of layer entries, such as whiteouts, are not here: unpack_structured covers those.
 "oci-layout"
 "index.json"
 "blobs/sha256/"
@@ -13,18 +14,14 @@
 "application/vnd.oci.image.index.v1+json"
 "application/vnd.oci.image.manifest.v1+json"
 "application/vnd.oci.image.layer.v1.tar+gzip"
-".wh."
-".wh..wh..opq"
-".wh..wh.plnk/"
-# A PAX record key that marks a sparse layer entry, which unpack refuses.
+# A PAX record key that marks a sparse entry, which unpack refuses.
 "GNU.sparse."
-# A marker path with a `..` part, which unpack cleans inside the root or refuses.
-"../.wh."
+# A `..` part, which unpack cleans out of an entry's name.
 "/../"
 # The `./` form of index.json, which with a plain index.json makes two, which unpack refuses.
 "./index.json"
 "././index.json"
-# An entry path with a `..` part, which unpack refuses before the layer's whiteouts run.
+# An entry name that climbs above the root.
 "a/../../b"
 # The two tar magics unpack accepts. A header with any other magic is refused.
 "ustar\x0000"
@@ -35,9 +32,6 @@
 "linkpath="
 "size="
 "tar\x00"
-# A root opaque marker and a marker with a byte that is not UTF-8, which unpack refuses or honors.
-"./.wh..wh..opq"
-".wh.\xff"
 # The Docker manifest.json that `docker load` reads, its item keys, and a key in another case.
 "manifest.json"
 "repositories"
@@ -52,7 +46,8 @@
 # A name that an extracting tool cleans to index.json.
 "/index.json"
 "a/../index.json"
-# Compression magics a runtime sniffs in a layer: gzip, zstd, a zstd skippable frame, bzip2, xz.
+# Compression magics that unpack looks for at the start of the archive: gzip, zstd, a zstd
+# skippable frame, bzip2, xz.
 "\x1f\x8b\x08"
 "\x28\xb5\x2f\xfd"
 "\x50\x2a\x4d\x18"
@@ -71,16 +66,3 @@
 "13 comment=\x0a\x0a19 path=index.json\x0a"
 "30 GNU.sparse.name=index.json\x0a"
 "22 GNU.sparse.offset=\x0a"
-# An overlay attribute that `unpack` refuses in a layer, as a whole PAX record, and the parts of others.
-"41 SCHILY.xattr.trusted.overlay.opaque=y\x0a"
-"SCHILY.xattr."
-"LIBARCHIVE.xattr."
-"trusted.overlay."
-"user.overlay."
-"user.fuseoverlayfs."
-"opaque"
-"redirect"
-"whiteout"
-"whiteouts"
-"metacopy"
-"origin"
