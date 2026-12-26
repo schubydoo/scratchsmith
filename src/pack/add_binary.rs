@@ -316,7 +316,8 @@ fn without_placed(
     let lists = lists.filter(|(_, dirs)| !dirs.iter().all(is_default));
     taken.extend(lists.map(|(path_file, _)| (path_file.to_path_buf(), None)));
     let clash = |file: &&Placed| {
-        // `Added::copies` leaves out an `--add-binary` file that the image holds there as a library.
+        // `Added::copies` leaves out an `--add-binary` file that the image holds at its `DST` as a
+        // library. One that it holds at `dst_real` is the same file, copied once more to its `DST`.
         let is_file = |(at, real): &&(PathBuf, Option<&Path>)| {
             let there = *at == file.dst || *at == file.dst_real;
             file.is_binary && there && *real == file.real.as_deref()

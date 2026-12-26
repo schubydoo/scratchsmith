@@ -514,7 +514,7 @@ impl<'a> Search<'a> {
         if self.is_blocked(staged) {
             let place = prose(staged);
             self.warn_of(
-                format!("{needs}. Another file or link is in the way at {place}, so "),
+                format!("{needs}. Another file or link is in the way of {place}, so "),
                 effect,
                 ". Leave that one out, or give it another DST",
             );

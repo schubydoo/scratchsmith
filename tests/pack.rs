@@ -835,7 +835,7 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
         let args = [&mode[..], &["--add-binary", &linked, "--add-file", file]].concat();
         let (_, _, said) = tree.pack_with(&[], &args);
         let warning = format!(
-            "warning: {} needs `plugin.so`. Another file or link is in the way at {real}, so {} \
+            "warning: {} needs `plugin.so`. Another file or link is in the way of {real}, so {} \
              cannot open {linked}. Leave that one out, or give it another DST",
             tree.at("deps/libssx.so"),
             tree.at("app")
