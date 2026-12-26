@@ -71,6 +71,7 @@ scratchsmith graph --verbose ./app
 The command then prints one line on standard error for each decision, each starting
 `verbose: `. Each line says one of these:
 
+- the loader that the program names, and the default directories that it searches
 - the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
@@ -83,7 +84,7 @@ The command then prints one line on standard error for each decision, each start
   image does not always get what such a search finds.
 - for `pack`: each link it makes
 - for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file
-  it writes)
+  it writes), or that a static program needs no cache
 - for `pack --push`: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded
 - for `pack --push`, `index` and `verify`: that the stored username and password are not used,
@@ -477,7 +478,7 @@ bits and owners. To pack against the root of a distro image, see
 | `source` | The archive |
 | `dir` | Where it was extracted |
 | `layers` | How many layers were applied |
-| `files` | How many files and symlinks were written |
+| `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
 | `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
 | `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 

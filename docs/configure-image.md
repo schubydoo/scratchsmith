@@ -225,8 +225,9 @@ A library that the packed binary needs too is staged once. The image's `ld.so.ca
 musl, its search path file and links), `--deny` and `--require`, `--strip`, the SBOM and
 `--packages` all cover the added libraries. The added program itself is copied like an
 `--add-file` entry, so the same destination rules apply to it, with one exception: a library that the
-image already has at `DST` because a program or another library needs it does not fail the pack. It is always copied as
-a file, whatever `--symlinks` says, so a symlinked `SRC` brings its target's content.
+image already has at `DST` because a program or another library needs it does not fail the pack, and stays as the
+image has it, which can be a link. Any other added file is copied as a file, whatever `--symlinks` says, so a
+symlinked `SRC` brings its target's content.
 
 One image has one loader. The pack fails when the added file:
 
