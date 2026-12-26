@@ -162,8 +162,9 @@ jobs:
 - The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
   the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
   `${{ github.workspace }}/dist/app`.
-- The action installs cosign for you. If `TUF_MIRROR` or `TUF_ROOT` is set for its step and does not work,
-  the check of a good release fails too, and the error names the variable. Set it only on other steps.
+- The action installs cosign for you. If `TUF_MIRROR` or `TUF_ROOT` is set for its step, and does not work
+  or serves another Sigstore, the check of a good release fails too. The error names the variable. Set it
+  only on other steps.
 - You can pin each action to a commit SHA. The scratchsmith action then also needs `version`, as the start
   of this page says.
 - Read the image with its digest from the field `signed` in the output `report`. The output `image`

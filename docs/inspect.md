@@ -305,12 +305,13 @@ error for each one in the final image, with its path and type. It also warns abo
   show other files than the unpacked tree. `unpack` prints one line, also for several such attributes,
   or if the image has more of them than it can check.
 - A whiteout that some container runtimes read in another way, so that a container can show other files. We
-  know of no tool that writes one. `unpack` does what overlay storage does: it keeps the files, except
-  the lower file in the last case. It prints one line for the image, for:
+  know of no tool that writes one. `unpack` does what overlay storage does, and prints one line for the
+  image, for:
     - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
-      before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that
-    - a whiteout after an entry that the layer puts under a link or file of its own
-    - an opaque whiteout above the directory of an earlier whiteout that has no entry
+      before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that. The entry stays.
+    - a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.
+    - an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
+      empty.
     - an opaque whiteout beneath a file of a lower layer. A directory replaces that file.
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
