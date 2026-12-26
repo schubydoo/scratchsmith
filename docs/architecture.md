@@ -131,10 +131,15 @@ Each RPATH or RUNPATH string is a `:` list, and its entries are searched in orde
   Scratchsmith takes only a library that `ldconfig` caches under the needed name. An `--include` file
   there stages with no such check.
 
-`ldconfig` caches a library under the needed name by two rules, and both must hold:
+`ldconfig` looks at each file and link whose name starts with `lib` or `ld-` and holds `.so`, or starts
+with `ld.so.` or `ld64.so.`. It skips a name that holds `;` or ends as a temporary file of prelink, rpm or
+dpkg does, such as `.dpkg-new`. It caches the library under one of these names:
 
-- The name starts with `lib` or `ld-` and holds `.so`, or starts with `ld.so.` or `ld64.so.`.
-- The soname of the library, the name that it records for itself, is that name, or is absent.
+- its soname, the name that it records for itself
+- the file name, if it has no soname
+- the name of a link that ends with `.so`, if the soname starts with that name
+
+Scratchsmith takes a copy that is cached only through such a link if it finds no other copy.
 
 </details>
 

@@ -2392,7 +2392,7 @@ fn a_cached_copy_is_found_and_read_in_the_root() {
     let mut other = elf(&[], &[], &[], None);
     other.soname = Some("libbar.so.1".into());
     let spy = RootSpy::new(&root, &[(root.join("host/libfoo.so.1"), other)]);
-    let mut not_cached = Vec::new();
+    let mut not_cached = NotTaken::default();
     let found = find_cached(
         "libfoo.so.1",
         &[root.join("d")],
@@ -2401,7 +2401,7 @@ fn a_cached_copy_is_found_and_read_in_the_root() {
         &root,
     );
     assert_eq!(found, None);
-    assert_eq!(not_cached.len(), 1, "{not_cached:?}");
+    assert_eq!(not_cached.hints.len(), 1, "{:?}", not_cached.hints);
     // The search finds it there too, by name and by path.
     let lib = Some(root.join("d/libfoo.so.1"));
     assert_eq!(
@@ -5971,11 +5971,11 @@ fn a_whole_string_dir_copy_ldconfig_would_not_cache_keeps_no_pin() {
         infos: HashMap::from([(copy.clone(), other)]),
     });
     let once = OnceSource::new(&pinning);
-    let mut not_cached = Vec::new();
+    let mut not_cached = NotTaken::default();
     let dirs = [root.join("a:b")];
     let found = find_cached("libfoo.so.1", &dirs, &once, &mut not_cached, &root);
     assert_eq!(found, None);
-    assert_eq!(not_cached.len(), 1, "{not_cached:?}");
+    assert_eq!(not_cached.hints.len(), 1, "{:?}", not_cached.hints);
     assert!(
         pinning.open_at.borrow().contains_key(&copy),
         "the check read the copy"
@@ -7652,4 +7652,101 @@ fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() 
     assert_eq!(resolution.other_load_warnings().len(), LIBS * 16);
     let took = start.elapsed();
     assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}
+
+// TASK-806. The host's own ldconfig caches a library under a needed name exactly when the three checks
+// of the walk say so. In the image, the real file has a link by the needed name beside it, or a link in
+// the listed directory of another library, as the second walk of an --include library can leave it.
+#[test]
+fn the_names_that_ldconfig_caches_are_those_of_the_host_ldconfig() {
+    use crate::ldcache::tests::{host_ldconfig, tiny_dso_bytes};
+    let ldconfig = required!(host_ldconfig(), "ldconfig is not installed");
+    let machine = host_machine();
+    // The real file, its DT_SONAME, and the needed name.
+    let cases = [
+        ("libh.so.1", Some("libh.so.1"), "libh.so.1"),
+        ("libh.so.1", Some("libh.so.1"), "libh.so"),
+        ("libh.so.1.2", Some("libh.so.1"), "libh.so"),
+        ("libh.so.1.2", Some("libh.so.1"), "libh.so.1"),
+        ("libh.so.1.2", None, "libh.so.1"),
+        ("libh.so.1.2", Some("libh.so.1"), "libh.so.1.2"),
+        ("libh.so.1", Some("libg.so.1"), "libh.so.1"),
+        ("libh.so.1", Some("libg.so.1"), "libh.so"),
+        ("libplug.so", Some("plug"), "plug"),
+        ("plug", Some("libplug.so"), "libplug.so"),
+        ("plug", None, "plug"),
+        ("libh.so.1;a", Some("libh.so.1;a"), "libh.so.1;a"),
+        ("libh.so.1", Some("libh.so.1;a"), "libh.so.1;a"),
+        ("libh.so.1;a", Some("libh.so.1"), "libh.so.1"),
+        ("libh.so.dpkg-new", None, "libh.so.dpkg-new"),
+        ("libh.so.dpkg-new", None, "libh.so"),
+        ("libh.so.1", Some("d/libh.so.1"), "libh.so.1"),
+    ];
+    for (file, own, needed) in cases {
+        for (dir, linked) in [("/opt/lib", "/opt/lib"), ("/opt/a:b", "/opt/x")] {
+            let case = format!("{file} with {own:?} as {needed}, linked in {linked}");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let under = |dir: &str, name: &str| root.join(&dir[1..]).join(name);
+            let (real, at) = (under(dir, file), under(linked, needed));
+            let other = under(linked, "libother.so");
+            for (path, own) in [(&other, None), (&real, own)] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, tiny_dso_bytes(machine, own.map(str::as_bytes))).unwrap();
+            }
+            if at != real {
+                std::os::unix::fs::symlink(Path::new(dir).join(file), &at).unwrap();
+            }
+            let info = elf(&[], &[], &[], None);
+            let info = ElfInfo { machine, ..info };
+            let miss = cache_miss(needed, &at, &GoblinSource, root);
+            let lib = |path: &Path, soname: &str| ResolvedLib {
+                soname: soname.to_owned(),
+                path: path.to_owned(),
+            };
+            let object = Object {
+                info: read_elf_info(&real).unwrap(),
+                versions: SymbolVersions::default(),
+                other_loads: OtherLoads::default(),
+            };
+            let walk = Resolution {
+                sysroot: Sysroot::new(root).root().clone(),
+                libs: vec![lib(&other, "libother.so"), lib(&real, needed)],
+                edges: vec![DepEdge {
+                    from: root.join("opt/exe"),
+                    // A name with a slash opens at its path.
+                    soname: format!("{linked}/{needed}"),
+                    to: Some(real.clone()),
+                    ..DepEdge::default()
+                }],
+                objects: [(real.clone(), object)].into(),
+                ..Resolution::default()
+            };
+            let cached = caches(&walk, needed, &info, &GoblinSource);
+            let held = HeldNames::new(&walk).hold(Path::new("/none"), &info, needed);
+
+            fs::create_dir_all(root.join("etc")).unwrap();
+            fs::write(root.join("etc/ld.so.conf"), format!("{dir}\n{linked}\n")).unwrap();
+            let run = std::process::Command::new(ldconfig)
+                .args(["-X", "-r"])
+                .arg(root)
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{case}: {run:?}");
+            let cache = fs::read(root.join("etc/ld.so.cache")).unwrap();
+            let entries = crate::ldcache::parse(&cache).unwrap();
+            let theirs = |dir: &str| {
+                let at =
+                    |e: &crate::ldcache::Entry| e.path.starts_with(format!("{dir}/").as_bytes());
+                let mut entries = entries.iter();
+                entries.any(|e| e.soname == needed.as_bytes() && at(e))
+            };
+            assert_eq!(cached, theirs(linked) || theirs(dir), "{case}: {entries:?}");
+            // The other two know no link in another directory.
+            if linked == dir {
+                assert_eq!(miss.is_none(), theirs(dir), "{case}: {miss:?}");
+                assert!(!held || theirs(dir), "{case}");
+            }
+        }
+    }
 }

@@ -23,6 +23,7 @@ pub use self::musl::{
 use self::musl::{resolve_musl, MuslStart};
 use crate::display::{escape_for_display, printable, quoted};
 use crate::elf::Elf;
+use crate::ldcache::cached_name;
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
@@ -1558,9 +1559,9 @@ impl<'a> HeldNames<'a> {
         let found = resolution.edges.iter().filter(same_file);
         let cached = resolution.libs.iter().filter_map(|lib| {
             let info = &resolution.objects.get(&lib.path)?.info;
-            let file = lib.path.file_name().filter(|f| is_dso(f.as_bytes()))?;
-            let name = info.soname.as_deref().map_or(file, OsStr::new);
-            Some((info.is_64, info.machine, name))
+            let own = info.soname.as_deref().map(str::as_bytes);
+            let name = cached_name(lib.path.file_name()?.as_bytes(), own, false)?;
+            Some((info.is_64, info.machine, OsStr::from_bytes(name)))
         });
         Self {
             found: found.map(|e| (e.from.as_path(), &*e.soname)).collect(),
@@ -2758,9 +2759,7 @@ fn missing_in_order(
     missed.map(warn).collect()
 }
 
-// Whether ldconfig caches a library of `walk` under `name`, by the rules of `search_dir` in
-// `ldcache`: the key is the DT_SONAME, or the file name if there is none. A `.so` link whose name
-// starts the DT_SONAME is a key too.
+// Whether ldconfig caches a library of `walk` under `name`.
 fn caches(walk: &Resolution, name: &str, root_info: &ElfInfo, source: &dyn LinkInfoSource) -> bool {
     let root = walk.root();
     let libs = &walk.libs;
@@ -2794,21 +2793,15 @@ fn caches(walk: &Resolution, name: &str, root_info: &ElfInfo, source: &dyn LinkI
         if !at.parent().is_some_and(|dir| dirs.contains(dir)) {
             return false;
         }
-        let Some(file) = at.file_name().and_then(|file| file.to_str()) else {
-            return false;
-        };
-        if !is_dso(file.as_bytes()) || !arch_fits(source, root, real, root_info) {
+        let file = at.file_name().unwrap_or_default().as_bytes();
+        if cached_name(file, None, false).is_none() || !arch_fits(source, root, real, root_info) {
             return false;
         }
         let Ok(Some(info)) = source.read_regular_in(root, real) else {
             return false;
         };
-        let link = at != real_image && file.as_bytes().ends_with(b".so");
-        match &info.soname {
-            Some(own) if link && own.starts_with(file) => name == file,
-            Some(own) => name == own,
-            None => name == file,
-        }
+        let own = info.soname.as_deref().map(str::as_bytes);
+        cached_name(file, own, at != real_image) == Some(name.as_bytes())
     })
 }
 
@@ -4298,7 +4291,7 @@ impl<'a> GlibcWalk<'a> {
                 refused: Vec::new(),
             };
         }
-        let mut not_cached = Vec::new();
+        let mut not_taken = NotTaken::default();
         let refused = std::cell::RefCell::new(Vec::new());
         // ld.so uses an object that is already loaded under this name and does not search,
         // so the notes about a search (a gap entry, a CPU copy) do not apply to the edge.
@@ -4342,7 +4335,7 @@ impl<'a> GlibcWalk<'a> {
                 let lists = object.lists();
                 let dirs = lists.flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
                 let dirs = dirs.filter_map(whole);
-                self.in_whole_dirs(object, declared, soname, dirs, &mut not_cached)
+                self.in_whole_dirs(object, declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| {
                 find_fitting(
@@ -4367,7 +4360,7 @@ impl<'a> GlibcWalk<'a> {
                 let lists = object.lists();
                 let dirs = lists.flat_map(|list| list.whole_dirs(&list.earlier_whole, by, false));
                 let dirs = dirs.filter_map(whole);
-                self.in_whole_dirs(object, declared, soname, dirs, &mut not_cached)
+                self.in_whole_dirs(object, declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| {
                 let twice = object.twice_dirs(by).filter_map(split);
@@ -4375,7 +4368,7 @@ impl<'a> GlibcWalk<'a> {
             })
             .or_else(|| {
                 let dirs = object.twice_whole_dirs(by).filter_map(whole);
-                self.in_whole_dirs(object, declared, soname, dirs, &mut not_cached)
+                self.in_whole_dirs(object, declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| skipped.first().cloned());
         if declared_bare && !matched && self.is_own_name(soname, found.as_deref()) {
@@ -4388,10 +4381,10 @@ impl<'a> GlibcWalk<'a> {
             };
         }
         Pick {
-            found,
+            found: found.or(not_taken.late),
             matched,
             skipped,
-            not_cached,
+            not_cached: not_taken.hints,
             refused: refused.into_inner(),
         }
     }
@@ -4405,10 +4398,10 @@ impl<'a> GlibcWalk<'a> {
         declared: bool,
         soname: &str,
         dirs: impl Iterator<Item = PathBuf>,
-        not_cached: &mut Vec<String>,
+        not_taken: &mut NotTaken,
     ) -> Option<PathBuf> {
         if declared {
-            find_cached(soname, dirs, self.source, not_cached, self.root())
+            find_cached(soname, dirs, self.source, not_taken, self.root())
         } else {
             let any = |_: &Path| true;
             let obj_dir = object.obj_dir();
@@ -4600,7 +4593,7 @@ impl<'a> GlibcWalk<'a> {
                 let whole = lists().flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
                 let whole = whole.filter(|(list, dir)| may(list, dir));
                 let whole = whole.map(|(_, dir)| dir);
-                self.in_whole_dirs(object, declared, soname, whole, &mut Vec::new())
+                self.in_whole_dirs(object, declared, soname, whole, &mut NotTaken::default())
             });
             if let Some(hit) = probe {
                 let dir = hit.parent().unwrap_or(Path::new("/"));
@@ -5497,15 +5490,14 @@ pub(crate) fn last_list(raw: &[String]) -> &[String] {
 }
 
 // The first copy of `soname` in a whole-string directory that ld.so finds through the cache.
-// glibc 2.41 ldconfig (`search_dir`) caches a file only if its name passes `_dl_is_dso`, and
-// keys it by DT_SONAME (the file name only without one), while ld.so looks up the NEEDED name.
-// Each copy that fails either rule adds a hint to `not_cached`. A file whose name passes but that
-// is not regular, or does not read as an ELF, is kept: the walk refuses it with its own error.
+// ld.so looks up the NEEDED name there. Each copy that ldconfig does not cache under it adds a hint to
+// `not_taken`. A file whose name passes but that is not regular, or does not read as an ELF, is kept:
+// the walk refuses it with its own error.
 fn find_cached(
     soname: &str,
     dirs: impl IntoIterator<Item = impl AsRef<Path>>,
     source: &dyn LinkInfoSource,
-    not_cached: &mut Vec<String>,
+    not_taken: &mut NotTaken,
     root: &Path,
 ) -> Option<PathBuf> {
     if !is_bare(soname) {
@@ -5516,12 +5508,19 @@ fn find_cached(
         if !exists_in(root, &candidate) {
             continue;
         }
-        let Some(why) = cache_miss(soname, &candidate, source, root) else {
-            return Some(candidate);
+        let why = match cached_as(soname, &candidate, source, root) {
+            // Up to 2.7.6 the walk did not know that ldconfig skips the name.
+            Cached::Listed | Cached::Skipped => return Some(candidate),
+            Cached::ByOtherName => {
+                source.release(root, &candidate);
+                not_taken.late.get_or_insert(candidate);
+                continue;
+            }
+            Cached::No(why) => why,
         };
         // ld.so cannot find this copy, so the walk does not take it from this directory.
         source.release(root, &candidate);
-        not_cached.push(format!(
+        not_taken.hints.push(format!(
             "`{}` is in {}, a directory whose name holds ':'. ld.so splits RPATH and RUNPATH on \
              ':', so only the image's ld.so.cache can find it there, and ldconfig does not cache \
              it under that name: {why}. Move the library to a directory with no ':' in its \
@@ -5533,37 +5532,81 @@ fn find_cached(
     None
 }
 
+// What `find_cached` passes over.
+#[derive(Default)]
+struct NotTaken {
+    // Why ldconfig would not cache a copy.
+    hints: Vec<String>,
+    // The first copy that is `Cached::ByOtherName`.
+    late: Option<PathBuf>,
+}
+
+// Whether ldconfig caches a library under a needed name.
+enum Cached {
+    Listed,
+    // By a rule that the walk did not know up to 2.7.6: the name is a `.so` link that starts the
+    // DT_SONAME, or the DT_SONAME of a file whose link ldconfig skips. The walk takes such a copy only
+    // where it found none before.
+    ByOtherName,
+    // Not, because `ldcache::cached_name` skips the name.
+    Skipped,
+    No(String),
+}
+
 // Why ldconfig would not cache `candidate` under the name `soname`, or `None` when it would.
-// A file that is not regular, or does not read as an ELF, counts as cached: the walk refuses
-// it with its own error.
 fn cache_miss(
     soname: &str,
     candidate: &Path,
     source: &dyn LinkInfoSource,
     root: &Path,
 ) -> Option<String> {
-    // Restates `is_dso` in words; keep the two in step.
-    if !is_dso(soname.as_bytes()) {
-        return Some(
-            "it caches only names that start with `lib` or `ld-` and hold `.so`, or start with \
-             `ld.so.` or `ld64.so.`"
-                .to_string(),
-        );
+    match cached_as(soname, candidate, source, root) {
+        Cached::Listed | Cached::ByOtherName => None,
+        Cached::Skipped => Some(
+            "it skips a name that holds `;` or ends as a temporary file of prelink, rpm or dpkg \
+             does"
+                .to_owned(),
+        ),
+        Cached::No(why) => Some(why),
     }
+}
+
+// Whether ldconfig caches `candidate` under the name `soname`. The image has the real file with a link
+// `soname` beside it. A file that is not regular, or does not read as an ELF, has no DT_SONAME here: the
+// walk refuses it with its own error.
+fn cached_as(soname: &str, candidate: &Path, source: &dyn LinkInfoSource, root: &Path) -> Cached {
     #[cfg(test)]
     let _swapped = tests::swap_before("cache_miss");
     // Read through the walk inside the root, so a link out of a sysroot reads no host file.
-    let read = canonical_in(root, candidate)
-        .filter(|real| real.is_file())
-        .map(|real| source.read_regular_in(root, &real));
-    match read {
-        Some(Ok(Some(ElfInfo {
-            soname: Some(own), ..
-        }))) if own != soname => Some(format!(
-            "it lists the file by its SONAME `{}`",
-            escape_for_display(&own)
-        )),
+    let real = canonical_in(root, candidate).filter(|real| real.is_file());
+    let read = real.as_ref().map(|real| source.read_regular_in(root, real));
+    let own = match read {
+        Some(Ok(Some(info))) => info.soname,
         _ => None,
+    };
+    let is_own = own.as_ref().is_none_or(|own| own == soname);
+    let cached = |name: &[u8], is_link| {
+        let own = own.as_deref().map(str::as_bytes);
+        cached_name(name, own, is_link) == Some(soname.as_bytes())
+    };
+    let file = real.as_deref().and_then(Path::file_name);
+    let file = file.map_or(soname.as_bytes(), OsStr::as_bytes);
+    let cached = cached(soname.as_bytes(), file != soname.as_bytes()) || cached(file, false);
+    let is_dso = is_dso(soname.as_bytes());
+    match (cached, is_dso && is_own) {
+        (true, true) => Cached::Listed,
+        (true, false) => Cached::ByOtherName,
+        (false, true) => Cached::Skipped,
+        // Restates `is_dso` in words; keep the two in step.
+        (false, false) if !is_dso => Cached::No(
+            "it caches only names that start with `lib` or `ld-` and hold `.so`, or start with \
+             `ld.so.` or `ld64.so.`"
+                .to_owned(),
+        ),
+        (false, false) => {
+            let own = escape_for_display(own.as_deref().unwrap_or_default());
+            Cached::No(format!("it lists the file by its SONAME `{own}`"))
+        }
     }
 }
 

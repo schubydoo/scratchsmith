@@ -1541,7 +1541,10 @@ fn a_library_in_the_root_leads_to_no_file_outside_that_only_it_names() {
     at.program(&absolute, &["root/opt/lib/libs.so"]);
     at.warns(&warning, Some(0));
     at.program("$ORIGIN:$ORIGIN/../host", &["root/opt/lib/libs.so"]);
-    at.check(Some(&at.path("host/libh.so")), "the way that the text names");
+    at.check(
+        Some(&at.path("host/libh.so")),
+        "the way that the text names",
+    );
     at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
     // The copy needs a library that the host's file does not.
     at.library("root/opt/none/libgone.so", "libgone.so", "/none", &["f.c"]);
