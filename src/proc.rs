@@ -81,9 +81,9 @@ pub enum Output {
     /// (TASK-432).
     Hook,
     /// Any other step: scratchsmith's own filter, which rewrites every workflow command. The text
-    /// can come from a source that the user did not write, so it goes through [`LiveQuote`]. The step
-    /// gets a pipe of its own: a process can open its stdout or stderr again through /proc/self/fd,
-    /// and read there what a pipe or a memfd still holds.
+    /// can come from a source that the user did not write, so it goes through [`LiveQuote`]. The
+    /// step gets a pipe of its own: a process can open its stdout or stderr again through
+    /// /proc/self/fd, and read there what a pipe or a memfd still holds.
     Step,
 }
 
@@ -600,8 +600,8 @@ fn remove_dirs() {
 
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
 // left, remove the `DirAtSignal`s, write out the rest of what a `Relay` and the filters of GitHub
-// Actions hold, for `GRACE` at most in all, run the `AtSignal`
-// commands, then end scratchsmith by `signal`, so the exit status is the one it had with no handler.
+// Actions hold, for `GRACE` at most in all, run the `AtSignal` commands, then end scratchsmith by
+// `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
         let watched = watched();
@@ -773,11 +773,11 @@ pub fn quote_output(raw: &[u8], lines: usize) -> String {
     }
 }
 
-/// `quote_output` for output that the user has to see as it comes, such as a Go build's, or cosign's
-/// login URL and its prompt without a line end. Each line goes behind `  | `, and only a character that breaks or
-/// reorders a line is escaped, a carriage return too. A tab stays: it can do neither. No text is
-/// left out, but a line past `LIVE_LINE_MAX` goes on behind a new bar. Public for the
-/// `workflow_commands` fuzz target.
+/// `quote_output` for output that the user has to see as it comes, such as a Go build's, or
+/// cosign's login URL and its prompt without a line end. Each line goes behind `  | `, and only a
+/// character that breaks or reorders a line is escaped, a carriage return too. A tab stays: it can
+/// do neither. No text is left out, but a line past `LIVE_LINE_MAX` goes on behind a new bar.
+/// Public for the `workflow_commands` fuzz target.
 ///
 /// It cannot see the line break that a terminal echoes when the user answers a prompt. So it depends
 /// on the tool to end the prompt's line itself, as cosign does after its code prompt.
@@ -832,12 +832,18 @@ impl LiveQuote {
     }
 
     fn show(&mut self, c: char, out: &mut String) {
-        const BAR: &str = "  | ";
-        let mut shown = String::from(c);
+        let mut utf8 = [0; 4];
+        let raw = c.encode_utf8(&mut utf8);
         if crate::display::breaks_a_line(c) && !matches!(c, '\n' | '\t') {
-            shown = crate::display::escape_for_display(&shown);
+            self.put(&crate::display::escape_for_display(raw), out);
+        } else {
+            self.put(raw, out);
         }
-        if c != '\n' && self.line + shown.len() > LIVE_LINE_MAX {
+    }
+
+    fn put(&mut self, shown: &str, out: &mut String) {
+        const BAR: &str = "  | ";
+        if shown != "\n" && self.line + shown.len() > LIVE_LINE_MAX {
             out.push('\n');
             self.line = 0;
         }
@@ -845,8 +851,8 @@ impl LiveQuote {
             out.push_str(BAR);
             self.line = BAR.len();
         }
-        out.push_str(&shown);
-        self.line = if c == '\n' {
+        out.push_str(shown);
+        self.line = if shown == "\n" {
             0
         } else {
             self.line + shown.len()

@@ -347,6 +347,7 @@ pub(crate) fn drain_filters(until: std::time::Instant) {
         .collect();
     loop {
         left.retain(|((pipe, progress), past)| {
+            // The start of a line that a process never ends costs the rest of the time.
             let wrote = caught_up(pipe, progress) && !progress.held.load(Ordering::SeqCst);
             let ended = progress.ended.load(Ordering::SeqCst);
             !(ended || wrote || progress.bytes.load(Ordering::SeqCst) >= *past)
@@ -2647,7 +2648,9 @@ mod tests {
         let (mut writer, _pump) = start_pump(&to, None).unwrap();
         writer.write_all(b"whole\nno end").unwrap();
         drop(writer);
-        within(Duration::from_secs(10));
+        // The limit is far off, as the pump of another test can take a while.
+        let took = within(Duration::from_secs(60));
+        assert!(took < Duration::from_secs(30), "{took:?}");
         let mut got = [0; 64];
         let len = stderr.read(&mut got).unwrap();
         assert_eq!(&got[..len], b"whole\nno end");

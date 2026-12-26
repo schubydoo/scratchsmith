@@ -136,7 +136,8 @@ architecture only. The `:toolbox` image has no Go, so run `pack go` on a host th
   gets only [a part of it](#the-environment-of-a-confined-build) after the download. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. The output of the build goes to standard error as it comes, so `--format json` stays
-  clean on standard output. Each line of it starts with `  | `, and a control character in it is escaped.
+  clean on standard output. Each line goes behind `|`, by
+  [the rules for cosign's messages](reference.md#how-an-error-quotes-the-messages-of-a-tool).
 - **Time limit.** If a build runs longer than 30 minutes, it is killed with every process in its
   process group, and the pack exits `1`. With `--cgo-confine`, the download before the build has
   its own 30 minutes.

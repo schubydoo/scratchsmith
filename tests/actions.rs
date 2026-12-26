@@ -1059,43 +1059,61 @@ fn a_process_a_hook_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
     let config = "[hooks]\npre-pack = [[\"sh\", \"hook.sh\"]]\n";
     std::fs::write(tmp.path().join("s.toml"), config).unwrap();
     let file = tmp.path().join("stderr");
-    let pack = |holder: &str, archive: &str| {
+    let pack = |holder: &str, archive: &str, piped: bool| {
         let hook = format!("{holder} </dev/null &\necho $! > holder\n");
         std::fs::write(tmp.path().join("hook.sh"), hook).unwrap();
-        // In a file, which has no end to wait for, and which gets the exact archive.
-        let status = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        // A file gets the exact archive, and a pipe only one that the filter would not change.
+        let stderr = if piped {
+            std::process::Stdio::piped()
+        } else {
+            std::fs::File::create(&file).unwrap().into()
+        };
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .current_dir(tmp.path())
             .args(["pack", "--config", "s.toml", "--oci-archive", archive])
             .arg(&program)
             .env("GITHUB_ACTIONS", "true")
             .stdout(std::process::Stdio::null())
-            .stderr(std::fs::File::create(&file).unwrap())
-            .status()
+            .stderr(stderr)
+            .output()
             .unwrap();
         let pid = std::fs::read_to_string(tmp.path().join("holder")).unwrap();
         let _ = Command::new("kill").arg(pid.trim()).output();
-        (status.code(), std::fs::read(&file).unwrap())
+        let said = if piped {
+            out.stderr
+        } else {
+            std::fs::read(&file).unwrap()
+        };
+        (out.status.code(), said)
     };
-    let (code, said) = pack(":", "ref.tar");
+    let (code, said) = pack(":", "ref.tar", false);
     assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&said));
     let archive = std::fs::read(tmp.path().join("ref.tar")).unwrap();
-    for (holder, silent) in [
+    let rewritten = scratchsmith::actions::neutralise(&archive) != archive;
+    let writer = "sh -c 'while :; do echo late; done'";
+    for (holder, piped) in [
+        ("sleep 60", false),
         ("sleep 60", true),
-        ("sh -c 'while :; do echo late; done'", false),
+        (writer, false),
+        (writer, true),
     ] {
-        let (code, said) = pack(holder, "/dev/stderr");
+        let (code, said) = pack(holder, "/dev/stderr", piped);
+        let refused = piped && rewritten;
         let whole = said.windows(archive.len()).any(|w| w == archive);
         let text = String::from_utf8_lossy(&said);
         let warning = "warning: before the archive, the output filter got text from a process";
         assert_eq!(text.matches(warning).count(), 1, "{holder}: {text}");
         // Whether a write lands inside the archive depends on the scheduler: on one CPU the archive
         // often goes out whole between two of them (TASK-665).
-        if silent || code == Some(0) {
+        if code == Some(0) || (holder != writer && !refused) {
             assert_eq!((code, whole), (Some(0), true), "{holder}: {text}");
         } else {
+            let command = "the runner would read as a workflow command";
             let broken = "wrote to the stream while scratchsmith wrote the archive there";
             assert_eq!(code, Some(1), "{holder}: {text}");
-            assert!(text.contains(broken), "{holder}: {text}");
+            let said_why =
+                (holder == writer && text.contains(broken)) || (refused && text.contains(command));
+            assert!(said_why, "{holder}: {text}");
         }
     }
 }

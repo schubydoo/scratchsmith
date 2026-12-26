@@ -372,8 +372,8 @@ from the runner.
 
 At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
 as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
-reads holds the run until the step's timeout. When a signal ends the run, such as for a cancelled job, that
-wait is 2 seconds at most.
+reads holds the run until the step's timeout. When a signal to scratchsmith ends the run,
+[the wait is short](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 
 <details markdown="1">
 <summary markdown="block">
