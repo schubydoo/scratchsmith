@@ -2002,8 +2002,9 @@ loader refuses the program.</p>
 <p>For a glibc program, <code>pack</code> reads the versions that the program, each <code>--add-binary</code> file and each
 library need. It reads four kinds: <code>GLIBC_</code>, <code>GLIBCXX_</code> and <code>CXXABI_</code> (both of libstdc++), and <code>GCC_</code>
 (of libgcc_s). When the library in the image does not define a needed version, <code>pack</code> prints one
-warning for each object and each kind, with the highest missing version. A version that is needed
-only weakly does not count, because the program starts without it.</p>
+warning for each object and each kind, with the highest missing version. If the image holds two copies
+of a library, <code>pack</code> checks each object against the copy that the loader gives it. A version that is
+needed only weakly does not count, because the program starts without it.</p>
 </details>
 <p><strong><code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code> (musl), but the pack
 succeeded</strong></p>
@@ -2011,8 +2012,8 @@ succeeded</strong></p>
 <ul>
 <li>If one says that the loader opens a path from the working directory, set the <code>--workdir</code> that it
   names.</li>
-<li>If one says that a file will not start or cannot start, or that a program cannot open a file, do
-  what that warning says.</li>
+<li>If one says that a file will not start or cannot start, that a program cannot open a file, or that
+  the loader can fail to load a library, do what that warning says.</li>
 <li>Otherwise the program probably opens the library while it runs. See
   <a href="../configure-image/#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</li>
 </ul>

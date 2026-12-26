@@ -1620,15 +1620,31 @@ prefix. If the loader there finds no copy of one, <code>pack</code>
 <summary>
 <h3 id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run<a class="headerlink" href="#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run" title="Permanent link">&para;</a></h3>
 </summary>
-<p>An added shared library names no loader, so it follows the packed binary's libc. In a musl image,
-musl finds the libraries of an added library as it does when the packed program <code>dlopen</code>s it, in
-this order:</p>
+<p>Most shared libraries name no loader, so an added one follows the packed binary's libc. <code>pack</code> finds
+the libraries of an added library as the loader does when the packed program <code>dlopen</code>s it, in this
+order:</p>
 <ul>
 <li>a name the program already loaded, with no search</li>
 <li>the library's own search path</li>
-<li>the program's search path</li>
-<li>musl's system path</li>
+<li>the program's search path. For glibc that is its RPATH, unless the program or the library has a
+  RUNPATH.</li>
+<li>the system path of the loader</li>
 </ul>
+<p>In a glibc image, <code>pack</code> does not count the added library itself as loaded. So if a library that it
+needs also needs it back, a search path must lead to it.</p>
+<p>In a glibc image, a program that you add with <code>--add-binary</code> can open the library too. If that program
+leads the library to another copy of one that it needs, the image gets both copies. A library that
+also names a loader, such as <code>libcap.so.2</code>, can start as a program. So the image has what it needs
+to start, and what it needs when a program opens it. A position-independent program without the flag
+<code>DF_1_PIE</code> counts as such a library too.</p>
+<p>If no program in the image leads a glibc library to copies that load and that <code>pack</code> accepts, <code>pack</code>
+stages what a search for the library alone finds, and warns. <code>pack</code> does not accept a copy that would
+fail <code>--deny</code> or <code>--require</code>, or one at whose path you add another file with <code>--add-file</code> or
+<code>--add-binary</code>. If another program leads the library to copies that <code>pack</code> accepts, it stages those,
+with no warning. If the search for the library alone fails too, <code>pack</code> fails, with one exception: if
+the library names no loader, and a program leads it to copies that only lack a needed symbol version,
+<code>pack</code> stages those and warns. A library that names a loader must also find all that it needs alone,
+or <code>pack</code> fails.</p>
 <p><code>--smoke</code> starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
 it. To check the library, run the image on a path that loads it.</p>
