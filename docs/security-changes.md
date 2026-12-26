@@ -180,6 +180,8 @@ The text of a case names the last version with the old behavior, as in "Through 
     - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory):
       a warning about a relative path in your own configuration
     - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
+    - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently):
+      a whiteout that names no file, and a path through a link in an AUFS directory
 
 </details>
 
@@ -1935,10 +1937,17 @@ a layer without the layers below can write an entry beneath a lower symlink. Put
 of the link, such as `run/app.pid` for `var/run/app.pid`. `unpack` has no way around the other cases.
 
 A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
-a directory over the link of a lower layer, or a symlink of its own that leads through no link of
-a lower layer. Every runtime places these the same way. A directory that the layer adds over a
-lower directory does not count. It merges with the lower one and keeps a link that lies beneath
-it.
+a directory over the link of a lower layer, or a symlink of its own, outside the AUFS directories
+below, that leads through no link of a lower layer. Every runtime places these the same way. A
+directory that the layer adds over a lower directory does not count. It merges with the lower one and
+keeps a link that lies beneath it.
+
+Through 2.7.4, `unpack` skipped a marker that names no file (`.wh.`, `.wh..` or `.wh...`), and
+followed a link in a directory of Docker's old AUFS storage, such as `.wh..wh.plnk`. Some runtimes
+refuse such a marker, others delete a whole directory for it, and some leave out what these
+directories hold. Now `unpack` exits `1` for the marker, and for an entry or hard link whose path
+leaves such a directory through a link in it. It finds the second case only as it writes the layer.
+Old images with files in these directories still unpack, with a warning that names the directories.
 
 </details>
 

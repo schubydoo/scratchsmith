@@ -52,7 +52,8 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
 // The same walk for extraction, with `Walk::Make`: a missing directory is made, as tar made it, and
 // what the whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above
 // the image root fails too, so a link that leaves the image is refused as tar refused it. The walk
-// follows only the symlinks in `own`, the ones this layer wrote (TASK-430).
+// follows only the symlinks in `own`, the ones this layer wrote (TASK-430). A link in an AUFS
+// directory (`AUFS_DIRS`) may lead only into such a directory, the same one or another.
 //
 // It first resolves the whole path with one openat2 that follows no symlink and stays beneath
 // the root. That answers what the walk answers when every part is a directory already. If the
@@ -238,6 +239,11 @@ fn openat2_fails() -> Option<rustix::io::Errno> {
     None
 }
 
+// How the names of AUFS's own directories at the image root start, such as `.wh..wh.plnk` and
+// `.wh..wh.orph`. Docker's storage drivers without overlay leave out each entry whose name starts
+// like this, and compare no more.
+pub(super) const AUFS_DIRS: &[u8] = b".wh..wh.";
+
 // How `walk_in_root` treats what it meets. `Lookup` answers `None` for an absent part, a part
 // that is not a directory or a symlink loop, and keeps a `..` above the root at the root, as a
 // whiteout is read. `Strict` refuses that `..` and a loop instead, for an extracted path.
@@ -319,6 +325,7 @@ pub(super) fn walk_in_root_at(
             }
             continue;
         }
+        chain.check_aufs(rel, Some(&name))?;
         let last = pending.is_empty() && rest.as_path().as_os_str().is_empty();
         let at = chain.cur.as_ref().map_or(root.fd, |fd| fd.as_fd());
         let fd = match open_path(at, &name) {
@@ -371,9 +378,7 @@ pub(super) fn walk_in_root_at(
                     return Ok(None);
                 }
                 let target = link_target(&fd).with_context(opening)?;
-                if target.is_absolute() {
-                    chain = Chain::default();
-                }
+                chain.follow(&name, &target, strict);
                 for part in target.iter().rev() {
                     pending.push_front(part.to_os_string());
                 }
@@ -383,6 +388,7 @@ pub(super) fn walk_in_root_at(
             _ => return Ok(None),
         }
     }
+    chain.check_aufs(rel, None)?;
     let dir = match chain.cur {
         Some(fd) => fd,
         None => rustix::io::fcntl_dupfd_cloexec(root.fd, 0).with_context(opening)?,
@@ -405,9 +411,48 @@ struct Chain {
     // run out of file descriptors: `..` opens the parent through the current directory and checks
     // that it is the one walked through.
     cur: Option<OwnedFd>,
+    // The first link that an extracted path followed in an AUFS directory.
+    aufs_link: Option<PathBuf>,
 }
 
 impl Chain {
+    // Follow the link `name` to `target`: an absolute one starts at the root again.
+    fn follow(&mut self, name: &OsStr, target: &Path, strict: bool) {
+        if strict && self.aufs_link.is_none() && self.in_aufs_dir(None) {
+            self.aufs_link = Some(image_of(&self.dirs).join(name));
+        }
+        if target.is_absolute() {
+            *self = Self {
+                aufs_link: self.aufs_link.take(),
+                ..Self::default()
+            };
+        }
+    }
+
+    // Whether the walk is in an AUFS directory, or at the root and goes on into one, `next`.
+    fn in_aufs_dir(&self, next: Option<&OsStr>) -> bool {
+        let first = self.dirs.first().map(|(name, _)| name.as_os_str());
+        first
+            .or(next)
+            .is_some_and(|name| name.as_bytes().starts_with(AUFS_DIRS))
+    }
+
+    // Refuse the path `rel` if a link in an AUFS directory led to a place outside, also one that the
+    // path only passes, before the walk opens or makes `next` there. A runtime that leaves the link
+    // out puts nothing where it leads (TASK-893).
+    fn check_aufs(&self, rel: &Path, next: Option<&OsStr>) -> Result<()> {
+        let outside = |_: &&PathBuf| !self.in_aufs_dir(next);
+        if let Some(link) = self.aufs_link.as_ref().filter(outside) {
+            bail!(
+                "refusing {}: the path to it leaves an AUFS directory through the link {}, which \
+                 some container runtimes leave out",
+                shown(rel.display(), SHOWN_MAX),
+                shown(link.display(), SHOWN_MAX)
+            );
+        }
+        Ok(())
+    }
+
     // Go down into a directory, opened as `fd`.
     fn step_down(&mut self, dir: (OsString, DirId), fd: OwnedFd) {
         self.len += dir.0.len() + 1;
