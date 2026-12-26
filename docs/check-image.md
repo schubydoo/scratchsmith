@@ -429,6 +429,8 @@ Each entry names one package and the files in the image that it owns:
 - On a dpkg host, a file whose host path contains `*`, `?`, `[` or `\` is not in the list.
   `dpkg-query` reads those characters as a pattern, so scratchsmith does not ask about that
   path, and it prints a warning that names the file.
+- If `dpkg-query` gives no usable name or architecture for an owner, or a name with a character such as
+  `_`, the pack warns, with the same exit code. The list, the SBOM and the scan then miss that package.
 - Scratchsmith asks which package owns the path. It does not compare the file's contents with
   the package's. If a file on the host was replaced by hand, the report still names the package.
 
@@ -437,7 +439,7 @@ The `packages` field is always in the JSON report. Its value tells you what scra
 | Value | Meaning |
 |---|---|
 | A list with entries | The host named these owners |
-| An empty list | The host was asked, and no package owns a bundled file |
+| An empty list | The host was asked, and no package owns a bundled file, or a warning names the owner that is left out |
 | `null` | Not reported: the `report` output is off, the host has no dpkg or rpm database, or the lookup failed |
 
 </details>
@@ -459,7 +461,7 @@ The records depend on the package manager of the build host, or of the root with
 | Host | Records |
 |---|---|
 | dpkg (Debian, Ubuntu and their relatives) | One text file for each package, under `/var/lib/dpkg/status.d/` |
-| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the host's database path |
+| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the path that this host's `rpm` uses. With `--sysroot`, it is at `/var/lib/rpm` unless that path is `/usr/lib/sysimage/rpm` |
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
   image does not contain them.
@@ -505,6 +507,10 @@ The records depend on the package manager of the build host, or of the root with
   `sbom` or `image` that you set then fails the pack, and the error says which output to
   remove. The default `sbom` leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.
+- A link or a file in place of `/etc` or of a parent directory of the rpm records also fails the default.
+  With `--sysroot`, the default gives that warning instead if the root's database is at another path than
+  this host's `rpm` uses. For the rpm records, it also does if the host's path is neither `/var/lib/rpm`
+  nor `/usr/lib/sysimage/rpm`, as on Ubuntu.
 
 </details>
 

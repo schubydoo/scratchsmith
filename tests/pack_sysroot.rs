@@ -17,7 +17,7 @@ mod common;
 use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_rpm, fake_tools, glibc_fixture, skip_optional, skip_required,
-    small_fixture, small_program, with_small_tmpdir,
+    small_fixture, small_program, with_small_tmpdir, FAKE_SYFT,
 };
 
 // Copy `path` from the host into `root` at the same path, recreating every link on the way
@@ -888,6 +888,229 @@ fn a_root_s_package_database_needs_no_tmpdir() {
     assert!(packed.status.success(), "{stderr}");
     let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
     assert_eq!(report["packages"][0]["name"], "a", "{report} {stderr}");
+}
+
+// A root of another distribution keeps its rpm database at another path than this host's rpm does. The
+// copy has it where this rpm looks. A database at the host's path still comes first.
+#[test]
+fn an_rpm_database_at_another_path_than_the_host_s_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let owner = r#"read -r name < "$2$FAKE_DB/rpmdb.sqlite"; printf '%s\t0\t1\t1\tx\ta-1-1.src.rpm\n' "$name""#;
+    rpm.answer(&format!(
+        "  \"--root \"*\" --whatprovides rpm\") echo rpm ;;\n  \"--root \"*\" -qf \"*) {owner} ;;"
+    ));
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"old-path\n")]);
+    let new = root.join("usr/lib/sysimage/rpm");
+    let name = |host_path: &str| {
+        let out = tempfile::tempdir_in(&base).unwrap();
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", host_path)
+            .args(["pack", "--no-build", "--format", "json"])
+            .args(["--packages", "report", "--sysroot"])
+            .args([&root, Path::new("-o"), &out.path().join("out"), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        report["packages"][0]["name"].as_str().map(str::to_string)
+    };
+    let (old_path, new_path) = ("/var/lib/rpm", "/usr/lib/sysimage/rpm");
+    assert_eq!(name(new_path).as_deref(), Some("old-path"));
+    // An empty directory at the host's path is no database.
+    std::fs::create_dir_all(&new).unwrap();
+    assert_eq!(name(new_path).as_deref(), Some("old-path"));
+    std::fs::write(new.join("rpmdb.sqlite"), "new-path\n").unwrap();
+    assert_eq!(name(new_path).as_deref(), Some("new-path"));
+    assert_eq!(name(old_path).as_deref(), Some("old-path"));
+}
+
+// The records of a root are where a scanner looks, also if this host's rpm keeps its database in the
+// user's home, whose path is not for the image.
+#[test]
+fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    for (i, (host_path, in_image)) in [
+        ("/home/me/.rpmdb", "var/lib/rpm"),
+        ("/var/lib/rpm", "var/lib/rpm"),
+        ("/usr/lib/sysimage/rpm", "usr/lib/sysimage/rpm"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = base.join(format!("out{i}"));
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", host_path)
+            .args(["pack", "--no-build", "--packages", "image", "--sysroot"])
+            .args([&root, Path::new("-o"), &out, &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{host_path}: {stderr}");
+        for dir in ["var/lib/rpm", "usr/lib/sysimage/rpm"] {
+            let there = out.join(dir).join("rpmdb.sqlite").is_file();
+            assert_eq!(there, dir == in_image, "{host_path}: {dir}");
+        }
+        assert!(!out.join("home").exists(), "{host_path}");
+    }
+}
+
+// An added link or file where the records of a root need a directory. If the root keeps its database at
+// another path than this host's rpm does, the default goes on without the records, as 2.7.6 did, which
+// found no database there. With the database at the host's path, and that a path of a distribution, the
+// pack fails, as before.
+#[test]
+fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    let grype = r#"echo '{"matches":[]}'"#;
+    fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
+    std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
+    std::fs::write(base.join("file"), "x").unwrap();
+    let (old, new) = ("var/lib/rpm", "usr/lib/sysimage/rpm");
+    for dir in [old, new] {
+        let root = base.join(dir.replace('/', "-"));
+        rpm_root(&bin, &root, &[]);
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("rpmdb.sqlite"), "x").unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    }
+    let packed = |host_path: &str, db: &str, kind: &str, at: &str, flags: &[&str]| {
+        let out = tempfile::tempdir_in(&base).unwrap();
+        rpm.command()
+            .env("FAKE_DB", host_path)
+            // Where `--sbom` writes its file.
+            .current_dir(&base)
+            .args(["pack", "--no-build", "--symlinks", "preserve", "--add-file"])
+            .arg(format!("{}:{at}", base.join(kind).display()))
+            .args(flags)
+            .arg("--sysroot")
+            .arg(base.join(db.replace('/', "-")))
+            .args([Path::new("-o"), &out.path().join("out"), &bin])
+            .output()
+            .unwrap()
+    };
+    let home = "/home/me/.rpmdb";
+    let host_new = "/usr/lib/sysimage/rpm";
+    for kind in ["link", "file"] {
+        for (host_path, at) in [
+            (home, "/var"),
+            (home, "/var/lib"),
+            (home, "/var/lib/rpm"),
+            (host_new, "/usr/lib/sysimage"),
+            (host_new, "/usr/lib/sysimage/rpm"),
+        ] {
+            for flags in [&["--sbom"][..], &["--scan-fail-on", "low"]] {
+                let default = packed(host_path, old, kind, at, flags);
+                let stderr = String::from_utf8_lossy(&default.stderr);
+                assert!(default.status.success(), "{kind} {at} {flags:?}: {stderr}");
+                let report = String::from_utf8_lossy(&default.stdout);
+                let warned = report.contains("the SBOM and the scan see no package records");
+                assert!(warned && report.contains(at), "{kind} {at}: {report}");
+            }
+            for output in ["sbom", "image"] {
+                let flags = ["--sbom", "--packages", output];
+                let explicit = packed(host_path, old, kind, at, &flags);
+                let stderr = String::from_utf8_lossy(&explicit.stderr);
+                assert_eq!(explicit.status.code(), Some(1), "{kind} {at}: {stderr}");
+                let way_out = format!("Remove {output} from --packages");
+                assert!(stderr.contains(&way_out), "{kind} {at}: {stderr}");
+            }
+        }
+        let at = "/usr/lib/sysimage";
+        let as_before = packed(host_new, new, kind, at, &["--sbom"]);
+        let stderr = String::from_utf8_lossy(&as_before.stderr);
+        assert_eq!(as_before.status.code(), Some(1), "{kind}: {stderr}");
+        assert!(stderr.contains(at), "{kind}: {stderr}");
+    }
+}
+
+// As above, for the os-release. Only a static program without NSS files leaves `/etc` to the records.
+#[test]
+fn a_file_at_the_etc_of_the_records_of_a_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    fake_tools(&base, &[("syft", FAKE_SYFT)]);
+    std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
+    std::fs::write(base.join("file"), "x").unwrap();
+    let root = base.join("root");
+    // In the root, so that a package owns it.
+    let bin = root.join("usr/bin/program");
+    for (path, bytes) in [
+        ("usr/bin/program", &common::tiny_static_elf()[..]),
+        ("var/lib/rpm/rpmdb.sqlite", b"x"),
+        ("etc/os-release", b"ID=root\n"),
+    ] {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    for kind in ["link", "file"] {
+        // Where the host's rpm keeps its database. The root has its own in `/var/lib/rpm`.
+        for (host_path, passes) in [("/usr/lib/sysimage/rpm", true), ("/var/lib/rpm", false)] {
+            let packed = rpm
+                .command()
+                .env("FAKE_DB", host_path)
+                .current_dir(&base)
+                .args(["pack", "--no-build", "--nss", "none", "--sbom"])
+                .args(["--symlinks", "preserve", "--add-file"])
+                .arg(format!("{}:/etc", base.join(kind).display()))
+                .arg("--sysroot")
+                .args([
+                    &root,
+                    Path::new("-o"),
+                    &base.join(format!("{kind}-{passes}")),
+                ])
+                .arg(&bin)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&packed.stderr);
+            assert_eq!(
+                packed.status.success(),
+                passes,
+                "{kind} {host_path}: {stderr}"
+            );
+            if passes {
+                let report = String::from_utf8_lossy(&packed.stdout);
+                let warned = report.contains("the SBOM and the scan see no package records");
+                assert!(warned && report.contains("/etc"), "{kind}: {report}");
+            }
+        }
+    }
 }
 
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
