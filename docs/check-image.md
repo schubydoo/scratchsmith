@@ -462,7 +462,7 @@ The records depend on the package manager of the build host, or of the root with
 | Host | Records |
 |---|---|
 | dpkg (Debian, Ubuntu and their relatives) | One text file for each package, under `/var/lib/dpkg/status.d/` |
-| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the path that this host's `rpm` uses |
+| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the path that this host's `rpm` uses. With `--sysroot`, it is at `/var/lib/rpm` unless that path is `/usr/lib/sysimage/rpm` |
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
   image does not contain them.

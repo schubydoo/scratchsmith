@@ -933,6 +933,50 @@ fn an_rpm_database_at_another_path_than_the_host_s_is_read() {
     assert_eq!(name(old_path).as_deref(), Some("old-path"));
 }
 
+// The records of a root are where a scanner looks, also if this host's rpm keeps its database in the
+// user's home, whose path is not for the image.
+#[test]
+fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    for (i, (host_path, in_image)) in [
+        ("/home/me/.rpmdb", "var/lib/rpm"),
+        ("/var/lib/rpm", "var/lib/rpm"),
+        ("/usr/lib/sysimage/rpm", "usr/lib/sysimage/rpm"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = base.join(format!("out{i}"));
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", host_path)
+            .args(["pack", "--no-build", "--packages", "image", "--sysroot"])
+            .args([&root, Path::new("-o"), &out, &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{host_path}: {stderr}");
+        for dir in ["var/lib/rpm", "usr/lib/sysimage/rpm"] {
+            let there = out.join(dir).join("rpmdb.sqlite").is_file();
+            assert_eq!(there, dir == in_image, "{host_path}: {dir}");
+        }
+        assert!(!out.join("home").exists(), "{host_path}");
+    }
+}
+
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
 // are still named. A database that rpm fails on is no longer quiet, and one that reads as empty is.
 #[test]

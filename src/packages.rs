@@ -1202,8 +1202,8 @@ pub fn stage_records_in(
         }
         Records::Rpm(headers) => {
             // rpm builds the database in a directory of its own, and only its bytes come
-            // here. They are placed like any other record, at the host's database path, and
-            // no write goes through a link or over a file already there.
+            // here. They are placed like any other record, and no write goes through a link or
+            // over a file already there.
             // Headers from a `--sysroot` root can be anything, so their import has the limits of a
             // lookup, with a time of its own: other work of the pack comes between the two.
             let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
@@ -1211,6 +1211,14 @@ pub fn stage_records_in(
             let db_dir = crate::rpm::db_dir_in(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
+            // A scanner looks for the database of a root only where distributions keep it. The path
+            // of this host's rpm can be in the user's home, as on Ubuntu 24.04.
+            let known = RPM_DB_DIRS.map(|dir| rootfs.join(dir));
+            let db_dir = if crate::resolver::is_host(root) || known.contains(&db_dir) {
+                db_dir
+            } else {
+                rootfs.join(RPM_DB_DIRS[0])
+            };
             create_dirs(rootfs, &db_dir, &mut staged.dirs)?;
             for (name, bytes) in files {
                 let path = db_dir.join(name);
