@@ -264,8 +264,8 @@ user can [change the tree during the pack](security-changes.md#output-directory-
 directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
 link on the way to it.
 
-A directory that only its group can write to, as with umask `002`, does not count if a directory above
-it is yours and closed to all others, such as a home directory of mode `700`. An ACL on either one
+A directory of yours that only its group can write to, as with umask `002`, does not count if a directory
+above it is yours and closed to all others, such as a home directory of mode `700`. An ACL on either one
 makes it count. The pack cannot see a member of the group who reaches the directory another way,
 such as through a container that mounts it.
 

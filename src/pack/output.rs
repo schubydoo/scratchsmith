@@ -827,8 +827,9 @@ fn others_rename_in(dir: &Path, me: u32) -> bool {
 //   directory above it.
 // - A directory of another user or of root is not mine to close.
 // - The mode does not show each entry of an NFSv4 ACL.
-// One case stays: a member of the group who comes in by another mount, or with a descriptor from
-// before the directory above was closed. Nothing here shows that.
+// Two cases stay, and nothing here shows them: a member of the group who comes in by another mount, or
+// with a descriptor from before the directory above was closed, and an ACL that only the server of a
+// network file system knows.
 fn is_kept_private(dir: &Path, me: u32) -> bool {
     let mine_without = |dir: &Path, bits: u32| {
         std::fs::metadata(dir).is_ok_and(|m| m.uid() == me && m.mode() & bits == 0) && !has_acl(dir)
@@ -1803,6 +1804,7 @@ mod tests {
             // Others can put another directory in the place of the closed one.
             (0o775, 0o700, 0o755, 0o755, true),
             (0o777, 0o700, 0o755, 0o755, true),
+            // The sticky bit keeps them from it.
             (0o1777, 0o700, 0o775, 0o775, false),
         ] {
             for (dir, mode) in [

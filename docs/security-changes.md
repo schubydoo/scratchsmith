@@ -24,6 +24,9 @@ part that changed.
 The text of a case names the last version with the old behavior, as in "Through 2.5.0", or the first with
 the new one, as in "since 2.6.0".
 
+- Changed in 2.7.6:
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs):
+      a directory or link of another user in the place of one that the pack just made
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
       a search path entry of a musl program that `$ORIGIN` makes too long
@@ -909,8 +912,10 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 
 - an entry of another user is in `DIR`, or in a directory that the pack filled there
 - another user [can change `DIR`](deprecations.md#output-staged-in-place), and something took a name that the pack
-  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done. Here a
-  directory that its group can write to always counts, also below a closed one
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done. Here the
+  group counts also below a closed directory
+- another user can change `DIR`, and a directory or link that the pack just made there belongs to another
+  user (since 2.7.6)
 
 `DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
 working pack depends on that.

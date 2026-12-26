@@ -2145,8 +2145,8 @@ fn a_uid_of_only_whitespace_is_deprecated() {
     }
 }
 
-// 3.0 refuses such a uid with every sink. The stage in the output directory itself, after one that
-// failed, prints no second line.
+// 3.0 refuses such a uid with every sink. A stage in the output directory itself prints the line once
+// too.
 #[test]
 fn a_user_with_no_uid_is_deprecated_without_an_image_too() {
     let tmp = tempfile::tempdir().unwrap();
