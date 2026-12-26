@@ -2016,9 +2016,14 @@ fn smoke_verdict(
     // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
+        let what = if outcome.start_unproven() {
+            "This will not start"
+        } else {
+            "The program started, but this will not"
+        };
         warnings.push(format!(
             "--smoke passing a pack that warned that a file will not start is deprecated, and \
-             3.0 will fail the pack. The program started, but this will not: {}",
+             3.0 will fail the pack. {what}: {}",
             will_not_start.join("; ")
         ));
     }
@@ -2557,9 +2562,14 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         assert!(lines[0].contains("/opt/tool needs GLIBC_2.38"), "{lines:?}");
-        // Both at once give both lines.
+        assert!(lines[0].contains("The program started, but"), "{lines:?}");
+        // Both at once give both lines, and the second does not say that the program started.
         let both = verdict(ran(Some(125), ""), std::slice::from_ref(&gap)).unwrap();
         assert_eq!(both.len(), 2, "{both:?}");
+        assert!(
+            both[1].contains("This will not start: /opt/tool"),
+            "{both:?}"
+        );
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
