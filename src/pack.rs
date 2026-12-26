@@ -39,7 +39,7 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
-// write. A rootfs that goes to `output` has an SBOM that names that directory, not the private
+// write or read. A rootfs that goes to `output` has an SBOM that names that directory, not the private
 // folder. syft reads `view` if there is one. With `sign`, the SBOM stays in the private folder too.
 fn maybe_sbom(
     rootfs: &Path,
@@ -77,6 +77,20 @@ fn maybe_scan(
     let Some(req) = scan else {
         return Ok((None, None));
     };
+    // TASK-790: low room alone never fails, but here grype would miss each Nix package unseen.
+    let without_room = req
+        .gate()
+        .and_then(|_| supplychain::nix_database_without_room(rootfs));
+    if let Some((path, size)) = without_room {
+        bail!(
+            "--scan-fail-on cannot pass this pack: {} has too little room for grype's copy of the Nix \
+             database {} ({}), so the scan would miss its packages. Set TMPDIR to a writable directory \
+             with more room",
+            output::shown_temp_dir(),
+            display::printable(&path),
+            crate::report::human_size(size)
+        );
+    }
     let (summary, loss) = supplychain::run_grype(rootfs)?;
     if let Some(threshold) = req.gate() {
         let n = summary.at_or_above(threshold);
@@ -101,6 +115,10 @@ fn maybe_scan(
 }
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
+    let unread = format!(
+        "{tool} could not read all of an archive of the image, which can be damaged, so the {output} \
+         does not cover all files in it"
+    );
     let (failed, so) = match loss.what {
         Unwritten::ImageFile => (
             "unpack an archive or copy a file of the image",
@@ -111,9 +129,14 @@ fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
             ", so it can have used an older one".to_string(),
         ),
         Unwritten::Other => ("write a temporary file", String::new()),
+        Unwritten::Nothing => return unread,
     };
     let (dir, Loss { reason, hint, .. }) = (output::shown_temp_dir(), loss);
-    format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}")
+    let mut warning = format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}");
+    if loss.unread_archive {
+        warning = format!("{warning}. {unread}");
+    }
+    warning
 }
 
 // The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
@@ -2233,11 +2256,38 @@ mod tests {
             what: Unwritten::Other,
             reason: "file too large",
             hint: ". Do it",
+            unread_archive: false,
         };
         let text = loss_warning("syft", "SBOM", loss);
         let start = "syft could not write a temporary file in ";
         assert!(text.starts_with(start), "{text}");
         assert!(text.ends_with(" (file too large). Do it"), "{text}");
+        // An archive that it could not read is named beside it, not in its place.
+        let unread_archive = true;
+        let both = loss_warning(
+            "syft",
+            "SBOM",
+            Loss {
+                unread_archive,
+                ..loss
+            },
+        );
+        let rest = both.strip_prefix(&text).unwrap();
+        let unread =
+            "syft could not read all of an archive of the image, which can be damaged, so \
+                      the SBOM does not cover all files in it";
+        assert_eq!(rest, format!(". {unread}"));
+        let what = Unwritten::Nothing;
+        let alone = loss_warning(
+            "syft",
+            "SBOM",
+            Loss {
+                what,
+                unread_archive,
+                ..loss
+            },
+        );
+        assert_eq!(alone, unread);
     }
 
     #[test]
