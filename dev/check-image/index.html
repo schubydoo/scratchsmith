@@ -1583,8 +1583,8 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <li>A program that <code>--upx</code> compressed. The gate refuses that for a Go program. For other programs, it is
   <a href="../configure-image/#compress-with-upx">deprecated</a>.</li>
 <li>Findings that your own grype configuration ignores.</li>
-<li>Packages in a damaged archive. The report has a warning if grype
-  <a href="#files-that-syft-and-grype-copy-to-tmpdir">reports that it cannot read it</a>.</li>
+<li>Packages in a damaged archive, package database, kernel module or GGUF file. The report warns if
+  grype <a href="#files-that-syft-and-grype-copy-to-tmpdir">logs that it cannot read it</a>.</li>
 </ul>
 <h2 id="scan-for-vulnerabilities">Scan for vulnerabilities<a class="headerlink" href="#scan-for-vulnerabilities" title="Permanent link">&para;</a></h2>
 <p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
@@ -1600,17 +1600,19 @@ one that grype cannot rank. The other levels ignore a finding that grype cannot 
 image there, such as the package database of an RPM system. They leave out a file that does not fit,
 and still exit 0. So <code>pack</code> warns before they run if there is less room than four more copies of the
 tree and 16 MiB.</p>
-<p>It also looks in their log for a file that they could not unpack or copy there, because of the room
-or for any other reason, such as a missing or read-only <code>$TMPDIR</code>. If grype left out such a file, a
-pack with <code>--scan-fail-on</code> fails with exit code 1. Without that gate, the report has a warning instead.
-For syft it is always a warning, because only grype decides the gate.</p>
-<p>Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
-report has a warning, and the gate does not fail.</p>
+<p>It also looks in their log for a file that they could not unpack or copy there, or read back, because of
+the room or for any other reason, such as a missing or read-only <code>$TMPDIR</code>. If grype left out such a
+file, a pack with <code>--scan-fail-on</code> fails with exit code 1. Without that gate, the report has a warning
+instead. For syft it is always a warning, because only grype decides the gate.</p>
+<p>Both tools also leave out packages in a damaged archive, RPM database, kernel module or GGUF file. If
+they log that they cannot read it, the report has a warning, and the gate does not fail.</p>
 <p>The log does not show a failed copy of a Nix database (<code>nix/var/nix/db/db.sqlite</code>, in any directory of
 the image). So a pack with
 <code>--scan-fail-on</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">exits <code>1</code></a> before
-grype starts if the database is larger than the room in <code>$TMPDIR</code>. Without a gate, only the warning on
-standard error tells you.</p>
+grype starts if the database is larger than the room in <code>$TMPDIR</code>, or if nothing can be written there.
+If a tool finds no Nix package, <code>pack</code> lets it read the databases once more. For grype, the gate also
+fails if <code>pack</code> cannot copy a database for that run, or if the run finds packages, fails or loses a file.
+Else the report only warns.</p>
 <p>grype writes the update of its vulnerability database to <code>$TMPDIR</code> too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
 that. With no database, as on a first run, or with one that is too old for grype, grype fails, and
@@ -1620,8 +1622,8 @@ module that syft downloads for its license.</p>
 <p>The pack cannot see a loss in these cases:</p>
 <ul>
 <li>Your syft or grype is a script that changes <code>TMPDIR</code>, or runs in a container without it.</li>
-<li>The copy of a Nix database fails for another reason than the free room.</li>
 <li>A damaged archive still reads as a valid one, as some jars that are cut short do.</li>
+<li>A Nix database is lost in both runs for lack of room.</li>
 </ul>
 <h3 id="files-without-owner-read-access">Files without owner read access<a class="headerlink" href="#files-without-owner-read-access" title="Permanent link">&para;</a></h3>
 <p>A staged file keeps the read, write and execute bits of its source. If they give the owner no read
@@ -1691,6 +1693,8 @@ is left out. Only one value of it still counts: the <code>fail-on-severity</code
 <li>In YAML, write the key once, on a line of its own at the top level, such as <code>fail-on-severity: high</code>. If
   <code>pack</code> finds the key in another form, or cannot read the file, it exits <code>1</code>. It does not see a key
   written with escapes.</li>
+<li>If grype started in that directory and can read a configuration that is new there when it ends, the gate
+  <a href="../security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image">fails</a>.</li>
 <li>The last column also holds for a file that grype could miss
   <a href="#links-in-the-sbom-and-the-scan">behind a kept link</a>. To fail on such a file too, pass <code>--scan-fail-on</code>.</li>
 </ul>
