@@ -775,6 +775,8 @@ fn run_command(command: Command) -> Result<()> {
             format,
         } => {
             let root = sysroot_dir(sysroot)?;
+            // As in `pack`: each `open_in` in the root starts from this one fd.
+            let _root = (!root.is_host()).then(|| crate::resolver::hold_root(root.path()));
             let report = crate::graph::build(&binary, &include, &root)?;
             emit(&report, format)?;
             // Print the graph first, then fail loudly on any unresolved dependency so a
