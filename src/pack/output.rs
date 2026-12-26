@@ -151,7 +151,7 @@ impl<'a> Output<'a> {
 
     /// The private directory for the stage. An error when it would be in the output directory, as
     /// with `TMPDIR=out -o out`: `fill` would warn about it as an entry that the pack did not stage.
-    pub(super) fn private_dir(&self) -> Result<tempfile::TempDir> {
+    pub(super) fn private_dir(&self) -> Result<crate::tempdir::PrivateDir> {
         // The `.` keeps an empty `$TMPDIR`, which is the current directory, a path.
         let temp = rustix::fs::stat(std::env::temp_dir().join("."));
         let held = rustix::fs::fstat(&self.dir).map_err(std::io::Error::from)?;
@@ -718,7 +718,7 @@ pub(super) fn signed_sbom(
 
 // A private directory beside `path`, as `$TMPDIR` may be why the pack is in place, or else in a
 // temporary directory. Not where another user could put a directory of their own in its place.
-fn private_near(path: &Path) -> std::io::Result<tempfile::TempDir> {
+fn private_near(path: &Path) -> std::io::Result<crate::tempdir::PrivateDir> {
     let me = rustix::process::geteuid().as_raw();
     let beside = std::fs::canonicalize(folder(path))?;
     let made = if beside.ancestors().any(|dir| others_rename_in(dir, me)) {

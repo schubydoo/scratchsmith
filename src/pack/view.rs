@@ -26,7 +26,7 @@ fn kept_links(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> Vec<PathBuf>
 /// The second tree, with each file of the staged tree, and each link that leads to a place in it. A
 /// drop removes it.
 pub(super) struct View {
-    dir: tempfile::TempDir,
+    dir: crate::tempdir::PrivateDir,
     root: PathBuf,
 }
 

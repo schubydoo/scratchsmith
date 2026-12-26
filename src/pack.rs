@@ -1677,7 +1677,7 @@ fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> R
 // effective image config (tini wrap, root warning) → tag. The temp dir is held in the
 // return value so the staged rootfs outlives the delivery step.
 struct StagedImage {
-    _work: tempfile::TempDir,
+    _work: crate::tempdir::PrivateDir,
     tree: StagedTree,
     cfg: ImageConfig,
     tag: String,
@@ -2266,7 +2266,7 @@ mod tests {
                 "org.opencontainers.image.source=https://example.com/hello".into(),
                 "org.opencontainers.image.version=v1.0.0".into(),
             ],
-            tempfile::tempdir().unwrap(),
+            crate::tempdir::private_tempdir(".tmp").unwrap(),
         );
         let mut opts = PackOptions {
             notes: vec!["a note from the pack".into()],

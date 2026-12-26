@@ -85,7 +85,7 @@ pub(super) struct DbCopy {
     root: PathBuf,
     // The name of each `Odd::Block` file, and its refusal.
     blocked: Vec<(String, String)>,
-    _dir: tempfile::TempDir,
+    _dir: crate::tempdir::PrivateDir,
 }
 
 impl DbCopy {

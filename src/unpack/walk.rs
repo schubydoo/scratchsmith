@@ -657,6 +657,19 @@ pub(super) fn remove_at(dir: &OwnedFd, name: &OsStr, shown_dir: &Path) -> Result
     }
 }
 
+/// Remove the directory `path` and all in it, as `remove_at` does, for a tree with more levels than the
+/// process may hold directories open. The links in the path to it count, as for the caller.
+pub(crate) fn remove_deep(path: &Path) -> Result<()> {
+    use rustix::fs::{Mode, OFlags};
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        bail!("{} names no directory", shown(path.display(), SHOWN_MAX));
+    };
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let dir = rustix::fs::open(parent, flags, Mode::empty())
+        .with_context(|| format!("opening {}", shown(parent.display(), SHOWN_MAX)))?;
+    remove_at(&dir, name, parent)
+}
+
 // Remove everything inside `dir`, but not `dir` itself. `dir` may be an O_PATH handle, so each
 // listing reopens its directory for reading, relative to the handle.
 //

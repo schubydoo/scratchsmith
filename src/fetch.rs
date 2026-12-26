@@ -316,7 +316,7 @@ pub struct Fetched {
     /// Labels for the image, `KEY=VALUE`: the module or repository, and the version.
     pub labels: Vec<String>,
     /// Holds the program, so it must live until the pack ends.
-    _dir: tempfile::TempDir,
+    _dir: crate::tempdir::PrivateDir,
 }
 
 impl Fetched {
@@ -327,7 +327,7 @@ impl Fetched {
         source: PackedSource,
         warnings: Vec<String>,
         labels: Vec<String>,
-        dir: tempfile::TempDir,
+        dir: crate::tempdir::PrivateDir,
     ) -> Self {
         Self {
             binary,
