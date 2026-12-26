@@ -2672,6 +2672,10 @@ part that changed.</p>
 the new one, as in "since 2.6.0".</p>
 <ul>
 <li>Changed in 2.7.6:<ul>
+<li><a href="#an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens</a>:
+  a search path of a glibc program that expands to more than 4 MiB under <code>--sysroot</code></li>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  a library in the root that names a folder outside it</li>
 <li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
   any other error of the write</li>
 <li><a href="#a-nix-database-that-does-not-fit-in-tmpdir">A Nix database that does not fit in <code>$TMPDIR</code></a></li>
@@ -2970,6 +2974,11 @@ expands to more than 4096 bytes and go on with the next one, as musl's loader do
 leads to a library, <code>graph --sysroot</code> reports the library as missing and exits <code>1</code>, where it exited <code>0</code>
 before. A <code>note:</code> line then names the file whose search path has the entry. musl cannot start such a
 program. To fix it, link the program or library that has the path with a shorter <code>RUNPATH</code>.</p>
+<p>For a glibc program, <code>pack</code> and <code>graph</code> also try a list that holds a <code>:</code> whole, for a directory with a <code>:</code>
+in its name. Through 2.7.5, the expanded text had no limit, so a crafted program could make them use
+gigabytes of memory. Now, with <code>--sysroot</code>, they skip a path or a whole list that expands to more than
+4 MiB. If only such a text leads to a library, the library is missing and they exit <code>1</code>, where they exited
+<code>0</code> before. To fix it, link the program or library that has it with a shorter <code>RUNPATH</code>.</p>
 <p>The library version warning reads the version names under the same limits, and skips a file past
 them. <code>lint</code> does not fail on such a file. It cannot tell the libc, so it reports the hardening
 as for a glibc binary.</p>
@@ -3161,6 +3170,9 @@ worked before, and now give the root's own file or exit <code>1</code>:</p>
 <li>Beside a program outside the root, a path through a link in the root and then out of the root with <code>..</code>,
   such as <code>../root/link/../../host/libfoo.so</code>, where <code>link</code> leads to <code>usr</code>. If you want the host's file,
   use a path that goes through no link in the root.</li>
+<li>A library in the root that a program outside finds through a link of yours, and that needs a file in a
+  folder outside the root that only this library names. If you want that file, add the folder to the
+  <code>RUNPATH</code> of the program, or copy the file into a directory in the root that the library searches.</li>
 </ul>
 <p>What changed, by the last version with the old behavior:</p>
 <ul>
@@ -3181,6 +3193,11 @@ worked before, and now give the root's own file or exit <code>1</code>:</p>
 <li>Through 2.7.4: a relative <code>--include</code>, or a library that a program outside the root finds through
   <code>$ORIGIN</code> or needs by a relative path, could go through a link in the root to a host file. This was so
   for <code>pack go</code> too.</li>
+<li>Through 2.7.5: a library in the root, found through a link outside it, read <code>$ORIGIN</code> as the folder of
+  the link. So it could lead to a host file. Now it takes a file outside the root only from a folder that
+  the program, or a library whose own file is outside the root, searches or names in a path, or from the
+  folder of an <code>--include</code> path that is relative or starts with <code>$ORIGIN/</code>. Other files outside are
+  passed over. If another copy is found, a warning names both files. If not, <code>pack</code> and <code>graph</code> exit <code>1</code>.</li>
 </ul>
 </details>
 <details id="sysroot-package-database">

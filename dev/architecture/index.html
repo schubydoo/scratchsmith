@@ -1425,6 +1425,8 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
   added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>
+<li>An entry that is expanded twice, so that a <code>$LIB</code>, <code>$PLATFORM</code> or <code>$ORIGIN</code> in the name of the object's
+  own directory counts too. <code>ld.so</code> expands an entry once. Scratchsmith searches this reading last.</li>
 </ul>
 <p>The image can load a library found only through such an entry from its <code>ld.so.cache</code>, by the
 <a href="#empty-entries-and-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> rules above</a>. <code>pack</code> prints one

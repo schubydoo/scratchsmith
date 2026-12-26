@@ -1204,7 +1204,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   the rule for each kind of path.</li>
 <li><strong>A library that the loader misses.</strong> A program can name a library or its directory by a path with
   the <code>DIR</code> prefix, which the image does not have. If the image's loader then finds no copy of the
-  library, <code>pack</code> warns and names the <code>--add-file</code> to add.</li>
+  library, <code>pack</code> warns and names the <code>--add-file</code> to add. If the loader finds the copy of another
+  program in the image instead, <code>pack</code> warns too.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
@@ -1264,6 +1265,11 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   relative path can lead through a link under <code>DIR</code>. If the path ends in <code>DIR</code> on the host, that file is
   taken. If not, the path is followed from the link under <code>DIR</code> on as in a chroot of <code>DIR</code>, so it leads
   to no host file.</li>
+<li>A glibc program outside <code>DIR</code> can find a library under <code>DIR</code> through a link of yours. For that library,
+  <code>$ORIGIN</code> is the folder of the link. It takes a file outside <code>DIR</code> only from a folder that the program,
+  or a library whose own file is outside <code>DIR</code>, searches or names in a path, or from the folder of an
+  <code>--include</code> path that is relative or starts with <code>$ORIGIN/</code>. It finds
+  <a href="../security-changes/#sysroot-path-that-leads-out-of-the-root">no other host file</a>.</li>
 <li>The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. The binary loses the <code>DIR</code>
   prefix in the image, and outside <code>DIR</code> it keeps its own path. A link under <code>DIR</code> on one of these
   paths is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>, and
