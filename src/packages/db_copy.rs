@@ -151,6 +151,19 @@ impl DbCopy {
         })
     }
 
+    /// Move the files of `dir`, a directory under `root`, to the one where this host's rpm looks for
+    /// a database.
+    pub(super) fn at_the_host_s_path(self, root: &Path, dir: &Path) -> Result<Self> {
+        let now = self.root.join(dir.strip_prefix(root).unwrap_or(dir));
+        let wanted = crate::rpm::db_dir_in(&self.root).unwrap_or_else(|| now.clone());
+        if now != wanted {
+            std::fs::create_dir_all(wanted.parent().unwrap_or(&self.root))
+                .and_then(|()| std::fs::rename(&now, &wanted))
+                .context("moving the private copy of the package database")?;
+        }
+        Ok(self)
+    }
+
     /// The root to give the tool in place of the `--sysroot` one.
     pub(super) fn root(&self) -> &Path {
         &self.root

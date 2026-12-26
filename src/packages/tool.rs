@@ -8,7 +8,7 @@ use crate::rpm::{until_sent, Unsent};
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// For a whole lookup, however many files it asks about. With 9,000 rpm packages, or dpkg packages
@@ -70,14 +70,58 @@ impl std::error::Error for PastLimit {}
 /// none: `pack` adds one of its own to that error.
 pub(crate) const WAY_OUT: &str = ". To pack without the lookup, use --packages none";
 
-/// `status` of a failed `program`, with its memory limit if a `deadline` gave it one. Only a hint:
-/// a tool can fail for any other reason too.
-pub(crate) fn ended(status: ExitStatus, program: &str, deadline: Option<Deadline>) -> String {
-    if deadline.is_none() {
-        return status.to_string();
+/// The memory limit that a tool got from this module, if any.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cap(Option<u64>);
+
+impl Cap {
+    /// That of `child`, a run of `program` with this `deadline` that is not reaped yet. Read from
+    /// the child, because the system can refuse the limit, and the user's own can be lower.
+    pub(crate) fn of(child: &Child, program: &str, deadline: Option<Deadline>) -> Self {
+        let most = memory(program);
+        Cap(deadline
+            .and_then(|_| data_limit(child))
+            .filter(|limit| *limit == most))
     }
-    let most = memory(program) >> 20;
-    format!("{status}, with its memory limited to {most} MiB by scratchsmith")
+}
+
+// The limit on the writable memory of `child`, exited or not.
+fn data_limit(child: &Child) -> Option<u64> {
+    let pid = libc::pid_t::try_from(child.id()).ok()?;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: with no new limit, the call only writes the present one to `limit`.
+    let read = unsafe { libc::prlimit(pid, libc::RLIMIT_DATA, std::ptr::null(), &raw mut limit) };
+    (read == 0).then_some(limit.rlim_cur)
+}
+
+/// `status` of a failed tool, with its memory limit if it had one. Only a hint: a tool can fail for
+/// any other reason too.
+pub(crate) fn ended(status: ExitStatus, cap: Cap) -> String {
+    match cap.0 {
+        None => status.to_string(),
+        Some(most) => format!(
+            "{status}, with its memory limited to {} MiB by scratchsmith",
+            most >> 20
+        ),
+    }
+}
+
+/// What a finished tool gave.
+#[derive(Debug)]
+pub(crate) struct Ran {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    cap: Cap,
+}
+
+impl Ran {
+    pub(crate) fn ended(&self) -> String {
+        ended(self.status, self.cap)
+    }
 }
 
 fn memory(program: &str) -> u64 {
@@ -148,10 +192,19 @@ fn cap_memory(command: &mut Command) {
 
 /// `command`'s output, as `Command::output` gives it. With a `deadline`, a run past it, or one that
 /// prints more than `MAX_OUTPUT`, is stopped and is an error.
-pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Result<Output> {
+pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Result<Ran> {
     let tool = command.get_program().to_string_lossy().into_owned();
     match deadline {
-        None => command.output().with_context(|| format!("running {tool}")),
+        None => {
+            let out = command.output();
+            let out = out.with_context(|| format!("running {tool}"))?;
+            Ok(Ran {
+                status: out.status,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                cap: Cap(None),
+            })
+        }
         Some(_) => match run(command, &tool, None, deadline) {
             Err(e) if e.is::<PastLimit>() => bail!("{e:#}{WAY_OUT}"),
             ran => ran.map(|(out, _)| out),
@@ -167,7 +220,7 @@ pub(crate) fn feed(
     tool: &str,
     input: &[u8],
     deadline: Option<Deadline>,
-) -> Result<(Output, std::io::Result<()>)> {
+) -> Result<(Ran, std::io::Result<()>)> {
     run(command, tool, Some(input.to_vec()), deadline)
 }
 
@@ -176,7 +229,7 @@ fn run(
     tool: &str,
     input: Option<Vec<u8>>,
     deadline: Option<Deadline>,
-) -> Result<(Output, std::io::Result<()>)> {
+) -> Result<(Ran, std::io::Result<()>)> {
     let late = |deadline: Deadline| -> anyhow::Error {
         PastLimit(format!("{tool} was stopped, because {}", deadline.error())).into()
     };
@@ -195,6 +248,7 @@ fn run(
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child =
         crate::proc::spawn_watched(command).with_context(|| format!("running {tool}"))?;
+    let cap = Cap::of(&child, &command.get_program().to_string_lossy(), deadline);
     let read = pipes(&mut child, tool, input, deadline);
     // The child is not reaped yet, so its pid is still the id of its group.
     let in_time = match &read {
@@ -230,10 +284,11 @@ fn run(
         (None, Some(deadline)) => return Err(late(deadline)),
         (None, None) => bail!("waiting for {tool} failed"),
     };
-    let out = Output {
+    let out = Ran {
         status,
         stdout,
         stderr,
+        cap,
     };
     Ok((out, fed))
 }
@@ -244,7 +299,7 @@ type Pipes = (Vec<u8>, Vec<u8>, std::io::Result<()>);
 // Serve the child's pipes until they close. A process that the child left in its group and that
 // holds one is killed (`until_sent`).
 fn pipes(
-    child: &mut std::process::Child,
+    child: &mut Child,
     tool: &str,
     input: Option<Vec<u8>>,
     deadline: Option<Deadline>,
@@ -379,6 +434,38 @@ mod tests {
             plain.ends_with("\nshared\n") && plain != confined,
             "{plain}"
         );
+    }
+
+    // The words name the limit only if the tool had it. Here a lower one of the user makes the system
+    // refuse it, except to root.
+    #[test]
+    fn a_failed_run_names_only_a_memory_limit_that_was_set() {
+        use rustix::process::{setrlimit, Resource, Rlimit};
+        use std::os::unix::process::CommandExt;
+        let named = "exit status: 3, with its memory limited to 256 MiB by scratchsmith";
+        let limit = Some(Deadline::after(Duration::from_mins(1)));
+        let failed = |lower: bool, deadline| {
+            let mut command = sh("ulimit -d; exit 3");
+            if lower {
+                let own = Rlimit {
+                    current: Some(100 << 20),
+                    maximum: Some(100 << 20),
+                };
+                // SAFETY: one system call between fork and exec.
+                unsafe { command.pre_exec(move || Ok(setrlimit(Resource::Data, own)?)) };
+            }
+            output(&mut command, deadline).unwrap()
+        };
+        assert_eq!(failed(false, limit).ended(), named);
+        assert_eq!(failed(false, None).ended(), "exit status: 3");
+        let refused = failed(true, limit);
+        if refused.stdout == b"262144\n" {
+            assert!(rustix::process::geteuid().is_root());
+            assert_eq!(refused.ended(), named);
+        } else {
+            assert_eq!(refused.stdout, b"102400\n");
+            assert_eq!(refused.ended(), "exit status: 3");
+        }
     }
 
     // The import of the host's own headers: it ends with scratchsmith, and has no limit.

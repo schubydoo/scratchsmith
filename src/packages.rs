@@ -162,7 +162,7 @@ pub struct Owners {
     /// Bundled files dpkg was NOT asked about, because their host path holds a character it
     /// would read as a pattern. They look unowned in `packages`, so the caller says so.
     pub unasked: Vec<String>,
-    /// What rpm's answers leave out, each a warning. Empty for dpkg.
+    /// What the answers of rpm or dpkg-query leave out, each a warning.
     pub missed: Vec<String>,
     records: Records,
 }
@@ -219,6 +219,10 @@ impl Database {
         } else {
             database_in_root(root, dir, manager.tool())
                 .and_then(|()| db_copy::DbCopy::new(manager, root, dir, spare))
+                .and_then(|copy| match manager {
+                    Manager::Rpm => copy.at_the_host_s_path(root, dir),
+                    Manager::Dpkg => Ok(copy),
+                })
                 .map(Some)
                 .map_err(|e| format!("{e:#}"))
         };
@@ -278,7 +282,7 @@ pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
 
 fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
     use crate::rpm::Contents;
-    let dir = crate::rpm::database_dir(root)?;
+    let dir = rpm_dir_in(root)?;
     let mut db = Database::open(Manager::Rpm, root, &dir, spare);
     let Ok(tools) = db.source() else {
         return Some(db);
@@ -308,6 +312,23 @@ fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
         crate::display::printable(&dir)
     ));
     Some(db)
+}
+
+// The directory of the rpm database under `root`. A root of another distribution can keep it at
+// another path than this host does.
+fn rpm_dir_in(root: &Path) -> Option<PathBuf> {
+    let host_path = crate::rpm::db_dir_in(root)?;
+    let holds_one = |dir: &PathBuf| {
+        crate::resolver::canonical_in(root, dir)
+            .is_some_and(|dir| !db_copy::rpm_main_files(&dir).is_empty())
+    };
+    if !crate::resolver::is_host(root) && !holds_one(&host_path) {
+        let other = RPM_DB_DIRS.map(|dir| root.join(dir));
+        if let Some(dir) = other.into_iter().find(holds_one) {
+            return Some(dir);
+        }
+    }
+    crate::rpm::database_dir(root)
 }
 
 /// The database under `root` that this host has no tool to read, as (the database, the tool
@@ -584,7 +605,8 @@ fn dpkg_owners(
     // One host file can be in the image twice: the loader is staged where PT_INTERP names
     // it, and again at its real path when libc lists it as a library. Both are named.
     let mut by_package: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (package, host) in search(root, tools, &host_paths)? {
+    let (found, mut unnamed) = search(root, tools, &host_paths)?;
+    for (package, host) in found {
         let image_paths = files
             .iter()
             .filter(|(h, _)| h.to_string_lossy() == host)
@@ -613,6 +635,7 @@ fn dpkg_owners(
     if by_package.is_empty() {
         return Ok(Owners {
             unasked,
+            missed: unnamed_warning(&unnamed).into_iter().collect(),
             ..Owners::default()
         });
     }
@@ -631,6 +654,12 @@ fn dpkg_owners(
     )?;
     let mut packages = parse_show(&shown, &mut by_package);
     packages.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
+    // What is left got no usable row.
+    unnamed.extend(
+        by_package
+            .into_iter()
+            .filter_map(|(package, files)| Some((package, files.into_iter().next()?))),
+    );
 
     // Keep a record only for a package the report names, so the SBOM and the report cannot
     // disagree about what is in the image. A report-only pack reads none, as rpm's half does
@@ -647,12 +676,32 @@ fn dpkg_owners(
     Ok(Owners {
         packages,
         unasked,
-        missed: Vec::new(),
+        missed: unnamed_warning(&unnamed).into_iter().collect(),
         records: Records::Dpkg(records),
     })
 }
 
-// `dpkg-query -S` for every path, returning `(qualified package, path as asked)`.
+// `unnamed` holds the owners that the report cannot name, each with a file.
+fn unnamed_warning(unnamed: &[(String, String)]) -> Option<String> {
+    let (package, file) = unnamed.first()?;
+    let more = match unnamed.len() {
+        1 => String::new(),
+        n => format!(" (and {} more)", n - 1),
+    };
+    Some(format!(
+        "--packages: dpkg-query gave no usable name, version or architecture for the package {}, \
+         which owns {}{more}, so the report, the SBOM and the scan can miss it. The database can be \
+         damaged",
+        crate::display::quoted(package),
+        crate::display::printable(Path::new(file)),
+    ))
+}
+
+// `(qualified package, path as asked)` pairs.
+type OwnerPairs = Vec<(String, String)>;
+
+// `dpkg-query -S` for every path. The second list holds the owners whose name is no Debian package
+// name, which dpkg allows: `_` is one such character.
 //
 // A merged-/usr host can know a file under either spelling: the resolver hands over the real
 // path (/usr/lib/...), and an older package lists it as shipped (/lib/...). So each path under
@@ -665,7 +714,7 @@ fn dpkg_owners(
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
 // all (it reads as unowned), and every answer is kept only when it is for a path that was
 // asked, so a package can never enter the report for a file the image does not hold.
-fn search(root: &Path, tools: Source, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
+fn search(root: &Path, tools: Source, host_paths: &[PathBuf]) -> Result<(OwnerPairs, OwnerPairs)> {
     let asked = asked_paths(host_paths);
     let shorts = short_spellings(root, &asked);
     let args = search_args(&asked, &shorts);
@@ -676,7 +725,11 @@ fn search(root: &Path, tools: Source, host_paths: &[PathBuf]) -> Result<Vec<(Str
         // Exit 1 is normal: one path with no owner, and every found owner is still printed.
         out.push_str(&dpkg_query(tools, &["-S"], run, &[0, 1])?);
     }
-    Ok(credit(&parse_search(&out), &asked, &shorts))
+    let (named, unnamed) = parse_search(&out);
+    Ok((
+        credit(&named, &asked, &shorts),
+        credit(&unnamed, &asked, &shorts),
+    ))
 }
 
 // The paths to ask about: each once, and none that dpkg would read as a pattern.
@@ -754,7 +807,7 @@ pub struct DpkgParse {
 /// fuzzing. The text comes from a tool on the build host, so it is not hostile in the usual
 /// case, but a package name from it becomes a file name in the image and a line of the report.
 pub fn parse_dpkg_output(text: &str) -> DpkgParse {
-    let owners = parse_search(text);
+    let (owners, _) = parse_search(text);
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (package, path) in &owners {
         files.entry(package.clone()).or_default().push(path.clone());
@@ -834,14 +887,15 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result
         bail!(
             "dpkg-query {} failed ({}):{}",
             flags[0],
-            tool::ended(out.status, "dpkg-query", from.deadline),
+            out.ended(),
             crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-// Parse `dpkg-query -S` output into `(qualified package, path)` pairs.
+// Parse `dpkg-query -S` output into `(qualified package, path)` pairs: those whose name is a package
+// name, and the others.
 //
 // A line is `pkg[:arch][, pkg2[:arch]]: /path`.
 //
@@ -850,7 +904,7 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result
 // now came from X, or from the administrator for a local one. The owner lines for /path
 // still list every package that ships it. So for a diverted path only the diverting package
 // keeps the credit, and only if it is an owner too; otherwise nobody does.
-fn parse_search(stdout: &str) -> Vec<(String, String)> {
+fn parse_search(stdout: &str) -> (OwnerPairs, OwnerPairs) {
     let mut found = Vec::new();
     let mut diversions: BTreeMap<String, Option<String>> = BTreeMap::new();
     for line in stdout.lines() {
@@ -871,9 +925,7 @@ fn parse_search(stdout: &str) -> Vec<(String, String)> {
             continue;
         };
         for package in packages.split(", ") {
-            if is_package_name(package) {
-                found.push((package.to_string(), format!("/{path}")));
-            }
+            found.push((package.to_string(), format!("/{path}")));
         }
     }
     found.retain(|(package, path)| match diversions.get(path) {
@@ -884,6 +936,8 @@ fn parse_search(stdout: &str) -> Vec<(String, String)> {
         }
     });
     found
+        .into_iter()
+        .partition(|(package, _)| is_package_name(package))
 }
 
 // Parse the `-W` rows (`binary:Package`, `Package`, `Version`, `Architecture`,
@@ -1514,6 +1568,48 @@ mod tests {
         drop(staged);
     }
 
+    // An owner that the report cannot name gives a warning: one with no architecture, and one with a
+    // name that only dpkg allows.
+    #[test]
+    fn a_dpkg_owner_without_a_usable_answer_is_a_warning() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        for (from, to, list, named) in [
+            ("Architecture: arm64\n", "", "libfake1", "libfake1"),
+            (
+                "Package: libfake1",
+                "Package: lib_fake1",
+                "lib_fake1:arm64",
+                "lib_fake1:arm64",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            dpkg_root(&root);
+            let admin = root.join("var/lib/dpkg");
+            let status = std::fs::read_to_string(admin.join("status")).unwrap();
+            let mut status = status.replace(from, to);
+            if to.is_empty() {
+                status = status.replace("Multi-Arch: same\n", "");
+            }
+            std::fs::write(admin.join("status"), status).unwrap();
+            let info = |name: &str| admin.join("info").join(format!("{name}.list"));
+            std::fs::rename(info("libfake1:arm64"), info(list)).unwrap();
+            let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
+            let files = [(root.join(lib), Path::new("/").join(lib))];
+            let db = database_in(&root, &[]).unwrap();
+            for records in [false, true] {
+                let owners = owners_in(&db, &root, &files, &[], records).unwrap();
+                assert!(owners.packages.is_empty(), "{:?}", owners.packages);
+                let [missed] = &owners.missed[..] else {
+                    panic!("{named}: {:?}", owners.missed);
+                };
+                let said = format!("the package \"{named}\", which owns /{lib}, so");
+                assert!(missed.contains(&said), "{missed}");
+            }
+        }
+    }
+
     // TASK-426 (TASK-357): a status file that holds nothing is a database that knows no
     // package, and one byte is one dpkg can read.
     #[test]
@@ -1876,7 +1972,7 @@ mod tests {
                    local diversion to: /usr/bin/vi.orig\n\
                    vim: /usr/bin/vi\n";
         assert_eq!(
-            parse_search(out),
+            parse_search(out).0,
             [
                 ("libc6:amd64", "/usr/lib/x86_64-linux-gnu/libc.so.6"),
                 ("zlib1g:amd64", "/usr/share/doc/zlib1g/copyright"),
@@ -1889,6 +1985,8 @@ mod tests {
             ]
             .map(|(p, f)| (p.to_string(), f.to_string()))
         );
+        let unnamed = ("../evil".to_string(), "/etc/passwd".to_string());
+        assert_eq!(parse_search(out).1, [unnamed]);
     }
 
     #[test]
@@ -1899,7 +1997,7 @@ mod tests {
                    diversion by dash from: /opt/dash diversion /b\n\
                    diversion by dash to: /opt/dash diversion /b.distrib\n";
         assert_eq!(
-            parse_search(out),
+            parse_search(out).0,
             [(
                 "pkg".to_string(),
                 "/usr/share/doc/x/diversion notes".to_string()
@@ -2266,12 +2364,12 @@ mod tests {
             &[PathBuf::from("/usr/bin/i?")],
         )
         .unwrap();
-        assert_eq!(found, Vec::<(String, String)>::new());
+        assert_eq!(found, Default::default());
         let premise = (dpkg_available() && Path::new("/usr/bin/id").exists()).then_some(());
         required!(premise, "no dpkg database that owns /usr/bin/id");
         // Guard the premise: the literal path IS owned, so an empty answer above is the
         // filter at work and not a host that knows nothing.
-        let literal = search(
+        let (literal, _) = search(
             Path::new("/"),
             Source::host(),
             &[PathBuf::from("/usr/bin/id")],
@@ -2322,7 +2420,7 @@ mod tests {
         let out = "local diversion from: /usr/lib/x\nlocal diversion to: /usr/lib/x.orig\n\
                    long: /usr/lib/x\nshort: /lib/x\n";
         assert_eq!(
-            credit(&parse_search(out), &asked, &shorts),
+            credit(&parse_search(out).0, &asked, &shorts),
             [pair("short", "/usr/lib/x")]
         );
         // (d) The short spelling is asked too: both paths are credited, once each.
@@ -2436,7 +2534,7 @@ mod tests {
             root: &root,
             deadline: None,
         };
-        let alone = search(&root, tools, std::slice::from_ref(&owned)).unwrap();
+        let (alone, _) = search(&root, tools, std::slice::from_ref(&owned)).unwrap();
         assert_eq!(
             alone,
             [("libfake1:arm64".into(), owned.to_string_lossy().into())]
@@ -2461,7 +2559,7 @@ mod tests {
             one.map(|_| ()).map_err(|e| e.raw_os_error()),
             Err(Some(libc::E2BIG))
         );
-        assert_eq!(search(&root, tools, &host).unwrap(), alone);
+        assert_eq!(search(&root, tools, &host).unwrap().0, alone);
     }
 
     #[test]

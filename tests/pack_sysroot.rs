@@ -890,6 +890,49 @@ fn a_root_s_package_database_needs_no_tmpdir() {
     assert_eq!(report["packages"][0]["name"], "a", "{report} {stderr}");
 }
 
+// A root of another distribution keeps its rpm database at another path than this host's rpm does. The
+// copy has it where this rpm looks. A database at the host's path still comes first.
+#[test]
+fn an_rpm_database_at_another_path_than_the_host_s_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    let owner = r#"read -r name < "$2$FAKE_DB/rpmdb.sqlite"; printf '%s\t0\t1\t1\tx\ta-1-1.src.rpm\n' "$name""#;
+    rpm.answer(&format!(
+        "  \"--root \"*\" --whatprovides rpm\") echo rpm ;;\n  \"--root \"*\" -qf \"*) {owner} ;;"
+    ));
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"old-path\n")]);
+    let new = root.join("usr/lib/sysimage/rpm");
+    let name = |host_path: &str| {
+        let out = tempfile::tempdir_in(&base).unwrap();
+        let packed = rpm
+            .command()
+            .env("FAKE_DB", host_path)
+            .args(["pack", "--no-build", "--format", "json"])
+            .args(["--packages", "report", "--sysroot"])
+            .args([&root, Path::new("-o"), &out.path().join("out"), &bin])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert!(packed.status.success(), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+        report["packages"][0]["name"].as_str().map(str::to_string)
+    };
+    let (old_path, new_path) = ("/var/lib/rpm", "/usr/lib/sysimage/rpm");
+    assert_eq!(name(new_path).as_deref(), Some("old-path"));
+    // An empty directory at the host's path is no database.
+    std::fs::create_dir_all(&new).unwrap();
+    assert_eq!(name(new_path).as_deref(), Some("old-path"));
+    std::fs::write(new.join("rpmdb.sqlite"), "new-path\n").unwrap();
+    assert_eq!(name(new_path).as_deref(), Some("new-path"));
+    assert_eq!(name(old_path).as_deref(), Some("old-path"));
+}
+
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
 // are still named. A database that rpm fails on is no longer quiet, and one that reads as empty is.
 #[test]

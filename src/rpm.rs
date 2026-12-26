@@ -71,7 +71,7 @@ pub(crate) fn contents(from: Source) -> Result<Contents> {
         Ok(Contents::Nothing)
     } else {
         let said = crate::proc::quote_output(&all.stderr, crate::proc::QUOTED_LINES);
-        let ended = tool::ended(all.status, "rpm", from.deadline);
+        let ended = all.ended();
         bail!("rpm -qa failed ({ended}):{said}")
     }
 }
@@ -314,7 +314,7 @@ fn no_name_warning(found: &BTreeMap<Nevra, (String, Vec<String>)>) -> Option<Str
 // are read on threads, stderr so a chatty rpmdb cannot fill its pipe and stall, and both so a
 // pipe that a process rpmdb left behind holds open cannot hold the pack (TASK-617).
 fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
-    let mut child = spawn_export(from)?;
+    let (mut child, cap) = spawn_export(from)?;
     let (stderr, stdout) = take_pipes(&mut child)?;
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (messages_ended, messages) = std::sync::mpsc::channel();
@@ -375,7 +375,7 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         Err(e) if e.is::<tool::PastLimit>() => tool::WAY_OUT,
         _ => "",
     };
-    let ended = tool::ended(status, "rpmdb", from.deadline);
+    let ended = tool::ended(status, cap);
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
     // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. Once the
     // output reached its end, a signalled rpmdb that fails at all was stopped: one that catches
@@ -442,7 +442,7 @@ fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     Ok(kept)
 }
 
-fn spawn_export(from: Source) -> Result<std::process::Child> {
+fn spawn_export(from: Source) -> Result<(std::process::Child, tool::Cap)> {
     let mut command = rpm_in(from.root, "rpmdb");
     command
         .arg("--exportdb")
@@ -458,7 +458,9 @@ fn spawn_export(from: Source) -> Result<std::process::Child> {
     } else {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
-    crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")
+    let child = crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")?;
+    let cap = tool::Cap::of(&child, "rpmdb", from.deadline);
+    Ok((child, cap))
 }
 
 // The pipes of a spawned rpmdb. Both are piped, so neither is missing. If one were, rpmdb is
@@ -760,7 +762,7 @@ fn rpm_query(
         _ => bail!(
             "rpm {} failed ({}):{}",
             args[0],
-            tool::ended(out.status, "rpm", from.deadline),
+            out.ended(),
             crate::proc::quote_output(
                 format!("{}\n{}", stdout.trim(), stderr.trim()).as_bytes(),
                 crate::proc::QUOTED_LINES
@@ -1103,7 +1105,7 @@ pub(crate) fn build_database(
     if !out.status.success() {
         bail!(
             "rpmdb --importdb failed ({}):{}",
-            tool::ended(out.status, "rpmdb", deadline),
+            out.ended(),
             crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
