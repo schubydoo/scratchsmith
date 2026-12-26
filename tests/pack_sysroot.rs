@@ -1532,6 +1532,20 @@ fn a_library_in_the_root_leads_to_no_file_outside_that_only_it_names() {
         at.path("root/usr/lib/libh.so")
     );
     at.warns(&warning, Some(0));
+    // TASK-1017. An absolute entry is read under the root, so only the way that the text names works.
+    let way = "add its directory to the RUNPATH of";
+    let (_, graph) = at.run(&["graph", &at.path("work/prog")]);
+    let named = format!("{way} {} as a path from `$ORIGIN`,", at.path("work/prog"));
+    assert!(graph.contains(&named), "{graph}");
+    let absolute = format!("$ORIGIN:{}", at.path("host"));
+    at.program(&absolute, &["root/opt/lib/libs.so"]);
+    at.warns(&warning, Some(0));
+    at.program("$ORIGIN:$ORIGIN/../host", &["root/opt/lib/libs.so"]);
+    at.check(
+        Some(&at.path("host/libh.so")),
+        "the way that the text names",
+    );
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
     // The copy needs a library that the host's file does not.
     at.library("root/opt/none/libgone.so", "libgone.so", "/none", &["f.c"]);
     let needs = ["f.c", "root/opt/none/libgone.so"];
@@ -1580,6 +1594,15 @@ fn a_library_in_the_root_finds_the_files_beside_a_program_outside_it() {
     at.check(Some(&host), "a later library names the folder");
     let (code, graph) = at.run(&["graph", &at.path("work/prog")]);
     assert!(code == Some(0) && !graph.contains("instead"), "{graph}");
+    // The log is of the walk that the result is of, not of the one before it.
+    at.library("root/usr/lib/libh.so", "libh.so", "/none", &["f.c"]);
+    let (_, log) = at.run(&["graph", "--verbose", &at.path("work/prog")]);
+    let of = format!(
+        "verbose: {} needs `libh.so`: ",
+        at.path("root/opt/lib/libs.so")
+    );
+    let lines: Vec<_> = log.lines().filter_map(|l| l.strip_prefix(&of)).collect();
+    assert_eq!(lines, [host.as_str()], "{log}");
 
     // Also if the copy in the root, or a library that it needs, is no library.
     let copy = at.path("root/usr/lib/libh.so");
@@ -1598,6 +1621,17 @@ fn a_library_in_the_root_finds_the_files_beside_a_program_outside_it() {
     let taken = format!("Scratchsmith takes {copy} instead.");
     let told = graph.contains(&taken) && graph.contains("libbad.so");
     assert!(code == Some(1) && told, "{graph}");
+    // An error of another library does not.
+    at.library("root/usr/lib/libh.so", "libh.so", "/none", &["f.c"]);
+    at.library("work/libother.so", "libother.so", "/none", &["f.c"]);
+    let needs = ["f.c", "work/libother.so"];
+    at.library("work/libmid.so", "libmid.so", "$ORIGIN", &needs);
+    at.program("$ORIGIN", &["root/opt/lib/libs.so", "work/libmid.so"]);
+    std::fs::write(at.path("work/libother.so"), script).unwrap();
+    let (code, graph) = at.run(&["graph", &at.path("work/prog")]);
+    let told = graph.contains("libother.so") && !graph.contains(&taken);
+    assert!(code == Some(1) && told, "{graph}");
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
     std::fs::remove_file(&copy).unwrap();
 
     // The same file, first by a refused path and then by a link beside the program.

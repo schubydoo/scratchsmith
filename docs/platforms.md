@@ -99,6 +99,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
     So a link swapped into `DIR` during the pack does not lead those reads out of it.
 
+- For a glibc program, a search path entry that goes on with `..` from a file, such as
+  `/lib/libfoo.so.1/..`, is skipped, as `ld.so` does. If the program's libraries cannot all be found
+  without it, `pack` and `graph` still read it as the folder of that file, with a warning.
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
   as a file in `DIR/usr/local/bin`. For a file under `DIR`, `$ORIGIN`

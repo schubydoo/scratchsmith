@@ -647,6 +647,7 @@ fn resolve_libraries(
     let added = add_binary_libs(binary, start, &mut resolution, opts)?;
     resolution.print_deprecations();
     resolution.print_notes();
+    resolution.print_arch_warnings();
     resolution.print_other_loads();
     if !resolution.missing.is_empty() {
         resolution.print_hints();

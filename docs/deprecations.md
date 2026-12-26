@@ -491,7 +491,8 @@ $ cc -Wl,-rpath,/opt/app/lib/riscv64 -o myapp main.c
 </summary>
 
 A library that sits only in such a directory, for example in `x:y` from `RUNPATH` `$ORIGIN/x:y`, is
-missing if `ldconfig` does not cache it under the needed name. Architecture has
+missing if `ldconfig` does not cache it under the needed name. A name that `ldconfig` skips is still
+found, with a warning from `pack`. Architecture has
 [the rules of `ldconfig`](architecture.md#empty-entries-and-a-directory-whose-name-holds-a-colon).
 
 </details>

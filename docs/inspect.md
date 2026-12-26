@@ -19,7 +19,9 @@ example `binary: app (/work/app)`. The tree shows each library in full the first
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
 tree. If the binary has a loader (`PT_INTERP`) and `graph` finds it, a line after the tree names it.
-Any `warning:` lines on standard output come last.
+Any `warning:` lines on standard output come last. The `note:` lines that `pack` prints about the
+search, such as one for an entry that the loader does not search, are on standard error, also with
+`--format json`.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -43,7 +45,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or skips an entry that is too long |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found, and one for each search path entry [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long |
 
 Each node has these fields:
 
@@ -76,7 +78,7 @@ The command then prints one line on standard error for each decision, each start
   more than 4,096 bytes
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
-- with `--sysroot`: that a file outside the root is not taken, or that a name is searched again
+- with `--sysroot`: that a file outside the root is not taken
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
