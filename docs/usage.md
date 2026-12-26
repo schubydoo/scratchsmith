@@ -168,8 +168,8 @@ The pack warns and stages in the output directory itself in these cases:
   second time, and a tool that fails again fails the pack. There is no second run after a time limit,
   for a missing tool, or when `--scan-fail-on` or a severity limit in grype's own configuration
   refuses the tree.
-- An entry of your own takes a name of the tree before the pack copies it, in a directory that only
-  you can change.
+- An entry of your own takes a name of the tree before the pack copies it, in a directory that neither
+  another user nor your group can change.
 
 It also does so if there is too little room for:
 

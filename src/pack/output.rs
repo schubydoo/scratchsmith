@@ -272,8 +272,11 @@ impl<'a> Output<'a> {
         let dirs = copy.tree(rootfs)?;
         let mut taken = copy.taken;
         let (mut own, mut clash) = self.unstaged(rootfs, &dirs, copied.owner)?;
-        if clash.is_none() && !taken.is_empty() && self.is_shared() {
-            clash = taken.first().cloned();
+        if clash.is_none() {
+            let theirs = replaced_at_once(&copied);
+            if let Some(at) = theirs.or(taken.first()).filter(|_| self.is_shared()) {
+                clash = Some(at.clone());
+            }
         }
         // `--tmp` sets the mode of /tmp itself, which lets each user write there, so it comes last.
         for (at, id, mode) in dirs {
@@ -445,7 +448,7 @@ impl<'a> Output<'a> {
                  with room for {need}"
             )
         };
-        if !self.is_shared() {
+        if !self.others_change(is_kept_private) {
             return warning;
         }
         format!(
@@ -455,8 +458,14 @@ impl<'a> Output<'a> {
     }
 
     // Whether another user can change an entry in the directory, or put another directory in its
-    // place. When this cannot tell, it says so too.
+    // place. When this cannot tell, it says so too. The checks of the copy go by this, so they count a
+    // directory that only `is_kept_private` leaves out.
     fn is_shared(&self) -> bool {
+        self.others_change(|_, _| false)
+    }
+
+    // `is_shared` without the directories that `leave_out` names by their real path and this user.
+    fn others_change(&self, leave_out: fn(&Path, u32) -> bool) -> bool {
         const DEFAULT_ACL: &CStr = c"system.posix_acl_default";
         // Entries of 8 bytes after a header of 4, each with a tag and the permissions. The owner is
         // tag 1. Tag 16 is the mask, which gives nothing by itself.
@@ -477,17 +486,21 @@ impl<'a> Output<'a> {
             return true;
         };
         let others_write = |(up, dir): (usize, &Path)| {
-            if up > 0 {
-                return others_rename_in(dir, me);
-            }
-            std::fs::metadata(dir).map_or(true, |m| m.uid() != me || m.mode() & 0o022 != 0)
+            let write = if up > 0 {
+                others_rename_in(dir, me)
+            } else {
+                std::fs::metadata(dir).map_or(true, |m| m.uid() != me || m.mode() & 0o022 != 0)
+            };
+            write && !leave_out(dir, me)
         };
-        inherited || real.ancestors().enumerate().any(others_write) || self.has_foreign_link()
+        inherited
+            || real.ancestors().enumerate().any(others_write)
+            || self.has_foreign_link(leave_out)
     }
 
     // Whether another user can change a link on the way to the directory, which the pack goes by
     // when it stages there.
-    fn has_foreign_link(&self) -> bool {
+    fn has_foreign_link(&self, leave_out: fn(&Path, u32) -> bool) -> bool {
         let me = rustix::process::geteuid().as_raw();
         let Ok(mut path) = std::path::absolute(self.path) else {
             return true;
@@ -505,7 +518,8 @@ impl<'a> Output<'a> {
             let theirs = owner.map_or(true, |uid| ![0, me].contains(&uid));
             let real = std::fs::canonicalize(dir);
             let real = real.as_deref().unwrap_or(dir);
-            if theirs || real.ancestors().any(|dir| others_rename_in(dir, me)) {
+            let others_write = |dir: &Path| others_rename_in(dir, me) && !leave_out(dir, me);
+            if theirs || real.ancestors().any(others_write) {
                 return true;
             }
             let (Ok(to), Ok(rest)) = (std::fs::read_link(link), path.strip_prefix(link)) else {
@@ -803,6 +817,42 @@ fn others_rename_in(dir: &Path, me: u32) -> bool {
     std::fs::metadata(dir).map_or(true, |m| {
         ![0, me].contains(&m.uid()) || (m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
     })
+}
+
+// Whether only the group of `dir`, a directory of mine by its real path, can write there, and a
+// directory above it keeps all others out, as a home directory of mode 0700 does with umask 002
+// (TASK-789). The walk still looks at the directories above that one: who can rename it can put
+// another in its place. Each doubt counts as no:
+// - A directory that every user can write to is often mounted in a container, which goes by no
+//   directory above it.
+// - A directory of another user or of root is not mine to close.
+// - The mode does not show each entry of an NFSv4 ACL.
+// Two cases stay, and nothing here shows them: a member of the group who comes in by another mount, or
+// with a descriptor from before the directory above was closed, and an ACL that only the server of a
+// network file system knows.
+fn is_kept_private(dir: &Path, me: u32) -> bool {
+    let mine_without = |dir: &Path, bits: u32| {
+        std::fs::metadata(dir).is_ok_and(|m| m.uid() == me && m.mode() & bits == 0) && !has_acl(dir)
+    };
+    // The group bits of a mode hold the mask of a POSIX ACL.
+    mine_without(dir, 0o002) && dir.ancestors().skip(1).any(|up| mine_without(up, 0o011))
+}
+
+// Whether `dir` has an ACL of any kind, or may have one.
+fn has_acl(dir: &Path) -> bool {
+    let mut names = [0; 4096];
+    match rustix::fs::listxattr(dir, &mut names[..]) {
+        Ok(len) => names[..len].windows(3).any(|part| part == b"acl"),
+        Err(e) => e != Errno::NOTSUP,
+    }
+}
+
+// The first entry that got another owner than the copied files between its creation and the look at
+// it, which only a directory or a link can: a file is known by the descriptor that made it.
+fn replaced_at_once(copied: &Copied) -> Option<&PathBuf> {
+    let owner = copied.owner?;
+    let theirs = copied.made.iter().filter(|(_, id)| id.owner != owner);
+    theirs.map(|(at, _)| at).min()
 }
 
 // The context of a failed write to the user's SBOM file, which is not in the private directory.
@@ -1711,6 +1761,136 @@ mod tests {
                 set => set.unwrap(),
             }
             assert_eq!(shared(&out), want, "{named}");
+        }
+    }
+
+    // TASK-789: with umask 002 a new directory has mode 0775, also in a home directory of mode 0700.
+    #[test]
+    fn a_group_that_a_closed_parent_keeps_out_gives_no_deprecation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chmod = |at: &Path, mode| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        let [up, home, work, out] =
+            ["up", "up/home", "up/home/work", "up/home/work/out"].map(|at| top.join(at));
+        std::fs::create_dir_all(&out).unwrap();
+        let link = work.join("link");
+        symlink("out", &link).unwrap();
+        // The closed directory must be the one of the test.
+        chmod(&top, 0o755);
+        let closed = |up: &Path| std::fs::metadata(up).unwrap().mode() & 0o011 == 0;
+        if top.ancestors().any(closed) {
+            return crate::test_support::skip_optional("the temporary directory is a private one");
+        }
+        let deprecated = |out: &Path| {
+            let why = anyhow::Error::from(StageInPlace::Tools);
+            let warning = Output::open(out)
+                .unwrap()
+                .in_place_warning(&why, false, None);
+            assert!(warning.contains("stages it in"), "{warning}");
+            warning.contains("deprecated")
+        };
+        for (up_mode, home_mode, work_mode, out_mode, want) in [
+            (0o755, 0o700, 0o775, 0o775, false),
+            (0o755, 0o700, 0o2775, 0o755, false),
+            // The group or all others can enter.
+            (0o755, 0o710, 0o775, 0o775, true),
+            (0o755, 0o701, 0o775, 0o775, true),
+            (0o755, 0o755, 0o775, 0o755, true),
+            // Every user can write below.
+            (0o755, 0o700, 0o775, 0o777, true),
+            (0o755, 0o700, 0o777, 0o755, true),
+            // Others can put another directory in the place of the closed one.
+            (0o775, 0o700, 0o755, 0o755, true),
+            (0o777, 0o700, 0o755, 0o755, true),
+            // The sticky bit keeps them from it.
+            (0o1777, 0o700, 0o775, 0o775, false),
+        ] {
+            for (dir, mode) in [
+                (&up, up_mode),
+                (&home, home_mode),
+                (&work, work_mode),
+                (&out, out_mode),
+            ] {
+                chmod(dir, mode);
+            }
+            for way in [&out, &link] {
+                let modes = format!("{up_mode:o} {home_mode:o} {work_mode:o} {out_mode:o}");
+                assert_eq!(deprecated(way), want, "{modes} {}", way.display());
+            }
+            // The checks of the copy stay strict.
+            if (work_mode | out_mode) & 0o020 != 0 {
+                assert!(Output::open(&out).unwrap().is_shared());
+            }
+        }
+        assert!(!deprecated(&out));
+        // A directory of another user is no closed one.
+        let me = rustix::process::geteuid().as_raw();
+        assert!(is_kept_private(&out, me));
+        assert!(!is_kept_private(&out, me + 1));
+        // The owner, user 1002, the group, the mask and the others.
+        let mut acl = vec![2, 0, 0, 0];
+        for (tag, perm, id) in [
+            (1, 7, -1),
+            (2, 7, 1002),
+            (4, 5, -1),
+            (16, 7, -1),
+            (32, 5, -1i32),
+        ] {
+            acl.extend([tag, 0, perm, 0]);
+            acl.extend(id.to_le_bytes());
+        }
+        let flags = rustix::fs::XattrFlags::empty();
+        match rustix::fs::setxattr(&work, "system.posix_acl_access", &acl, flags) {
+            Err(Errno::NOTSUP) => return crate::test_support::skip_optional("no ACLs here"),
+            set => set.unwrap(),
+        }
+        assert!(deprecated(&out), "an ACL");
+    }
+
+    // TASK-823: the owner of the copied files stands for this user, so with another one there each
+    // directory and link of the copy is as if someone had replaced it at once.
+    #[test]
+    fn a_new_directory_or_link_with_another_owner_is_a_clash() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (mode, dir, link, want) in [
+            (0o777, true, false, true),
+            (0o777, false, true, true),
+            (0o777, false, false, false),
+            // Nobody else can have done it, so the file system shows it that way.
+            (0o755, true, false, false),
+        ] {
+            let case = tempfile::tempdir_in(tmp.path()).unwrap();
+            let up = std::fs::canonicalize(case.path()).unwrap();
+            let (rootfs, out) = (up.join("rootfs"), up.join("out"));
+            for made in [&rootfs, &out] {
+                std::fs::create_dir(made).unwrap();
+            }
+            // Whatever the umask.
+            for (at, mode) in [(tmp.path(), 0o755), (&up, 0o755), (&out, mode)] {
+                std::fs::set_permissions(at, PermissionsExt::from_mode(mode)).unwrap();
+            }
+            std::fs::write(rootfs.join("file"), "x").unwrap();
+            if dir {
+                std::fs::create_dir(rootfs.join("a")).unwrap();
+            }
+            if link {
+                symlink("file", rootfs.join("a")).unwrap();
+            }
+            let output = Output::open(&out).unwrap();
+            output.copy(&rootfs, false, None).unwrap();
+            if dir || link {
+                *output.copied.borrow_mut().owner.as_mut().unwrap() += 1;
+            }
+            let filled = output.fill(&rootfs, false);
+            if want {
+                let err = filled.unwrap_err().to_string();
+                assert!(err.contains("something else changed"), "{err}");
+                assert!(err.contains("out/a while"), "{err}");
+            } else {
+                assert_eq!(filled.unwrap(), [""; 0]);
+            }
         }
     }
 

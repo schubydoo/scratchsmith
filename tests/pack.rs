@@ -2145,6 +2145,39 @@ fn a_uid_of_only_whitespace_is_deprecated() {
     }
 }
 
+// 3.0 refuses such a uid with every sink. A stage in the output directory itself prints the line once
+// too.
+#[test]
+fn a_user_with_no_uid_is_deprecated_without_an_image_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(tmp.path()) else {
+        skip_required("no program to pack");
+        return;
+    };
+    for (user, temp, lines) in [
+        ("", ".", 1),
+        (":1000", ".", 1),
+        (" ", ".", 1),
+        (" ", "missing", 1),
+        ("0", ".", 0),
+        ("65532", ".", 0),
+    ] {
+        let dir = tempfile::tempdir_in(tmp.path()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .env("TMPDIR", tmp.path().join(temp))
+            .args(["pack", "--user", user, "--no-build", "--output"])
+            .arg(dir.path())
+            .arg(&bin)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{user:?}: {stderr}");
+        let line = "in --user (or the user key) is deprecated, and 3.0 will refuse it";
+        assert_eq!(stderr.matches(line).count(), lines, "{user:?}: {stderr}");
+        assert_eq!(stderr.contains("the pack stages it in"), temp == "missing");
+    }
+}
+
 #[test]
 fn engine_load_sink_via_pack() {
     if !docker_available() {
