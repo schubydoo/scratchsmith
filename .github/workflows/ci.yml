@@ -667,7 +667,7 @@ jobs:
         uses: $/.github/actions/install-zig
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-zigbuild@0.25.0
+          tool: cargo-zigbuild@0.25.1
       # Debug build: the point is the link, not optimization — reuse the warm cache
       # instead of the slow LTO release profile (this is on the required-checks path).
       - name: Build (static musl via zig)
