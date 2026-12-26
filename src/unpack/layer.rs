@@ -784,11 +784,16 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
         let (Some(parent), Some(name)) = (image.parent(), image.file_name()) else {
             continue;
         };
+        let found = match open_image_dir(dest_canon, parent) {
+            // A later layer put a file in place of the directory.
+            Err(e) if e.downcast_ref() == Some(&rustix::io::Errno::NOTDIR) => continue,
+            found => found?,
+        };
         let Some(Walked {
             dir,
             image: resolved,
             ..
-        }) = open_image_dir(dest_canon, parent)?
+        }) = found
         else {
             continue;
         };

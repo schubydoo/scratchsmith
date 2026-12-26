@@ -1131,6 +1131,38 @@ fn a_linked_name_reached_only_through_a_later_symlink_is_not_reported() {
     assert_eq!(report.stripped_setid, ["/e/a"]);
 }
 
+// TASK-1004: the names of a hard link are looked up after the last layer, when a file, or a link to
+// one, can be where their directory was. `d` had a held-back mode too.
+#[test]
+fn a_file_replaces_the_directory_of_a_hard_link() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let first = tar_entries(&[
+        ("d/", Directory, 0o500, ""),
+        ("d/e/", Directory, 0o500, ""),
+        ("d/e/f", Regular, 0o644, ""),
+        ("d/e/g", Link, 0o4755, "d/e/f"),
+        ("h", Link, 0o4755, "d/e/f"),
+    ]);
+    let new = |name, kind, target| tar_entries(&[(name, kind, 0o644, target)]);
+    for (second, file) in [
+        (new("d", Regular, "new"), "d"),
+        (new("d/e", Regular, "new"), "d/e"),
+        (new("d/e", Symlink, "../h"), "h"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second)]);
+        let dest = tmp.path().join("out");
+        let result = run(&archive, &dest);
+        let _ = std::fs::set_permissions(
+            dest.join("d"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        );
+        assert_eq!(result.unwrap().stripped_setid, ["/h"], "{file}");
+        assert!(dest.join(file).is_file(), "{file}");
+        assert!(!dest.join("d/e/g").exists(), "{file}");
+    }
+}
+
 #[test]
 fn a_failed_unpack_leaves_directories_that_the_owner_can_remove() {
     use tar::EntryType::{Directory, Regular};
