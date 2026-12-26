@@ -9,13 +9,22 @@
 //! opens a host file the kernel does not. The 40-link limit is left to the unit test
 //! `the_walk_in_the_root_follows_40_links_and_fails_the_41st_with_eloop`: a fuzzed root rarely
 //! chains that many links.
+//!
+//! `canonical_in` also takes a path that starts outside the root and leads into it. The target gives
+//! it one through links of the host tree. The host's own walk decides if it ends in the root. If that
+//! walk meets a link in the root and ends outside, the answer is the file that openat2 opens from that
+//! link on.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use scratchsmith::resolver::{canonical_in, open_both_ways};
+use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 const NAMES: [&str; 3] = ["a", "b", "c"];
 // The parts of a query and of a link value. An empty part makes a `//`.
 const PARTS: [&str; 6] = ["a", "b", "c", "..", ".", ""];
+const ENOTDIR: i32 = 20;
 const MAX_ENTRIES: usize = 24;
 const MAX_PARTS: usize = 8;
 
@@ -43,7 +52,20 @@ struct Case {
     entries: Vec<Entry>,
     query: Vec<u8>,
     directory: bool,
+    // A path from the host tree: one of `STARTS`, then `STEPS`. Last, and a `Vec`, so an input from
+    // before this field still decodes to the same root.
+    outside: Vec<u8>,
 }
+
+// Links in the host tree, and what they lead to from the folder above both trees.
+const HOST_LINKS: [(&str, &str); 4] = [
+    ("in", "../root"),
+    ("in_a", "../root/a"),
+    ("in_b_c", "../root/b/c"),
+    ("c/up", "../.."),
+];
+const STARTS: [&str; 6] = ["in", "in_a", "in_b_c", "c/up/root", "in/..", "../root"];
+const STEPS: [&str; 8] = ["a", "b", "c", "..", ".", "", "root", "host/in"];
 
 fn joined(parts: &[u8], from: &[&str]) -> String {
     let parts: Vec<&str> = parts
@@ -69,6 +91,72 @@ fn parent_in_root(root: &Path, names: &[&str]) -> Option<PathBuf> {
     Some(dir)
 }
 
+// The first link in `root` that the host's walk of `path` meets, from `root` and with the rest of
+// the path. As `canonical_in`, it goes on after `file/..`, which the kernel refuses.
+fn first_link(root: &Path, path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let (mut todo, mut at) = (parts(path), PathBuf::new());
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        if !std::fs::symlink_metadata(&next).ok()?.is_symlink() {
+            at = next;
+        } else if let Ok(link) = next.strip_prefix(root) {
+            todo.reverse();
+            return Some(link.join(todo.iter().collect::<PathBuf>()));
+        } else {
+            // The first part of an absolute value is `/`, which replaces `at`.
+            todo.extend(parts(&std::fs::read_link(&next).ok()?));
+        }
+    }
+    None
+}
+
+// `canonical_in` for a `path` that does not start with `root`.
+fn check_outside(root: &Path, path: &Path) {
+    let shown = path.display();
+    let found = canonical_in(root, path);
+    let real = path.canonicalize();
+    if real.as_ref().is_ok_and(|real| real.starts_with(root)) {
+        assert_eq!(found, real.ok(), "the host's walk of {shown}");
+        return;
+    }
+    let Some(from) = first_link(root, path) else {
+        let host = real.unwrap_or_else(|_| path.to_path_buf());
+        assert_eq!(found, Some(host), "no link of the root is on {shown}");
+        return;
+    };
+    if let Some(found) = &found {
+        let meta = found.symlink_metadata();
+        assert!(
+            found.starts_with(root) && !meta.is_ok_and(|meta| meta.is_symlink()),
+            "{shown} leads out of the root to {}",
+            found.display()
+        );
+    }
+    let Ok(Some([_, kernel])) = open_both_ways(root, &from, false) else {
+        return;
+    };
+    // `canonical_in` reads `file/..`, `file/.` and `file/`, and the kernel does not.
+    if kernel == Err(ENOTDIR) {
+        return;
+    }
+    let id = found.and_then(|found| found.metadata().ok());
+    let id = id.map(|meta| (meta.dev(), meta.ino()));
+    assert_eq!(
+        id,
+        kernel.ok(),
+        "{shown}, from {} in the root",
+        from.display()
+    );
+}
+
 fuzz_target!(|case: Case| {
     let Ok(tmp) = tempfile::tempdir() else {
         return;
@@ -83,6 +171,9 @@ fuzz_target!(|case: Case| {
     }
     for name in ["a", "b", "c/a"] {
         let _ = std::fs::write(host.join(name), b"HOST");
+    }
+    for (name, value) in HOST_LINKS {
+        let _ = std::os::unix::fs::symlink(value, host.join(name));
     }
     for entry in case.entries.iter().take(MAX_ENTRIES) {
         let names: Vec<&str> = entry
@@ -124,9 +215,18 @@ fuzz_target!(|case: Case| {
         };
     }
     let rel = joined(&case.query, &PARTS);
-    let both = scratchsmith::resolver::open_both_ways(&root, Path::new(&rel), case.directory);
+    let both = open_both_ways(&root, Path::new(&rel), case.directory);
     // None: openat2 is missing or blocked here, so there is nothing to compare with.
     if let Ok(Some([walked, kernel])) = both {
         assert_eq!(walked, kernel, "query {rel:?} in {case:?}");
+    }
+    if let Some((start, steps)) = case.outside.split_first() {
+        let start = STARTS[usize::from(*start) % STARTS.len()];
+        check_outside(
+            &root,
+            &host
+                .join(start)
+                .join(joined(steps, &STEPS).trim_start_matches('/')),
+        );
     }
 });
