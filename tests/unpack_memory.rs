@@ -435,8 +435,8 @@ fn many_different_configs_are_not_held_in_memory() {
     );
 }
 
-// Write an archive of one plain linux/amd64 image and 24 images for `arch`, whose configs differ but
-// hold the same variant of 3 MiB. The index gives no platform. The archive is written one config at a
+// Write an archive of one plain linux/amd64 image and 24 images for `arch`, each with its own
+// variant of 3 MiB in its config. The index gives no platform. The archive is written one config at a
 // time, so it does not count in the child's peak.
 fn write_long_variants(archive: &Path, arch: &str) {
     let mut ar = tar::Builder::new(std::io::BufWriter::new(
@@ -455,14 +455,14 @@ fn write_long_variants(archive: &Path, arch: &str) {
     let mut loaded = Vec::new();
     for n in 0..=24 {
         let (arch, variant) = if n == 0 {
-            ("amd64", 0)
+            ("amd64", String::new())
         } else {
-            (arch, 3 << 20)
+            (arch, format!("{n}{}", "v".repeat(3 << 20)))
         };
         let config = json_blob(&serde_json::json!({
             "os": "linux",
             "architecture": arch,
-            "variant": "v".repeat(variant),
+            "variant": variant,
             "author": n.to_string(),
             "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{layer_digest}")] },
         }));
@@ -489,10 +489,10 @@ fn write_long_variants(archive: &Path, arch: &str) {
 }
 
 // TASK-849: a config can hold a platform string of almost 4 MiB, and an archive any number of configs.
-// The check of manifest.json holds none of them. `--platform` holds each different one, for its
-// error, so configs that do not match and share one cost its memory only once.
+// The check of manifest.json holds none of them, and `--platform` only the start of the first few that
+// do not match, for its error.
 #[test]
-fn a_long_platform_string_that_many_configs_share_is_not_held_for_each() {
+fn the_long_platform_strings_of_many_configs_are_not_held() {
     let tmp = scratch();
     let archive = tmp.path().join("img.tar");
     write_long_variants(&archive, "s390x");
