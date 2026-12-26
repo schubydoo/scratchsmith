@@ -2929,6 +2929,20 @@ struct Names {
 // The lookups in the directories of one search path after which the walk lists them.
 const LOOKUPS_MAX: usize = 10_000;
 
+/// `LOOKUPS_MAX` for the `resolve_graph` fuzz target, which compares a walk that never lists the
+/// directories with one that soon does.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub static FUZZ_LOOKUPS_MAX: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(LOOKUPS_MAX);
+
+fn lookups_max() -> usize {
+    #[cfg(fuzzing)]
+    return FUZZ_LOOKUPS_MAX.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(fuzzing))]
+    LOOKUPS_MAX
+}
+
 // The hash of each name in `dir`. An error if a lookup there could find a file that has another name in
 // the list, or none: the caller must then look up each name.
 fn names_of(hasher: &RandomState, dir: &std::fs::File) -> rustix::io::Result<Vec<u64>> {
@@ -3247,7 +3261,7 @@ impl SearchPath {
     ) -> (Vec<u32>, usize) {
         let mut looked = places.looked.borrow_mut();
         let looked = &mut *looked;
-        if looked.lookups >= LOOKUPS_MAX {
+        if looked.lookups >= lookups_max() {
             looked.lookups = 0;
             for index in looked.names.count..looked.found.len() {
                 let reading = looked.found[index].place.reading(entries, by);

@@ -5,10 +5,10 @@
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
-    names_of, names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
-    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
-    OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
-    LOOKUPS_MAX,
+    lookups_max, names_of, names_token, open_dir, open_flags_in, open_in, push_unique,
+    refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
+    Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile,
+    Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -376,7 +376,7 @@ impl<P: Copy> Dirs<P> {
             exists_in(root, &candidate).then_some((place, candidate))
         };
         // An empty name finds the directory itself, which no list holds.
-        if self.lookups.get() < LOOKUPS_MAX || name.is_empty() {
+        if self.lookups.get() < lookups_max() || name.is_empty() {
             let mut places = self.places.iter();
             let hit = places.find_map(|place| look(*place));
             let looked = self.places.len() - places.len();

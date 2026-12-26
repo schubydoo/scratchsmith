@@ -18,13 +18,20 @@
 //! `--require` and none of `--deny`. It can lack a required name that is only the `DT_SONAME` of a
 //! library that the loader finds under another name. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
 //! `DT_FILTER` and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
+//!
+//! The program can lie in a host tree beside the root, with links into the root and libraries of its own.
+//! Such a library ships only if the program, or another library of that tree, searches its folder or names
+//! it in a path. More programs, and libraries at their own place in the image, can join. The image has
+//! each added file at its place. Where a file of the image needs a library by its path, the image has a
+//! file or a link at that path.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::pack::{stage_only, PackOptions};
 use scratchsmith::packages::PackagesSelection;
-use scratchsmith::resolver::{canonical_in, other_loads, parse_elf_info, Root};
+use scratchsmith::resolver::{canonical_in, other_loads, parse_elf_info, resolve, Root, Sysroot};
 use scratchsmith::stager::{AddFile, NssSelection};
+use std::collections::HashSet;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -49,6 +56,11 @@ const OTHER_TAGS: [(u64, &str); 4] = [
 ];
 // The most libraries of a case.
 const LIBRARIES: usize = 8;
+// The folder of the program, in the root or in the host tree. Each search entry of the host tree starts
+// from a folder at this depth.
+const PROGRAM_DIR: &str = "opt/a";
+// At the end of each library of the host tree, before its folder. No loader reads it.
+const HOST_MARK: &[u8] = b"SSFZ-HOST:";
 const DIRS: [&str; 7] = [
     "usr/lib",
     "opt/a",
@@ -58,6 +70,8 @@ const DIRS: [&str; 7] = [
     "lib/x86_64-linux-gnu",
     "opt/\u{1b}c",
 ];
+// A folder that no search path can name, except where the resolver reads a whole string as one.
+const COLON_DIR: &str = "opt/x:y";
 // The last three cannot be pasted, or only in quotes.
 const NAMES: [&str; 7] = [
     "liba.so.1",
@@ -78,7 +92,7 @@ struct Place {
 impl Place {
     // From the image's root, with no `/` at its start.
     fn path(self) -> PathBuf {
-        Path::new(pick(&DIRS, self.dir)).join(pick(&NAMES, self.name))
+        Path::new(dir_of(self.dir)).join(pick(&NAMES, self.name))
     }
 }
 
@@ -101,13 +115,13 @@ enum Entry {
 impl Entry {
     fn text(&self, root: &Path) -> String {
         match self {
-            Entry::Dir(dir) => format!("/{}", pick(&DIRS, *dir)),
-            Entry::Prefixed(dir) => format!("{}/{}", root.display(), pick(&DIRS, *dir)),
-            Entry::Linked(dir) => format!("/{}", link_to(pick(&DIRS, *dir))),
+            Entry::Dir(dir) => format!("/{}", dir_of(*dir)),
+            Entry::Prefixed(dir) => format!("{}/{}", root.display(), dir_of(*dir)),
+            Entry::Linked(dir) => format!("/{}", link_to(dir_of(*dir))),
             Entry::Origin => "$ORIGIN".into(),
-            Entry::Beside(dir) => format!("$ORIGIN/../../{}", pick(&DIRS, *dir)),
+            Entry::Beside(dir) => format!("$ORIGIN/../../{}", dir_of(*dir)),
             Entry::Lib => "/usr/$LIB".into(),
-            Entry::Climb(dir) => format!("/none/../{}", pick(&DIRS, *dir)),
+            Entry::Climb(dir) => format!("/none/../{}", dir_of(*dir)),
             Entry::Raw(raw) => raw.chars().filter(|c| *c != '\0').take(64).collect(),
         }
     }
@@ -232,6 +246,21 @@ enum What {
     Deny(&'static str),
     // An entry of the `OTHER_TAGS`, in the file `of`.
     Load(usize),
+    // The program is in the host tree, which has this file.
+    Host(Place, Hosted),
+    // The library with this index, at the given place in the image, or at its own.
+    Library(usize, Option<u8>),
+    // As many more programs in this folder. With `true`, as the packed one, or else as the added one.
+    Programs(u8, u8, bool),
+}
+
+// A file of the host tree.
+#[derive(Clone, Copy)]
+enum Hosted {
+    // To the library of the root with this index.
+    Link(usize),
+    // With a search path to this folder of the host tree, or with none.
+    Library(Option<u8>),
 }
 
 impl Extra {
@@ -241,7 +270,31 @@ impl Extra {
             0 => What::Pie,
             1 => What::Require(name),
             2 => What::Deny(name),
+            // `DT_FILTER` too before, as 7 still is.
+            3 => self.more(),
             tag => What::Load(usize::from(tag) % OTHER_TAGS.len()),
+        }
+    }
+
+    fn more(self) -> What {
+        let ([first, second], which) = (self.names, usize::from(self.of / 4));
+        match self.what / 8 % 4 {
+            0 | 1 => {
+                let at = Place {
+                    dir: first,
+                    name: second,
+                };
+                What::Host(
+                    at,
+                    match self.of % 4 {
+                        0 | 1 => Hosted::Link(which),
+                        2 => Hosted::Library(None),
+                        _ => Hosted::Library(Some(self.of / 4)),
+                    },
+                )
+            }
+            2 => What::Library(which, (self.of % 4 == 3).then_some(first)),
+            _ => What::Programs(first, 1 + second % 4, self.of.is_multiple_of(2)),
         }
     }
 
@@ -304,6 +357,40 @@ impl Input {
         self.extras.iter().copied().take(8)
     }
 
+    // The files of the host tree. If there is one, the program lies there too.
+    fn hosted(&self) -> Vec<(Place, Hosted)> {
+        let hosted = self.extras().filter_map(|extra| match extra.what() {
+            What::Host(at, file) => Some((at, file)),
+            _ => None,
+        });
+        hosted.collect()
+    }
+
+    // The folders of the host tree that a file there searches or names in a path, or `None` if the target
+    // cannot tell. It counts each file, also one that the program does not lead to.
+    fn named_by_host(&self) -> Option<HashSet<&'static str>> {
+        let mut named = HashSet::new();
+        for entry in &self.case.program.search {
+            match entry {
+                Entry::Origin => _ = named.insert(PROGRAM_DIR),
+                Entry::Beside(dir) => _ = named.insert(dir_of(*dir)),
+                Entry::Raw(_) => return None,
+                // Under the root.
+                _ => {}
+            }
+        }
+        let mut needed = self.case.program.needed.iter();
+        if needed.any(|need| matches!(need, Need::Origin(_))) {
+            named.insert(PROGRAM_DIR);
+        }
+        for (_, file) in self.hosted() {
+            if let Hosted::Library(Some(dir)) = file {
+                named.insert(dir_of(dir));
+            }
+        }
+        Some(named)
+    }
+
     // The names of `--require`, and those of `--deny`.
     fn policy(&self) -> [Vec<String>; 2] {
         let mut lists = [Vec::new(), Vec::new()];
@@ -311,7 +398,7 @@ impl Input {
             match extra.what() {
                 What::Require(name) => lists[0].push(name.into()),
                 What::Deny(name) => lists[1].push(name.into()),
-                What::Pie | What::Load(_) => {}
+                _ => {}
             }
         }
         lists
@@ -319,7 +406,17 @@ impl Input {
 }
 
 fn link_to(dir: &str) -> String {
-    format!("ssfz-{}", dir.replace('/', "-"))
+    format!("ssfz-{}", dir.replace(['/', ':'], "-"))
+}
+
+// The four values after the last full round of `DIRS` mean `COLON_DIR`, so the others mean what they did
+// before it.
+fn dir_of(i: u8) -> &'static str {
+    if i >= 252 {
+        COLON_DIR
+    } else {
+        pick(&DIRS, i)
+    }
 }
 
 fn pick<T: Copy>(of: &[T], i: u8) -> T {
@@ -335,6 +432,76 @@ const fn target() -> (u16, &'static str) {
     }
 }
 
+// Writes the files of the host tree.
+fn write_host(input: &Input, root: &Path, host: &Path) -> std::io::Result<()> {
+    let libraries = &input.case.libraries;
+    let libraries = &libraries[..libraries.len().min(LIBRARIES)];
+    for dir in DIRS.iter().chain([&COLON_DIR]) {
+        std::fs::create_dir_all(host.join(dir))?;
+    }
+    for (at, file) in input.hosted() {
+        let path = host.join(at.path());
+        // The first file at a place counts.
+        if path.symlink_metadata().is_ok() {
+            continue;
+        }
+        match file {
+            Hosted::Link(_) if libraries.is_empty() => {}
+            Hosted::Link(i) => {
+                symlink(root.join(libraries[i % libraries.len()].at.path()), path)?;
+            }
+            Hosted::Library(dir) => {
+                let object = Object {
+                    search: dir.map(Entry::Beside).into_iter().collect(),
+                    runpath: true,
+                    ..Object::default()
+                };
+                let mut bytes = object.bytes(root, target().0, None, None, &More::default());
+                bytes.extend(HOST_MARK);
+                bytes.extend(dir_of(at.dir).as_bytes());
+                std::fs::write(path, bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// The added files that the extras give, each with its place in the image. Writes the programs among them.
+fn write_more(input: &Input, root: &Path) -> std::io::Result<Vec<(PathBuf, PathBuf)>> {
+    let (case, (machine, loader)) = (&input.case, target());
+    let (mut more, mut programs) = (Vec::new(), 0);
+    for extra in input.extras() {
+        match extra.what() {
+            What::Library(i, dir) if !case.libraries.is_empty() => {
+                let own = case.libraries[i % case.libraries.len().min(LIBRARIES)].at;
+                let at = Place {
+                    dir: dir.unwrap_or(own.dir),
+                    ..own
+                };
+                more.push((root.join(own.path()), Path::new("/").join(at.path())));
+            }
+            What::Programs(dir, count, as_packed) => {
+                let object = case.added.as_ref().map(|(object, _)| object);
+                let object = object.filter(|_| !as_packed).unwrap_or(&case.program);
+                // Without the mark they are libraries too, and no warning joins them.
+                let pie = More {
+                    pie: true,
+                    ..More::default()
+                };
+                let bytes = object.bytes(root, machine, Some(loader), None, &pie);
+                for _ in 0..count {
+                    let at = Path::new(dir_of(dir)).join(format!("ssfz-p{programs}"));
+                    std::fs::write(root.join(&at), &bytes)?;
+                    more.push((root.join(&at), Path::new("/").join(at)));
+                    programs += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(more)
+}
+
 // Writes the root, and returns the program and the options to pack it.
 fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptions)> {
     let case = &input.case;
@@ -343,7 +510,7 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         std::fs::create_dir_all(at.parent().unwrap_or(root))?;
         std::fs::write(at, bytes)
     };
-    for dir in DIRS {
+    for dir in DIRS.into_iter().chain([COLON_DIR]) {
         std::fs::create_dir_all(root.join(dir))?;
         symlink(Path::new("/").join(dir), root.join(link_to(dir)))?;
     }
@@ -366,13 +533,25 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         let to = Path::new("/").join(to.path());
         let _ = symlink(to, root.join(at.path()));
     }
-    let program = root.join("opt/a/ssfz-app");
+    let mut tree = root.to_path_buf();
+    if !input.hosted().is_empty() {
+        tree.set_file_name("host");
+        write_host(input, root, &tree)?;
+    }
+    let program = tree.join(PROGRAM_DIR).join("ssfz-app");
     write(
         &program,
         case.program
             .bytes(root, machine, Some(loader), None, &More::of(input, 0)),
     )?;
-    let mut added = Vec::new();
+    let mut added: Vec<AddFile> = Vec::new();
+    let mut add_at = |src: PathBuf, dst: PathBuf| {
+        // Two at one place are refused.
+        if added.iter().all(|add| add.dst != dst) {
+            let bare = false;
+            added.push(AddFile { src, dst, bare });
+        }
+    };
     let mut add = |at: PathBuf, prefixed: bool| {
         let src = root.join(&at);
         let dst = if prefixed {
@@ -380,11 +559,7 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         } else {
             Path::new("/").join(at)
         };
-        added.push(AddFile {
-            src,
-            dst,
-            bare: false,
-        });
+        add_at(src, dst);
     };
     if let Some((object, prefixed)) = &case.added {
         let at = "opt/b/ssfz-tool";
@@ -399,6 +574,9 @@ fn write_root(input: &Input, root: &Path) -> std::io::Result<(PathBuf, PackOptio
         Some((at, true)) => add(at.path(), true),
         Some((at, false)) => includes.push(format!("/{}", at.path().display())),
         None => {}
+    }
+    for (src, dst) in write_more(input, root)? {
+        add_at(src, dst);
     }
     let [require, deny] = input.policy();
     let mut opts = PackOptions {
@@ -508,12 +686,74 @@ fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, opened: Option<&s
     })
 }
 
+// No file of the host tree ships, except from a folder that a file there names.
+fn check_hosted(input: &Input, files: &[PathBuf]) -> std::io::Result<()> {
+    let Some(named) = input.named_by_host() else {
+        return Ok(());
+    };
+    for file in files {
+        if !file.symlink_metadata()?.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(file)?;
+        let mut parts = bytes.windows(HOST_MARK.len());
+        if let Some(at) = parts.rposition(|part| part == HOST_MARK) {
+            let dir = &bytes[at + HOST_MARK.len()..];
+            let is_named = named.iter().any(|name| name.as_bytes() == dir);
+            assert!(is_named, "{} ships from the host tree", file.display());
+        }
+    }
+    Ok(())
+}
+
+// Each added file is at its place. A path that a crafted file of the image needs, and at which the root has
+// a library, holds something in the image too. A warning tells if that is another file.
+fn check_places(root: &Path, image: &Path, opts: &PackOptions, files: &[PathBuf]) {
+    for add in &opts.add_binaries {
+        let [there, src] = [opened(image, &add.dst), canonical_in(root, &add.src)];
+        let [there, src] = [there, src].map(|file| file.and_then(|file| std::fs::read(file).ok()));
+        assert!(
+            there.is_some() && there == src,
+            "{} is another file",
+            add.dst.display()
+        );
+    }
+    for file in files {
+        let is_file = file.symlink_metadata().is_ok_and(|meta| meta.is_file());
+        let bytes = is_file.then(|| std::fs::read(file).ok()).flatten();
+        let Some(info) = bytes.and_then(|bytes| parse_elf_info(&bytes).ok()) else {
+            continue;
+        };
+        for name in info.needed.iter().filter(|name| name.starts_with('/')) {
+            let at = Path::new(name);
+            let at = at.strip_prefix(root).unwrap_or(at);
+            // The root's prefix is a folder of the image only for some files.
+            if Path::new(name).starts_with(root) || opened(root, at).is_none() {
+                continue;
+            }
+            let at = image.join(at.strip_prefix("/").unwrap_or(at));
+            let there = at.symlink_metadata().is_ok();
+            // An added file can be where a folder must be.
+            let no_dir = at.ancestors().skip(1).any(Path::is_file);
+            assert!(there || no_dir, "{} needs {name:?}", file.display());
+        }
+    }
+}
+
 // The warnings of the pack, or `None` if it refused the case. The outer error is the target's own.
 fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().canonicalize()?;
     let (root, image) = (base.join("root"), base.join("image"));
     let (program, mut opts) = write_root(input, &root)?;
+    if !input.hosted().is_empty() {
+        // `pack` prints the hints, and does not return them.
+        if let Ok(walk) = resolve(&program, &Sysroot::new(&root)) {
+            for line in walk.hints.iter().chain(&walk.arch_warnings) {
+                assert!(!line.chars().any(breaks_a_line), "{line:?}");
+            }
+        }
+    }
     let report = match stage_only(&program, &image, &opts) {
         Ok(report) => report,
         Err(e) => {
@@ -523,6 +763,8 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
         }
     };
     let files = files_of(&image)?;
+    check_hosted(input, &files)?;
+    check_places(&root, &image, &opts, &files);
     let holds = |name: &str| files.iter().any(|file| file.ends_with(name));
     let opened_name = input.case.opened.as_ref();
     let opened_name = opened_name.map(|(at, _)| pick(&NAMES, at.name));
@@ -705,6 +947,106 @@ fn check_origin(dir: u8) {
     assert_eq!(run_plain(case, Vec::new()), None);
 }
 
+// The extra that `Extra::more` reads as the kind `kind`.
+fn more(kind: u8, of: u8, names: [u8; 2]) -> Extra {
+    let what = 3 + 8 * kind;
+    Extra { what, of, names }
+}
+
+// The program lies in the host tree and leads to a library of the root, whose own search path leads to a
+// file `name` in the folder `dir` of that tree. Only a program that searches the folder too gets it.
+fn check_host_tree(dir: u8, name: u8) {
+    let packs = |search: Vec<Entry>| {
+        let case = Case {
+            program: Object {
+                needed: vec![Need::Name(3)],
+                search,
+                runpath: true,
+            },
+            libraries: vec![Library {
+                at: Place { dir: 1, name: 3 },
+                soname: None,
+                object: Object {
+                    needed: vec![Need::Name(name)],
+                    search: vec![Entry::Beside(dir)],
+                    runpath: true,
+                },
+            }],
+            ..Case::default()
+        };
+        let extras = vec![more(0, 0, [1, 3]), more(0, 2, [dir, name])];
+        run_plain(case, extras).is_some()
+    };
+    assert!(!packs(vec![Entry::Origin]));
+    assert!(packs(vec![Entry::Origin, Entry::Beside(dir)]));
+}
+
+// The one string of the search path is the name of the folder.
+fn check_colon_dir() {
+    let case = Case {
+        program: Object {
+            needed: vec![Need::Name(0)],
+            search: vec![Entry::Dir(252)],
+            runpath: true,
+        },
+        libraries: vec![Library {
+            at: Place { dir: 252, name: 0 },
+            soname: Some(0),
+            object: Object::default(),
+        }],
+        ..Case::default()
+    };
+    assert!(run_plain(case, Vec::new()).is_some());
+}
+
+// Added libraries at their own place in the image. The first one finds the second one through a `..` from
+// its folder, and the second one needs the first one back by a path that is a link in the root.
+fn check_own_places() {
+    let place = |dir, name| Place { dir, name };
+    let library = |at, need, search| Library {
+        at,
+        soname: None,
+        object: Object {
+            needed: vec![need],
+            search,
+            runpath: false,
+        },
+    };
+    let case = || Case {
+        libraries: vec![
+            library(place(1, 0), Need::Name(1), vec![Entry::Beside(2)]),
+            library(place(2, 1), Need::Path(place(0, 3)), Vec::new()),
+        ],
+        links: vec![(place(0, 3), place(1, 0))],
+        ..Case::default()
+    };
+    let [first, second] = [0, 4].map(|of| more(2, of, [0, 0]));
+    for extras in [vec![first], vec![first, second], vec![second, first]] {
+        assert_eq!(run_plain(case(), extras), Some(Vec::new()));
+    }
+}
+
+// Five programs open one added library, which needs another one by a path with the root's prefix. The image
+// does not have it there, and one warning names three of the programs.
+fn check_many_programs() {
+    let library = |name, needed| Library {
+        at: Place { dir: 1, name },
+        soname: None,
+        object: Object {
+            needed,
+            ..Object::default()
+        },
+    };
+    let need = Need::Prefixed(Place { dir: 1, name: 1 });
+    let case = Case {
+        libraries: vec![library(0, vec![need]), library(1, Vec::new())],
+        ..Case::default()
+    };
+    let extras = vec![more(2, 0, [0, 0]), more(3, 0, [2, 3])];
+    let ran = run_plain(case, extras).expect("a plain case packs");
+    assert!(ran.iter().any(|w| w.contains(" and 2 more")), "{ran:?}");
+}
+
 fn before_the_first_run() {
     // An odd `$TMPDIR` is part of the paths, and gives other warnings.
     let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
@@ -725,6 +1067,11 @@ fn before_the_first_run() {
     check_extras(4);
     check_required_link();
     check_origin(6);
+    check_host_tree(2, 0);
+    check_host_tree(6, 6);
+    check_colon_dir();
+    check_own_places();
+    check_many_programs();
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {
