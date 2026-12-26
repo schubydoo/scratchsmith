@@ -1363,16 +1363,10 @@ mod tests {
             std::fs::create_dir_all(dir.join(made)).unwrap();
         }
         std::fs::write(dir.join("root/etc/os-release"), "ID=root\n").unwrap();
-        // A child writes the scripts: a fork in another test thread could hold our write fd open,
-        // and the exec would then fail (ETXTBSY).
-        let scripts = r#"cd "$0" && printf '#!/bin/sh\necho /db\n' > rpm &&
-            printf '#!/bin/sh\n/bin/sleep 2; /bin/mkdir "$3/db"; /bin/cat > "$3/db/x"\n' > rpmdb &&
-            chmod 755 rpm rpmdb"#;
-        let wrote = std::process::Command::new("/bin/sh")
-            .args(["-c", scripts])
-            .arg(dir.join("tools"))
-            .status();
-        assert!(wrote.unwrap().success());
+        let slow = "#!/bin/sh\n/bin/sleep 2; /bin/mkdir \"$3/db\"; /bin/cat > \"$3/db/x\"\n";
+        for (tool, script) in [("rpm", "#!/bin/sh\necho /db\n"), ("rpmdb", slow)] {
+            crate::test_support::write_program(&dir.join("tools").join(tool), script);
+        }
         let envs = [
             (SLOW_IMPORT, dir.clone()),
             ("PATH", dir.join("tools")),

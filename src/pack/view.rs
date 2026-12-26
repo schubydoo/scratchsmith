@@ -1129,13 +1129,7 @@ mod tests {
             "#!/bin/sh\necho \"$*\" > '{0}/args'\necho '{{}}' > '{0}/sbom.json'\ntest ! -e '{0}/fail'\n",
             base.display()
         );
-        // A child writes it, so no other test thread can hold it open for writing at its exec.
-        let wrote = std::process::Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#])
-            .arg(base.join("syft"))
-            .arg(script)
-            .status();
-        assert!(wrote.unwrap().success());
+        crate::test_support::write_program(&base.join("syft"), script);
         let mut path = base.clone().into_os_string();
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap_or_default());
