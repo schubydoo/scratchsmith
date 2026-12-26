@@ -1,7 +1,7 @@
 //! `private_tempdir`, the owner-only temporary directory (the fix for TASK-327, 359 and 377).
-//! Its own module so the fix is in one place to audit, and so `rpm`, `fetch`, `pack`, `packages`
-//! and `image` need not depend on `stager` for it. The removal of a deep tree is `remove_deep` in
-//! `src/unpack/walk.rs`.
+//! Its own module so the fix is in one place to audit, and so `rpm`, `fetch`, `pack`, `packages`,
+//! `image` and `supplychain` need not depend on `stager` for it. The removal of a deep tree is
+//! `remove_deep` in `src/unpack/walk.rs`.
 
 use std::path::{Path, PathBuf};
 

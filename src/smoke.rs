@@ -691,17 +691,18 @@ mod tests {
         failed.code = Some(1);
         assert!(failed.never_started());
         // What the text report says of a run that passes.
-        for (code, says, unproven) in [
-            (Some(125), None, true),
-            (Some(125), Some(Started::Yes), false),
-            (Some(1), Some(Started::Unclear), true),
-            (None, Some(Started::Never), true),
-            (None, Some(Started::Yes), false),
-            (Some(0), None, false),
+        for (code, timed_out, says, unproven) in [
+            (Some(125), false, None, true),
+            (Some(125), false, Some(Started::Yes), false),
+            (Some(1), false, Some(Started::Unclear), true),
+            (None, true, Some(Started::Never), true),
+            (None, true, Some(Started::Yes), false),
+            (Some(0), false, None, false),
         ] {
-            failed.code = code;
+            (failed.code, failed.timed_out) = (code, timed_out);
             failed.engine_says_started = says;
-            assert_eq!(failed.start_unproven(), unproven, "{code:?} {says:?}");
+            let case = format!("{code:?} {timed_out} {says:?}");
+            assert_eq!(failed.start_unproven(), unproven, "{case}");
         }
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());

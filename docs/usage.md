@@ -182,9 +182,9 @@ It also does so if there is too little room for:
   and on an rpm host, rpmdb builds the database of the package records there.
 - the copy in the output directory
 
-A second run does not build or download the program of `pack go` or `pack github` again. That
-program has no such fallback. Without a writable `$TMPDIR` that [has room for it](reference.md#temporary-directories),
-the pack exits `1`.
+A second run does not build or download the program of `pack go` or `pack github` again. The program
+itself has no fallback to the output directory. Without a writable `$TMPDIR` that
+[has room for it](reference.md#temporary-directories), the pack exits `1`.
 
 </details>
 
