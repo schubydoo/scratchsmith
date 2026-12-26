@@ -1,7 +1,7 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
 //! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
 
-use super::headers::{device_number, go_owner};
+use super::headers::{device_number, fuse_origin, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
@@ -16,7 +16,7 @@ use super::walk::{
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -105,6 +105,11 @@ pub(super) struct Applied {
     // The PAX global headers for which some runtimes make a directory that a layer lacks, each with
     // that directory.
     header_dirs: std::collections::BTreeMap<PathBuf, PathBuf>,
+    // The files and directories whose `user.fuseoverlayfs.origin` names another path than their own,
+    // with it, and the bytes of both ever added. Past MAX_ORIGIN_BYTES no more are added, since this
+    // is only for a warning.
+    origins: std::collections::BTreeMap<PathBuf, PathBuf>,
+    origin_bytes: usize,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
     // The path bytes ever added to the four records above, to `linked_names` and to the `kept` files
@@ -125,6 +130,36 @@ pub(super) struct Applied {
 
 // The most AUFS directories that the warning about them names.
 const AUFS_NAMED: usize = 3;
+
+const MAX_ORIGIN_BYTES: usize = 4 << 20;
+
+// The warning about the first of `origins` whose path is in the final tree at `dest` (TASK-997).
+// fuse-overlayfs takes the entry for the file or directory at that path in a lower layer: it hides a
+// directory there, and before 1.18 it can show the content of a file there. A path that is gone does
+// nothing, as after a rename in an image of an old Podman.
+//
+// `override_stat`, which can give a file another type, needs no warning: it acts only if the root of
+// the layer has it too, and runtimes set no attribute of an image there.
+fn origin_warning(dest: &Path, origins: &BTreeMap<PathBuf, PathBuf>) -> Option<String> {
+    let there = |origin: &Path| {
+        // Not a path in the layer, so no copy-up wrote it.
+        let Some(at) = safe_join(Path::new("/"), origin) else {
+            return true;
+        };
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
+            return true;
+        };
+        let parent = open_image_dir(dest, parent).ok().flatten();
+        parent.is_some_and(|parent| matches!(stat_nofollow(&parent.dir, name, &at), Ok(Some(_))))
+    };
+    let (image, origin) = origins.iter().find(|(_, origin)| there(origin))?;
+    Some(format!(
+        "some container runtimes can show other files than the unpacked tree holds: the attribute \
+         user.fuseoverlayfs.origin of {} names {}",
+        shown(image.display(), SHOWN_MAX),
+        shown(origin.display(), SHOWN_MAX)
+    ))
+}
 
 // The warning about the AUFS directories in the final tree at `dest` (TASK-893). One line, however
 // many files and directories there are.
@@ -209,6 +244,28 @@ impl Applied {
         Ok(())
     }
 
+    // Record the `origin` of the entry at `image`, if it names another path. An entry that names
+    // its own leads on to the same path in a lower layer, so that one's record stays. Below an entry
+    // without an origin, that one's does nothing.
+    fn mark_origin(&mut self, image: &Path, origin: Option<PathBuf>) {
+        if origin
+            .as_deref()
+            .and_then(|origin| safe_join(Path::new("/"), origin))
+            .is_some_and(|origin| origin == image)
+        {
+            return;
+        }
+        self.origins.remove(image);
+        let Some(origin) = origin else {
+            return;
+        };
+        let bytes = self.origin_bytes + image.as_os_str().len() + origin.as_os_str().len();
+        if bytes <= MAX_ORIGIN_BYTES {
+            self.origin_bytes = bytes;
+            self.origins.insert(image.to_path_buf(), origin);
+        }
+    }
+
     // Record a PAX global header that `read_paths_two_ways` lets pass with a warning.
     fn mark_header(&mut self, header: &HeaderDir<'_>) -> Result<()> {
         let HeaderDir { name, dir } = *header;
@@ -239,7 +296,8 @@ impl Applied {
             )
         });
         let aufs = self.aufs_dirs.then(|| aufs_warning(dest)).flatten();
-        Ok(nodes.chain(headers).chain(aufs))
+        let origin = origin_warning(dest, &self.origins);
+        Ok(nodes.chain(headers).chain(aufs).chain(origin))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -273,8 +331,8 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from the `setid`, `dir_modes` and `nodes` records, and `path` itself
-// unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
+// Drop everything under `path` from the `setid`, `dir_modes`, `nodes` and `origins` records, and `path`
+// itself unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
 // right after `path`, and a range walk touches only them. A `retain` over the whole record per
 // whiteout would let a hostile layer make this quadratic.
 fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
@@ -297,6 +355,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     drop_under(&mut applied.setid, path, keep_self);
     drop_under(&mut applied.dir_modes, path, keep_self);
     drop_under(&mut applied.nodes, path, keep_self);
+    drop_under(&mut applied.origins, path, keep_self);
 }
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
@@ -516,6 +575,10 @@ impl Extraction<'_> {
         // The mask clears the bits on disk; remember where, so the report can say so.
         let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
+        // Linux keeps no `user.` attribute on a symlink, device or FIFO.
+        let has = kind.is_file() || kind.is_dir() || kind.is_hard_link();
+        let origin = has.then(|| fuse_origin(&self.described.borrow())).flatten();
+        applied.mark_origin(&image, origin);
         if kind.is_hard_link() {
             let (target, file) = hard_link_in_root(root, e, path, at)?;
             self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;

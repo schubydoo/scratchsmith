@@ -1868,6 +1868,91 @@ fn a_later_link_out_of_an_aufs_directory_does_not_refuse_the_names_of_a_hard_lin
     assert_eq!(report.stripped_setid, ["/tool"]);
 }
 
+// TASK-997, as measured with fuse-overlayfs 1.1.2 to 1.18: its origin acts only if it names another
+// path that the image still has.
+#[test]
+fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
+    let with = |origin: &str, entry: (tar::Header, Vec<u8>)| {
+        let key = "SCHILY.xattr.user.fuseoverlayfs.origin";
+        vec![pax(&[(key, origin)]), entry]
+    };
+    let one = |name: &str| owned(name, 0o644, 0, 0);
+    let low = || {
+        vec![
+            one("x"),
+            one("y"),
+            dir("a/"),
+            one("a/f"),
+            dir("b/"),
+            one("b/f"),
+        ]
+    };
+    let warnings = |upper: Vec<_>| report_of(vec![low(), upper]).warnings;
+    let warns = |image: &str, origin: &str| {
+        format!(
+            "some container runtimes can show other files than the unpacked tree holds: the \
+             attribute user.fuseoverlayfs.origin of \"{image}\" names \"{origin}\""
+        )
+    };
+    for (origin, entry, image) in [
+        ("y", one("x"), "/x"),
+        ("./y\0", one("x"), "/x"),
+        ("b/f", one("a/f"), "/a/f"),
+        ("b", dir("a/"), "/a"),
+        ("y", dir("a/"), "/a"),
+        (".", dir("a/"), "/a"),
+        ("../y", one("x"), "/x"),
+        ("/y", one("x"), "/x"),
+        ("y", link_to("n", "x", 0o644, 0), "/n"),
+    ] {
+        // `/y` can be a path of the image or of the host, so it is read as one of the image.
+        let shown = origin.trim_end_matches('\0');
+        assert_eq!(
+            warnings(with(origin, entry)),
+            [warns(image, shown)],
+            "{origin:?}"
+        );
+    }
+    // Its own path, one that the image lacks, none, and a symlink, which can have no such attribute.
+    for (origin, entry) in [
+        ("x", one("x")),
+        ("./a/", dir("a/")),
+        ("gone", one("x")),
+        ("x/gone", one("x")),
+        ("", one("x")),
+        ("y", symlink("x", "y")),
+    ] {
+        assert_eq!(warnings(with(origin, entry)), [""; 0], "{origin:?}");
+    }
+    assert_eq!(warnings(with(&"y/".repeat(3000), one("x"))), [""; 0]);
+    // A renamed file leaves a whiteout.
+    let mut renamed = with("x", one("new"));
+    renamed.push(one(".wh.x"));
+    assert_eq!(warnings(renamed), [""; 0]);
+    // One line for the image, and none once a later layer replaced or removed the entry.
+    let both = [with("y", one("x")), with("b", dir("a/"))].concat();
+    assert_eq!(warnings(both.clone()), [warns("/a", "b")]);
+    let after = |later| report_of(vec![low(), both.clone(), later]).warnings;
+    assert_eq!(after(vec![one("x"), one(".wh.a")]), [""; 0]);
+    assert_eq!(after(vec![one("x"), dir("a/")]), [""; 0]);
+    // An entry with its own path as origin leads on to the one below it.
+    let own = |name, entry, other| after([with(name, entry), vec![other]].concat());
+    assert_eq!(own("a", dir("a/"), one("x")), [warns("/a", "b")]);
+    assert_eq!(own("x", one("x"), dir("a/")), [warns("/x", "y")]);
+}
+
+// Past its limit the record takes no more, and nothing fails.
+#[test]
+fn the_record_of_origins_has_a_limit() {
+    let mut applied = Applied::default();
+    let long = PathBuf::from("o".repeat(4000));
+    for i in 0..2000 {
+        applied.mark_origin(Path::new(&format!("/{i}")), Some(long.clone()));
+    }
+    assert!(applied.origin_bytes <= MAX_ORIGIN_BYTES);
+    assert!((1000..1100).contains(&applied.origins.len()));
+}
+
 const LEFT_OUT: &str =
     "some container runtimes leave out whatever lies under these directories of the old AUFS storage: ";
 

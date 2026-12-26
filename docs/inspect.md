@@ -294,7 +294,9 @@ error for each one in the final image, with its path and type. It also warns abo
 [a PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
 container runtimes make a directory that the unpacked tree lacks, about
 [files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
-old image, such as `.wh..wh.plnk`, which some container runtimes leave out, and about
+old image, such as `.wh..wh.plnk`, which some container runtimes leave out, about the first
+`user.fuseoverlayfs.origin` attribute that names another path of the image, for which a container on
+fuse-overlayfs can show other files than the unpacked tree, and about
 [an image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
 that of an OCI artifact such as a Helm chart.
 

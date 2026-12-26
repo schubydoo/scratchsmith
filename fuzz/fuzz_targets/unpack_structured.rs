@@ -188,9 +188,9 @@ const ATTRIBUTES: [Attribute; 22] = [
         false,
     ),
     (&[("user.overlay.impure", "y")], false),
-    (&[("user.overlay.nlink", "U+1")], false),
+    (&[("user.fuseoverlayfs.origin", "b")], false),
     (&[("trusted.overlay.overlay.opaque", "y")], false),
-    (&[("trusted.overlay.overlay.metacopy", "")], false),
+    (&[("user.fuseoverlayfs.origin", "../b")], false),
     (&[("user.a", "trusted.overlay.opaque=y")], false),
     (&[("user.fuseoverlayfs.opaque", "x")], false),
 ];
@@ -1659,6 +1659,7 @@ fn before_the_first_run() {
     let by_path = extra(What::Symlink, 0, 0, 5);
     let by_root = extra(What::Symlink, 0, 0, 4);
     let beneath = extra(What::File, 0o10, 0, 0);
+    let origin = with(extra(What::File, 0, 17, 0));
     let cases = [
         // A hard link to a file in an AUFS directory, nodes, and a closed folder that gets a file.
         (
@@ -1708,6 +1709,8 @@ fn before_the_first_run() {
             ],
             Ok(3),
         ),
+        // The origin of fuse-overlayfs, which names the first file.
+        (vec![extra(What::File, 1, 0, 0), origin], Ok(2)),
         (vec![with(extra(What::File, 0, 0, 0))], Err(attribute)),
         // The two `metacopy` forms, and the name of fuse-overlayfs.
         (vec![with(extra(What::File, 0, 7, 0))], Err(attribute)),
