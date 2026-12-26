@@ -2448,6 +2448,21 @@ fn a_search_path_entry_that_ld_so_skips_packs_as_before_with_one_note() {
             .lines()
             .filter(|l| l.contains("ld.so does not search this entry"))
             .collect();
+        // TASK-783. `graph` prints the same line on stderr, and its report is as before.
+        for format in ["text", "json"] {
+            let graph = Command::new(bin)
+                .args(["graph", "--format", format, &p("app/app")])
+                .output()
+                .expect("run");
+            let (out, err) = (
+                String::from_utf8_lossy(&graph.stdout),
+                String::from_utf8_lossy(&graph.stderr),
+            );
+            assert!(graph.status.success(), "{dtags} {entry:?}: {err}");
+            let printed: Vec<&str> = err.lines().collect();
+            assert_eq!(printed, notes, "{dtags} {entry:?} {format}");
+            assert!(!out.contains("does not search"), "{dtags} {entry:?}: {out}");
+        }
         match note {
             None => assert!(notes.is_empty(), "{dtags} {entry:?}: {stderr}"),
             Some(start) => {
@@ -3110,9 +3125,10 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             graphs.push(vec!["graph", "--sysroot", root.to_str().unwrap(), app]);
         }
         for args in graphs {
-            let (text, _) = run(&args);
+            let (text, err) = run(&args);
             let line = format!("\nwarning: {}\n", of_pack[0]);
             assert!(text.ends_with(&line), "{args:?}: {text}");
+            assert!(!err.contains(of_pack[0]), "{args:?}: twice: {err}");
             let (json, _) = run(&[&args[..], &["--format", "json"]].concat());
             let report: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");

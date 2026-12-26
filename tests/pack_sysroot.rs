@@ -1532,6 +1532,17 @@ fn a_library_in_the_root_leads_to_no_file_outside_that_only_it_names() {
         at.path("root/usr/lib/libh.so")
     );
     at.warns(&warning, Some(0));
+    // TASK-1017. An absolute entry is read under the root, so only the way that the text names works.
+    let way = "add its directory to the RUNPATH of";
+    let (_, graph) = at.run(&["graph", &at.path("work/prog")]);
+    let named = format!("{way} {} as a path from `$ORIGIN`,", at.path("work/prog"));
+    assert!(graph.contains(&named), "{graph}");
+    let absolute = format!("$ORIGIN:{}", at.path("host"));
+    at.program(&absolute, &["root/opt/lib/libs.so"]);
+    at.warns(&warning, Some(0));
+    at.program("$ORIGIN:$ORIGIN/../host", &["root/opt/lib/libs.so"]);
+    at.check(Some(&at.path("host/libh.so")), "the way that the text names");
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
     // The copy needs a library that the host's file does not.
     at.library("root/opt/none/libgone.so", "libgone.so", "/none", &["f.c"]);
     let needs = ["f.c", "root/opt/none/libgone.so"];

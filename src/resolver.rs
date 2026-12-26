@@ -929,12 +929,12 @@ pub struct Resolution {
     pub hints: Vec<String>,
     /// A search-path entry that a library resolved through but ld.so does not search, one
     /// line each. The image still loads the library through its ld.so.cache, so nothing here
-    /// changes what resolves or stages. `pack` prints them with `print_notes`.
+    /// changes what resolves or stages. Callers print them with `print_notes`.
     pub notes: Vec<String>,
     /// A staged library of another ELF class or machine than the binary, one line each. ld.so will
     /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
-    /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
-    /// and stages the library as it did before. `graph` lists them in its report. Also, if only the
+    /// file of the name, and refuses it or can crash on it. `pack` prints them with
+    /// `print_arch_warnings`, and stages the library as it did before. `graph` lists them in its report. Also, if only the
     /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
     /// or the file that it meets and that is refused. For musl, also those of
     /// `MuslWalk::opened_in`. For glibc, also each file outside the `--sysroot` root that `Outside`
@@ -1401,6 +1401,10 @@ impl Resolution {
         for n in &self.notes {
             crate::stderr::line(format_args!("note: {n}"));
         }
+    }
+
+    /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead.
+    pub fn print_arch_warnings(&self) {
         for w in &self.arch_warnings {
             crate::stderr::line(format_args!("warning: {w}"));
         }
@@ -2710,7 +2714,7 @@ fn lost_in_order(miss: &DepEdge) -> String {
     let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
     format!(
         "{from} needs `{name}`, which the loader's search can fail to find. So the image holds the \
-         libraries that one search for the program and each --include library together finds. The \
+         libraries that a search for the program and all --include libraries together finds. The \
          program can load another copy of a library than the loader's search leads to, or fail to \
          start or to open an --include library. Put a copy of `{name}` in a directory that the \
          loader searches for what {from} needs"
@@ -3479,7 +3483,7 @@ impl Refused {
             "{from} needs `{name}`, and its own search path leads to {}, outside the --sysroot \
              root.{taken} A library in the root can take a file outside it only from a directory that {} or \
              another file outside the root searches or names in a path. If you want that file, add \
-             its directory to the RUNPATH of {1}, or {or}.",
+             its directory to the RUNPATH of {1} as a path from `$ORIGIN`, or {or}.",
             printable(&self.at),
             printable(program)
         )
