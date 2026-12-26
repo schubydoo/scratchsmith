@@ -536,3 +536,78 @@ fn the_long_platform_string_of_a_match_is_held_once() {
     );
     assert!(rss < BOUND_KIB, "peak RSS {rss} KiB, bound {BOUND_KIB} KiB");
 }
+
+// An archive for `--platform linux/amd64`: one plain image, and beside it 24 blobs that `blob` makes, one
+// at a time, as in `write_long_variants`. With `matches`, the index gives them that platform too.
+fn write_large_manifests(archive: &Path, matches: bool, blob: impl Fn(usize, &str) -> String) {
+    let mut ar = tar::Builder::new(std::io::BufWriter::new(
+        std::fs::File::create(archive).unwrap(),
+    ));
+    let mut add = |name: &str, bytes: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(bytes.len() as u64);
+        h.set_mode(0o644);
+        ar.append_data(&mut h, name, bytes).unwrap();
+        name.replace("blobs/sha256/", "sha256:")
+    };
+    let mut add_blob = |bytes: &[u8]| add(&format!("blobs/sha256/{}", digest_of(bytes)), bytes);
+    let layer = add_blob(&layer_of("f", 1, Vec::new()));
+    let config = add_blob(&config_of(&layer["sha256:".len()..]).1);
+    let media = "application/vnd.oci.image.layer.v1.tar";
+    let image = format!(
+        r#""config":{{"digest":"{config}"}},"layers":[{{"mediaType":"{media}","digest":"{layer}"}}]"#
+    );
+    let platform = serde_json::json!({ "os": "linux", "architecture": "amd64" });
+    let mut listed = Vec::new();
+    for n in 0..=24 {
+        let bytes = if n == 0 {
+            format!("{{{image}}}")
+        } else {
+            blob(n, &image)
+        };
+        let mut descriptor = serde_json::json!({ "digest": add_blob(bytes.as_bytes()) });
+        if n == 0 || matches {
+            descriptor["platform"] = platform.clone();
+        }
+        listed.push(descriptor);
+    }
+    let index = serde_json::json!({ "manifests": listed });
+    add("index.json", &serde_json::to_vec(&index).unwrap());
+    ar.into_inner().unwrap().flush().unwrap();
+}
+
+// `--platform` parses the image indexes that index.json names one at a time, and of the manifests that
+// match, it keeps one. Each takes far more memory parsed than in the archive.
+#[test]
+fn many_nested_indexes_or_matches_are_not_held_in_memory() {
+    let tmp = scratch();
+    // Each is absent and for another platform, so it is skipped.
+    let absent = format!(
+        r#"{{"digest":"sha256:{}","platform":{{"os":"linux","architecture":"s390x"}}}}"#,
+        "0".repeat(64)
+    );
+    let nested = |n: usize, _: &str| {
+        let children = format!("{absent},").repeat(4_000);
+        format!(r#"{{"n":{n},"manifests":[{children}{absent}]}}"#)
+    };
+    let matching = |n: usize, image: &str| {
+        let zeros = "0,".repeat(100_000);
+        format!(r#"{{"n":{n},{image},"zeros":[{zeros}0]}}"#)
+    };
+    write_large_manifests(&tmp.path().join("nested"), false, nested);
+    write_large_manifests(&tmp.path().join("matching"), true, matching);
+    for (name, want) in [("nested", 0), ("matching", 1)] {
+        let archive = tmp.path().join(name);
+        let dest = tmp.path().join("out");
+        let args = [
+            "--platform",
+            "linux/amd64",
+            archive.to_str().unwrap(),
+            dest.to_str().unwrap(),
+        ];
+        let (rss, code, stderr) = measured_unpack(&args, tmp.path(), &[]);
+        assert_eq!(code, want, "{name}: {stderr}");
+        assert!(want == 0 || stderr.contains("25 images in the archive match"));
+        assert!(rss < RSS_BOUND_KIB, "{name}: peak RSS {rss} KiB");
+    }
+}

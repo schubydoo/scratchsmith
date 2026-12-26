@@ -188,8 +188,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
 - Findings that your own grype configuration ignores.
-- Packages in a damaged archive. The report has a warning if grype
-  [reports that it cannot read it](#files-that-syft-and-grype-copy-to-tmpdir).
+- Packages in a damaged archive, package database, kernel module or GGUF file. The report warns if
+  grype [logs that it cannot read it](#files-that-syft-and-grype-copy-to-tmpdir).
 
 ## Scan for vulnerabilities
 
@@ -210,19 +210,21 @@ image there, such as the package database of an RPM system. They leave out a fil
 and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
 tree and 16 MiB.
 
-It also looks in their log for a file that they could not unpack or copy there, because of the room
-or for any other reason, such as a missing or read-only `$TMPDIR`. If grype left out such a file, a
-pack with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
-For syft it is always a warning, because only grype decides the gate.
+It also looks in their log for a file that they could not unpack or copy there, or read back, because of
+the room or for any other reason, such as a missing or read-only `$TMPDIR`. If grype left out such a
+file, a pack with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning
+instead. For syft it is always a warning, because only grype decides the gate.
 
-Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
-report has a warning, and the gate does not fail.
+Both tools also leave out packages in a damaged archive, RPM database, kernel module or GGUF file. If
+they log that they cannot read it, the report has a warning, and the gate does not fail.
 
 The log of the current syft and grype does not show a failed copy of a Nix database
 (`nix/var/nix/db/db.sqlite`, in any directory of the image). So a pack with `--scan-fail-on`
 [exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
-grype starts if the database is larger than the room in `$TMPDIR`. Without a gate, only the warning on
-standard error tells you.
+grype starts if the database is larger than the room in `$TMPDIR`, or if nothing can be written there.
+If a tool finds no Nix package, `pack` lets it read the databases once more. For grype, the gate also
+fails if `pack` cannot copy a database for that run, or if the run finds packages, fails or loses a file.
+Else the report only warns.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
@@ -235,8 +237,8 @@ module that syft downloads for its license.
 The pack cannot see a loss in these cases:
 
 - Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
-- The copy of a Nix database fails for another reason than the free room.
 - A damaged archive still reads as a valid one, as some jars that are cut short do.
+- A Nix database is lost in both runs for lack of room.
 
 ### Files without owner read access
 
@@ -297,6 +299,8 @@ With `--scan` or `--scan-fail-on`, these limits can fail the pack:
 - In YAML, write the key once, on a line of its own at the top level, such as `fail-on-severity: high`. If
   `pack` finds the key in another form, or cannot read the file, it exits `1`. It does not see a key
   written with escapes.
+- If grype started in that directory and can read a configuration that is new there when it ends, the gate
+  [fails](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image).
 - The last column also holds for a file that grype could miss
   [behind a kept link](#links-in-the-sbom-and-the-scan). To fail on such a file too, pass `--scan-fail-on`.
 
@@ -429,6 +433,8 @@ Each entry names one package and the files in the image that it owns:
 - On a dpkg host, a file whose host path contains `*`, `?`, `[` or `\` is not in the list.
   `dpkg-query` reads those characters as a pattern, so scratchsmith does not ask about that
   path, and it prints a warning that names the file.
+- If `dpkg-query` gives no usable name or architecture for an owner, or a name with a character such as
+  `_`, the pack warns, with the same exit code. The list, the SBOM and the scan then miss that package.
 - Scratchsmith asks which package owns the path. It does not compare the file's contents with
   the package's. If a file on the host was replaced by hand, the report still names the package.
 
@@ -437,7 +443,7 @@ The `packages` field is always in the JSON report. Its value tells you what scra
 | Value | Meaning |
 |---|---|
 | A list with entries | The host named these owners |
-| An empty list | The host was asked, and no package owns a bundled file |
+| An empty list | The host was asked, and no package owns a bundled file, or a warning names the owner that is left out |
 | `null` | Not reported: the `report` output is off, the host has no dpkg or rpm database, or the lookup failed |
 
 </details>
@@ -459,7 +465,7 @@ The records depend on the package manager of the build host, or of the root with
 | Host | Records |
 |---|---|
 | dpkg (Debian, Ubuntu and their relatives) | One text file for each package, under `/var/lib/dpkg/status.d/` |
-| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the host's database path |
+| rpm (Fedora, RHEL and their relatives) | One rpm database that holds only the owning packages, at the path that this host's `rpm` uses. With `--sysroot`, it is at `/var/lib/rpm` unless that path is `/usr/lib/sysimage/rpm` |
 
 - With `sbom`, those files are in the staged tree only while the SBOM and the scan run. The
   image does not contain them.
@@ -505,6 +511,10 @@ The records depend on the package manager of the build host, or of the root with
   `sbom` or `image` that you set then fails the pack, and the error says which output to
   remove. The default `sbom` leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.
+- A link or a file in place of `/etc` or of a parent directory of the rpm records also fails the default.
+  With `--sysroot`, the default gives that warning instead if the root's database is at another path than
+  this host's `rpm` uses. For the rpm records, it also does if the host's path is neither `/var/lib/rpm`
+  nor `/usr/lib/sysimage/rpm`, as on Ubuntu.
 
 </details>
 

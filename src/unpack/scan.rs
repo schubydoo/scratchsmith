@@ -111,8 +111,11 @@ pub(super) struct LayerEntry {
 pub(super) struct Entries {
     bytes: Vec<u8>,
     list: Vec<LayerEntry>,
-    // An entry lies beneath a file or link of the layer, so it can land anywhere.
-    through_link: bool,
+    // The first in the tar of the entries that lie beneath a file or link of the layer, so can land
+    // anywhere. This and `loose` are places in `list`.
+    through_link: Option<u32>,
+    // The entries in a directory that has no entry before them.
+    loose: Vec<u32>,
 }
 
 impl Entries {
@@ -147,35 +150,46 @@ impl Entries {
         self.find_gaps();
     }
 
-    // Set `gaps` and `through_link`. What lies beneath a path comes right after it, so `above` holds
-    // the entries above the one at hand.
+    // Set `gaps`, `through_link` and `loose`. What lies beneath a path comes right after it, so `above`
+    // holds the entries above the one at hand, each with whether what lies beneath it lies beneath a file
+    // or link.
     fn find_gaps(&mut self) {
         let Self {
             bytes,
             list,
             through_link,
+            loose,
         } = self;
-        let mut above: Vec<usize> = Vec::new();
+        let mut above: Vec<(usize, bool)> = Vec::new();
         let mut last: &[u8] = b"";
         for at in 0..list.len() {
             let path = path_in(bytes, &list[at]);
             let shared = shared_len(last, path);
             last = path;
             let holds = |end: usize| end <= shared && end < path.len() && ends_part(path, end);
-            while above.pop_if(|up| !holds(list[*up].len as usize)).is_some() {}
-            if let Some(up) = above.last().map(|up| &list[*up]) {
-                *through_link |= !up.dir;
-                let parent = path.iter().rposition(|&byte| byte == b'/');
-                if parent != Some(up.len as usize) || up.first > list[at].first {
-                    // Above one that is set, all are.
-                    for up in above.iter().rev() {
-                        if std::mem::replace(&mut list[*up].gaps, true) {
-                            break;
-                        }
+            while above
+                .pop_if(|(up, _)| !holds(list[*up].len as usize))
+                .is_some()
+            {}
+            let parent = path.iter().rposition(|&byte| byte == b'/');
+            let through = above.last().is_some_and(|(_, through)| *through);
+            let up = above.last().map(|(up, _)| &list[*up]);
+            let place = u32::try_from(at).unwrap_or(u32::MAX);
+            let first = list[at].first;
+            if through && through_link.is_none_or(|known| first < list[known as usize].first) {
+                *through_link = Some(place);
+            }
+            let whole = up.is_some_and(|up| parent == Some(up.len as usize) && up.first < first);
+            if parent.is_some() && !whole {
+                loose.push(place);
+                // Above one that is set, all are.
+                for (up, _) in above.iter().rev() {
+                    if std::mem::replace(&mut list[*up].gaps, true) {
+                        break;
                     }
                 }
             }
-            above.push(at);
+            above.push((at, through || !list[at].dir));
         }
     }
 
@@ -200,6 +214,13 @@ fn path_in<'a>(bytes: &'a [u8], entry: &LayerEntry) -> &'a [u8] {
 
 fn as_path(bytes: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(bytes))
+}
+
+// Whether a marker is an opaque one, which clears its directory.
+pub(super) fn is_opaque(marker: &Path) -> bool {
+    marker
+        .file_name()
+        .is_some_and(|name| name == ".wh..wh..opq")
 }
 
 // A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too
@@ -604,17 +625,18 @@ fn global_names_two_ways<'a>(
 //   layer's own link is refused later, by the walk that makes its parent (TASK-430).
 // - A PAX global header whose name a runtime acts on (`global_names_two_ways`). Returned are those
 //   that only get a warning.
-// Also returned are the count of `entries_two_ways` and the markers to honor. The others lie beneath a
-// link or file that this layer replaces before them. They delete nothing, and the link is still there
-// when the markers are honored, so to honor one would delete what the link leads to. A marker beneath
-// such a link is refused if its directory, or one beneath it, has no entry before what lies in it, or
-// an entry goes through a file or link of the layer: one runtime can then delete a file of this layer
-// that another keeps. We know of no tool that leaves out a directory when it writes a tree as a layer.
+// The markers in `honored` can delete something. The others lie beneath a path that is absent in the
+// layers below, or a file there, or beneath a link or file that this layer replaces before them. That
+// link is still there when the markers are honored, so to honor one would delete what the link leads to.
+// A marker beneath such a link is refused if its directory, or one beneath it, has no entry before what
+// lies in it, or an entry goes through a file or link of the layer: one runtime can then delete a file
+// of this layer that another keeps. Elsewhere that only gets a warning (`runtimes_differ`). We know of
+// no tool that leaves out a directory when it writes a tree as a layer.
 pub(super) fn read_paths_two_ways<'a>(
     dest: &'a Path,
     scan: &'a LayerScan,
     markers: &'a [PathBuf],
-) -> Result<(Vec<HeaderDir<'a>>, u64, Vec<&'a Path>)> {
+) -> Result<LayerPlan<'a>> {
     let marker_bytes = |marker: &'a PathBuf| marker.as_os_str().as_bytes();
     // The markers by path, so that each shares the most with the one before it.
     let mut by_path: Vec<usize> = (0..markers.len()).collect();
@@ -633,33 +655,187 @@ pub(super) fn read_paths_two_ways<'a>(
     };
     // The error names the marker that comes first in the tar.
     let mut refused: Option<(usize, anyhow::Error)> = None;
-    let mut honored = vec![true; markers.len()];
+    let mut honored = vec![false; markers.len()];
+    let mut marker_dirs: Vec<MarkerDir> = Vec::new();
+    let (mut marker_dirs_new, mut shared_dirs_new) = (0, 0);
+    let opaque = opaque_dirs(markers);
+    let mut differs = runtimes_differ(scan, markers, &opaque);
     for at in by_path {
         if refused.as_ref().is_none_or(|(first, _)| at < *first) {
             let before = scan.entries_before[at];
-            match marker_two_ways(&markers[at], before, &scan.entries, &mut lower) {
-                Ok(deletes) => honored[at] = deletes,
-                Err(err) => refused = Some((at, err)),
+            let last = marker_dirs.last().map_or(Path::new(""), |last| last.dir);
+            let entries = &scan.entries;
+            let found = marker_two_ways(&markers[at], before, entries, &mut lower, &opaque, last);
+            let new = match found {
+                Ok((deletes, new)) => {
+                    honored[at] = deletes;
+                    new
+                }
+                Err(err) => {
+                    refused = Some((at, err));
+                    None
+                }
+            };
+            let Some(new) = new else { continue };
+            differs = differs.or_else(|| new.differs(at, markers));
+            marker_dirs_new += new.alone;
+            shared_dirs_new += new.shared;
+            if last != new.dir {
+                marker_dirs.push(new);
             }
         }
     }
     if let Some((_, err)) = refused {
         return Err(err);
     }
-    let dirs = entries_two_ways(&scan.entries, &mut lower)?;
+    let sure_to_make = entries_two_ways(&scan.entries, &mut lower)?;
     let honored = markers.iter().zip(honored);
     let honored = honored.filter_map(|(path, honor)| honor.then_some(path.as_path()));
-    Ok((made, dirs, honored.collect()))
+    Ok(LayerPlan {
+        headers: made,
+        sure_to_make,
+        honored: honored.collect(),
+        marker_dirs,
+        marker_dirs_new,
+        shared_dirs_new,
+        differs,
+    })
 }
 
-// The part of `read_paths_two_ways` for one marker, with `before` entries before it in the tar. It
-// returns whether the marker can delete anything.
-fn marker_two_ways<'a>(
-    marker: &'a Path,
-    before: u32,
-    entries: &'a Entries,
-    lower: &mut LowerAbove<'a>,
-) -> Result<bool> {
+// What `read_paths_two_ways` found in a layer that it does not refuse.
+#[derive(Debug)]
+pub(super) struct LayerPlan<'a> {
+    // The PAX global headers that only get a warning.
+    pub(super) headers: Vec<HeaderDir<'a>>,
+    // The count of `entries_two_ways`.
+    pub(super) sure_to_make: u64,
+    // The markers that can delete something, in the order of the tar.
+    pub(super) honored: Vec<&'a Path>,
+    pub(super) marker_dirs: Vec<MarkerDir<'a>>,
+    // How many directories only `marker_dirs` make, each counted once.
+    pub(super) marker_dirs_new: u64,
+    // How many they make that entries of the layer lie in, but that have no entry of their own, each
+    // counted once. The entries then find them, so do not count them.
+    pub(super) shared_dirs_new: u64,
+    // Why runtimes can show different files for the layer.
+    pub(super) differs: Option<String>,
+}
+
+// A marker's directory that this layer has no entry in or for, and that the layers below lack or have as
+// a file, or an opaque marker clears. Runtimes make it (TASK-1016).
+#[derive(Debug)]
+pub(super) struct MarkerDir<'a> {
+    pub(super) dir: &'a Path,
+    // Where its first part ends that nothing else makes.
+    pub(super) from: usize,
+    // Where the part ends that is a file in the layers below, if one is. A directory replaces it, as in
+    // overlay storage.
+    file: Option<usize>,
+    // The last opaque marker of a directory above it, by its place among the markers.
+    cleared_by: Option<usize>,
+    // What `LayerPlan::marker_dirs_new` and `shared_dirs_new` count of its parts, without those that the
+    // directory before it in the list has too.
+    alone: u64,
+    shared: u64,
+}
+
+impl MarkerDir<'_> {
+    // Whether that file stays if this directory cannot be made: no entry of the layer is there.
+    pub(super) fn keeps_file(&self) -> bool {
+        self.file == Some(self.from)
+    }
+
+    // The path of that file.
+    pub(super) fn over(&self) -> Option<&Path> {
+        self.file
+            .map(|end| as_path(&self.dir.as_os_str().as_bytes()[..end]))
+    }
+
+    // Why a runtime that applies a layer file by file can lack this directory, if it can. `at` is the
+    // place of its marker.
+    fn differs(&self, at: usize, markers: &[PathBuf]) -> Option<String> {
+        let marker = shown(markers[at].display(), SHOWN_MAX);
+        if let Some(opaque) = self.cleared_by.filter(|opaque| *opaque > at) {
+            let opaque = shown(markers[opaque].display(), SHOWN_MAX);
+            return Some(format!(
+                "the whiteout {opaque} comes after {marker}, whose directory has no entry"
+            ));
+        }
+        (self.file == Some(self.from) && is_opaque(&markers[at]))
+            .then(|| format!("the opaque whiteout {marker} lies beneath a file of a lower layer"))
+    }
+}
+
+// The directory of each opaque marker, with the place of that marker, sorted. The last marker of a
+// directory comes first.
+fn opaque_dirs(markers: &[PathBuf]) -> Vec<(&[u8], usize)> {
+    let dir = |marker: &Path| marker.parent().map_or(0, |dir| dir.as_os_str().len());
+    let mut opaque: Vec<(&[u8], usize)> = markers
+        .iter()
+        .enumerate()
+        .filter(|(_, marker)| is_opaque(marker))
+        .map(|(at, marker)| (&marker.as_os_str().as_bytes()[..dir(marker)], at))
+        .collect();
+    opaque.sort_unstable_by(|a, b| path_order(a.0, b.0).then(b.1.cmp(&a.1)));
+    opaque
+}
+
+// Why runtimes can show different files for a layer whose markers come after some entries, or `None`
+// (TASK-1016). A runtime that applies a layer file by file knows an entry only by its path as written.
+// So its opaque marker deletes a directory beneath its own that has no entry before the file in it, with
+// all in it, and any marker can delete what an earlier entry wrote through a link of the layer. Overlay
+// storage keeps both, as unpack does.
+fn runtimes_differ(
+    scan: &LayerScan,
+    markers: &[PathBuf],
+    opaque: &[(&[u8], usize)],
+) -> Option<String> {
+    let entries = &scan.entries;
+    let about = |marker: &Path, entry: &LayerEntry, why: &str| {
+        let marker = shown(marker.display(), SHOWN_MAX);
+        let entry = shown(as_path(entries.path(entry)).display(), SHOWN_MAX);
+        Some(format!("the whiteout {marker} comes after {entry}, {why}"))
+    };
+    if let Some(entry) = entries.through_link.map(|at| &entries.list[at as usize]) {
+        // The count before each marker only grows.
+        let at = scan.entries_before.partition_point(|n| *n <= entry.first);
+        if let Some(marker) = markers.get(at) {
+            return about(
+                marker,
+                entry,
+                "which lies beneath a file or link of the same layer",
+            );
+        }
+    }
+    if opaque.is_empty() {
+        return None;
+    }
+    for entry in entries.loose.iter().map(|at| &entries.list[*at as usize]) {
+        let path = entries.path(entry);
+        let mut marked = Beneath::new(opaque, |marker| marker.0);
+        // The marker in the entry's own directory keeps the entry.
+        let parent = path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+        for end in ends_above(&path[..parent]) {
+            marked.enter(&path[..end]);
+            if marked.is_empty() {
+                break;
+            }
+            if let Some((_, at)) = marked.here() {
+                if scan.entries_before[*at] > entry.first {
+                    return about(
+                        &markers[*at],
+                        entry,
+                        "whose directory has no entry before it",
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
+// What a marker's name says after its `.wh.`. Refused is a marker that runtimes do not all read as one.
+fn named_by(marker: &Path) -> Result<&[u8]> {
     let shown_marker = || shown(marker.display(), SHOWN_MAX);
     let parent = marker.parent().unwrap_or(Path::new(""));
     let name = marker.file_name().map_or(&b""[..], |n| n.as_bytes());
@@ -678,7 +854,24 @@ fn marker_two_ways<'a>(
             shown_marker()
         );
     }
-    if name != b".wh..wh..opq" {
+    Ok(stripped)
+}
+
+// The part of `read_paths_two_ways` for one marker, with `before` entries before it in the tar. It
+// returns whether the marker can delete anything, and its directory if unpack has to make it. `last` is the
+// directory that it returned last.
+fn marker_two_ways<'a>(
+    marker: &'a Path,
+    before: u32,
+    entries: &'a Entries,
+    lower: &mut LowerAbove<'a>,
+    opaque: &[(&'a [u8], usize)],
+    last: &Path,
+) -> Result<(bool, Option<MarkerDir<'a>>)> {
+    let shown_marker = || shown(marker.display(), SHOWN_MAX);
+    let parent = marker.parent().unwrap_or(Path::new(""));
+    let stripped = named_by(marker)?;
+    if !is_opaque(marker) {
         let target = parent.join(OsStr::from_bytes(stripped));
         let mut held = entries.all();
         held.enter(target.as_os_str().as_bytes());
@@ -694,6 +887,13 @@ fn marker_two_ways<'a>(
     lower.follow(bytes);
     let mut held = entries.all();
     let mut replaced = None;
+    // Whether the last part so far is a directory in the layers below.
+    let mut lower_dir = true;
+    let (mut file, mut new_from, mut cleared_by) = (None, None, None);
+    let mut cleared = Beneath::new(opaque, |dir| dir.0);
+    let (mut alone, mut shared) = (0, 0);
+    let last = last.as_os_str().as_bytes();
+    let counted = shared_len(last, bytes);
     for (depth, end) in ends_above(bytes).enumerate() {
         let part = as_path(&bytes[..end]);
         held.enter(&bytes[..end]);
@@ -705,15 +905,30 @@ fn marker_two_ways<'a>(
                 shown(part.display(), SHOWN_MAX)
             );
         }
-        if replaced.is_some() {
-            continue;
+        // Beneath what the layer replaced with a directory lies nothing of the layers below.
+        let below = replaced.map_or_else(|| lower.at(depth, end), |_| Lower::Absent);
+        lower_dir = !matches!(below, Lower::Other | Lower::Absent);
+        if below == Lower::Other {
+            file = Some(end);
         }
-        // The layer put a directory there, since any other entry was refused above. So nothing of the
-        // layers below lies beneath it.
-        let below = lower.at(depth, end);
+        if !lower_dir || cleared_by.is_some() {
+            let new = u64::from(end > counted || !ends_part(last, end));
+            if held.is_empty() {
+                new_from.get_or_insert(end);
+                alone += new;
+            } else if held.here().is_none() {
+                shared += new;
+            }
+        }
+        cleared.enter(&bytes[..end]);
+        // Only of a directory above the marker's own.
+        if end < parent.as_os_str().len() {
+            cleared_by = cleared_by.max(cleared.here().map(|(_, at)| *at));
+        }
         if matches!(below, Lower::Link | Lower::Other)
             && held.here().is_some_and(|e| e.first < before)
         {
+            // By a directory, since any other entry was refused above.
             replaced = Some((part, below));
         } else if below == Lower::Link {
             bail!(
@@ -724,26 +939,29 @@ fn marker_two_ways<'a>(
             );
         }
     }
-    let Some((part, below)) = replaced else {
-        return Ok(true);
-    };
-    // `held` is now at the marker's own directory.
-    let whole = held.here().is_some_and(|e| e.first < before && !e.gaps);
-    if !whole || entries.through_link {
-        // Beneath a lower file is nothing to delete, and no link that could lead elsewhere. So
-        // the layer is handled as in 2.7.5: it unpacks, or fails with "Not a directory".
-        if below == Lower::Other {
-            return Ok(true);
+    if let Some((part, Lower::Link)) = replaced {
+        // `held` is now at the marker's own directory.
+        let whole = held.here().is_some_and(|e| e.first < before && !e.gaps);
+        if !whole || entries.through_link.is_some() {
+            bail!(
+                "refusing whiteout {}: the same layer replaces {} with a directory, but has no \
+                 earlier entry for each directory there, or has an entry beneath a file or link of \
+                 its own, so container runtimes can place it another way",
+                shown_marker(),
+                shown(part.display(), SHOWN_MAX)
+            );
         }
-        bail!(
-            "refusing whiteout {}: the same layer replaces {} with a directory, but has no earlier \
-             entry for each directory there, or has an entry beneath a file or link of its own, \
-             so container runtimes can place it another way",
-            shown_marker(),
-            shown(part.display(), SHOWN_MAX)
-        );
+        return Ok((false, None));
     }
-    Ok(false)
+    let new = new_from.map(|from| MarkerDir {
+        dir: parent,
+        from,
+        file,
+        cleared_by,
+        alone,
+        shared,
+    });
+    Ok((lower_dir, new))
 }
 
 // The part of `read_paths_two_ways` for the entries. It returns a number of files and directories

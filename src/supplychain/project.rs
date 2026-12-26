@@ -99,6 +99,14 @@ pub(super) fn refuse_in_place_of(tree: &OsStr, dir: &Path) -> Result<()> {
     );
 }
 
+/// Whether `dir`, the directory where `tool` ran, now holds an entry that it could read as its
+/// configuration, or in place of `tree`, the whole argument of an old grype. It held none when the tool
+/// started. Narrower than [`keeps_out`], because the tool can make other entries itself.
+pub(super) fn came(tool: &str, tree: Option<&OsStr>, dir: &Path) -> bool {
+    let replaced = tree.is_some_and(|tree| std::fs::symlink_metadata(dir.join(tree)).is_ok());
+    replaced || !unread_configuration(tool, dir).is_empty()
+}
+
 /// A warning for each tool that runs and does not read a configuration in the working directory, or
 /// does not start there for another reason, and the `fail-on-severity` of grype in it. That is an error
 /// when a file names the key in a form that is not read, or cannot be read.
