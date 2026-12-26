@@ -918,6 +918,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-package-lookup-or-os-release-past-its-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot package lookup or os-release past its limit
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1943,6 +1954,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-package-lookup-or-os-release-past-its-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot package lookup or os-release past its limit
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2606,6 +2628,7 @@ part that changed.</p>
 the new one, as in "since 2.6.0".</p>
 <ul>
 <li>Changed in 2.7.6:<ul>
+<li><a href="#sysroot-package-lookup-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit</a></li>
 <li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a>:
   a directory or link of another user in the place of one that the pack just made</li>
 </ul>
@@ -3138,6 +3161,27 @@ refusal, pack with <code>--packages none</code>. dpkg and rpm write readable, re
 distro image takes tens of megabytes, so no working image depends on a refused one.
 <a href="../platforms/#packages-from-the-database-of-the-root">Packages from the database of the root</a> has the
 details.</p>
+</details>
+<details id="sysroot-package-lookup-past-its-limit">
+<summary>
+<h3 id="a-sysroot-package-lookup-or-os-release-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit<a class="headerlink" href="#a-sysroot-package-lookup-or-os-release-past-its-limit" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Through 2.7.5, <code>--packages</code> with <code>--sysroot</code> had no limit. So a crafted package database under the root
+could hold the pack forever, and an <code>os-release</code> of any size was read into memory and copied to the image.</p>
+<p>Now the lookup has these limits:</p>
+<ul>
+<li>5 minutes for the whole lookup, and 5 minutes for the <code>rpmdb --importdb</code> that then writes the records</li>
+<li>256 MiB of memory for the data of <code>rpm</code> or <code>rpmdb</code>, and 2 GiB for <code>dpkg-query</code></li>
+<li>32 MiB of output from one run of <code>rpm</code> or <code>dpkg-query</code>, and 256 MiB of package headers that
+  scratchsmith keeps from <code>rpmdb</code></li>
+<li>1 MiB for the root's <code>os-release</code></li>
+</ul>
+<p>Past a limit, an explicit <code>sbom</code> or <code>image</code> in <code>--packages</code> (or the <code>packages</code> key) fails the pack with
+exit <code>1</code>. Before, the pack did not end, or it exited <code>0</code>. The default and <code>report</code> warn, and the exit
+code stays <code>0</code>. To go around a limit, pack with <code>--packages none</code>.</p>
+<p>A valid root reaches a limit only with a far larger database than usual, or with an <code>os-release</code> far over
+the usual 1 KiB: a lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds. A lookup
+in the host's own database has no limit.</p>
 </details>
 <h2 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h2>
 <p>These cases are about <code>--smoke</code>, about <code>--deny</code> and <code>--require</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or

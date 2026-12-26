@@ -1956,6 +1956,9 @@ happens without one depends on what you asked for:</p>
   one because it does not know the format, the lookup fails. The default and <code>report</code> then warn, and
   an explicit <code>sbom</code> or <code>image</code> fails as above.</li>
 <li><code>rpm</code> reads some damaged databases as empty, with no error. An empty database counts as none.</li>
+<li>The pack also warns, with the same exit code, if <code>rpm</code> gives no usable answer for a file, gives no
+  name for a package, or finds no owner for any file although it was asked about the C library.
+  Packages can then be missing from the report, the SBOM or the scan.</li>
 </ul>
 <p>If scratchsmith needs the records for one of those outputs and cannot write them, the pack
 also fails.</p>
