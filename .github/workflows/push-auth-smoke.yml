@@ -15,10 +15,10 @@ name: Push auth smoke (live GHCR)
 # never run unattended. It targets a dedicated throwaway package (`<repo>-authtest`) with
 # FIXED tags, kept separate from the real `scratchsmith` package. GITHUB_TOKEN can neither delete
 # a package nor reliably make it private, so the cleanup job deletes the whole throwaway package
-# using a separate PAT, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT with delete:packages). It is
-# a secret of the environment ghcr-cleanup, whose branch policy allows main only, so a run from
-# another branch cannot start the cleanup job. The push job refuses such a run first, so it leaves
-# no package behind. Without the secret the cleanup job warns and skips, and the package must be
+# using a separate PAT, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT with delete:packages). Store
+# it in the environment ghcr-cleanup, whose branch policy allows main only, and never as a repository
+# secret, which a workflow on any branch can read. The push job refuses a run from another branch, so
+# it leaves no package behind. Without the secret the cleanup job warns and skips, and the package must be
 # deleted by hand. The `keep_package` input skips cleanup on purpose, so the signed
 # image stays up for manual `cosign verify` checks; delete it by hand afterwards.
 
@@ -242,8 +242,8 @@ jobs:
         run: echo "::notice::keep_package is set, so cleanup was skipped. If this run pushed $PUSH_REF or $GO_REF, they stay in GHCR. Delete the package by hand when done."
 
   # Delete the throwaway package so it doesn't linger (public) in the namespace. Runs even if the
-  # job above failed. GITHUB_TOKEN can't delete packages, so this uses a separate PAT, a secret
-  # of the environment; without it, warn and skip rather than fail the run. `keep_package` skips it.
+  # job above failed. GITHUB_TOKEN can't delete packages, so this uses a separate PAT from the
+  # environment; without it, warn and skip rather than fail the run. `keep_package` skips it.
   # A job of its own, so that no tool which the job above downloads or builds runs beside that secret.
   cleanup:
     name: delete the throwaway package

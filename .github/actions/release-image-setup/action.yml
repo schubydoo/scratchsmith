@@ -2,7 +2,7 @@ name: Release image setup
 description: >-
   Find which floating tags this release may move, download its published tarballs, check their
   signature and hashes, lay out dist/ for a Dockerfile, and install buildx, cosign and a GHCR login.
-  Shared by the `image` and `toolbox` jobs in release.yml, which repeated all of it word for word.
+  Shared by the `image` and `toolbox` jobs in release.yml.
 
 # The checkout stays in the CALLING job on purpose. A local action referenced by path only
 # exists on the runner once the repository is checked out, so it cannot check itself out.

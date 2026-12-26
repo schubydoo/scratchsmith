@@ -38,10 +38,11 @@ name: Release
 # jobs copy the same tags. If the version tag is on Docker Hub already, they fail before the
 # other tags: Docker Hub refuses the new digest of a rebuild for it.
 # The tags v2.7.6 and older hold a copy of this file without that check, so a run for one of them
-# moves the tags back, on Docker Hub too if the version tag is not there yet. Afterwards, point each
-# moved tag at its newest version again, as in `docker buildx imagetools create --tag <image>:latest
-# <image>:<version>` (<version>-toolbox for the toolbox tags). Do not re-run the newest release for
-# that: Docker Hub refuses that rebuild too.
+# moves the tags back on GHCR. Docker Hub stays as it is: it has each version from v2.7.0 on, and
+# older copies of this file have no docker-hub job. Afterwards, point each moved tag at its newest
+# version again, as in `docker buildx imagetools create --tag <image>:latest <image>:<version>`
+# (<version>-toolbox for the toolbox tags). Do not re-run the newest release for that: Docker Hub
+# refuses that rebuild too.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard Pinned-Dependencies), and the images that build the release images (BuildKit,
@@ -98,8 +99,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Release download, the check of its signature and hashes, dist/ layout, buildx, cosign and the
-      # GHCR login. Shared with the toolbox job below, which repeated every line of it.
+      # The floating tags that this release may move, its download, the check of its signature and
+      # hashes, dist/ layout, buildx, cosign and the GHCR login. Shared with the toolbox job below.
       - uses: $/.github/actions/release-image-setup
         id: setup
         with:
