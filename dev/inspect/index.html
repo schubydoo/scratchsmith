@@ -1581,13 +1581,14 @@ error for each one in the final image, with its path and type. It also warns abo
   show other files than the unpacked tree. <code>unpack</code> prints one line, also for several such attributes,
   or if the image has more of them than it can check.</li>
 <li>A whiteout that some container runtimes read in another way, so that a container can show other files. We
-  know of no tool that writes one. <code>unpack</code> keeps the files, as overlay storage does, and prints one line
-  for the image, for:<ul>
+  know of no tool that writes one. <code>unpack</code> does what overlay storage does, and prints one line for the
+  image, for:<ul>
 <li>an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
-  before it, such as <code>d/.wh..wh..opq</code> after <code>d/i/f</code> with no <code>d/i/</code> before that</li>
-<li>a whiteout after an entry that the layer puts under a link or file of its own</li>
-<li>an opaque whiteout beneath a file of a lower layer, or above the directory of an earlier whiteout that
-  has no entry</li>
+  before it, such as <code>d/.wh..wh..opq</code> after <code>d/i/f</code> with no <code>d/i/</code> before that. The entry stays.</li>
+<li>a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.</li>
+<li>an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
+  empty.</li>
+<li>an opaque whiteout beneath a file of a lower layer. A directory replaces that file.</li>
 </ul>
 </li>
 <li>Whiteouts in more absent directories than <a href="#the-limits-of-unpack">the limit</a>. <code>unpack</code> then makes none of

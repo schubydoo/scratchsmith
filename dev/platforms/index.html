@@ -1245,7 +1245,9 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
 <li>
 <p>For a glibc program, a search path entry that goes on with <code>..</code> from a file, such as
   <code>/lib/libfoo.so.1/..</code>, is skipped, as <code>ld.so</code> does. If the program's libraries cannot all be found
-  without it, <code>pack</code> and <code>graph</code> still read it as the folder of that file, with a warning.</p>
+  without it, <code>pack</code> and <code>graph</code> still read it as the folder of that file, with a warning. Through 2.7.6,
+  they always read it that way. So the image can now hold another copy of a library, and a check such as
+  <code>--deny</code> can fail for it.</p>
 </li>
 <li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it, but a program from a source is read

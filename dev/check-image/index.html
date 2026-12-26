@@ -2011,6 +2011,8 @@ example about an optional plugin that the image lacks.</p>
 image of this pack. But two programs with the same file name still share the name
 <code>scratchsmith/&lt;name&gt;:packed</code>, and it stays with the image that was loaded last. So give the files
 different names if you pack them at the same time.</p>
+<p>The engine gets <code>--pull=never</code>, so it does not ask a registry about the image. An engine too old for that
+option runs without it, and can ask one.</p>
 <p>Scratchsmith removes the container and the second name after the run, also when the run fails or when
 <a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">a signal ends scratchsmith</a>. Each
 removal can take 30 seconds, or 10 seconds after a signal. If one fails, a warning on

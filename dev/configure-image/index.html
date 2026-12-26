@@ -1657,8 +1657,9 @@ the added library needs from the first of these that works:</p>
 <li><strong>Copies that a program leads it to, but that lack a needed symbol version.</strong> <code>pack</code> then warns.</li>
 </ol>
 <p>If none of them finds every library, and no other added library brings what is missing, the pack fails.
-<code>pack</code> does not accept a copy that would fail <code>--deny</code> or <code>--require</code>, or one at whose path you add another
-file with <code>--add-file</code> or <code>--add-binary</code>.</p>
+<code>pack</code> does not accept a copy that would fail <code>--deny</code> or <code>--require</code>, one at whose path you add another
+file with <code>--add-file</code> or <code>--add-binary</code>, or one that it refuses for another reason, such as a soname with a
+<code>..</code> part.</p>
 <p>In a musl image, <code>pack</code> takes the libraries that the packed program leads the added library to, and also
 those that an <code>--add-binary</code> program leads it to. It leaves out copies of an <code>--add-binary</code> program that are not
 complete, that bring a warning, or that <code>pack</code> does not accept. If the packed program does not lead the library
