@@ -1741,8 +1741,8 @@ not by <code>$PWD</code>: they <a href="../check-image/#the-configuration-of-syf
   second time, and a tool that fails again fails the pack. There is no second run after a time limit,
   for a missing tool, or when <code>--scan-fail-on</code> or a severity limit in grype's own configuration
   refuses the tree.</li>
-<li>An entry of your own takes a name of the tree before the pack copies it, in a directory that only
-  you can change.</li>
+<li>An entry of your own takes a name of the tree before the pack copies it, in a directory that neither
+  another user nor your group can change.</li>
 </ul>
 <p>It also does so if there is too little room for:</p>
 <ul>

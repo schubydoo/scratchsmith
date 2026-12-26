@@ -1756,8 +1756,8 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code>, or as <code>pushed</code> with <code>--push-untagged</code></td>
 </tr>
 <tr>
-<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code>. With <code>--no-build</code>, <code>pack</code> prints no warning about it</td>
-<td>2.6.0</td>
+<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code></td>
+<td>2.6.0, 2.7.6 (with <code>--no-build</code>)</td>
 <td>Refused</td>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
 </tr>
@@ -1930,6 +1930,10 @@ such as when a tool cannot work on the tree there, it stages in the output direc
 user can <a href="../security-changes/#output-directory-that-changes-while-pack-runs">change the tree during the pack</a>, if the
 directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
 link on the way to it.</p>
+<p>A directory of yours that only its group can write to, as with umask <code>002</code>, does not count if a directory
+above it is yours and closed to all others, such as a home directory of mode <code>700</code>. An ACL that the
+pack can see on either one makes it count. The pack cannot see a member of the group who reaches the
+directory another way, such as through a container that mounts it.</p>
 </details>
 <details id="relative-loader-path">
 <summary>

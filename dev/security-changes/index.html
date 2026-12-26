@@ -2605,6 +2605,11 @@ part that changed.</p>
 <p>The text of a case names the last version with the old behavior, as in "Through 2.5.0", or the first with
 the new one, as in "since 2.6.0".</p>
 <ul>
+<li>Changed in 2.7.6:<ul>
+<li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a>:
+  a directory or link of another user in the place of one that the pack just made</li>
+</ul>
+</li>
 <li>Changed in 2.7.5:<ul>
 <li><a href="#an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens</a>:
   a search path entry of a musl program that <code>$ORIGIN</code> makes too long</li>
@@ -3341,7 +3346,10 @@ copies the finished tree into <code>DIR</code>. It exits <code>1</code> in these
 <li>an entry of another user is in <code>DIR</code>, or in a directory that the pack filled there</li>
 <li>another user <a href="../deprecations/#output-staged-in-place">can change <code>DIR</code></a>, and something took a name that the pack
   copies, or replaced or removed an entry of the tree before the SBOM and the scan were done</li>
+<li>another user can change <code>DIR</code>, and a directory or link that the pack just made there belongs to another
+  user (since 2.7.6)</li>
 </ul>
+<p>In the last two cases, your group counts as another user also below a closed directory.</p>
 <p><code>DIR</code> is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
 working pack depends on that.</p>
 <p>If only you can change <code>DIR</code>, the pack only warns about a replaced or removed entry. It also warns
