@@ -202,7 +202,7 @@ jobs:
       # nextest instead of `cargo test`: same gate, plus a junit.xml (the ci
       # profile in .config/nextest.toml) — the only format Codecov Test Analytics
       # ingests. Prebuilt binary via install-action.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
       # upx isn't preinstalled; without it, the --upx pack tests fail in CI.
@@ -294,7 +294,7 @@ jobs:
           rustflags: ""
           cache-shared-key: test
           cache-save-if: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
       - name: Test
@@ -332,7 +332,7 @@ jobs:
           toolchain: 1.100.1
           components: llvm-tools-preview
           rustflags: ""
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-llvm-cov
       # Enforce the line floor (baseline ~94.5%) and emit lcov. cargo-llvm-cov
@@ -384,7 +384,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-audit,cargo-deny
       - name: Audit
@@ -665,7 +665,7 @@ jobs:
       # The release's own pin, checked by sha256.
       - name: Install zig
         uses: $/.github/actions/install-zig
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-zigbuild@0.25.0
       # Debug build: the point is the link, not optimization — reuse the warm cache
@@ -995,7 +995,7 @@ jobs:
           cache: false # the action below keeps its own rustdoc cache
           rustflags: ""
           build-warnings: warn
-      - uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
+      - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
           rust-toolchain: manual # use the pinned one above, not the newest stable
 
