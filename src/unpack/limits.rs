@@ -48,6 +48,11 @@ pub(super) const MAX_LAYER_PATHS: u64 = 256 * 1024 * 1024;
 // filesystem's inodes or directory blocks (TASK-352).
 pub(super) const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
 
+// The most directories that all of an image's layers may make for whiteouts alone. No image needs more
+// than a few. Past it `unpack` makes none and warns, as an image with more unpacked before it made any
+// (TASK-1016).
+pub(super) const MAX_MARKER_DIRS: u64 = 100_000;
+
 // The most bytes of image paths that the setuid/setgid, held directory-mode, device and FIFO, hard
 // link name, AUFS file and PAX global header records may take in all, with a fixed charge for each
 // such header (TASK-351, TASK-862). The links of the archive itself are held to it too, on their

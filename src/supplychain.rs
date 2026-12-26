@@ -7,11 +7,14 @@
 
 use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
+use std::cell::OnceCell;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod project;
@@ -117,7 +120,7 @@ pub fn check_cosign_to_verify() -> Result<()> {
 }
 
 fn cosign_runs() -> Result<()> {
-    run_cosign(&["version".into()], &[], Io::Captured).map(|_| ())
+    run_cosign(&["version".into()], &[], Io::Captured, Reads::Nothing).map(|_| ())
 }
 
 // cosign reads each option that its command line does not set from `COSIGN_<OPTION>`. These would make
@@ -141,7 +144,7 @@ const NOT_FOR_SIGN: [&str; 3] = ["attachment", "payload", "upload"];
 const NOT_FOR_ATTEST: [&str; 1] = ["no-upload"];
 
 // Run cosign without the variables of the options in `ignored`.
-fn run_cosign(args: &[OsString], ignored: &[&str], io: Io) -> Result<Vec<u8>> {
+fn run_cosign(args: &[OsString], ignored: &[&str], io: Io, reads: Reads) -> Result<Vec<u8>> {
     let tool = Tool::Cosign;
     let mut command = Command::new(tool.name());
     command.args(args);
@@ -151,7 +154,8 @@ fn run_cosign(args: &[OsString], ignored: &[&str], io: Io) -> Result<Vec<u8>> {
         command.env_remove(name.replace('-', "_")).env_remove(name);
     }
     let hint = tool.install_hint();
-    run_command_within(command, tool.name(), &hint, io, limit_for(tool))
+    let (out, _) = run_to_end(command, tool.name(), &hint, io, limit_for(tool), reads)?;
+    Ok(out)
 }
 
 // `prefix` then `path`, byte for byte. A path's `display()` replaces a byte that is not UTF-8,
@@ -169,7 +173,13 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 ///
 /// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn cosign_sign(image_ref: &str) -> Result<()> {
-    run_cosign(&cosign_sign_args(image_ref), &NOT_FOR_SIGN, Io::Terminal).map(|_| ())
+    run_cosign(
+        &cosign_sign_args(image_ref),
+        &NOT_FOR_SIGN,
+        Io::Terminal,
+        Reads::Nothing,
+    )
+    .map(|_| ())
 }
 
 fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
@@ -186,6 +196,7 @@ pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Resu
         &cosign_attest_args(image_ref, sbom, predicate_type),
         &NOT_FOR_ATTEST,
         Io::Terminal,
+        Reads::Nothing,
     )
     .map(|_| ())
 }
@@ -242,6 +253,7 @@ pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &s
         &cosign_verify_args(image_ref, identity, issuer),
         &NOT_FOR_VERIFY,
         Io::Captured,
+        Reads::Json,
     )?;
     require_signature(&stdout)
 }
@@ -334,6 +346,7 @@ pub fn cosign_verify_attestation(
         &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer),
         &NOT_FOR_VERIFY,
         Io::Captured,
+        Reads::Nothing,
     )
     .map(|_| ())
 }
@@ -448,9 +461,13 @@ impl ScanSummary {
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
 pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
+    let (out, loss) = grype_json(rootfs)?;
+    Ok((parse_grype(&out)?, loss))
+}
+
+fn grype_json(rootfs: &Path) -> Result<(Vec<u8>, Option<Loss>)> {
     let rootfs = absolute(rootfs);
-    let ran = run_cataloger(Tool::Grype, &grype_args(&rootfs));
-    let (out, loss) = match ran {
+    match run_cataloger(Tool::Grype, &grype_args(&rootfs)) {
         // A grype without `--from` stops there, and so can a script of the user in place of grype that
         // looks for `dir:`. Such a script fails with any text, so this does not look for "unknown flag". A
         // gate of grype itself and a time limit have no `retry`.
@@ -458,8 +475,7 @@ pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
             run_cataloger(Tool::Grype, &old_grype_args(&rootfs))
         }
         ran => ran,
-    }?;
-    Ok((parse_grype(&out)?, loss))
+    }
 }
 
 // grype first opens its argument as a file, and `dir:/tree` is a relative path. So the path of the tree
@@ -479,31 +495,172 @@ fn old_grype_args(rootfs: &Path) -> Vec<OsString> {
 // The path of a Nix database from the root of an image.
 const NIX_DATABASE: &str = "nix/var/nix/db/db.sqlite";
 
-/// The path in the image and the size of a Nix database in `rootfs` that is larger than the room in
-/// `$TMPDIR`. grype reads a copy there, and when the copy fails, it reports no Nix package and its log
-/// says nothing.
-#[must_use]
-pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
-    let rootfs = absolute(rootfs);
-    let stat = rustix::fs::statvfs(std::env::temp_dir().join(".")).ok()?;
-    // A file system without a limit has 0 blocks.
-    if stat.f_blocks == 0 {
-        return None;
+/// A Nix database of the image that grype cannot copy to `$TMPDIR`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NixDatabase {
+    /// Its path in the image.
+    pub path: PathBuf,
+    pub size: u64,
+    /// The error of a write to `$TMPDIR`, and what helps. Without one, the database is larger than the
+    /// room there.
+    pub unwritable: Option<(&'static str, &'static str)>,
+}
+
+/// The Nix databases of a tree. The tree is walked once, when they are first asked for.
+pub struct NixDatabases {
+    tree: PathBuf,
+    all: OnceCell<Vec<NixFile>>,
+}
+
+struct NixFile {
+    /// Its path from the root of the tree, where a tool finds it.
+    path: PathBuf,
+    /// The file itself, which is another path behind a link.
+    file: PathBuf,
+    size: u64,
+}
+
+impl NixDatabases {
+    #[must_use]
+    pub fn of(tree: &Path) -> Self {
+        Self {
+            tree: absolute(tree),
+            all: OnceCell::new(),
+        }
     }
-    // Not `f_bfree`, which can count blocks that no process gets.
-    let room = stat.f_bavail.saturating_mul(stat.f_frsize);
-    // grype finds one at any depth, and the first also behind a link to a directory.
-    let below = crate::walk(&rootfs).into_iter().filter_map(Result::ok);
-    let below = below.map(walkdir::DirEntry::into_path);
-    let found = below.filter(|path| path.ends_with(NIX_DATABASE));
-    let all = std::iter::once(rootfs.join(NIX_DATABASE)).chain(found);
-    let sizes = all.filter_map(|path| {
-        let real = crate::resolver::canonical_in(&rootfs, &path)?;
-        let meta = std::fs::symlink_metadata(real).ok()?;
-        let shown = Path::new("/").join(path.strip_prefix(&rootfs).ok()?);
-        meta.is_file().then_some((shown, meta.len()))
-    });
-    sizes.into_iter().find(|(_, size)| *size > room)
+
+    fn all(&self) -> &[NixFile] {
+        self.all.get_or_init(|| {
+            // grype finds one at any depth, and the first also behind a link to a directory.
+            let below = crate::walk(&self.tree).into_iter().filter_map(Result::ok);
+            let below = below.map(walkdir::DirEntry::into_path);
+            let first = self.tree.join(NIX_DATABASE);
+            let found = below.filter(|path| path.ends_with(NIX_DATABASE) && *path != first);
+            let all = std::iter::once(first.clone()).chain(found);
+            let files = all.filter_map(|path| {
+                let file = crate::resolver::canonical_in(&self.tree, &path)?;
+                let meta = std::fs::symlink_metadata(&file).ok()?;
+                let path = path.strip_prefix(&self.tree).ok()?.to_path_buf();
+                let size = meta.len();
+                meta.is_file().then_some(NixFile { path, file, size })
+            });
+            files.collect()
+        })
+    }
+
+    /// One that does not fit in `$TMPDIR`, or any if nothing can be written there. grype reads a copy
+    /// there, and when the copy fails, it reports no Nix package and its log says nothing.
+    #[must_use]
+    pub fn without_copy(&self) -> Option<NixDatabase> {
+        if self.all().is_empty() {
+            return None;
+        }
+        let write = || {
+            let dir = crate::tempdir::private_tempdir(".tmp")?;
+            std::fs::write(dir.path().join("x"), "x")
+        };
+        let unwritable = write().err().map(|e| reason_of(&e));
+        let room = match rustix::fs::statvfs(std::env::temp_dir().join(".")) {
+            _ if unwritable.is_some() => None,
+            // A file system without a limit has 0 blocks. Not `f_bfree`, which can count blocks that no
+            // process gets.
+            Ok(stat) if stat.f_blocks > 0 => Some(stat.f_bavail.saturating_mul(stat.f_frsize)),
+            _ => return None,
+        };
+        let mut all = self.all().iter();
+        let found = all.find(|found| room.is_none_or(|room| found.size > room))?;
+        Some(NixDatabase {
+            path: Path::new("/").join(&found.path),
+            size: found.size,
+            unwritable,
+        })
+    }
+
+    /// `loss` of a run of `tool` on this tree, with what the tool lost of the databases if it found no
+    /// Nix package. It logs nothing about that, and an empty or damaged database gives the same result.
+    pub(crate) fn second_look(&self, tool: Tool, loss: Option<Loss>) -> Option<Loss> {
+        let mut loss = loss?;
+        if loss.nix == Nix::NoPackage {
+            // A lost file already fails the gate.
+            loss.nix = if loss.what == Unwritten::ImageFile || self.all().is_empty() {
+                Nix::Fine
+            } else {
+                let (nix, late) = self.try_again(tool);
+                loss.late |= late;
+                nix
+            };
+        }
+        Some(loss).filter(|loss| *loss != Loss::NONE)
+    }
+
+    // Makes the same copies as `tool`, and then lets it read the databases once more. Returns what that
+    // showed, and whether an entry came during that run. The databases are alone then, at the same paths,
+    // because the user's configuration can leave out a path. If they cannot be linked there, the tool
+    // reads the whole tree: copies of them would take the room that it needs for its own.
+    fn try_again(&self, tool: Tool) -> (Nix, bool) {
+        let own = match crate::tempdir::private_tempdir(".tmp") {
+            Ok(own) => own,
+            Err(e) => return (Nix::NotCopied(reason_of(&e)), false),
+        };
+        let mut alone = true;
+        for found in self.all() {
+            let to = own.path().join(&found.path);
+            if let Err(e) = copy_in_full(&found.file, found.size, &to) {
+                return (Nix::NotCopied(reason_of(&e)), false);
+            }
+            // Behind a link, a path that the user leaves out can be that of the link or of the file.
+            alone &= found.file == self.tree.join(&found.path)
+                && std::fs::remove_file(&to).is_ok()
+                && std::fs::hard_link(&found.file, &to).is_ok();
+        }
+        let own = alone.then_some(own);
+        let tree = own.as_ref().map_or(&*self.tree, |own| own.path());
+        let ran = match tool {
+            // Not the output file of the first run.
+            Tool::Syft => {
+                let args = [prefixed("dir:", tree), "-o".into(), "json".into()];
+                run_cataloger(tool, &args)
+            }
+            _ => grype_json(tree),
+        };
+        match ran.map(|(_, loss)| loss.unwrap_or(Loss::NONE)) {
+            // First: the log is not read on after a lost file, so `nix` can be unset then.
+            Ok(loss) if is_lost(&loss) => (Nix::Incomplete((loss.reason, loss.hint)), loss.late),
+            Ok(loss) if loss.nix == Nix::NoPackage => (Nix::NoPackage, loss.late),
+            Ok(loss) => (Nix::FoundAgain, loss.late),
+            Err(e) => (Nix::Failed(format!("{e:#}")), false),
+        }
+    }
+}
+
+// Copies the file `from` with plain writes, as the tools do, and reads the copy back. `std::fs::copy` can
+// share the blocks, and then it needs no room.
+fn copy_in_full(from: &Path, size: u64, to: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    // A write past this limit would end scratchsmith by SIGXFSZ.
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Fsize).current;
+    if limit.is_some_and(|limit| size > limit) {
+        return Err(rustix::io::Errno::FBIG.into());
+    }
+    std::fs::create_dir_all(to.parent().unwrap_or(to))?;
+    let mut from = std::fs::File::open(from)?.take(size);
+    let mut copy = std::fs::File::create(to)?;
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        match from.read(&mut buf)? {
+            0 => break,
+            n => copy.write_all(&buf[..n])?,
+        }
+    }
+    std::io::copy(&mut std::fs::File::open(to)?, &mut std::io::sink()).map(|_| ())
+}
+
+// How a loss names the error `e`, and what helps.
+fn reason_of(e: &std::io::Error) -> (&'static str, &'static str) {
+    let said = e.to_string().to_ascii_lowercase();
+    let mut all = WRITE_ERRORS.iter().chain(&UNUSABLE).chain(&MORE_ERRORS);
+    let known = all.find(|(reason, _)| said.starts_with(reason));
+    *known.unwrap_or(&ANOTHER)
 }
 
 fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
@@ -555,7 +712,7 @@ pub(crate) const COSIGN_URL: &str = "https://github.com/sigstore/cosign";
 
 // The tools this module runs.
 #[derive(Clone, Copy)]
-enum Tool {
+pub(crate) enum Tool {
     Syft,
     Grype,
     Cosign,
@@ -592,7 +749,7 @@ fn limit_for(tool: Tool) -> Duration {
     Duration::from_secs(minutes * 60)
 }
 
-/// What syft or grype could not write in `$TMPDIR`, although it exited 0.
+/// What syft or grype could not write in `$TMPDIR`, or read back from it, although it exited 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unwritten {
     /// An archive or another file of the image, so the tool left it out.
@@ -600,24 +757,72 @@ pub enum Unwritten {
     /// The update of grype's database, so grype used the one it had.
     Database,
     Other,
-    /// Nothing: there is only an archive that the tool could not read.
+    /// Nothing: only other fields of [`Loss`] are set.
     Nothing,
 }
 
-/// What syft or grype left out: a failed write, with the error of the system and what helps, or an
-/// archive that it could not read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a tool lost of the Nix databases of the image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nix {
+    /// It found packages, there is no such database, or a lost file already fails the gate.
+    Fine,
+    /// It found no package there, also in a second try.
+    NoPackage,
+    /// It found no package, and another copy in `$TMPDIR` failed: the error, and what helps.
+    NotCopied((&'static str, &'static str)),
+    /// It found no package, but a second try did.
+    FoundAgain,
+    /// It found no package, and the second try lost a file of the image: the error, and what helps.
+    Incomplete((&'static str, &'static str)),
+    /// It found no package, and the second try failed with this error.
+    Failed(String),
+}
+
+/// The files that a tool can fail to read because of what is in them, as an error names them.
+pub const DAMAGED: [&str; 4] = [
+    "an archive",
+    "an RPM database",
+    "a kernel module",
+    "a GGUF file",
+];
+
+/// What syft or grype left out: a failed write, with the error of the system and what helps, or a file
+/// that it could not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loss {
     pub what: Unwritten,
     pub reason: &'static str,
     /// The rest of a sentence, or empty.
     pub hint: &'static str,
-    /// Whether the tool could not read an archive, because of what is in it. Not set for `ImageFile`,
-    /// whose error can look the same.
-    pub unread_archive: bool,
+    /// Which of `DAMAGED` the tool could not read, because of what is in the file. Not set for
+    /// `ImageFile`, whose error can look the same.
+    pub unread: [bool; DAMAGED.len()],
+    /// Until `NixDatabases::second_look`, only `Fine`, or `NoPackage` for any tree.
+    pub nix: Nix,
+    /// Whether an entry came into the directory of the pack while the tool ran there, and it could read
+    /// that as its configuration, or in place of the tree.
+    pub late: bool,
 }
 
-const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
+impl Loss {
+    const NONE: Self = Self {
+        what: Unwritten::Nothing,
+        reason: "",
+        hint: "",
+        unread: [false; DAMAGED.len()],
+        nix: Nix::Fine,
+        late: false,
+    };
+
+    /// Whether the tool can have missed something of the image, so that a scan gate must not pass.
+    #[must_use]
+    pub fn fails_a_gate(&self) -> bool {
+        let nix = !matches!(self.nix, Nix::Fine | Nix::NoPackage);
+        self.what == Unwritten::ImageFile || nix || self.late
+    }
+}
+
+pub(crate) const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
 const WRITABLE: &str = ". Set TMPDIR to a writable directory";
 // The errors of a write, wherever it is below `$TMPDIR`.
 const WRITE_ERRORS: [(&str, &str); 7] = [
@@ -639,13 +844,14 @@ const UNUSABLE: [(&str, &str); 3] = [
     ("not a directory", WRITABLE),
 ];
 // More errors of an operation in `WRITES`. Any other one counts too, as `ANOTHER`.
-const MORE_ERRORS: [(&str, &str); 4] = [
+const MORE_ERRORS: [(&str, &str); 5] = [
     ("cannot allocate memory", ""),
     // The file system refuses the name of the copy.
     (
         "invalid argument",
         ". Set TMPDIR to a writable directory on another file system",
     ),
+    ("stale file handle", WRITABLE),
     ("stale NFS file handle", WRITABLE),
     ("operation not permitted", WRITABLE),
 ];
@@ -654,15 +860,33 @@ const ANOTHER: (&str, &str) = ("another error of the system", "");
 // itself, each in a folder that it just made, so an archive has a part in their errors only by a name
 // in it.
 const WRITES: [&str; 3] = ["open", "write", "mkdir"];
-// How syft starts the error for an archive that it cannot read. For one with no package in it, it logs
-// other text.
-const UNREAD: [&str; 5] = [
+// The same for a read of a copy, at the start of an error. A damaged archive can name a place in itself
+// that no file has.
+const READS: [&[u8]; 2] = [b": read", b"=read"];
+const NO_SUCH_PLACE: [&str; 2] = [
+    ": invalid argument",
+    ": value too large for defined data type",
+];
+// How syft starts the error for an archive that it cannot read, or cannot read to its end while it makes
+// the copy. For one with no package in it, it logs other text.
+const UNREAD: [&str; 6] = [
+    "unable to copy archive: ",
     "unable to read files from java archive: ",
     "unable to extract files from zip: ",
     "unable to extract files from tar: ",
     "unable to extract maven files: ",
     "unable to extract java manifests (",
 ];
+// The parts of syft that read the other files in `DAMAGED`, in its order. The log names the part before
+// its error.
+const PARTS: [&str; 3] = [
+    "rpm-db-cataloger",
+    "linux-kernel-cataloger",
+    "gguf-cataloger",
+];
+// How SQLite says that it could not read the copy of an RPM database. For a damaged one, it has other
+// text, which can go on with a name from the database after a `(`.
+const UNREAD_COPY: [&str; 2] = ["disk I/O error", "unable to open database file"];
 // How the Go runtime starts a crash. For a signal, it is the whole line.
 const CRASHES: [&str; 3] = ["panic: ", "fatal error: ", "runtime: "];
 const SIGNALS: [&str; 9] = [
@@ -760,7 +984,22 @@ fn paths_from_here(name: &str, value: &OsStr, separator: Option<u8>) -> OsString
 // Run syft or grype. Returns its stdout, and what it could not write or read.
 fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>)> {
     let limit = limit_for(tool);
-    run_traced(tool.name(), args, &tool.install_hint(), limit)
+    let (out, ran) = run_traced(tool.name(), args, &tool.install_hint(), limit)?;
+    let mut loss = ran.loss.unwrap_or(Loss::NONE);
+    if ran.no_nix {
+        loss.nix = Nix::NoPackage;
+    }
+    loss.late = ran.late;
+    Ok((out, Some(loss).filter(|loss| *loss != Loss::NONE)))
+}
+
+// What a run of syft or grype showed beside its stdout.
+#[derive(Debug, Default, PartialEq)]
+struct Traced {
+    loss: Option<Loss>,
+    // The part of syft that reads Nix databases ran and found no package.
+    no_nix: bool,
+    late: bool,
 }
 
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
@@ -778,7 +1017,7 @@ fn run_traced(
     args: &[OsString],
     hint: &str,
     limit: Duration,
-) -> Result<(Vec<u8>, Option<Loss>)> {
+) -> Result<(Vec<u8>, Traced)> {
     // A directory of its own has a name that no file in the image can hold. Without one, a file
     // name can at most fail a gate: it cannot hide a loss.
     let own = crate::tempdir::private_tempdir(".tmp").ok();
@@ -800,6 +1039,8 @@ fn run_traced(
     } else {
         prefixed("dir:", Path::new(&args[0]))
     };
+    // The arguments for a grype before 0.104. syft never opens the whole argument.
+    let old_grype = tool == "grype" && args[0] == tree;
     let kept_out = if project::names_configuration(tool) {
         None
     } else {
@@ -824,12 +1065,24 @@ fn run_traced(
         command.current_dir(own.as_ref().map_or(Path::new("/"), |dir| dir.path()));
     } else if tool == "grype" {
         // For a grype without `--from`. The path of the tree is known in advance if the pack stages in
-        // the output directory. syft never opens the whole argument.
+        // the output directory.
         project::refuse_in_place_of(&tree, Path::new("."))?;
     }
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
-    let ran = run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp));
+    let ran = run_to_end(
+        command,
+        tool,
+        hint,
+        Io::Captured,
+        limit,
+        Reads::Trace(&temp),
+    );
+    let ran = ran.map(|(out, mut ran)| {
+        let tree = old_grype.then_some(&*tree);
+        ran.late = kept_out.is_none() && project::came(tool, tree, Path::new("."));
+        (out, ran)
+    });
     ran.map_err(|e| match (kept_out, e.downcast::<ToolFailed>()) {
         // A gate of the tool's own and a time limit have no `retry`, and another start does not help.
         (Some(why), Ok(failed)) if failed.retry.is_some() => {
@@ -847,7 +1100,7 @@ fn run_traced(
     })
 }
 
-// The trace log of syft or grype on its way through. It finds a loss in `temp` and an archive that the
+// The trace log of syft or grype on its way through. It finds a loss in `temp` and a file that the
 // tool could not read, and lets only the warnings, the errors and the start of a crash pass, which is
 // what the tool prints without `-vvv`. A file name with a line break and `[0000] ERROR` or `panic: `
 // lets the rest of its own entry pass too.
@@ -857,7 +1110,8 @@ struct TraceLog<R> {
     temp: Vec<u8>,
     recent: Vec<u8>,
     loss: Option<Loss>,
-    unread_archive: bool,
+    unread: [bool; DAMAGED.len()],
+    no_nix: bool,
     /// The start of a line, until it tells if the line passes.
     head: Vec<u8>,
     in_line: bool,
@@ -885,7 +1139,8 @@ impl<R> TraceLog<R> {
             temp: [b" ", temp].concat(),
             recent: Vec::new(),
             loss: None,
-            unread_archive: false,
+            unread: [false; DAMAGED.len()],
+            no_nix: false,
             head: Vec::new(),
             in_line: false,
             quoted: None,
@@ -910,18 +1165,35 @@ impl<R> TraceLog<R> {
             if let Some(rest) = rest.strip_prefix(&*self.temp) {
                 let loss = loss_at(before, &rest[..rest.len().min(Self::REST)]);
                 // A file of the image can still be lost after another write failed.
-                if loss.is_some_and(|loss| loss.what == Unwritten::ImageFile) {
+                if loss.as_ref().is_some_and(is_lost) {
                     self.loss = loss;
                     break;
                 }
-                self.loss = self.loss.or(loss);
+                self.loss = self.loss.take().or(loss);
             } else if rest.starts_with(b"unable to ") {
                 // At the start of an error, also in a log with colors, or after what it is about. A file
                 // name can hold that too. Then the warning is needless, but none is lost.
                 let starts = [&b"error="[..], b"\x1b[0m=", b": "];
                 let starts = starts.iter().any(|start| before.ends_with(start));
                 let unread = UNREAD.iter().any(|text| rest.starts_with(text.as_bytes()));
-                self.unread_archive |= starts && unread;
+                self.unread[0] |= starts && unread;
+            } else if rest.starts_with(b"discovered 0 packages") {
+                self.no_nix |= plain_line(rest).contains("cataloger=nix-cataloger");
+            } else if let Some(at) = PARTS.iter().position(|p| rest.starts_with(p.as_bytes())) {
+                let line = plain_line(rest);
+                let Some(error) = line[PARTS[at].len()..].strip_prefix(" error=") else {
+                    continue;
+                };
+                let error = error.split('(').next().unwrap_or_default();
+                if let Some(why) = UNREAD_COPY.iter().find(|why| error.contains(**why)) {
+                    self.loss = Some(Loss {
+                        what: Unwritten::ImageFile,
+                        reason: why,
+                        ..Loss::NONE
+                    });
+                    break;
+                }
+                self.unread[at + 1] = true;
             }
         }
         // With the ` mkdir` before the path.
@@ -930,20 +1202,11 @@ impl<R> TraceLog<R> {
 
     // What the log told, once it was read to its end.
     fn found(&self) -> Option<Loss> {
-        let nothing = Loss {
-            what: Unwritten::Nothing,
-            reason: "",
-            hint: "",
-            unread_archive: true,
-        };
-        let Some(loss) = self.loss else {
-            return self.unread_archive.then_some(nothing);
-        };
-        let unread_archive = self.unread_archive && loss.what != Unwritten::ImageFile;
-        Some(Loss {
-            unread_archive,
-            ..loss
-        })
+        let mut loss = self.loss.clone().unwrap_or(Loss::NONE);
+        if loss.what != Unwritten::ImageFile {
+            loss.unread = self.unread;
+        }
+        Some(loss).filter(|loss| *loss != Loss::NONE)
     }
 
     fn pass(&mut self, new: &[u8]) {
@@ -1010,6 +1273,10 @@ pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
     (log.found(), passed)
 }
 
+fn is_lost(loss: &Loss) -> bool {
+    loss.what == Unwritten::ImageFile
+}
+
 // The loss that the log tells of, with ` DIR` between `before` and `rest`.
 fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     let text = String::from_utf8_lossy(rest);
@@ -1017,7 +1284,7 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
         what,
         reason,
         hint,
-        unread_archive: false,
+        ..Loss::NONE
     };
     // `stat DIR: no such file or directory`, `mkdir DIR/syft-cataloger-1: permission denied`
     let folder = text
@@ -1070,8 +1337,9 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     if let Some((_, error)) = told.filter(|(at, _)| of_path(*at)) {
         return Some(loss(what, error));
     }
-    let writes = WRITES.iter().any(|op| before.ends_with(op.as_bytes()));
-    if what != Unwritten::ImageFile || !writes {
+    let reads = READS.iter().any(|op| before.ends_with(op));
+    let copies = reads || WRITES.iter().any(|op| before.ends_with(op.as_bytes()));
+    if what != Unwritten::ImageFile || !copies {
         return None;
     }
     // A name in an archive can have 65535 bytes, so the reason can stand after `REST` or be cut there.
@@ -1083,6 +1351,16 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
         .filter(|at| of_path(*at))?;
     // A name with a zero byte in it never reaches the system. Only an archive can hold one.
     if path[..at].contains('\0') {
+        return None;
+    }
+    let no_place = NO_SUCH_PLACE
+        .iter()
+        .find_map(|e| path[at..].strip_prefix(e));
+    // The error itself can be a part of the name. A name holds no `/`, so then the real error is before the
+    // next one. Not only up to the end of the line, because a name can hold a line break. The log has
+    // `location=/` right after the error, so a later line does not count here.
+    let ends = |rest: &str| !rest.split('/').next().unwrap_or_default().contains(": ");
+    if reads && (long || no_place.is_some_and(ends)) {
         return None;
     }
     if long {
@@ -1103,6 +1381,14 @@ fn plain(line: &str) -> String {
     })
 }
 
+// The start of `rest` up to the end of its line, without colors.
+fn plain_line(rest: &[u8]) -> String {
+    let line = rest[..rest.len().min(TraceLog::<()>::HEAD)].split(|b| *b == b'\n');
+    plain(&String::from_utf8_lossy(
+        line.into_iter().next().unwrap_or_default(),
+    ))
+}
+
 // What follows `[0012]` in the first line of an entry: `[0012]  WARN text`. A line without that belongs
 // to the entry before.
 fn entry(line: &str) -> Option<&str> {
@@ -1115,8 +1401,7 @@ impl<R: Read> Read for TraceLog<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         while self.out.is_empty() {
             let n = self.log.read(buf)?;
-            let lost = self.loss.is_some_and(|l| l.what == Unwritten::ImageFile);
-            if !lost {
+            if !self.loss.as_ref().is_some_and(is_lost) {
                 self.look(&buf[..n], n == 0);
             }
             if n == 0 && self.head.is_empty() {
@@ -1155,18 +1440,31 @@ fn run_command_within(
     io: Io,
     limit: Duration,
 ) -> Result<Vec<u8>> {
-    run_to_end(command, tool, hint, io, limit, None).map(|(stdout, _)| stdout)
+    run_to_end(command, tool, hint, io, limit, Reads::All).map(|(stdout, _)| stdout)
 }
 
-// Returns stdout. `temp` marks a run whose stderr is a trace log: see `TraceLog`.
+// What scratchsmith reads of a tool's output.
+#[derive(Clone, Copy)]
+enum Reads<'a> {
+    // All of stdout, so its end is waited for, also when a process that the tool started holds it.
+    All,
+    // As `All`, and stderr is a trace log of a tool with this `$TMPDIR`: see `TraceLog`.
+    Trace(&'a Path),
+    // Nothing of stdout: cosign. A process that it leaves running, such as a browser, can hold its
+    // pipes, so they are waited for only briefly.
+    Nothing,
+    // As `Nothing`, but stdout is one JSON value, which is waited for until it is whole.
+    Json,
+}
+
 fn run_to_end(
     mut command: Command,
     tool: &str,
     hint: &str,
     io: Io,
     limit: Duration,
-    temp: Option<&Path>,
-) -> Result<(Vec<u8>, Option<Loss>)> {
+    reads: Reads,
+) -> Result<(Vec<u8>, Traced)> {
     command.stdout(Stdio::piped());
     // Dropped on every way out, so the tool's messages are out before the error that follows. It
     // does not wait for the end of the pipe: a browser that cosign started can hold it.
@@ -1200,30 +1498,7 @@ fn run_to_end(
         }
         Err(e) => return Err(e).with_context(|| format!("running {tool}")),
     };
-    // Drain both pipes on their own threads, so a tool that fills one cannot block on it.
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    // Only its tail is quoted, so only that is held (TASK-354).
-    let traced = temp.map(Path::to_path_buf);
-    let stderr = child.stderr.take().map(|pipe| {
-        std::thread::spawn(move || {
-            let kept = crate::proc::STDERR_KEPT;
-            let Some(temp) = traced else {
-                return (crate::proc::read_tail(pipe, kept), None);
-            };
-            let mut log = TraceLog::new(pipe, &temp);
-            (crate::proc::read_tail(&mut log, kept), log.found())
-        })
-    });
-    let stderr = stderr.unwrap_or_else(|| std::thread::spawn(Default::default));
+    let pipes = Pipes::drain(&mut child, reads);
     let Some(status) = crate::proc::wait_within(&mut child, tool, limit)? else {
         let mut msg = format!(
             "{tool} did not finish within {}, so scratchsmith stopped it",
@@ -1233,11 +1508,11 @@ fn run_to_end(
         // the pipe, but a process that left the group (`setsid`) may still hold it, so wait only
         // briefly for the drain.
         let give_up = Instant::now() + Duration::from_secs(1);
-        while !stderr.is_finished() && Instant::now() < give_up {
+        while !pipes.stderr.is_finished() && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if stderr.is_finished() {
-            let (said, _) = stderr.join().unwrap_or_default();
+        if pipes.stderr.is_finished() {
+            let said = std::mem::take(&mut *lock(&pipes.said));
             if !said.trim_ascii().is_empty() {
                 msg = format!(
                     "{msg}; its last messages:{}",
@@ -1247,8 +1522,9 @@ fn run_to_end(
         }
         return Err(tool_failed(None, anyhow!(msg)));
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let (stderr, loss) = stderr.join().unwrap_or_default();
+    let (stdout, stderr, traced) = pipes
+        .finish(reads, status.success())
+        .with_context(|| format!("reading the output of {tool}"))?;
     if !status.success() {
         match io {
             Io::Captured => {
@@ -1262,7 +1538,96 @@ fn run_to_end(
             Io::Terminal => bail!("{tool} failed ({status}); its messages are above"),
         }
     }
-    Ok((stdout, loss))
+    Ok((stdout, traced))
+}
+
+// A tool's stdout and stderr, each read on a thread of its own, so a tool that fills one cannot block on
+// it. What was read so far can be taken while the pipe is still open.
+struct Pipes {
+    stdout: JoinHandle<std::io::Result<()>>,
+    printed: Arc<Mutex<Vec<u8>>>,
+    stderr: JoinHandle<Traced>,
+    // Only its tail is quoted, so only that is held (TASK-354).
+    said: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Pipes {
+    fn drain(child: &mut Child, reads: Reads) -> Self {
+        let (printed, said) = (Arc::default(), Arc::default());
+        let (pipe, into) = (child.stdout.take(), Arc::clone(&printed));
+        let stdout = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return Ok(()) };
+            let mut chunk = vec![0; 1 << 16];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => lock(&into).extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        });
+        let temp = match reads {
+            Reads::Trace(temp) => Some(temp.to_path_buf()),
+            Reads::All | Reads::Nothing | Reads::Json => None,
+        };
+        let (pipe, into) = (child.stderr.take(), Arc::clone(&said));
+        let stderr = std::thread::spawn(move || {
+            let kept = crate::proc::STDERR_KEPT;
+            let Some(pipe) = pipe else {
+                return Traced::default();
+            };
+            let Some(temp) = temp else {
+                crate::proc::read_tail_into(pipe, kept, &into);
+                return Traced::default();
+            };
+            let mut log = TraceLog::new(pipe, &temp);
+            crate::proc::read_tail_into(&mut log, kept, &into);
+            Traced {
+                loss: log.found(),
+                no_nix: log.no_nix,
+                late: false,
+            }
+        });
+        Self {
+            stdout,
+            printed,
+            stderr,
+            said,
+        }
+    }
+
+    // The stdout and the stderr of a tool that ended, and if it `worked`. An output that is needed is
+    // never cut off: then this waits for the end of the pipe, whatever holds it.
+    fn finish(self, reads: Reads, worked: bool) -> std::io::Result<(Vec<u8>, Vec<u8>, Traced)> {
+        let briefly = matches!(reads, Reads::Nothing | Reads::Json);
+        let give_up = Instant::now() + crate::proc::GRACE;
+        let ended = || self.stdout.is_finished() && self.stderr.is_finished();
+        while briefly && !ended() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let whole = |out: &[u8]| serde_json::from_slice::<serde::de::IgnoredAny>(out).is_ok();
+        let enough = match reads {
+            Reads::All | Reads::Trace(_) => false,
+            Reads::Nothing => true,
+            Reads::Json => !worked || whole(&lock(&self.printed)),
+        };
+        if !enough {
+            self.stdout.join().unwrap_or(Ok(()))?;
+        }
+        let traced = if briefly {
+            Traced::default()
+        } else {
+            self.stderr.join().unwrap_or_default()
+        };
+        let stdout = std::mem::take(&mut *lock(&self.printed));
+        let stderr = std::mem::take(&mut *lock(&self.said));
+        Ok((stdout, stderr, traced))
+    }
+}
+
+fn lock(of: &Mutex<Vec<u8>>) -> MutexGuard<'_, Vec<u8>> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // How much of a stopped tool's stderr goes into the error.
@@ -1550,20 +1915,26 @@ mod tests {
         let probe = std::fs::File::create(tmp.path().join("probe")).unwrap();
         let sparse = probe.set_len(huge).ok();
         crate::test_support::optional!(sparse, "TMPDIR takes no sparse file of that size");
-        let shown = |path: &str| Some((PathBuf::from(path), huge));
+        let shown = |path: &str| {
+            Some(NixDatabase {
+                path: path.into(),
+                size: huge,
+                unwritable: None,
+            })
+        };
         let root = tree("root", "nix/var/nix/db", huge);
-        let found = nix_database_without_room(&root);
+        let found = NixDatabases::of(&root).without_copy();
         assert_eq!(found, shown("/nix/var/nix/db/db.sqlite"));
-        let deep = nix_database_without_room(&tree("deep", "a/nix/var/nix/db", huge));
+        let deep = NixDatabases::of(&tree("deep", "a/nix/var/nix/db", huge)).without_copy();
         assert_eq!(deep, shown("/a/nix/var/nix/db/db.sqlite"));
         let linked = tree("linked", "data", huge);
         std::fs::create_dir_all(linked.join("nix/var/nix")).unwrap();
         std::os::unix::fs::symlink("/data", linked.join("nix/var/nix/db")).unwrap();
-        let found = nix_database_without_room(&linked);
+        let found = NixDatabases::of(&linked).without_copy();
         assert_eq!(found, shown("/nix/var/nix/db/db.sqlite"));
         for (name, dir, size) in [("fits", "nix/var/nix/db", 4096), ("other", "var/db", huge)] {
             let root = tree(name, dir, size);
-            assert_eq!(nix_database_without_room(&root), None, "{name}");
+            assert_eq!(NixDatabases::of(&root).without_copy(), None, "{name}");
         }
     }
 
@@ -1802,6 +2173,154 @@ mod tests {
         }
     }
 
+    // TASK-1003: the errors of syft 1.51.0 when a read of its own copy fails.
+    #[test]
+    fn a_copy_that_cannot_be_read_back_is_a_loss() {
+        let rpm = "cataloger returned errors cataloger=rpm-db-cataloger error=";
+        for (error, reason) in [
+            (
+                "error=unable to read files from java archive: read \
+                 /t/.tmpAb/syft-1/archive-contents-2/archive-a.jar: stale file handle location=/a",
+                "stale file handle",
+            ),
+            (
+                "error=read /t/.tmpAb/syft-1/rpmdb-2: cannot allocate memory",
+                "cannot allocate memory",
+            ),
+            // The name holds the error for a place that no file has.
+            (
+                "error=read /t/.tmpAb/syft-1/c/archive-x: invalid argument.jar: stale file handle \
+                 location=/x: invalid argument.jar",
+                "invalid argument",
+            ),
+            (
+                "error=read /t/.tmpAb/syft-1/c/archive-x: value too large for defined data type \
+                 location=\n[0000] TRACE b.jar: errno 524 location=/x",
+                ANOTHER.0,
+            ),
+            (
+                &format!("{rpm}failed to SELECT query: disk I/O error (10) location=/x"),
+                "disk I/O error",
+            ),
+            (
+                &format!("{rpm}failed to SELECT query: unable to open database file: x (14)"),
+                "unable to open database file",
+            ),
+        ] {
+            let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));
+            let colored = log.replace("error=", "\x1b[0;95merror\x1b[0m=");
+            for (log, step) in [(&log, 1), (&log, 61), (&log, 100_000), (&colored, 100_000)] {
+                let found = read_log(log.as_bytes(), step).0;
+                let want = Some((Unwritten::ImageFile, reason));
+                assert_eq!(found, want, "{step}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_made_names_the_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("from");
+        std::fs::write(&from, "all of it").unwrap();
+        let to = tmp.path().join("a/b/to");
+        copy_in_full(&from, 9, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"all of it");
+        let under_a_file = copy_in_full(&from, 9, &from.join("a/to")).unwrap_err();
+        assert_eq!(reason_of(&under_a_file).0, "not a directory");
+        let full = copy_in_full(&from, 9, Path::new("/dev/full")).unwrap_err();
+        assert_eq!(reason_of(&full), ("no space left on device", MORE_ROOM));
+        let other = std::io::Error::from_raw_os_error(libc::EUCLEAN);
+        assert_eq!(reason_of(&other), ANOTHER);
+    }
+
+    // TASK-1003: the errors of syft 1.51.0 for damaged files. The names in them come from the image.
+    #[test]
+    fn a_damaged_database_module_or_model_is_found() {
+        for (entry, at) in [
+            (
+                "cataloger=rpm-db-cataloger error=failed to SELECT query: database disk image is \
+                 malformed: malformed database schema (disk I/O error) - near \"(\": syntax error (11)",
+                1,
+            ),
+            ("cataloger=rpm-db-cataloger error=unable to determine packages", 1),
+            (
+                "cataloger=linux-kernel-cataloger error=unable to decompress kernel module \
+                 \"/lib/modules/6/x.ko.xz\": unable to write decompressed kernel module: xz: data is \
+                 truncated or corrupt",
+                2,
+            ),
+            (
+                "\x1b[0;95mcataloger\x1b[0m=gguf-cataloger \x1b[0;95merror\x1b[0m=invalid GGUF \
+                 header: metadata key 0: unexpected EOF",
+                3,
+            ),
+            // A place in the copy that no file has.
+            (
+                "error=unable to read files from java archive: read /t/.tmpAb/syft-1/c/archive-a.jar: \
+                 invalid argument location=/a.jar",
+                0,
+            ),
+            // The file of the image, and not the copy.
+            (
+                "error=unable to copy archive: read /t/tree/a.jar: input/output error location=/a.jar",
+                0,
+            ),
+        ] {
+            let log = format!("{}\n{entry}\n{}", "a".repeat(9000), "b".repeat(20_000));
+            let (found, _) = read_trace_log(log.as_bytes(), Path::new("/t/.tmpAb"));
+            let mut want = Loss::NONE;
+            want.unread[at] = true;
+            assert_eq!(found, Some(want), "{entry}");
+        }
+        for fine in [
+            "starting package cataloger from=syft name=rpm-db-cataloger",
+            "discovered 0 packages cataloger=rpm-db-cataloger from=syft",
+        ] {
+            assert_eq!(read_log(fine.as_bytes(), 8192).0, None, "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_nix_run_that_found_no_package_is_seen() {
+        let discovered = |n: u32, by: &str| {
+            let log = format!("[0001] DEBUG discovered {n} packages cataloger={by} from=syft\n");
+            let mut trace = TraceLog::new(log.as_bytes(), Path::new("/t"));
+            trace.read_to_end(&mut Vec::new()).unwrap();
+            trace.no_nix
+        };
+        assert!(discovered(0, "nix-cataloger"));
+        assert!(!discovered(10, "nix-cataloger"));
+        assert!(!discovered(0, "dpkg-db-cataloger"));
+    }
+
+    // TASK-929. The leftover of a tool holds both pipes.
+    #[test]
+    fn a_leftover_that_holds_the_output_delays_only_what_needs_the_output() {
+        let run = |script: &str, reads| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let started = Instant::now();
+            let limit = Duration::from_secs(60);
+            let ran = run_to_end(command, "sh", "hint", Io::Captured, limit, reads);
+            (ran.map(|(out, _)| out), started.elapsed())
+        };
+        let short = Duration::from_secs(5);
+        for (print, reads) in [("text", Reads::Nothing), ("[1]", Reads::Json)] {
+            let (out, took) = run(&format!("echo '{print}'; sleep 8 &"), reads);
+            assert_eq!(out.unwrap(), format!("{print}\n").as_bytes());
+            assert!(took < short, "{print}: {took:?}");
+        }
+        // The messages of a failed tool still reach the error.
+        let (out, took) = run("sleep 8 & echo '['; echo why >&2; exit 1", Reads::Json);
+        assert_eq!(out.unwrap_err().to_string(), "sh failed: why");
+        assert!(took < short, "{took:?}");
+        // A value that has only started is not cut off, and neither is any other output.
+        for reads in [Reads::Json, Reads::All, Reads::Trace(Path::new("/t"))] {
+            let (out, _) = run("printf '[1,'; { sleep 3; echo '2]'; } &", reads);
+            assert_eq!(out.unwrap(), b"[1,2]\n");
+        }
+    }
+
     #[test]
     fn a_failed_copy_with_a_very_long_name_is_a_loss() {
         let copy = "/t/.tmpAb/syft-1/archive-contents-2/contents/";
@@ -1863,8 +2382,8 @@ mod tests {
                     .unwrap()
             };
             let (other, lost) = (near("getter1/archive"), near("syft-1/archive-a"));
-            assert!(other.what == Unwritten::Database && other.unread_archive);
-            assert!(lost.what == Unwritten::ImageFile && !lost.unread_archive);
+            assert!(other.what == Unwritten::Database && other.unread[0]);
+            assert!(lost.what == Unwritten::ImageFile && !lost.unread[0]);
         }
         for entry in [
             "[0000] TRACE cataloger returned errors cataloger=java-archive-cataloger error=/x.jar: no \
@@ -2066,7 +2585,7 @@ mod tests {
         }
     }
 
-    fn traced(script: &str, limit: u64) -> Result<(Vec<u8>, Option<Loss>)> {
+    fn traced(script: &str, limit: u64) -> Result<(Vec<u8>, Traced)> {
         let args = ["-c", script, "sh"].map(OsString::from);
         run_traced("sh", &args, "hint", Duration::from_secs(limit))
     }

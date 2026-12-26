@@ -31,7 +31,9 @@ use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
-use crate::supplychain::{self, Loss, SbomRequest, ScanRequest, ScanSummary, Unwritten};
+use crate::supplychain::{
+    self, Loss, Nix, NixDatabases, SbomRequest, ScanRequest, ScanSummary, Tool, Unwritten,
+};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -74,23 +76,27 @@ fn maybe_sbom(
 // of its database that it could not write is only a warning, if grype can go on without it.
 fn maybe_scan(
     rootfs: &Path,
+    databases: &NixDatabases,
     scan: Option<&ScanRequest>,
 ) -> Result<(Option<ScanSummary>, Option<String>)> {
     let Some(req) = scan else {
         return Ok((None, None));
     };
     // TASK-790: low room alone never fails, but here grype would miss each Nix package unseen.
-    let without_room = req
-        .gate()
-        .and_then(|_| supplychain::nix_database_without_room(rootfs));
-    if let Some((path, size)) = without_room {
+    let without_copy = req.gate().and_then(|_| databases.without_copy());
+    if let Some(database) = without_copy {
+        let (dir, path) = (output::shown_temp_dir(), display::printable(&database.path));
+        let size = crate::report::human_size(database.size);
+        let Some((reason, hint)) = database.unwritable else {
+            bail!(
+                "--scan-fail-on cannot pass this pack: {dir} has too little room for grype's copy of \
+                 the Nix database {path} ({size}), so the scan would miss its packages. Set TMPDIR to \
+                 a writable directory with more room"
+            );
+        };
         bail!(
-            "--scan-fail-on cannot pass this pack: {} has too little room for grype's copy of the Nix \
-             database {} ({}), so the scan would miss its packages. Set TMPDIR to a writable directory \
-             with more room",
-            output::shown_temp_dir(),
-            display::printable(&path),
-            crate::report::human_size(size)
+            "--scan-fail-on cannot pass this pack: grype cannot write its copy of the Nix database \
+             {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
         );
     }
     let (summary, loss) = supplychain::run_grype(rootfs)?;
@@ -108,7 +114,8 @@ fn maybe_scan(
             );
         }
     }
-    let gated = req.gate().is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
+    let loss = databases.second_look(Tool::Grype, loss);
+    let gated = req.gate().is_some() && loss.as_ref().is_some_and(Loss::fails_a_gate);
     let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
     if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
@@ -117,28 +124,63 @@ fn maybe_scan(
 }
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
-    let unread = format!(
-        "{tool} could not read all of an archive of the image, which can be damaged, so the {output} \
-         does not cover all files in it"
-    );
-    let (failed, so) = match loss.what {
-        Unwritten::ImageFile => (
+    let (dir, Loss { reason, hint, .. }) = (output::shown_temp_dir(), &loss);
+    let unwritten =
+        |failed: &str, so: &str| format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}");
+    let mut said = Vec::new();
+    match loss.what {
+        Unwritten::ImageFile => said.push(unwritten(
             "unpack an archive or copy a file of the image",
-            format!(", so the {output} does not cover all files"),
-        ),
-        Unwritten::Database => (
+            &format!(", so the {output} does not cover all files"),
+        )),
+        Unwritten::Database => said.push(unwritten(
             "write the update of its vulnerability database",
-            ", so it can have used an older one".to_string(),
-        ),
-        Unwritten::Other => ("write a temporary file", String::new()),
-        Unwritten::Nothing => return unread,
-    };
-    let (dir, Loss { reason, hint, .. }) = (output::shown_temp_dir(), loss);
-    let mut warning = format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}");
-    if loss.unread_archive {
-        warning = format!("{warning}. {unread}");
+            ", so it can have used an older one",
+        )),
+        Unwritten::Other => said.push(unwritten("write a temporary file", "")),
+        Unwritten::Nothing => {}
     }
-    warning
+    let unread = supplychain::DAMAGED.iter().zip(loss.unread);
+    let unread: Vec<_> = unread
+        .filter(|(_, unread)| *unread)
+        .map(|(f, _)| *f)
+        .collect();
+    if !unread.is_empty() {
+        said.push(format!(
+            "{tool} could not read all of {} of the image, which can be damaged, so the {output} does \
+             not cover all files in it",
+            unread.join(" and ")
+        ));
+    }
+    if loss.late {
+        said.push(format!(
+            "while {tool} ran, an entry came into the directory of the pack that {tool} can read as its \
+             configuration or in place of the image, so the {output} can be wrong. Remove the entry and \
+             pack again"
+        ));
+    }
+    let no_nix = format!("{tool} found no package in a Nix database of the image");
+    let missed = format!("so the {output} can miss its packages");
+    match loss.nix {
+        Nix::Fine => {}
+        Nix::NoPackage => said.push(format!(
+            "{no_nix}, which can be empty, damaged or left out by your configuration of {tool}"
+        )),
+        Nix::NotCopied((reason, hint)) => said.push(format!(
+            "{no_nix}, and its copy in {dir} failed ({reason}), {missed}{hint}"
+        )),
+        Nix::Incomplete((reason, hint)) => said.push(format!(
+            "{no_nix}, and a second try could not unpack or copy a file of the image in {dir} \
+             ({reason}), {missed}{hint}"
+        )),
+        Nix::FoundAgain => said.push(format!(
+            "{no_nix}, but a second try did, {missed}{}",
+            supplychain::MORE_ROOM
+        )),
+        // The error can have more than one line.
+        Nix::Failed(e) => said.push(format!("{no_nix}, and a second try failed, {missed}: {e}")),
+    }
+    said.join(". ")
 }
 
 // The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
@@ -1332,14 +1374,16 @@ fn finish_staging(
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
     let seen = view.as_ref();
+    let tree = seen.map_or(dest, View::root);
+    let databases = NixDatabases::of(tree);
     let ((sbom, loss), ms) = timed(|| {
         let (sbom, source) = (opts.sbom.as_ref(), opts.source.as_ref());
-        maybe_sbom(dest, seen, sbom, source, goes, opts.sign)
+        let (sbom, loss) = maybe_sbom(dest, seen, sbom, source, goes, opts.sign)?;
+        Ok((sbom, databases.second_look(Tool::Syft, loss)))
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let ((scan, warning), ms) =
-        timed(|| maybe_scan(seen.map_or(dest, View::root), opts.scan.as_ref()))?;
+    let ((scan, warning), ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(warning);
     warnings.extend(view.and_then(View::close));
@@ -2330,38 +2374,50 @@ mod tests {
             what: Unwritten::Other,
             reason: "file too large",
             hint: ". Do it",
-            unread_archive: false,
+            unread: [false; 4],
+            nix: Nix::Fine,
+            late: false,
         };
-        let text = loss_warning("syft", "SBOM", loss);
+        let say = |loss: Loss| loss_warning("syft", "SBOM", loss);
+        let text = say(loss.clone());
         let start = "syft could not write a temporary file in ";
         assert!(text.starts_with(start), "{text}");
         assert!(text.ends_with(" (file too large). Do it"), "{text}");
         // An archive that it could not read is named beside it, not in its place.
-        let unread_archive = true;
-        let both = loss_warning(
-            "syft",
-            "SBOM",
-            Loss {
-                unread_archive,
-                ..loss
-            },
-        );
+        let unread = [true, false, false, false];
+        let both = say(Loss {
+            unread,
+            ..loss.clone()
+        });
         let rest = both.strip_prefix(&text).unwrap();
-        let unread =
+        let archive =
             "syft could not read all of an archive of the image, which can be damaged, so \
                       the SBOM does not cover all files in it";
-        assert_eq!(rest, format!(". {unread}"));
+        assert_eq!(rest, format!(". {archive}"));
         let what = Unwritten::Nothing;
-        let alone = loss_warning(
-            "syft",
-            "SBOM",
-            Loss {
-                what,
-                unread_archive,
-                ..loss
-            },
+        let alone = say(Loss {
+            what,
+            unread,
+            ..loss.clone()
+        });
+        assert_eq!(alone, archive);
+        let unread = [false, true, true, false];
+        // Also beside a Nix database that a second try lost.
+        let nix = Nix::Failed("no\nway".into());
+        let more = say(Loss {
+            unread,
+            nix,
+            ..loss
+        });
+        assert!(more.starts_with(&text), "{more}");
+        assert!(
+            more.contains("all of an RPM database and a kernel module of the image"),
+            "{more}"
         );
-        assert_eq!(alone, unread);
+        let last =
+            "found no package in a Nix database of the image, and a second try failed, so the \
+                    SBOM can miss its packages: no\nway";
+        assert!(more.ends_with(last), "{more}");
     }
 
     #[test]

@@ -16,6 +16,9 @@ version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
+| 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR`, or did not read | `1` |
+| 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
 | 2.7.6 | `pack`, `graph` | With `--sysroot`, a glibc library found only through a [search path that expands past 4 MiB](#an-elf-whose-names-exceed-what-any-loader-opens) is missing | `1` |
 | 2.7.6 | `pack`, `graph` | A library in the `--sysroot` root no longer takes a file from [a folder outside](#sysroot-path-that-leads-out-of-the-root) that only it names | `1`, or a warning if another copy is found |
 | 2.7.6 | `pack` | A `--sysroot` package lookup or `os-release` has [limits on time, memory and size](#sysroot-package-lookup-past-its-limit) | `1` with an explicit `sbom` or `image`, else a warning |
@@ -522,7 +525,7 @@ a stream and the `--output` directory of `--no-build`.
 
 </summary>
 
-- **Changed in:** 2.7.0, 2.7.4 and 2.7.6
+- **Changed in:** 2.7.0, 2.7.4, 2.7.6 and 2.7.7
 - **Before:** grype exits 0 when it cannot unpack an archive or copy a file, such as an RPM package
   database, [in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir). Through 2.6.5,
   `--scan-fail-on` then passed without a check of it.
@@ -530,7 +533,7 @@ a stream and the `--output` directory of `--no-build`.
   or read-only with `--no-build`, or a file size limit. Since 2.7.4, it also does for an archive name of
   about 245 bytes or more, and if grype could not copy a file whose path in the image starts with
   `/gomodule-`. Since 2.7.6, it does for any other error, such as no free memory or a lost network file
-  system.
+  system. Since 2.7.7, it also does if grype made the copy and could not read it back.
 - **Also hits:** an image with nothing to find in that file.
 - **What to do:** set `TMPDIR` to a writable directory with more room, or on another file system if this
   one refuses the name of an archive. Shorten a long archive name.
@@ -544,10 +547,13 @@ a stream and the `--output` directory of `--no-build`.
 
 </summary>
 
-- **Changed in:** 2.7.6
+- **Changed in:** 2.7.6 and 2.7.7
 - **Before:** grype copies a Nix database (`nix/var/nix/db/db.sqlite`) to `$TMPDIR`, and reports no error
   if that fails. Through 2.7.5, `--scan-fail-on` then passed.
-- **Now:** the pack exits `1` if the database is larger than the free room there.
+- **Now:** the pack exits `1` if the database is larger than the free room there. Since 2.7.7, it also does
+  if `$TMPDIR` cannot be written, or if grype found no Nix package and
+  [a second run](check-image.md#files-that-syft-and-grype-copy-to-tmpdir) cannot start, finds some, fails
+  or loses a file.
 - **Also hits:** an image with nothing to find there.
 - **What to do:** set `TMPDIR` to a writable directory with more room.
 
@@ -605,7 +611,8 @@ a stream and the `--output` directory of `--no-build`.
   the project's grype file still counts like `--scan-fail-on`, unless you set `GRYPE_FAIL_ON_SEVERITY`.
   The pack exits `1` if `pack` cannot read that file or that key. It does not see a key written with
   escapes. A `.grype.yaml` or `.syft.yaml` in your home directory still applies. If the directory holds a
-  name that starts with `.syft` or `.grype`, the tools start in a private folder.
+  name that starts with `.syft` or `.grype`, the tools start in a private folder. A file that
+  [comes later](#a-project-entry-that-grype-reads-in-place-of-the-image) can fail the gate.
 - **Also hits:** a finding that the project's file left out. From the private folder, a shim of a version
   manager (such as mise or asdf) and a relative path in your own configuration can fail too, or a file
   such as a log is lost with exit `0`.
@@ -623,14 +630,16 @@ a stream and the `--output` directory of `--no-build`.
 
 </summary>
 
-- **Changed in:** 2.7.5 and 2.7.6
+- **Changed in:** 2.7.5, 2.7.6 and 2.7.7
 - **Before:** through 2.7.4, with `GRYPE_CONFIG` set, a `--no-build` pack that [staged in the output
   directory itself](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself)
   could scan an entry of the project in place of the image, and `--scan-fail-on` could pass.
 - **Now:** such a pack with a scan exits `1` if the directory where you run it holds an entry at `dir:`
   plus the path of the output directory, such as `dir:/work/out`. The message names it. Through 2.7.5, an
-  entry added after that check still counted.
-- **Also hits:** nothing known.
+  entry added after that check still counted. Since 2.7.7, a pack with `--scan-fail-on` also exits `1` if
+  grype started in that directory and can read a configuration that is new there when it ends, and one
+  without it warns. For a grype in the older `dir:` form, so does a new entry in place of the image.
+- **Also hits:** a job that saves a grype configuration there during the scan.
 - **What to do:** rename the folder `dir:`, set `TMPDIR` to a writable directory with enough room, or run
   `pack` in another directory.
 
