@@ -1385,9 +1385,10 @@ fn apply_layer_errors_escape_entry_paths() {
 
     // Our refusal of a `..` entry (raw header: tar's builder rejects `..` itself).
     let escaping = tar_of_raw_names(&[(&format!("../{EVIL}"), b"")]);
-    // tar's own extraction error, and a whiteout's failed stat, beneath a regular file.
+    // An entry beneath a regular file, and a whiteout's failed stat of a name past NAME_MAX.
     let blocked = tar_of(&[("f\x1b[2J/g\nforged", b"y")]);
-    let whiteout = tar_of(&[("f\x1b[2J/.wh.g\nforged", b"")]);
+    let long = format!(".wh.\x1b[2Jg\nforged{}", "n".repeat(300));
+    let whiteout = tar_of(&[(&long, b"")]);
 
     for layer in [escaping, blocked, whiteout] {
         assert_escaped(
@@ -1525,7 +1526,9 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("low")).unwrap();
         let scan = scan_layer(Cursor::new(&tar)).unwrap();
-        let (_, counted, _) = read_paths_two_ways(tmp.path(), &scan, &[]).unwrap();
+        let counted = read_paths_two_ways(tmp.path(), &scan, &[])
+            .unwrap()
+            .sure_to_make;
         assert_eq!(counted, sure, "{first}");
         let near = |left| Applied {
             made: MAX_IMAGE_ENTRIES - left,
@@ -1627,20 +1630,6 @@ fn a_whiteout_error_names_the_target_as_given() {
     let err = apply_layer(Cursor::new(&layer), &given, &mut Applied::default()).unwrap_err();
     let shown = given.join("d").join(&name);
     assert_eq!(err.to_string(), format!("stat \"{}\"", shown.display()));
-}
-
-// TASK-514: a whiteout beneath a regular file fails, and the walk names the place under its root.
-#[test]
-fn a_whiteout_beneath_a_lower_file_names_the_file() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dest = std::fs::canonicalize(tmp.path()).unwrap();
-    std::fs::write(dest.join("f"), b"x").unwrap();
-    let layer = tar_of(&[("f/.wh.x", b"")]);
-    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!("opening \"{}\"", dest.join("f").display())
-    );
 }
 
 // TASK-489: an entry for the root itself is counted and left alone.

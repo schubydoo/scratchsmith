@@ -9,7 +9,8 @@ use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -32,7 +33,7 @@ pub(super) fn select_manifest(
     one_image_per_name(index)?;
     let mut warnings = Vec::new();
     if let Some(platform) = platform {
-        let (_, manifest, parts) = manifest_for(blobs, configs, index, platform)?;
+        let (manifest, parts) = manifest_for(blobs, configs, index, platform)?;
         return Ok(Selected {
             manifest,
             listed_as: parts.read_as().map(|image| HostPlatform {
@@ -104,9 +105,9 @@ fn one_image_per_name(index: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-// An image that `--platform` matches: its digest, its manifest, and its platform as the archive writes
-// it, which `Configs` can hold too. `Parts::read_as` gives Docker's reading.
-type Match = (String, serde_json::Value, Rc<Parts>);
+// An image that `--platform` matches: its digest, and its platform as the archive writes it, which
+// `Configs` can hold too. `Parts::read_as` gives Docker's reading.
+type Match = (String, Rc<Parts>);
 
 // The image manifest for `platform` among the index's manifests, and one level down in an image
 // index that one of them names, as skopeo writes a multi-arch image. A descriptor's own
@@ -119,24 +120,27 @@ fn manifest_for(
     configs: &mut Configs,
     index: &serde_json::Value,
     platform: &Platform,
-) -> Result<Match> {
-    let mut level: Vec<serde_json::Value> = index["manifests"]
-        .as_array()
-        .context("index.json has no manifest descriptor")?
-        .clone();
+) -> Result<(serde_json::Value, Rc<Parts>)> {
+    let listed = index["manifests"].as_array();
+    listed.context("index.json has no manifest descriptor")?;
     // The first platforms seen, in the archive's order and as the message shows them when none
     // matches, with Docker's reading when that differs. The set tells the different ones apart by
     // digest, since each can take almost 4 MiB.
     let mut seen = FirstFew::default();
     let mut seen_set: HashSet<[u8; 32]> = HashSet::new();
     let mut found: Vec<Match> = Vec::new();
+    // Only the first one's, since a manifest takes far more memory parsed than in the archive.
+    let mut first = None;
     let wanted = platform.wanted();
     let mut skipped = false;
-    // A hostile index can list one large manifest many times. Parse each digest once.
+    // A hostile index can list one large manifest many times. Take each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for depth in 0..2 {
-        let mut next = Vec::new();
-        for descriptor in &level {
+    let mut nested = VecDeque::new();
+    let mut level = Cow::Borrowed(index);
+    let mut depth = 0;
+    loop {
+        let descriptors = level["manifests"].as_array().map_or(&[][..], Vec::as_slice);
+        for descriptor in descriptors {
             let digest = strip_sha256(
                 descriptor["digest"]
                     .as_str()
@@ -144,7 +148,7 @@ fn manifest_for(
             )?;
             // Before `handled`, because a later entry can give the same digest the asked platform.
             if !blobs.contains_key(digest)
-                && is_for_another(blobs, &level, descriptor, digest, platform, &wanted)?
+                && is_for_another(blobs, descriptors, descriptor, digest, platform, &wanted)?
             {
                 skipped = true;
                 continue;
@@ -154,12 +158,12 @@ fn manifest_for(
             }
             let manifest = checked_json(&blob(blobs, digest)?, Doc::Manifest)
                 .context("parsing image manifest")?;
-            if let Some(children) = manifest["manifests"].as_array() {
+            if manifest["manifests"].is_array() {
                 // One level of nesting is what a multi-arch archive holds. Deeper is no image.
                 if depth > 0 {
                     bail!("archive nests an image index more than one level deep");
                 }
-                next.extend(children.iter().cloned());
+                nested.push_back(digest.to_owned());
                 continue;
             }
             // `None`: another manifest named the same config, whose label, if it has one, is in
@@ -196,16 +200,19 @@ fn manifest_for(
                 });
             }
             if image.is_some_and(|image| wanted.matches(&image)) {
-                found.push((digest.to_owned(), manifest, parts));
+                found.push((digest.to_owned(), parts));
+                first.get_or_insert(manifest);
             }
         }
-        if next.is_empty() {
+        let Some(digest) = nested.pop_front() else {
             break;
-        }
-        level = next;
+        };
+        (level, depth) = (Cow::Owned(nested_index(blobs, &digest)?), 1);
     }
     match found.len() {
-        1 => Ok(found.remove(0)),
+        1 => first
+            .zip(found.pop().map(|(_, parts)| parts))
+            .context("the image that matched is gone"),
         0 if seen_set.is_empty() && skipped => {
             bail!(
                 "the archive holds no image for {platform}: its index lists other platforms, whose \
@@ -505,12 +512,12 @@ fn image_in(manifest: &serde_json::Value) -> Result<Image> {
 // index. A multi-platform archive may hold only some of the manifests its index lists.
 fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
     let mut images = Vec::new();
-    let mut level: Vec<serde_json::Value> =
-        index["manifests"].as_array().cloned().unwrap_or_default();
     let mut handled = std::collections::HashSet::new();
-    for _ in 0..2 {
-        let mut next = Vec::new();
-        for descriptor in &level {
+    let mut nested = VecDeque::new();
+    let mut level = Cow::Borrowed(index);
+    let mut depth = 0;
+    loop {
+        for descriptor in level["manifests"].as_array().into_iter().flatten() {
             let Some(digest) = descriptor["digest"].as_str() else {
                 continue;
             };
@@ -523,8 +530,10 @@ fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
             }
             let manifest = checked_json(&blob(blobs, digest)?, Doc::Manifest)
                 .context("parsing image manifest")?;
-            if let Some(children) = manifest["manifests"].as_array() {
-                next.extend(children.iter().cloned());
+            if manifest["manifests"].is_array() {
+                if depth == 0 {
+                    nested.push_back(digest.to_owned());
+                }
                 continue;
             }
             let Ok(image) = image_in(&manifest) else {
@@ -532,9 +541,17 @@ fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
             };
             images.push(image);
         }
-        level = next;
+        let Some(digest) = nested.pop_front() else {
+            return Ok(images);
+        };
+        (level, depth) = (Cow::Owned(nested_index(blobs, &digest)?), 1);
     }
-    Ok(images)
+}
+
+// An image index that index.json names, read again when its turn comes. So only one is in memory at a
+// time: parsed, it takes far more than in the archive.
+fn nested_index(blobs: &Blobs, digest: &str) -> Result<serde_json::Value> {
+    checked_json(&blob(blobs, digest)?, Doc::Manifest).context("parsing image manifest")
 }
 
 // Up to the first 16 items joined by commas, then how many more. A hostile index can name

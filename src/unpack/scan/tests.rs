@@ -944,7 +944,7 @@ fn a_marker_in_a_replaced_file_that_lacks_an_entry_deletes_nothing() {
     for (layer, want) in [
         (
             vec![dir("var/run/"), file("var/run/c/.wh..wh..opq")],
-            &["var/", "var/run/"][..],
+            &["var/", "var/run/", "var/run/c/"][..],
         ),
         (
             vec![dir("var/run/"), file("var/run/c/.wh.f"), dir("var/run/c/")],
@@ -1045,6 +1045,168 @@ fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
     let (tmp, applied) = over_a_lower_tree(&layer);
     assert_eq!(applied.unwrap(), 2);
     assert_eq!(tree_of(tmp.path()), ["d/", "d/f", "low/", "low/f"]);
+}
+
+// Runtimes make the directory of a marker, and a marker deletes nothing beneath a lower file
+// (TASK-1016). Each tree is the one that podman shows with overlay storage. A warning says where its vfs
+// storage shows another one.
+#[test]
+fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
+    use tar::EntryType::{Directory, Symlink};
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    let link = |path, to| (path, Some(Symlink), 0o777, to);
+    let opaque = file("d/.wh..wh..opq");
+    let all = ["d/", "d/f", "low"];
+    let mut wrong = Vec::new();
+    for (layer, want, warns) in [
+        (vec![file("n/m/.wh.q")], &["d/", "d/f", "low", "n/", "n/m/"][..], ""),
+        (vec![file("n/.wh..wh..opq")], &["d/", "d/f", "low", "n/"], ""),
+        // Another marker deletes it, wherever it stands in the tar.
+        (vec![file("n/.wh.q"), file(".wh.n")], &all, ""),
+        (vec![file(".wh.d"), file("d/n/.wh.q")], &["low"], ""),
+        // An opaque one keeps it.
+        (vec![opaque, file("d/e/.wh.q"), file("d/e/k/.wh.q")], &["d/", "d/e/", "d/e/k/", "low"], ""),
+        (
+            vec![file("d/n/.wh.q"), opaque],
+            &["d/", "d/n/", "low"],
+            "the whiteout \"d/.wh..wh..opq\" comes after \"d/n/.wh.q\", whose directory has no entry",
+        ),
+        (vec![opaque, file("d/n/.wh.q")], &["d/", "d/n/", "low"], ""),
+        // Over a lower file.
+        (vec![file("low/.wh.q")], &["d/", "d/f", "low/"], ""),
+        (vec![file("low/a/.wh.q"), file("low/.wh.q")], &["d/", "d/f", "low/", "low/a/"], ""),
+        (vec![file("low/a/.wh.q"), dir("low/")], &["d/", "d/f", "low/", "low/a/"], ""),
+        (vec![dir("low/"), file("low/a/.wh..wh..opq")], &["d/", "d/f", "low/", "low/a/"], ""),
+        (vec![file("low/.wh.q"), dir("low/")], &["d/", "d/f", "low/"], ""),
+        (vec![file(".wh.low"), file("low/.wh.q")], &["d/", "d/f"], ""),
+        (
+            vec![file("low/.wh..wh..opq")],
+            &["d/", "d/f", "low/"],
+            "the opaque whiteout \"low/.wh..wh..opq\" lies beneath a file of a lower layer",
+        ),
+        // A directory of the layer without an entry before the opaque marker.
+        (
+            vec![dir("d/"), file("d/i/g"), opaque],
+            &["d/", "d/i/", "d/i/g", "low"],
+            "the whiteout \"d/.wh..wh..opq\" comes after \"d/i/g\", whose directory has no entry before it",
+        ),
+        (
+            vec![file("d/i/g"), opaque, dir("d/i/")],
+            &["d/", "d/i/", "d/i/g", "low"],
+            "comes after \"d/i/g\", whose directory",
+        ),
+        (
+            vec![file("d/a/.wh..wh..opq"), dir("d/i/k/"), file("d/i/k/g"), opaque],
+            &["d/", "d/a/", "d/i/", "d/i/k/", "d/i/k/g", "low"],
+            "comes after \"d/i/k\", whose directory",
+        ),
+        (vec![file("d/g"), opaque], &["d/", "d/g", "low"], ""),
+        (vec![dir("d/i/"), file("d/i/g"), opaque], &["d/", "d/i/", "d/i/g", "low"], ""),
+        (vec![opaque, file("d/i/g")], &["d/", "d/i/", "d/i/g", "low"], ""),
+        (vec![file("d/i/g"), file("d/.wh.f")], &["d/", "d/i/", "d/i/g", "low"], ""),
+        (vec![file("e/i/g"), opaque], &["d/", "e/", "e/i/", "e/i/g", "low"], ""),
+        // Written through a link of the layer.
+        (
+            vec![link("z", "d"), file("z/g"), opaque],
+            &["d/", "d/g", "low", "z -> d"],
+            "the whiteout \"d/.wh..wh..opq\" comes after \"z/g\", which lies beneath a file or link",
+        ),
+        (
+            vec![link("z", "d"), file("z/f"), file("d/.wh.f")],
+            &["d/", "d/f", "low", "z -> d"],
+            "the whiteout \"d/.wh.f\" comes after \"z/f\", which lies",
+        ),
+        (vec![file("d/.wh.f"), link("z", "d"), file("z/f")], &["d/", "d/f", "low", "z -> d"], ""),
+    ] {
+        let (tmp, _) = over_a_lower_tree(&tar_raw(vec![]));
+        let mut applied = Applied::default();
+        let done = apply_layer(Cursor::new(&tar_entries(&layer)), tmp.path(), &mut applied);
+        let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+        let warned = match (&warnings[..], warns) {
+            ([], "") => true,
+            ([text], why) if !why.is_empty() => {
+                let start = "some container runtimes can show other files than the unpacked tree holds: ";
+                text.starts_with(start) && text.contains(why)
+            }
+            _ => false,
+        };
+        let tree = tree_of(tmp.path());
+        if done.is_err() || tree != want || !warned {
+            wrong.push(format!("{layer:?}: {done:?} {tree:?} {warnings:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_opaque_marker_keeps_the_lower_directory_of_another_marker() {
+    let file = |path| (path, None, 0o644, "");
+    let (opaque, deep) = (file("d/.wh..wh..opq"), file("d/e/k/.wh.q"));
+    let differs = "the whiteout \"d/.wh..wh..opq\" comes after \"d/e/k/.wh.q\"";
+    for (layer, want, warns) in [
+        (vec![opaque, deep], &["d/", "d/e/", "d/e/k/"][..], None),
+        (vec![deep, opaque], &["d/", "d/e/", "d/e/k/"], Some(differs)),
+        (vec![opaque, deep, file("d/.wh.e")], &["d/"], None),
+        (vec![deep], &["d/", "d/e/", "d/e/k/", "d/e/k/f"], None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        for layer in [&vec![file("d/e/k/f")], &layer] {
+            apply_layer(Cursor::new(&tar_entries(layer)), tmp.path(), &mut applied).unwrap();
+        }
+        assert_eq!(tree_of(tmp.path()), want, "{layer:?}");
+        let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+        assert_eq!(warnings.len(), warns.iter().len(), "{warnings:?}");
+        assert!(
+            warns.is_none_or(|warns| warnings[0].contains(warns)),
+            "{warnings:?}"
+        );
+    }
+}
+
+// The file that such a directory replaces leaves no record, and each directory counts once.
+#[test]
+fn the_directory_of_a_marker_counts_and_drops_the_record_of_a_file() {
+    let layer = |paths: &[&str]| tar_of(&paths.iter().map(|p| (*p, &b""[..])).collect::<Vec<_>>());
+    let paths = ["n/a/.wh.q", "n/a/.wh.r", "n/b/.wh.q", "n/b/f", "s/.wh.q"];
+    let tmp = tempfile::tempdir().unwrap();
+    let mut applied = Applied::default();
+    let suid = tar_entries(&[("s", None, 0o4755, "")]);
+    apply_layer(Cursor::new(&suid), tmp.path(), &mut applied).unwrap();
+    assert_eq!(applied.setid.len(), 1);
+    let layer = layer(&paths);
+    let scan = scan_layer(Cursor::new(&layer)).unwrap();
+    let plan = read_paths_two_ways(tmp.path(), &scan, &scan.markers).unwrap();
+    // `n`, `n/b` and `n/b/f` for the file, and `n/a` and `s` for the markers.
+    assert_eq!((plan.sure_to_make, plan.marker_dirs_new), (3, 2));
+    assert_eq!(plan.marker_dirs.len(), 2);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
+    assert!(applied.setid.is_empty());
+    assert_eq!(tree_of(tmp.path()), ["n/", "n/a/", "n/b/", "n/b/f", "s/"]);
+}
+
+// 101 whiteouts, each beneath 1,000 directories of its own. 2.7.6 unpacked such an image.
+#[test]
+fn whiteouts_in_too_many_absent_directories_make_none() {
+    let layer = |n: usize| -> Vec<u8> {
+        let paths: Vec<_> = (0..n)
+            .map(|i| format!("p{i}/{}.wh.q", "d/".repeat(999)))
+            .collect();
+        layer_of(&paths)
+    };
+    for (n, made) in [(1, true), (101, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        apply_layer(Cursor::new(&layer(n)), tmp.path(), &mut applied).unwrap();
+        assert_eq!(tmp.path().join("p0/d/d").is_dir(), made, "{n}");
+        let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+        assert_eq!(warnings.is_empty(), made, "{warnings:?}");
+        assert!(
+            made || warnings[0].contains("in more than 100000 directories"),
+            "{warnings:?}"
+        );
+    }
 }
 
 // TASK-817: one runtime refuses a marker that names no file, and another deletes `d` for the first

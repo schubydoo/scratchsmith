@@ -2,10 +2,12 @@
 //! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
 
 use super::headers::{device_number, fuse_origin, go_owner};
-use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
+use super::limits::{
+    escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_MARKER_DIRS, MAX_RECORD_BYTES, SHOWN_MAX,
+};
 use super::scan::{
-    clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
-    scan_layer, still_absent, HeaderDir,
+    clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, is_opaque,
+    read_paths_two_ways, scan_layer, still_absent, HeaderDir, LayerPlan, MarkerDir,
 };
 use super::tar_guard::Described;
 use super::walk::{
@@ -132,6 +134,10 @@ pub(super) struct Applied {
     aufs_files: HashSet<DirId>,
     // Whether an entry landed in an AUFS directory (see `AUFS_DIRS`).
     aufs_dirs: bool,
+    // The directories made for whiteouts alone, against MAX_MARKER_DIRS.
+    marker_dirs: u64,
+    // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
+    differs: Option<String>,
 }
 
 // The most AUFS directories that the warning about them names.
@@ -178,9 +184,11 @@ fn origin_warning(dest: &Path, applied: &Applied) -> Option<String> {
             .into(),
         None => return None,
     };
-    Some(format!(
-        "some container runtimes can show other files than the unpacked tree holds: {about}"
-    ))
+    Some(differ_line(&about))
+}
+
+fn differ_line(about: &str) -> String {
+    format!("some container runtimes can show other files than the unpacked tree holds: {about}")
 }
 
 // The warning about the AUFS directories in the final tree at `dest` (TASK-893). One line, however
@@ -345,7 +353,12 @@ impl Applied {
         });
         let aufs = self.aufs_dirs.then(|| aufs_warning(dest)).flatten();
         let origin = origin_warning(dest, self);
-        Ok(nodes.chain(headers).chain(aufs).chain(origin))
+        let differs = self.differs.as_deref().map(differ_line);
+        Ok(nodes
+            .chain(headers)
+            .chain(aufs)
+            .chain(origin)
+            .chain(differs))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -433,13 +446,36 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .into_iter()
         .map(|p| clean_marker_path(&p))
         .collect::<Result<Vec<_>>>()?;
-    let (headers, sure_to_make, honored) = read_paths_two_ways(dest.canon, &scan, &markers)?;
+    let LayerPlan {
+        headers,
+        sure_to_make,
+        honored,
+        mut marker_dirs,
+        marker_dirs_new,
+        mut differs,
+    } = read_paths_two_ways(dest.canon, &scan, &markers)?;
     for header in headers {
         applied.mark_header(&header)?;
     }
     // The directories above the entries too: 20,000 paths can name 20,000,000 (TASK-844).
     applied.check_room(sure_to_make)?;
-    apply_whiteouts(dest, &honored, applied)?;
+    if applied.marker_dirs + marker_dirs_new > MAX_MARKER_DIRS {
+        marker_dirs.clear();
+        differs.get_or_insert_with(|| {
+            format!(
+                "the whiteouts lie in more than {MAX_MARKER_DIRS} directories that the image does not \
+                 hold, and unpack makes none for this layer"
+            )
+        });
+    } else {
+        applied.marker_dirs += marker_dirs_new;
+    }
+    // The opaque markers first, since they keep a directory of this layer. A plain one deletes it.
+    let (opaque, plain): (Vec<&Path>, _) = honored.into_iter().partition(|path| is_opaque(path));
+    apply_whiteouts(dest, &opaque, applied)?;
+    make_marker_dirs(dest, &marker_dirs, applied)?;
+    apply_whiteouts(dest, &plain, applied)?;
+    applied.differs = applied.differs.take().or(differs);
 
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
@@ -489,6 +525,37 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> 
             let parent = path.parent().unwrap_or(Path::new(""));
             apply_whiteout(dest, parent, stripped, applied)?;
         }
+    }
+    Ok(())
+}
+
+// Make the directory of each marker that `read_paths_two_ways` gives.
+fn make_marker_dirs(
+    dest: Dest<'_>,
+    marker_dirs: &[MarkerDir<'_>],
+    applied: &mut Applied,
+) -> Result<()> {
+    let mut held = None;
+    let mut fast = true;
+    for new in marker_dirs {
+        let making = || format!("making {}", shown(new.dir.display(), SHOWN_MAX));
+        let root = held_root(&mut held, dest.canon, new.dir)?;
+        if let Some(file) = new.over() {
+            let parent = file.parent().unwrap_or(Path::new(""));
+            let found = open_dir_in_root_at(root, parent, Walk::Strict).with_context(making)?;
+            if let (Some(Walked { dir, image, .. }), Some(name)) = (found, file.file_name()) {
+                let image = image.join(name);
+                let at = Place {
+                    parent: &dir,
+                    name,
+                    image: &image,
+                };
+                replace_existing(at, &dest.given.join(parent), true, applied)?;
+                forget_under(applied, &image, false);
+            }
+        }
+        // No link is in the way, as a path through a lower one was refused.
+        make_dir_in_root(root, new.dir, &HashSet::new(), &mut fast).with_context(making)?;
     }
     Ok(())
 }

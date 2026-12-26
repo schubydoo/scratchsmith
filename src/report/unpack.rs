@@ -62,7 +62,8 @@ pub struct UnpackReport {
     pub dir: String,
     /// How many layers were applied.
     pub layers: usize,
-    /// How many files and symlinks were written.
+    /// How many layer entries were extracted, whiteouts left out: files, directories, links, devices
+    /// and FIFOs. A path that two layers hold counts twice.
     pub files: usize,
     /// Image paths that carried a setuid or setgid bit, which `unpack` cleared on disk.
     pub stripped_setid: Vec<String>,
@@ -81,10 +82,11 @@ impl TextReport for UnpackReport {
         // Both paths come from the command line, but a script can take the archive's name from
         // a download or a glob, so neither is trusted to hold no line break.
         format!(
-            "unpacked {} layer{} ({} files) from {} into {}",
+            "unpacked {} layer{} ({} {}) from {} into {}",
             self.layers,
             if self.layers == 1 { "" } else { "s" },
             self.files,
+            if self.files == 1 { "entry" } else { "entries" },
             shown(&self.source),
             shown(&self.dir)
         )
