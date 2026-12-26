@@ -27,18 +27,16 @@ pub fn run_streaming(
     limit: Duration,
     output: Output,
 ) -> Result<ExitStatus> {
-    let hook_output = match output {
+    let mut hook_output = match output {
         Output::Hook => {
             crate::actions::hook_output().context("making a pipe for the hook's output")?
         }
-        Output::Step | Output::Private => None,
+        Output::Step => None,
     };
     // Dropped on every way out, which waits for the rest of the step's output.
     let relay = match output {
-        Output::Private => {
-            Some(Relay::start(None).context("starting the copy of the step's output")?)
-        }
-        Output::Step | Output::Hook => None,
+        Output::Step => Some(Relay::start().context("starting the copy of the step's output")?),
+        Output::Hook => None,
     };
     if let Some(pipe) = &hook_output {
         let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
@@ -62,14 +60,17 @@ pub fn run_streaming(
         }
         Err(e) => return Err(e).with_context(|| format!("running {what}")),
     };
-    // The command keeps its copies of the pipe, and the filter would wait for them to close.
-    if let Some(pipe) = hook_output {
+    // The filter writes out a last line with no line break only once every copy of the pipe is
+    // closed. The command keeps some, and a signal can end scratchsmith during the wait.
+    if let Some(pipe) = &mut hook_output {
         command.stdout(Stdio::null()).stderr(Stdio::null());
-        let status = wait(&mut child, what, limit);
-        pipe.finish();
-        return status;
+        pipe.close();
     }
-    wait(&mut child, what, limit)
+    let status = wait(&mut child, what, limit);
+    if let Some(pipe) = hook_output {
+        pipe.finish();
+    }
+    status
 }
 
 /// The GitHub Actions workflow-command filter that a child's output passes. A wrong pick
@@ -79,16 +80,15 @@ pub enum Output {
     /// The user's own command: the hook filter, which keeps a line-start `::add-mask::`
     /// (TASK-432).
     Hook,
-    /// Any other step: scratchsmith's own filter, which rewrites every workflow command.
+    /// Any other step: scratchsmith's own filter, which rewrites every workflow command. The text
+    /// can come from a source that the user did not write, so it goes through [`LiveQuote`]. The step
+    /// gets a pipe of its own: a process can open its stdout or stderr again through /proc/self/fd,
+    /// and read there what a pipe or a memfd still holds.
     Step,
-    /// As `Step`, for a step that must not read what else is on scratchsmith's stderr. It gets a
-    /// pipe of its own: a process can open its stdout or stderr again through /proc/self/fd, and
-    /// read there what a pipe or a memfd still holds.
-    Private,
 }
 
-/// The pipe of an `Output::Private` step or of a terminal tool, with a thread that copies it to
-/// scratchsmith's stderr. The drop waits for the rest of the output.
+/// The pipe of an `Output::Step` step or of a terminal tool, with a thread that copies it to
+/// scratchsmith's stderr through [`LiveQuote`]. The drop waits for the rest of the output.
 pub(crate) struct Relay {
     writer: std::io::PipeWriter,
     state: Arc<RelayState>,
@@ -110,8 +110,7 @@ fn relays() -> MutexGuard<'static, Vec<Arc<RelayState>>> {
 }
 
 impl Relay {
-    /// With `quote`, the copy goes through it.
-    pub(crate) fn start(mut quote: Option<LiveQuote>) -> std::io::Result<Self> {
+    pub(crate) fn start() -> std::io::Result<Self> {
         let (reader, writer) = std::io::pipe()?;
         // What the step leaves running can take text out of the pipe between a look and a read.
         rustix::io::ioctl_fionbio(&reader, true)?;
@@ -121,13 +120,11 @@ impl Relay {
             .name("relay".into())
             .spawn(move || {
                 let mut to = std::io::stderr();
-                copy_step_output(reader, &shared.step_ended, |bytes| match &mut quote {
-                    Some(quote) => write_waiting(&mut to, quote.feed(bytes).as_bytes()),
-                    None => write_waiting(&mut to, bytes),
+                let mut quote = LiveQuote::default();
+                copy_step_output(reader, &shared.step_ended, |bytes| {
+                    write_waiting(&mut to, quote.feed(bytes).as_bytes());
                 });
-                if let Some(quote) = &mut quote {
-                    write_waiting(&mut to, quote.finish().as_bytes());
-                }
+                write_waiting(&mut to, quote.finish().as_bytes());
                 shared.copied.store(true, Ordering::SeqCst);
             })?;
         relays().push(Arc::clone(&state));
@@ -221,14 +218,13 @@ fn write_waiting(to: &mut (impl std::io::Write + AsFd), mut bytes: &[u8]) {
     }
 }
 
-// Wait until each relay has copied what its ended step wrote, for `GRACE` at most: the reader of
+// Wait until each relay has copied what its ended step wrote, until `until` at most: the reader of
 // scratchsmith's stderr can be stuck.
-fn drain_relays() {
+fn drain_relays(until: Instant) {
     let relays = relays().clone();
     for relay in &relays {
         relay.step_ended.store(true, Ordering::SeqCst);
     }
-    let until = Instant::now() + GRACE;
     while Instant::now() < until && relays.iter().any(|r| !r.copied.load(Ordering::SeqCst)) {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -603,7 +599,8 @@ fn remove_dirs() {
 }
 
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, remove the `DirAtSignal`s, copy the rest of what a `Relay` holds, run the `AtSignal`
+// left, remove the `DirAtSignal`s, write out the rest of what a `Relay` and the filters of GitHub
+// Actions hold, for `GRACE` at most in all, run the `AtSignal`
 // commands, then end scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
@@ -630,7 +627,9 @@ fn end_by(signal: i32) -> ! {
         send(pid, rustix::process::Signal::KILL, true);
     }
     remove_dirs();
-    drain_relays();
+    let until = Instant::now() + GRACE;
+    drain_relays(until);
+    crate::actions::drain_filters(until);
     let commands = at_signal().clone();
     for command in &commands {
         run_at_signal(command);
@@ -774,8 +773,8 @@ pub fn quote_output(raw: &[u8], lines: usize) -> String {
     }
 }
 
-/// `quote_output` for output that the user has to see as it comes, such as cosign's login URL and
-/// its prompt without a line end. Each line goes behind `  | `, and only a character that breaks or
+/// `quote_output` for output that the user has to see as it comes, such as a Go build's, or cosign's
+/// login URL and its prompt without a line end. Each line goes behind `  | `, and only a character that breaks or
 /// reorders a line is escaped, a carriage return too. A tab stays: it can do neither. No text is
 /// left out, but a line past `LIVE_LINE_MAX` goes on behind a new bar. Public for the
 /// `workflow_commands` fuzz target.
@@ -1138,7 +1137,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_limit_kills_the_whole_group() {
-        for output in [Output::Step, Output::Private] {
+        for output in [Output::Hook, Output::Step] {
             // The shell starts a grandchild that would outlive a kill of the shell alone. It
             // writes its pid first, so the test can check that it is gone.
             let dir = tempfile::tempdir().unwrap();
@@ -1173,14 +1172,14 @@ pub(crate) mod tests {
 
     // A process that a step left running holds the step's pipe, and scratchsmith goes on.
     #[test]
-    fn a_process_left_running_does_not_hold_up_a_private_step() {
+    fn a_process_left_running_does_not_hold_up_a_step() {
         let started = Instant::now();
         let status = run_streaming(
             Command::new("sh").args(["-c", "sleep 20 &"]),
             "the step",
             "",
             Duration::from_secs(60),
-            Output::Private,
+            Output::Step,
         );
         assert!(status.unwrap().success());
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -1698,7 +1697,6 @@ pub(crate) mod tests {
         let output = match std::env::var(FILTER_STAND_IN).as_deref() {
             Ok("hook") => Output::Hook,
             Ok("step") => Output::Step,
-            Ok("private") => Output::Private,
             _ => return,
         };
         let routed = crate::actions::route_if_actions().expect("the output is not routed");
@@ -1750,11 +1748,10 @@ pub(crate) mod tests {
     #[test]
     fn only_a_hook_keeps_a_line_start_add_mask() {
         // TASK-510: a hook's mask reaches the runner unchanged, and any other step's is
-        // rewritten, so a swap of the two variants fails here.
+        // shown behind a bar, so a swap of the two variants fails here.
         for (variant, want) in [
             ("hook", "::add-mask::scratchsmith-test-mask"),
-            ("step", ":\\u003aadd-mask::scratchsmith-test-mask"),
-            ("private", ":\\u003aadd-mask::scratchsmith-test-mask"),
+            ("step", "  | ::add-mask::scratchsmith-test-mask"),
         ] {
             let out = crate::test_support::rerun(
                 "proc::tests::streams_a_mask",

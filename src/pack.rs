@@ -843,7 +843,9 @@ fn bundled_files(
 fn staged_size(dir: &Path) -> Result<u64> {
     let mut total = 0u64;
     for entry in crate::walk(dir) {
-        let md = entry?.metadata()?;
+        let md = entry
+            .and_then(|entry| entry.metadata())
+            .map_err(crate::walk_error)?;
         if md.is_file() {
             total += md.len();
         }
@@ -2266,6 +2268,11 @@ mod tests {
     pub(super) const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
 
     // TASK-781: such as a Go module that syft downloads for its license.
+    #[test]
+    fn a_walk_error_of_the_size_check_is_escaped() {
+        crate::tests::escapes_a_walk_error(staged_size);
+    }
+
     #[test]
     fn a_temporary_file_that_a_tool_could_not_write_is_no_lost_file_of_the_image() {
         let loss = Loss {

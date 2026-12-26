@@ -224,6 +224,9 @@ fn cannot_hold(place: &Path, left_out: &LeftOut) -> String {
         ROOM
     };
     let (first, place) = (printable(first), printable(place));
+    // An error of the walk quotes a path of its own.
+    let why = why.to_string();
+    let why = crate::display::escape_if_line_breaking(&why);
     format!("cannot put {first}{more} into {place} ({why}). {fix}")
 }
 
@@ -390,6 +393,14 @@ mod tests {
             (entry.into_path(), meta.ino(), meta.mode(), value)
         });
         entries.collect()
+    }
+
+    // An error of the walk quotes a path of the tree.
+    #[test]
+    fn the_cause_of_a_view_that_cannot_be_made_is_escaped() {
+        let why = std::io::Error::other("on /a\nerror: b\x1b[2J");
+        let said = cannot_hold(Path::new("/tmp/view"), &vec![(PathBuf::from("/a"), why)]);
+        assert!(said.contains(r"(on /a\nerror: b\u{1b}[2J)"), "{said:?}");
     }
 
     #[test]

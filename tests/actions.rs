@@ -793,16 +793,16 @@ fn a_hooks_last_line_that_a_process_it_left_keeps_from_ending_gets_a_warning() {
 
 #[test]
 fn a_process_left_holding_the_stream_cannot_hang_the_end() {
-    // TASK-655: `go install` leaves a process that holds the stderr filter's pipe. The end
-    // waits for a silent one only 5 s with no progress, and for one that keeps writing not at
-    // all, since that text is the holder's.
+    // TASK-655: a process that `go install` leaves holds only the pipe of the build, which
+    // scratchsmith no longer reads. So a silent one costs no wait, and nor does one that keeps
+    // writing.
     let tmp = tempfile::tempdir().unwrap();
     let pidfile = tmp.path().join("holder");
     let holders = [
-        ("silent", "sleep 60", 4),
-        ("writer", "sh -c 'while :; do echo late; done'", 0),
+        ("silent", "sleep 60"),
+        ("writer", "sh -c 'while :; do echo late; done'"),
     ];
-    for (name, holder, at_least) in holders {
+    for (name, holder) in holders {
         let go = format!(
             "case \"$1\" in\n\
              env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
@@ -861,14 +861,14 @@ fn a_process_left_holding_the_stream_cannot_hang_the_end() {
         let status = status.unwrap_or_else(|| panic!("{name}: the end hung: {tail}"));
         assert_eq!(status.code(), Some(1), "{name}: {tail}");
         assert!(text.contains("go install"), "{name}: {tail}");
-        assert!((at_least..30).contains(&took.as_secs()), "{name}: {took:?}");
+        assert!(took.as_secs() < 4, "{name}: {took:?}");
     }
 }
 
 #[test]
 fn a_mask_from_go_install_does_not_reach_the_runner() {
-    // TASK-629: `go install` runs a fetched module's build, so its output passes scratchsmith's
-    // own filter, not the hook's, which keeps a line-start `::add-mask::`.
+    // TASK-629: `go install` runs a fetched module's build, so its output goes behind a bar, and not
+    // through the hook's filter, which keeps a line-start `::add-mask::`.
     let tmp = tempfile::tempdir().unwrap();
     let go = "case \"$1\" in\n\
               env) echo '{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}' ;;\n\
@@ -886,7 +886,216 @@ fn a_mask_from_go_install_does_not_reach_the_runner() {
     let masks: Vec<&str> = stderr.lines().filter(|l| l.contains("add-mask")).collect();
     assert_eq!(
         masks,
-        [":\\u003aadd-mask::out", ":\\u003aadd-mask::err"],
+        ["  | ::add-mask::out", "  | ::add-mask::err"],
         "{stderr}"
     );
+}
+
+// TASK-885: a string of the report can be longer than the line that the filter ends.
+#[test]
+fn a_json_report_with_a_long_string_stays_whole() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let long = format!("a.com/##[error]{}", "d".repeat(200_000));
+    std::fs::write(
+        tmp.path().join("info"),
+        format!("x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\tv1.0.0\n\tdep\t{long}\tv1.0.0\n"),
+    )
+    .unwrap();
+    let go = format!(
+        r#"case "$1" in
+env) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"amd64","GONOSUMDB":"*"}}' ;;
+install) cp '{}' "$GOBIN/b" ;;
+version) cat '{}' ;;
+esac"#,
+        fixture.display(),
+        tmp.path().join("info").display()
+    );
+    let path = fake_tools(tmp.path(), &[("go", &go)]);
+    let pack = |actions: &str, stdout: std::process::Stdio| {
+        // The report names the directory, so each run gets the same one, not made yet.
+        let _ = std::fs::remove_dir_all(tmp.path().join("rootfs"));
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(tmp.path())
+            .args(["pack", "go", "a.com/b@v1.0.0", "--packages", "none"])
+            .args(["--format", "json", "-n", "-o", "rootfs"])
+            .env("PATH", &path)
+            .env("GITHUB_ACTIONS", actions)
+            .stdout(stdout)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap()
+    };
+    let reports = ["false", "true"].map(|actions| {
+        let out = pack(actions, std::process::Stdio::piped());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            text.contains("##["),
+            actions == "false",
+            "{actions}: {text:.900}"
+        );
+        let longest = text.lines().map(str::len).max().unwrap();
+        assert!(longest > scratchsmith::actions::LONGEST_LINE, "{longest}");
+        let mut report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        report["timings"].take();
+        report
+    });
+    assert_eq!(reports[0], reports[1]);
+    assert!(reports[0]["warnings"].to_string().contains(&long));
+    // A failed write of it fails the run, as one of the filter does.
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let out = pack("true", full.unwrap().into());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let error = "error: writing stdout failed: No space left on device";
+    assert!(stderr.contains(error), "{stderr}");
+}
+
+// TASK-884: clap's own text repeats what was typed.
+#[test]
+fn a_parse_error_shows_no_workflow_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["pack", "x", "--strip=##[error]x"][..],
+        &["##[error]x"],
+        &["pack", "x", "--##[error]x"],
+    ] {
+        let plain = run(tmp.path(), args, false);
+        let routed = run(tmp.path(), args, true);
+        let (before, after) = (plain.stderr, routed.stderr);
+        assert_eq!(plain.status.code(), Some(2));
+        assert_eq!(routed.status.code(), Some(2));
+        assert!(before.windows(3).any(|w| w == b"##["), "{args:?}");
+        assert_eq!(after, scratchsmith::actions::neutralise(&before));
+    }
+    // A failed write of the help still exits 0, with no message.
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("--help")
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(full.unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+// TASK-888: with too few file descriptors for its pipes, the filter cannot start.
+#[test]
+fn a_filter_that_cannot_start_gets_a_warning() {
+    let lint = |limit: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{limit} exec \"$0\" lint \"$0\"")])
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap()
+    };
+    let warning = "warning: the output filter for GitHub Actions cannot start: ";
+    let few = lint("ulimit -n 8;");
+    let stderr = String::from_utf8_lossy(&few.stderr);
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+    let enough = lint("");
+    assert!(enough.stderr.is_empty(), "{enough:?}");
+    assert_eq!(few.stdout, enough.stdout);
+    assert_eq!(few.status.code(), enough.status.code());
+}
+
+// TASK-780: a signal ends the hook, and its last line, which has no line break, still comes out.
+#[test]
+fn a_signal_still_writes_out_the_last_line_of_a_hook() {
+    use std::io::BufRead;
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("hook.sh"),
+        "trap 'printf \"the last words\"; exit 1' TERM\necho started\nwhile :; do :; done\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"hook.sh\"]]\n",
+    )
+    .unwrap();
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs", "app"])
+        .env("GITHUB_ACTIONS", "true")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = std::io::BufReader::new(pack.stderr.take().unwrap());
+    let mut line = String::new();
+    while line != "started\n" {
+        line.clear();
+        assert!(stderr.read_line(&mut line).unwrap() > 0, "it never started");
+    }
+    let pid = pack.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).unwrap();
+    assert_eq!(pack.wait().unwrap().signal(), Some(libc::SIGTERM));
+    assert_eq!(rest, "the last words");
+}
+
+// TASK-654: a process that a hook leaves behind still holds the pipe of the hook's filter, so before
+// an archive on that stream the filter never ends. A silent holder gets one warning and the
+// archive. A holder that writes while the archive goes out fails the pack.
+#[test]
+fn a_process_a_hook_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(program) = small_program(tmp.path()) else {
+        return skip_required("no program to pack");
+    };
+    let config = "[hooks]\npre-pack = [[\"sh\", \"hook.sh\"]]\n";
+    std::fs::write(tmp.path().join("s.toml"), config).unwrap();
+    let file = tmp.path().join("stderr");
+    let pack = |holder: &str, archive: &str| {
+        let hook = format!("{holder} </dev/null &\necho $! > holder\n");
+        std::fs::write(tmp.path().join("hook.sh"), hook).unwrap();
+        // In a file, which has no end to wait for, and which gets the exact archive.
+        let status = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(tmp.path())
+            .args(["pack", "--config", "s.toml", "--oci-archive", archive])
+            .arg(&program)
+            .env("GITHUB_ACTIONS", "true")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&file).unwrap())
+            .status()
+            .unwrap();
+        let pid = std::fs::read_to_string(tmp.path().join("holder")).unwrap();
+        let _ = Command::new("kill").arg(pid.trim()).output();
+        (status.code(), std::fs::read(&file).unwrap())
+    };
+    let (code, said) = pack(":", "ref.tar");
+    assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&said));
+    let archive = std::fs::read(tmp.path().join("ref.tar")).unwrap();
+    for (holder, silent) in [
+        ("sleep 60", true),
+        ("sh -c 'while :; do echo late; done'", false),
+    ] {
+        let (code, said) = pack(holder, "/dev/stderr");
+        let whole = said.windows(archive.len()).any(|w| w == archive);
+        let text = String::from_utf8_lossy(&said);
+        let warning = "warning: before the archive, the output filter got text from a process";
+        assert_eq!(text.matches(warning).count(), 1, "{holder}: {text}");
+        // Whether a write lands inside the archive depends on the scheduler: on one CPU the archive
+        // often goes out whole between two of them (TASK-665).
+        if silent || code == Some(0) {
+            assert_eq!((code, whole), (Some(0), true), "{holder}: {text}");
+        } else {
+            let broken = "wrote to the stream while scratchsmith wrote the archive there";
+            assert_eq!(code, Some(1), "{holder}: {text}");
+            assert!(text.contains(broken), "{holder}: {text}");
+        }
+    }
 }

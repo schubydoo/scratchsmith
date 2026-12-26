@@ -99,7 +99,7 @@ fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
 /// Confine `command`'s child, and all that it starts, to these paths and what is under them: it
 /// can read `read`, and read and write `write`. It cannot connect out over plain TCP, and gets no
 /// open file but its standard streams. It can read what a pipe or a memfd there holds, so give it
-/// streams of its own (`proc::Output::Private`). A path that does not exist gets no rule.
+/// streams of its own (`proc::Output::Step`). A path that does not exist gets no rule.
 pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) -> Result<()> {
     let attr = RulesetAttr {
         handled_access_fs: HANDLED,
