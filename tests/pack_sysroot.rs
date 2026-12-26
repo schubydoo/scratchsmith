@@ -2048,7 +2048,12 @@ fn a_long_search_path_packs_in_little_memory() {
         String::from_utf8(run.stderr).unwrap()
     };
     let out = base.join("out").display().to_string();
-    run(&["pack", "-n", "--packages", "none", "-o", &out]);
+    // An added file under the root makes the pack go over the search path once more.
+    let added = root.join("added");
+    std::fs::write(&added, "").unwrap();
+    let added = added.display().to_string();
+    let pack = ["pack", "-n", "--packages", "none", "-o", &out];
+    run(&[&pack[..], &["--add-file", &added]].concat());
     // The whole string is one more directory, and counts too.
     let shown = run(&["graph", "--verbose"]);
     let line = format!("verbose: {} searches ", prog.display());
