@@ -1756,7 +1756,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code>, or as <code>pushed</code> with <code>--push-untagged</code></td>
 </tr>
 <tr>
-<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code></td>
+<td><a href="#user-empty-uid">An empty uid in <code>--user</code></a> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code>. With <code>--no-build</code>, <code>pack</code> prints no warning about it</td>
 <td>2.6.0</td>
 <td>Refused</td>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>

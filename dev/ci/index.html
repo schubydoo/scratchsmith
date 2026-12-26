@@ -1445,7 +1445,8 @@ Jenkins job and no push to Docker Hub was tested.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">COSIGN_KEY</span><span class="o">=</span>cosign.key<span class="w"> </span>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>registry.example.com/you/app:v1.0.0<span class="w"> </span>--sign<span class="w"> </span>./app
 </code></pre></div>
 <p>In GitLab, make a CI/CD variable <code>COSIGN_KEY</code> of the type File, and a masked variable <code>COSIGN_PASSWORD</code>. Protect
-both, so that only protected branches and tags get them. Every command of the job sees them, so do not build
+both, so that only protected branches and tags get them, and protect the release tags too. Without the key, the
+signing can fail after the push. Every command of the job sees them, so do not build
 code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older <code>install.sh</code> also reads
 <code>COSIGN_KEY</code> and can refuse a good release.</p>
 <p>With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To

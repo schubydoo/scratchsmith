@@ -1235,7 +1235,7 @@ forks would run the fork's commands. <code>--no-hooks</code> in <code>args</code
 need scratchsmith v2.5.0 or later.</p>
 <p>scratchsmith v2.6.0 or later rewrites the runner's workflow commands, such as <code>::error::</code>, in its
 output and in hook output, so they do nothing. A hook's <code>::add-mask::</code> line still works.
-An OCI archive <a href="../ci/#an-archive-on-a-stream-in-github-actions">on a stream</a> is the exception from
+An OCI archive <a href="../ci/#an-archive-on-a-stream-in-github-actions">on a stream</a> is another exception from
 v2.6.5. With a <code>version</code> older than v2.6.0, nothing is rewritten.
 <a href="../ci/#in-ci">Workflow commands in GitHub Actions</a> has the rules, and what a hook can still do.</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
