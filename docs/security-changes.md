@@ -1,11 +1,14 @@
 # Security changes
 
-This page has the cases of
-[Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle), which
-gives the rule for them.
-Some sections are closed at first. Select the title of a section to open it.
+Each case on this page closed a security hole in a minor or patch release, without a deprecation first.
+[Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle) gives the rule
+for them.
 
-To find a case by its version, open the list below.
+To see what an upgrade can stop, read the table [Upgrade within 2.x](deprecations.md#upgrade-within-2x)
+first. It has the changes that are most likely to stop a job. For all cases of a version, open the list
+below.
+
+Some sections are closed at first. Select the title of a section to open it.
 
 <details markdown="1">
 <summary markdown="block">
@@ -14,35 +17,122 @@ To find a case by its version, open the list below.
 
 </summary>
 
-Each group names the release that brought the new behavior, as in "Changed in 2.6.0". Read each group
-that is newer than the version you use now, up to the version that you install. A case that changed in
-more than one release is under each of them, with the part that changed.
+The newest release is first. Read each group that is newer than the version that you use now, and stop at
+the first one that is not. A case that changed in more than one release is under each of them, with the
+part that changed.
 
 The text of a case names the last version with the old behavior, as in "Through 2.5.0".
 
-- Changed in 1.8.0:
-    - [A library or an NSS module that is not a regular file](#a-library-or-an-nss-module-that-is-not-a-regular-file):
-      a library
-    - [A file that is not an ELF, named by the binary, a library or an NSS module](#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module):
-      a file that the binary or a library names
-    - [An ELF that the loader cannot load, named by the binary, a library or an NSS module](#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module):
-      a file that the binary or a library names
-    - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
-      the limits for an entry and for a pipe
-- Changed in 2.0.1:
-    - [A gzip layer of more than one member](#a-gzip-layer-of-more-than-one-member)
-    - [A layer with data after its end, or cut short](#a-layer-with-data-after-its-end-or-cut-short)
-    - [A sparse entry in a layer](#a-sparse-entry-in-a-layer)
+- Changed in 2.7.5:
+    - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
+      a search path entry of a musl program that `$ORIGIN` makes too long
+    - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way):
+      a file whose header gives its program headers another size than the standard one
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a relative `--include`, or a library beside a program outside the root
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory):
+      a warning about a relative path in your own configuration
+    - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
+    - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently):
+      a whiteout that names no file, a path through a link in an AUFS directory, and an overlay
+      attribute
     - [A malformed, repeated or empty PAX record in a layer](#a-malformed-repeated-or-empty-pax-record-in-a-layer):
-      a malformed record
-- Changed in 2.0.2:
-    - [An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](#an-image-whose-layers-decompress-past-16-gib-in-all):
-      the 16 GiB limit
-- Changed in 2.0.3:
-    - [An identity token sent to an `http` realm, or across a redirect](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
+      a layer with a newline in a value, which `unpack` now reads unless Docker reads it another way
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      a layer that passes the limit of 4,000,000 with the directories above its entries, now normally
+      refused before it changes anything
+- Changed in 2.7.4:
+    - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
+    - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way)
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a path through a link of your own
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
+      a file whose path starts with `/gomodule-`, and an archive with a name of about 245
+      bytes or more
+    - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
+- Changed in 2.7.3:
+    - [`--sbom --sign` with a cosign that cannot read the private folder](#sign-with-a-private-sbom)
+    - [A login at an address behind a second redirect](#login-after-a-second-redirect)
+    - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
+    - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
+    - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
+- Changed in 2.7.2:
+    - [A setuid, setgid or sticky file in a `--no-build` rootfs](#setuid-file-in-a-no-build-rootfs)
+    - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image):
+      an applied image whose config names another platform than `index.json` does, and one name for
+      two images in `index.json`
+    - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice):
+      the `annotations` key, and an image config, which `unpack` read only for `--platform` or beside
+      a `manifest.json`
+    - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib):
+      an image config, in the same way
+    - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
+    - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
+    - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
+      a soname that only `ldconfig` of glibc 2.31 or later reads
+    - [A library directory whose name holds a line break](#library-directory-with-a-line-break)
+    - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
+    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
+    - [A link at the default SBOM path](#link-at-the-default-sbom-path)
+    - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
+    - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
+    - [A character device with the number 0:0](#a-character-device-with-the-number-00)
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
+      the 64 MiB of records
+    - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
+    - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
+- Changed in 2.7.1:
     - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
-      two entries named `index.json`, or `index.json` and `./index.json`
-    - [A whiteout that climbs above the image root](#a-whiteout-that-climbs-above-the-image-root)
+      an entry beneath a link, links that take more than 64 MiB of memory, and a `repositories` file
+      without a `manifest.json`
+    - [An OCI archive whose tar headers `docker load` reads another way](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
+    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
+      a zero byte in a name or in a link's target
+    - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
+      the 1 MiB limit inside a layer
+    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
+      a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
+    - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
+      a Bearer challenge that the first answer of `/v2/` does not name
+    - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
+      a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
+      than 4 GiB, and a copy for which no private place is usable
+- Changed in 2.7.0:
+    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
+      the check of the NSS modules
+    - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
+    - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked)
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
+    - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
+    - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
+- Changed in 2.6.5:
+    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
+      the binary and each `--add-binary` file
+    - [An OCI archive with a workflow command, written to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions):
+      the old behavior started in 2.6.0
+- Changed in 2.6.4:
+    - [An ELF with more than 65536 `DT_SONAME` entries to check](#an-elf-with-more-than-65536-dt_soname-entries-to-check)
+- Changed in 2.6.3:
+    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
+      a file written in place
+    - [A registry login challenge with a hidden or repeated realm](#a-registry-login-challenge-with-a-hidden-or-repeated-realm)
+    - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib)
+    - [An archive file that changes while `unpack` runs](#an-archive-file-that-changes-while-unpack-runs)
+- Changed in 2.6.2:
+    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
+      the checks that read each library again
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      the walk without `openat2`, and a kept link
+    - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
+      the blobs that `unpack` held in memory
+- Changed in 2.6.1:
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a link swapped in after the walk
+    - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
+      a Bearer challenge on one header line with a Basic one
+    - [An OCI archive with two images for one platform under two names](#an-oci-archive-with-two-images-for-one-platform-under-two-names)
 - Changed in 2.6.0:
     - [A library or an NSS module that is not a regular file](#a-library-or-an-nss-module-that-is-not-a-regular-file):
       an NSS module
@@ -78,111 +168,29 @@ The text of a case names the last version with the old behavior, as in "Through 
       what each listing of a layer counts, and the limit of 500 layers
     - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
       the limits in its list
-- Changed in 2.6.1:
-    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
-      a link swapped in after the walk
-    - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
-      a Bearer challenge on one header line with a Basic one
-    - [An OCI archive with two images for one platform under two names](#an-oci-archive-with-two-images-for-one-platform-under-two-names)
-- Changed in 2.6.2:
-    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
-      the checks that read each library again
-    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
-      the walk without `openat2`, and a kept link
-    - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
-      the blobs that `unpack` held in memory
-- Changed in 2.6.3:
-    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
-      a file written in place
-    - [A registry login challenge with a hidden or repeated realm](#a-registry-login-challenge-with-a-hidden-or-repeated-realm)
-    - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib)
-    - [An archive file that changes while `unpack` runs](#an-archive-file-that-changes-while-unpack-runs)
-- Changed in 2.6.4:
-    - [An ELF with more than 65536 `DT_SONAME` entries to check](#an-elf-with-more-than-65536-dt_soname-entries-to-check)
-- Changed in 2.6.5:
-    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
-      the binary and each `--add-binary` file
-    - [An OCI archive with a workflow command, written to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions):
-      the old behavior started in 2.6.0
-- Changed in 2.7.0:
-    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
-      the check of the NSS modules
-    - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
-    - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
-    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked)
-    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
-    - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
-    - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
-- Changed in 2.7.1:
+- Changed in 2.0.3:
+    - [An identity token sent to an `http` realm, or across a redirect](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect)
     - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
-      an entry beneath a link, links that take more than 64 MiB of memory, and a `repositories` file
-      without a `manifest.json`
-    - [An OCI archive whose tar headers `docker load` reads another way](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way)
-    - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way):
-      a zero byte in a name or in a link's target
+      two entries named `index.json`, or `index.json` and `./index.json`
+    - [A whiteout that climbs above the image root](#a-whiteout-that-climbs-above-the-image-root)
+- Changed in 2.0.2:
+    - [An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](#an-image-whose-layers-decompress-past-16-gib-in-all):
+      the 16 GiB limit
+- Changed in 2.0.1:
+    - [A gzip layer of more than one member](#a-gzip-layer-of-more-than-one-member)
+    - [A layer with data after its end, or cut short](#a-layer-with-data-after-its-end-or-cut-short)
+    - [A sparse entry in a layer](#a-sparse-entry-in-a-layer)
+    - [A malformed, repeated or empty PAX record in a layer](#a-malformed-repeated-or-empty-pax-record-in-a-layer):
+      a malformed record
+- Changed in 1.8.0:
+    - [A library or an NSS module that is not a regular file](#a-library-or-an-nss-module-that-is-not-a-regular-file):
+      a library
+    - [A file that is not an ELF, named by the binary, a library or an NSS module](#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module):
+      a file that the binary or a library names
+    - [An ELF that the loader cannot load, named by the binary, a library or an NSS module](#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module):
+      a file that the binary or a library names
     - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
-      the 1 MiB limit inside a layer
-    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
-      a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer
-    - [A registry password sent to an `http` realm, or across a redirect](#a-registry-password-sent-to-an-http-realm-or-across-a-redirect):
-      a Bearer challenge that the first answer of `/v2/` does not name
-    - [A `--sysroot` package database that links out of the root or cannot be listed](#sysroot-package-database):
-      a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
-      than 4 GiB, and a copy for which no private place is usable
-- Changed in 2.7.2:
-    - [A setuid, setgid or sticky file in a `--no-build` rootfs](#setuid-file-in-a-no-build-rootfs)
-    - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image):
-      an applied image whose config names another platform than `index.json` does, and one name for
-      two images in `index.json`
-    - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice):
-      the `annotations` key, and an image config, which `unpack` read only for `--platform` or beside
-      a `manifest.json`
-    - [An image index, manifest or config over 4 MiB](#an-image-index-manifest-or-config-over-4-mib):
-      an image config, in the same way
-    - [An archive whose first bytes are compressed data](#an-archive-whose-first-bytes-are-compressed-data)
-    - [A layer that the image config does not name](#a-layer-that-the-image-config-does-not-name)
-    - [A library whose soname has a `..` part](#soname-with-a-dot-dot-part):
-      a soname that only `ldconfig` of glibc 2.31 or later reads
-    - [A library directory whose name holds a line break](#library-directory-with-a-line-break)
-    - [A binary that loads by another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares)
-    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory)
-    - [A link at the default SBOM path](#link-at-the-default-sbom-path)
-    - [A PAX global header whose name a runtime acts on](#a-pax-global-header-whose-name-a-runtime-acts-on)
-    - [A hard link that differs from its AUFS file](#a-hard-link-that-differs-from-its-aufs-file)
-    - [A character device with the number 0:0](#a-character-device-with-the-number-00)
-    - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
-      the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
-      the 64 MiB of records
-    - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
-    - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
-- Changed in 2.7.3:
-    - [`--sbom --sign` with a cosign that cannot read the private folder](#sign-with-a-private-sbom)
-    - [A login at an address behind a second redirect](#login-after-a-second-redirect)
-    - [`--sign` when the registry's header names another digest](#sign-with-another-digest-in-the-header)
-    - [An image with an attestation and no signature](#an-image-with-an-attestation-and-no-signature)
-    - [An identity pattern with an alternative that is not anchored](#an-identity-pattern-with-an-alternative-that-is-not-anchored)
-- Changed in 2.7.4:
-    - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
-    - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way)
-    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
-      a path through a link of your own
-    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
-      a file whose path starts with `/gomodule-`, and an archive with a name of about 245
-      bytes or more
-    - [A cosign variable that replaces what `verify` checks](#cosign-variable-in-verify)
-- Changed in 2.7.5:
-    - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
-      a search path entry of a musl program that `$ORIGIN` makes too long
-    - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way):
-      a file whose header gives its program headers another size than the standard one
-    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
-      a relative `--include`, or a library beside a program outside the root
-    - [A configuration of syft or grype in the directory where `pack` runs](#scanner-configuration-in-the-working-directory):
-      a warning about a relative path in your own configuration
-    - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
-    - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently):
-      a whiteout that names no file, a path through a link in an AUFS directory, and an overlay
-      attribute
+      the limits for an entry and for a pipe
 
 </details>
 
@@ -388,46 +396,37 @@ one `DT_SONAME` entry, so no working library is refused.
 
 </summary>
 
-`pack` read each library, the loader and each `--include`d file twice: once to resolve the
-binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
-that path between the two reads shipped the file it named.
+`pack` read some files more than once: to find the libraries, for its checks, and for the copy into the
+image. So a file that changed in between could ship, or pass a check, in place of the one that `pack` had
+read, and the pack exited `0`. Such a change needs write access to the file or its directory while `pack`
+runs. That can be someone else, or a build that is still writing the file. No working pack depends on it.
 
-Held open: now `pack` holds each library, each `--include`d file and the loader open from the
-first read and copies that open file, so a swap at the path changes nothing. An NSS module that
-is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
+Now `pack` holds the binary, each `--add-binary` file, each library, the loader and each `--include` file
+open, and one read serves the checks and the copy. So a swap at the path of a held file changes nothing.
+A file that the command names twice can get a read for each. `pack` exits `1` in these cases:
 
-The binary: through 2.6.4, `pack` read the binary and each `--add-binary` file again by its path
-for each check and for the copy. A file swapped in after the first read could ship without the
-libraries it needs, and `pack` exited `0`. Now one read serves the checks and the copy, and `pack`
-holds the file open, as it does a library. A file that the command names twice, such as the binary
-also given as `--add-binary`, can get a read for each. `pack` also refuses a file that was written
-in place after its read, by the same check as below.
+- The file was written in place: the number of bytes copied, or the modification time, differs from the
+  first read.
+- `pack` could not hold the file open, and the SHA-256 of the copy differs from the read. This is for
+  files past the first 256, or fewer under a low `ulimit -n`, and for an NSS module that is not also a
+  library of the program.
+- The NSS modules are ones that the shipped libc cannot load.
 
-Past 256 files: past 256 files held open at once, or fewer under a low `ulimit -n`, `pack` keeps
-the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit `1`.
-Any other NSS module is copied from the file that its check read. Its copy must match the hash of
-that read, so a change in place is refused the same way.
+After a build that was still writing, pack again once the write is done. The refused copy is removed, so
+an `--output` tree keeps no part of it.
 
-Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
-a held file that was rewritten or truncated in place after the first read shipped as it was at
-the copy. Now, when the number of bytes it copied or the file's modification time differs
-from the first read, `pack` refuses the copy, names the file and exits `1`. This check misses
-three writes: a rewrite to the same length within the granularity of the modification time, a
-writer that sets the modification time back, and a write through a shared memory map whose time
-update has not landed yet.
+The check for a write in place misses three writes: a rewrite to the same length within the granularity of
+the modification time, a writer that sets the modification time back, and a write through a shared memory
+map whose time update has not landed yet.
 
-The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary` libc check and
-the library version check (glibc only) read each library again by its path. A swap after the walk
-made them judge a file that did not ship. Now they use what the resolver read of each library, and the
-library version check also its read of the loader. So a pack whose check passed on a swapped file
-now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
-again too. With libc and the modules all swapped for files of another architecture, `pack` staged
-modules that the shipped libc cannot load, and exited `0`. Now it refuses them with exit `1`.
+What could change unseen, by the last version that allowed it:
 
-A refused copy: a swap needs write access to the directory while `pack` runs, and a write in
-place needs write access to the file. That can be someone else, or a build that is still writing
-the file. No working pack depends on either. After a build that was still writing, pack again
-once the write is done. The refused copy is removed, so an `--output` tree keeps no part of it.
+- Through 2.5.0: a library, the loader or an `--include` file, by a link swapped in at its path.
+- Through 2.6.1: a library, for the `--deny` and `--require` check, the `--add-binary` libc check and the
+  library version check (glibc only).
+- Through 2.6.2: a file that was rewritten or truncated in place.
+- Through 2.6.4: the binary and each `--add-binary` file, which could then ship without its libraries.
+- Through 2.6.5: libc, for the check of the NSS modules.
 
 </details>
 
@@ -553,70 +552,41 @@ These cases are about the root that you name with `--sysroot`.
 
 </summary>
 
-`--sysroot` reads the libraries and the loader as a chroot of the root sees them. Through
-2.5.0, a few paths still took the host's walk:
+`--sysroot` reads the libraries and the loader as a chroot of the root sees them: an absolute link starts
+again at the root, and `..` stops there. Some paths still went through the host, so `pack` could ship a
+host file and exit `0`. Now each one stays in the root. If the root does not have the file, the command
+exits `1`. A search through `$ORIGIN` first goes on to the next directory.
 
-- The binary, an `--add-binary` and an `--add-file` named under the root followed a link there
-  through the host, so an absolute link or a `..` link in the root shipped a host file in the
-  image.
-- A `PT_INTERP` that was not an absolute path was read from the working directory.
-- A `$ORIGIN` entry in a file at the top of the root, such as `$ORIGIN-x`, named a directory
-  beside the root.
+A root is a tree of the target system, where a link to a host file is broken anyway. But these paths
+worked before, and now give the root's own file or exit `1`:
 
-Now each one stays in the root, as `--include` already did:
+- A link in the root that names a file by its host path, such as `/srv/root/app -> /srv/root/bin/app`.
+  Make the link relative, or name the real file.
+- A path that goes through a link outside the root to a link in the root that leads out of it. If you want
+  the host's file, give its own path.
+- Beside a program outside the root, a path through a link in the root and then out of the root with `..`,
+  such as `../root/link/../../host/libfoo.so`, where `link` leads to `usr`. If you want the host's file,
+  use a path that goes through no link in the root.
 
-- A link is followed as a chroot into the root follows it: an absolute link starts again at the
-  root, and `..` stops there, so the root's own file ships. A binary or added file whose link
-  names a file that the root does not have fails the pack with exit `1`, and so does such a
-  binary in `graph`.
-- A relative `PT_INTERP` is an unresolved dependency (exit `1`).
-- For a glibc program, `$ORIGIN` reads the root's own directory.
+What changed, by the last version with the old behavior:
 
-A root is a tree of the target system, where a link that names a host file is broken anyway. But a link
-that you made by its host path, such as `/srv/root/app -> /srv/root/bin/app`, did pack before. Make it
-relative, or name the real file. For a relative `PT_INTERP`, see
-[A relative loader path](deprecations.md#relative-loader-path).
-
-A link swapped in after the walk: through 2.6.0, `pack` and `graph` found the loader and each
-library by that walk, and then the resolver opened the path through the host. A directory in the
-root swapped for a link to a host directory between the two steps made that read take a host
-file. Now the resolver's read stays inside the root. When the path is not there, the read fails
-with exit `1`.
-
-Without `openat2`: the resolver's read uses the kernel's `openat2` call. Where the kernel lacks
-`openat2`, or a seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1,
-that walk dropped a `.` part and a trailing `/` in a link value. Since 2.6.2, it reads them as
-the kernel does, so a link such as `lib -> libc.so.6/` now fails, as with `openat2`.
-
-The stager: as in 2.6.0, the stager copies the file that the resolver's read held open. Past 256
-held files, or fewer under a low `ulimit -n`, it opens the path again inside the root, and it
-refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
-inside it too: the NSS modules, the locale files and each `--add-file` source. Since 2.6.2, so does
-the read of an `--add-file` link that `--symlinks` keeps.
-
-Who can do this: a swap in the root before one of these reads needs someone else who can write the
-root while `pack` runs, so no working pack depends on it.
-
-A kept link with no swap: through 2.6.1, scratchsmith also read a kept link through the host
-with no swap. This was the case for a kept link under a directory in the root that links to a
-place the root lacks. Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree
-of the target system, where such a link is broken anyway.
-
-A link of your own: through 2.7.3, the path of the binary, an `--add-binary` or an `--add-file` could
-go through a link outside the root to a link in the root. If that link led out of the root, `pack`
-took the host's file, and so did `graph` for the binary. Since 2.7.4, the root's own file is taken,
-or the command fails with exit `1` if the root does not have it. If you want the host's file, give
-its own path.
-
-Beside a program outside the root: through 2.7.4, a relative `--include`, or a library that a program
-finds through `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file.
-Then `pack` (also `pack go`) and `graph` took that file. Since 2.7.5, such a path is followed from that
-link on as in a chroot of the root. If the root has no file there, a relative `--include` or a needed
-relative path fails the command with exit `1`. A search through `$ORIGIN` goes on to the next directory,
-and fails with exit `1` if it finds the library nowhere. This also changes a rare valid path: one where
-the link stays in the root and a later `..` leads out, such as `../root/link/../../host/libfoo.so` with
-a `link` that leads to `usr`. If you want the host's file, use a path that goes through no link in the
-root.
+- Through 2.5.0: a link in the root at the path of the binary, an `--add-binary` or an `--add-file` was
+  followed through the host. A `PT_INTERP` that is not an absolute path was read from the working
+  directory. Now it is an unresolved dependency, and the command exits `1` (see
+  [A relative loader path](deprecations.md#relative-loader-path)). In a file at the top of the root,
+  `$ORIGIN-x` named a directory beside the root. Now, for a glibc program, it names one in the root.
+- Through 2.6.0: `pack` and `graph` could read a host file if someone swapped a directory in the root for
+  a link to a host directory while they ran. That needs write access to the root, so no working pack
+  depends on it.
+- Through 2.6.1: a link that `--symlinks` keeps was read through the host, if it was under a directory in
+  the root that links to a place the root lacks. Also, on a kernel without `openat2`, or with a seccomp
+  filter that blocks it, a `.` part and a trailing `/` in a link value were dropped. Now a link such as
+  `lib -> libc.so.6/` fails there too.
+- Through 2.7.3: the path of the binary, an `--add-binary` or an `--add-file` could go through a link
+  outside the root to a link in the root, and from there to a host file.
+- Through 2.7.4: a relative `--include`, or a library that a program outside the root finds through
+  `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file. This was so
+  for `pack go` too.
 
 </details>
 
@@ -627,38 +597,30 @@ root.
 
 </summary>
 
-`--packages` under `--sysroot` asks this host's `dpkg-query` or `rpm` about the database under
-the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
-that led out of the root, or an absolute one, read the host's database or another host file,
-and the host's packages could land in the report, the SBOM and the image.
+`--packages` with `--sysroot` asks this host's `dpkg-query` or `rpm` about the database under the root.
+Through 2.5.0, a link there that led out of the root, or an absolute one, read the host's database, so the
+host's packages could land in the report, the SBOM and the image. Through 2.7.0, the tool opened the
+database in place. So a root could make the host's rpm create files outside the root, and a FIFO at the
+name of a database file could hold the pack forever.
 
-Now scratchsmith refuses such a database before the tool runs. An explicit `sbom` or `image` in
-`--packages` (or the `packages` key) fails the pack with exit `1`, as any failed lookup does, and
-otherwise the pack warns and its report names no packages. A relative link that stays in the root,
-such as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading
-named the host's packages and not the root's, so no working image depends on it. Replace the link
-with the file it names in the root, or pack with `--packages none`.
+Now the tool reads a private copy, and scratchsmith refuses a database that has:
 
-A database directory that scratchsmith cannot list, or a directory one level down in it, is
-refused the same way, because the check cannot see a link there. dpkg and rpm install their
-databases readable, so no working image depends on one that cannot be listed. Make the directory
-readable, or pack with `--packages none`.
+- a link that leads out of the root, or an absolute one (since 2.6.0). Replace it with the file that it
+  names in the root. A relative link that stays in the root, such as Fedora's
+  `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before.
+- a directory that scratchsmith cannot list, at the top or one level down (since 2.6.0). Make it readable.
+- a FIFO, a socket or a device in place of a file that the tool reads (since 2.7.1). Replace it.
+- more than 4 GiB of files to copy (since 2.7.1)
 
-Through 2.7.0, the tool opened the database under the root in place. So a root could make the
-host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
-pack forever. Now the tool reads [a private copy](platforms.md#packages-from-the-database-of-the-root) of
-the files that it needs. A FIFO, a socket or a device in place of a database file that the tool
-reads is refused, also one that may be missing, such as an rpm index or dpkg's `triggers/File`. The
-exit codes are the same. Files of more than 4 GiB in all are refused too. The `info/<package>.list`
-file of a dpkg package is refused only when `dpkg-query` fails on it. dpkg and rpm write only
-regular files there, and the database of a distro image takes tens of megabytes, so no working image
-depends on such a database. Replace the file, or pack with `--packages none`. A FIFO, a socket or a
-device at the name of another database format beside a real database, or at `rpmdb.sqlite-wal`, is
-left out of the copy and not refused.
+The lookup also fails if no private place can take the copy. Set `TMPDIR` to a writable directory with
+room for it.
 
-The lookup also fails if neither `$TMPDIR` nor
-[another private place](platforms.md#packages-from-the-database-of-the-root) can take the copy. Set
-`TMPDIR` to a writable directory with room for it.
+An explicit `sbom` or `image` in `--packages` (or the `packages` key) then fails the pack with exit `1`,
+as any failed lookup does. Otherwise the pack warns, and its report names no packages. To go around a
+refusal, pack with `--packages none`. dpkg and rpm write readable, regular files, and the database of a
+distro image takes tens of megabytes, so no working image depends on a refused one.
+[Packages from the database of the root](platforms.md#packages-from-the-database-of-the-root) has the
+details.
 
 </details>
 
@@ -720,25 +682,18 @@ library. If you accept the library, take its name off `--deny` or the `deny` key
 
 </summary>
 
-`--scan-fail-on` fails the pack on a vulnerability that grype finds in the image. `--upx`
-compresses only the packed program: the loader, the libraries and the NSS modules stay as they
-were, and grype still reads them. A Go program keeps its module list inside the program, and
-syft and grype cannot read it once `upx --best` has compressed it. The gate then passes a Go
-program whose modules it never counted, and says nothing.
+A Go program keeps its module list inside the program, and syft and grype cannot read it once `--upx` has
+compressed it. Through 2.5.0, `--scan-fail-on` then passed a Go program whose modules it never counted,
+and said nothing.
 
-Through 2.5.0, the pack ran both. Now the pair is a usage error for a Go program and exits `2`,
-from the flags or the `upx` and `scan-fail-on` keys. scratchsmith tells a Go program by the
-build info that the Go linker writes into it, which syft reads too, and finds it in a stripped
-program. `pack go` is refused before the build.
+Now the pair is a usage error for a Go program, also a stripped one, and exits `2`, from the flags or the
+`upx` and `scan-fail-on` keys. `pack go` is refused before the build. No working gate depends on the pair,
+because it never counted the modules. Drop `--upx`, or scan a second pack without it.
 
-A gate on such a program never counted its modules, so no working gate depends on the pair.
-scratchsmith refuses the pair only for a Go program: every Go program carries its module list,
-and scratchsmith tells one by its build info. Most other programs carry no such list, so their
-gate counts everything it can see, the uncompressed libraries included, and refusing the pair
-in 2.x would break gates that work. They warn, as the table in
-[Deprecated input shapes](deprecations.md#deprecated-input-shapes) says, and 3.0 refuses the pair. A Rust
-program built with `cargo auditable` does carry its crate list, and the compression may hide it
-from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a program now.
+For other programs, the pair [only warns](deprecations.md#deprecated-input-shapes), and 3.0 refuses it.
+Most of them carry no such list, so their gate counts everything that it can see. A Rust program built
+with `cargo auditable` does carry its crate list, and the compression may hide it from syft. So until 3.0,
+its gate may miss crates. Drop `--upx` for such a program now.
 
 </details>
 
@@ -815,36 +770,33 @@ a link with no `..` in its value.
 
 Through 2.7.1, syft and grype read a configuration file, such as `.grype.yaml` or `.syft/config.yaml`,
 from the directory where you run `pack`, so a project could change what `--scan-fail-on` and `--sbom`
-report on it, and where the tools write their files. Now the tools do not read such a file. Only a
-`.grype.yaml` or `.syft.yaml` in your home directory still applies. The gate can then fail on a finding
-that the file left out. A warning names the file.
-
-One value still counts: in a pack with a scan, `pack` applies the `fail-on-severity` of a grype file as if
-you passed it to `--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a file
-of the image that grype could not read, where 2.7.1 only warned or said nothing. If `pack` finds the key
-in a form that it does not read, or cannot read the configuration file, it exits `1` too. It does not see
-a key written with escapes.
+report on it, and where the tools write their files. Now the tools do not read such a file, and a warning
+names it. The gate can then fail on a finding that the file left out. A `.grype.yaml` or `.syft.yaml` in
+your home directory still applies.
 
 To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_CONFIG`. The tool then
-starts in the directory where you run `pack`, as before. A relative path inside that file starts there
-too, in the project, also when you set the variable for every project.
+starts in the directory where you run `pack`, so a relative path inside that file leads into the project.
 
-The tools start in the directory where you run `pack`, as before, if it has no entry whose name starts
-with `.syft` or `.grype`, in upper or lower case, and none named `dir:`. With such an entry, or if
-`pack` cannot list the directory, they start in a private folder. That includes a pack that you run in
-your home directory, if it holds a `.grype.yaml` or `.syft.yaml`. Then these can make the pack exit `1`:
+One value of the project's grype file still counts: in a pack with a scan, `pack` applies its
+`fail-on-severity` as if you passed it to `--scan-fail-on`, and the stricter of the two wins. So the pack
+also exits `1` on a file of the image that grype could not read, where 2.7.1 only warned or said nothing.
+It exits `1` too if `pack` cannot read the configuration file, or finds the key in a form that it does not
+read. It does not see a key written with escapes.
 
-- A relative path inside a configuration file in your home directory or an XDG directory starts at the
-  private folder. If the tool can still write there, the pack exits `0`, but a file such as a log is
-  gone after the run. From 2.7.5, a warning says so if no other warning names a file that the tool does
-  not read. Write an absolute path there, or name that file in the variable.
-- A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
-  the variable, or put the real program first in `PATH`.
-- Another script in place of syft or grype starts there too, so it
+The tools start in a private folder if the directory where you run `pack` has an entry named `dir:`, or
+one whose name starts with `.syft` or `.grype`, in upper or lower case, or if `pack` cannot list it. Your
+home directory can be such a directory. Then these can make the pack exit `1`, where it exited `0` before:
+
+- A shim of a version manager, such as mise or asdf, in place of syft or grype. It does not find the
+  version that your project sets. Set the variable, or put the real program first in `PATH`.
+- A relative path inside a configuration file in your home directory or an XDG directory. It now starts at
+  the private folder, so the tool can fail. Or the pack exits `0`, but a file such as a log is gone after
+  the run. Write an absolute path there, or name that file in the variable. From 2.7.5, a warning says so
+  if no other warning names a file that the tool does not read.
+- Another script in place of syft or grype. It
   [must not pass on `$PWD`](usage.md#stage-a-rootfs-directory-and-build-no-image).
 
-[The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype) says what still
-applies.
+[The configuration of syft and grype](check-image.md#the-configuration-of-syft-and-grype) has the details.
 
 </details>
 
@@ -923,30 +875,23 @@ With both, cosign must run in the container as your user or as a root that can r
 
 </summary>
 
-In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
-From 2.6.0 to 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive through
-that filter too. When the archive held `##[`, or a line that starts with `::` after any leading
-whitespace, the filter changed those bytes. The compressed layer can hold such bytes by chance,
-about once in each 5 to 6 MiB of archive. So any image was at risk, and a big one more often. A
-label that holds `##[` is one more example. The archive was then broken, and the pack still exited
-`0`.
+In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands. From
+2.6.0 to 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive through it too. The
+filter changes `##[` and a line that starts with `::`, and a compressed layer can hold either by chance.
+The archive was then broken, and the pack still exited `0`.
 
-Now an archive at a path that opens the filter's pipe does not go through the filter. A stream that
-the step sends to a file or to `/dev/null` gets the exact archive. Any other stream, such as a pipe,
-can be the runner's log, where a workflow command in the archive acts on the job. So scratchsmith
-checks the archive as it writes it. The write stops before the part that holds the first text that
-the filter changes, and the pack fails with exit `1`. No working image depends on this case: from
-2.6.0 to 2.6.4, the filter changed that text, so such an archive was always broken. Releases before
-2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
-So in GitHub Actions, an archive on a pipe suits only a very small image.
+Now the archive does not go through the filter. A stream that the step sends to a file or to `/dev/null`
+gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
+command in the archive acts on the job. There, the pack stops before the first text that the filter
+would change, and exits `1`. Such text comes about once in each 5 to 6 MiB of archive, so a pipe suits
+only a very small image. Releases before 2.6.0 had no filter: they wrote the exact archive, and a workflow
+command in it acted on the job.
 
-Before an archive at a path that opens the filter's pipe, the filter writes out the text that came
-before it, unless the stream goes to `/dev/null`. A process that scratchsmith started can still hold
-the stream open. The filter can then get text from that process, or get no text and write none for 5
-seconds. Then the pack warns and writes the archive. If that process writes to the stream while the
-archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
-text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
-the dependable choice is a file path for `--oci-archive`.
+The pack also exits `1` if a process that scratchsmith started writes to the stream while the archive goes
+out. From 2.6.0 to 2.6.4, that text went into the archive and broke it.
+
+In GitHub Actions, give `--oci-archive` a file path.
+[An archive on a stream in GitHub Actions](ci.md#an-archive-on-a-stream-in-github-actions) has the details.
 
 </details>
 
@@ -1087,43 +1032,27 @@ A later change of the registry's answer sends the password to no other address.
 
 </summary>
 
-With a login from the Docker config, at a registry that asks for a token, `--push`, `index` and
-`verify` read the realm from the registry's Bearer challenges. The two versions read it in
-different ways:
+With a login from the Docker config, at a registry that asks for a token, `--push`, `index` and `verify`
+read the realm from the registry's Bearer challenge. Through 2.6.2, they took the first text `realm="`
+there, also inside another key or value. Now they read the `realm` parameter by RFC 7235, as the registry
+client oci-client does: the key in any case, spaces around `=`, an unquoted value (which cannot hold `/`
+or `:`, so a realm URL still needs quotes), backslash escapes undone, and the last value of a repeated key.
 
-- Through 2.6.2, they took the first Bearer challenge that held the text `realm="` with a quote
-  after it, and read from the first such text up to the next quote, with any backslash kept.
-- Now they take the first Bearer challenge that has a `realm` parameter by RFC 7235. They match the
-  key in any case, allow spaces around `=`, read an unquoted value, undo backslash escapes, and use
-  the last value of a repeated key, as oci-client does. An unquoted value cannot hold `/` or `:`,
-  so a realm URL still needs quotes. In a challenge that is not well-formed, they skip a parameter
-  that does not parse. The skip runs from the start of that parameter to the next comma, space or
-  tab outside quotes. They read the others, also one that no comma separates from the one before
-  it.
+When the two reads differ, the login goes to another realm, finds one where 2.6.2 found none, or fails.
+The realm check of the two cases above still applies, as it did in 2.6.2, so 2.6.2 leaked nothing. If
+there is no realm, or it is not a URL or fails that check, the command exits `1`, also where 2.6.2 logged
+in. For example:
 
-When the two reads differ, the login now uses another realm, finds one where 2.6.2 found none, or
-finds none. The realm check of the two cases above still applies: a realm that is `https`, or
-`http` on a loopback address for a local registry, gets the login. So `Bearer realm="https://a",
-realm="https://b"` now sends the login to `https://b`, where 2.6.2 sent it to `https://a`. If the
-login finds no realm, or the realm is not a URL or fails that check, the command fails with exit
-`1`. For example:
-
-- `Bearer a=b/realm="https://r"`, `Bearer xrealm="https://r"` and `Bearer error="x
-  realm="https://r""` have no `realm` parameter. The error says that the challenge has no realm.
-- `Bearer xrealm="https://a", realm="http://b"` and `Bearer realm="https://a", REALM="http://b"`
-  now give `http://b`, which fails, where 2.6.2 used `https://a`. The same holds for the first
-  example when its `realm` parameter is in a later Bearer challenge. It holds for both examples
-  when the last parameter is written `realm = "http://b"`.
+- `Bearer realm="https://a", realm="https://b"` now sends the login to `https://b`. 2.6.2 used
+  `https://a`.
+- `Bearer realm="https://a", REALM="http://b"` now gives `http://b`, which fails.
+- `Bearer xrealm="https://r"`, `Bearer a=b/realm="https://r"` and `Bearer error="x realm="https://r""`
+  have no `realm` parameter. The error says that the challenge has no realm.
 - `Bearer realm="https://a\ b"` now gives `https://a b`, which is not a URL.
 
-Two readers that find different realms in one challenge can send one login to two places, so
-scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235 allows
-each parameter once in a challenge. So a challenge with a repeated `realm` is not well-formed, and RFC
-7235 does not say which value a client uses. A client that reads a well-formed challenge by RFC 7235
-finds the realm that scratchsmith now uses, and a text search can find another. So where the challenge
-is well-formed, the new realm read fails the login only if such a client finds no realm, or finds one
-that fails the realm check or is not a URL. 2.6.2 leaked nothing, because it checked the realm it used.
-If the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
+RFC 7235 allows each parameter once, so a challenge with a repeated `realm` is not well-formed. A
+well-formed challenge fails only if a client that follows RFC 7235 finds no usable realm in it either. If
+the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
 `realm`.
 
 </details>
@@ -1284,46 +1213,34 @@ writes any file.
 
 </summary>
 
-An OCI archive holds one `index.json`, which names the image. A tar file can still hold two
-entries with that name, or `index.json` and `./index.json`. Through 2.0.2, `unpack` kept the
-last one and said nothing. Another tool that keeps the first would show a different image from
-the same archive.
+An OCI archive holds one `index.json`, which names the image. From a crafted archive, `unpack` could read
+one image and another tool another one, and `unpack` exited `0`. Now it exits `1` for an archive with any
+of these.
 
-Now `unpack` refuses the archive and exits `1`. The error names the second entry as it is
-stored. It refuses before it reads that entry. No OCI layout writer puts two `index.json`
-files in one archive, so no working image has one.
+Accepted through 2.0.2:
 
-Through 2.5.0, the check missed other names for the same file. A tool that extracts the archive
-writes `/index.json`, `a/../index.json` and `index.json` to one place, so the last one names the
-image there. `unpack` now reads each name as such a tool cleans it, so any two of them refuse the
-archive, and so do two `manifest.json` files. It also refuses these entries:
+- Two entries named `index.json`, or `index.json` and `./index.json`. `unpack` kept the last one.
 
-- a name that climbs above the archive's root, which those tools refuse too
-- a link, a directory or a sparse entry at `index.json`, `manifest.json` or a blob's name
-- a link or file at `blobs/` or `blobs/sha256/`
+Accepted through 2.5.0:
 
-A tool that follows one of the last two reads other bytes than the entry `unpack` verified. No
-OCI layout writer stores any of these. But `tar --sparse` over a layout directory can store a sparse
-entry for a blob. Write that archive again without `--sparse`.
+- Other names that lead to the same file once a tool extracts the archive, such as `/index.json` and
+  `a/../index.json`. The same holds for two `manifest.json` files.
+- A name that climbs above the archive's root.
+- A link, a directory or a sparse entry at `index.json`, `manifest.json` or a blob's name.
+- A link or file at `blobs/` or `blobs/sha256/`.
 
-Through 2.7.0, `unpack` skipped an entry beneath a link, such as `d/manifest.json` after a symlink
-`d` to `.`. With the classic image store, `docker load` extracts the whole archive before it reads
-`manifest.json`. It follows the link, so it could load another image than `unpack` showed. Now
-`unpack` refuses an entry beneath a name that an earlier entry stores as a symlink or a hard link,
-and exits `1` before it writes any file. An entry that replaces the link first, such as a directory
-`d/`, ends that. A link with nothing beneath it still passes. No Docker version that we checked
-(20.10, 25, 28 and 29) saves an entry beneath a link. `unpack` also refuses an archive whose links
-take more than 64 MiB of memory, counted as the length of each name and 80 bytes more. No image
-archive that we know of comes near that.
+Accepted through 2.7.0, and now refused before `unpack` writes any file:
 
-Through 2.7.0, `unpack` also ignored a `repositories` file in an archive with no `manifest.json`. For
-such an archive, `docker load` of Docker 28 and older, with the classic image store, reads the image
-format from before Docker 1.10 and ignores `index.json`. So it could load another image than `unpack`
-showed. Now `unpack` refuses the archive and exits `1` before it writes any file. Without the
-`repositories` file that load ends with an error, though it can leave an image without a tag in the
-store. So an archive with neither file still unpacks. The OCI archives that we checked, from skopeo,
-buildah, podman and BuildKit, have neither. `docker save` of Docker 25, 28 and 29 writes
-`manifest.json` too.
+- An entry beneath a name that an earlier entry stores as a symlink or a hard link, such as
+  `d/manifest.json` after a symlink `d` to `.`. With the classic image store, `docker load` follows the
+  link. A link with nothing beneath it still passes, and so does an entry beneath a directory that
+  replaced the link.
+- Links that take more than 64 MiB of memory, counted as the length of each name and 80 bytes more.
+- A `repositories` file with no `manifest.json`. `docker load` of Docker 28 and older, with the classic
+  image store, then ignores `index.json`. An archive with neither file still unpacks.
+
+No image tool that we checked writes any of these. But `tar --sparse` over a layout directory can store a
+sparse entry for a blob. Write that archive again without `--sparse`.
 
 </details>
 
@@ -1431,36 +1348,23 @@ still unpacks.
 
 </summary>
 
-Docker reads `x86_64` as `amd64`, `aarch64` as `arm64`, and other arch and OS aliases the same
-way. Through 2.6.0, `unpack --platform` compared the names as written. So an archive with an
-`amd64` image and an `x86_64` image gave `unpack` one image for `linux/amd64`, and Docker
-two.
+Docker reads `x86_64` as `amd64`, `aarch64` as `arm64`, and other names of an OS, arch or variant the same
+way. Through 2.6.0, `unpack --platform` compared most names as written. So for an archive with an `amd64`
+image and an `x86_64` image, it unpacked one of them silently, and Docker saw two.
 
-Now `unpack` reads the aliases as Docker does. It refuses such an archive for that platform and exits
-`1`. The error names the images' digests. A build tool writes one image per platform, but an archive of
-several images can hold two that Docker reads as one platform. Save the one that you want to its own
-archive.
-
-The same holds for variants and the OS. Through 2.6.0, `unpack --platform` compared variants
-as written, filled in only the `arm64/v8` default, and found no image with no OS. Now it exits
-`1` on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
-of them silently. Docker's reading follows the alias rules in
-[Inspect and compare](inspect.md#platform-names-aliases-variants-and-the-errors).
-The rules cover the variant defaults `amd64/v1`, `arm64/v8` and `arm/v7`. They also cover
-numeric variants, variant case, `armhf` and `armel`, and no OS as `linux`. For example,
-`unpack` refuses these archives:
+Now `unpack` [reads the names as Docker does](inspect.md#platform-names-aliases-variants-and-the-errors),
+and exits `1` if two images match. The error names their digests. For example, it refuses:
 
 - a plain `arm` image beside an `arm/v7` image, for `--platform linux/arm/v7`
 - an `amd64` image beside an `amd64/v1` image, for `--platform linux/amd64/v1`
 - an image with no OS beside a `linux` image of the same arch
 
-The flag reads the same way. `--platform linux/armhf/v6` now reads as `arm/v7`, so it also
-matches `arm/v7` images. Through 2.6.0 it matched only an image labeled `armhf/v6`. In the same
-way, `--platform linux/armel/v7` now reads as `arm/v6`.
+A build tool writes one image per platform, but an archive of several images can hold two such. Save the
+one that you want to its own archive.
 
-An image that `unpack` now reads by its alias can also make a `--platform` with no variant
-match two images. An example is an `armhf` image beside an `arm/v6` image, for
-`--platform linux/arm`. Give the variant, such as `linux/arm/v7`, to pick one.
+The value of `--platform` is read the same way: `linux/armhf/v6` now means `arm/v7`, and `linux/armel/v7`
+means `arm/v6`. A value with no variant can now match two images, such as `linux/arm` for an `armhf` image
+beside an `arm/v6` image. Give the variant, such as `linux/arm/v7`, to pick one.
 
 </details>
 
@@ -1908,70 +1812,61 @@ working image has one.
 
 </summary>
 
-Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime does not:
+Container runtimes place some whiteouts and entries differently, so no single tree is the image that runs.
+`unpack` accepted the ones below and exited `0`. Now it refuses the layer and exits `1`, before it writes
+or deletes any file for it. Where a point says "found late", the whiteouts and earlier entries of the
+layer are already applied.
 
-- A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
-  `unpack` honors it, as Docker does.
-- An opaque marker at the image root (`.wh..wh..opq`) cleared every lower layer, which an overlay
-  runtime keeps. An overlay runtime stacks each layer as its own directory.
-- A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
-  whether the lower files stay.
-- A marker beneath a file or symlink that the same layer adds, even when the layer also adds a
-  directory at that path, was applied before the layer's own entries existed.
-- An entry or marker beneath a symlink from a lower layer, such as Debian's `var/run -> /run`,
-  followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
-  overlay storage do, makes a directory over the link instead. That includes an entry that
-  reaches the lower link by way of a symlink the same layer adds, such as `y -> var/run` and
-  then `y/app.pid`, or a hard link to the lower link.
+Accepted through 2.5.0:
 
-Now `unpack` refuses a layer with any of the last four, and exits `1` before it writes or
-deletes any file for it. Runtimes disagree on each, so no tree is the image that runs.
+- An opaque marker at the image root (`.wh..wh..opq`). `unpack` cleared every lower layer, which an
+  overlay runtime keeps.
+- A marker and an entry for the same path, or beneath it, in one layer.
+- A marker beneath a file or symlink that the same layer adds, even when the layer also adds a directory
+  at that path.
+- An entry or marker beneath a symlink from a lower layer, such as Debian's `var/run -> /run`. `unpack`
+  followed the link, where overlay storage makes a directory over it. An entry that reaches the lower
+  link through a symlink of its own layer, or through a hard link to the lower link, is found late.
 
-The one exception to that order is an entry that reaches a lower link through the layer's own
-symlink, or through a hard link to the lower link. `unpack` finds that only as it writes the
-layer. So the whiteouts and earlier entries of the layer are already applied to the target when
-it exits `1`.
+Docker and BuildKit write none of these. A tool that builds a layer without the layers below can write an
+entry beneath a lower symlink. Put the file at the target of the link, such as `run/app.pid` for
+`var/run/app.pid`. `unpack` has no way around the other cases.
 
-Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a symlink
-and never both deleted and present, so no image they build holds one of these cases. A tool that builds
-a layer without the layers below can write an entry beneath a lower symlink. Put the file at the target
-of the link, such as `run/app.pid` for `var/run/app.pid`. `unpack` has no way around the other cases.
+A path beneath a link that the same layer replaces first with a directory still unpacks. A directory over
+a lower directory does not count: it merges with the lower one and keeps a link beneath it. A path through
+a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS directory (below).
 
-A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
-a directory over the link of a lower layer, or a symlink of its own, outside the AUFS directories
-below, that leads through no link of a lower layer. Every runtime places these the same way. A
-directory that the layer adds over a lower directory does not count. It merges with the lower one and
-keeps a link that lies beneath it.
+Through 2.5.0, `unpack` also extracted a marker whose name is not UTF-8 as a file. Now it honors the
+marker, as Docker does.
 
-Through 2.7.4, `unpack` skipped a marker that names no file (`.wh.`, `.wh..` or `.wh...`), and
-followed a link in a directory of Docker's old AUFS storage, such as `.wh..wh.plnk`. Some runtimes
-refuse such a marker, others delete a whole directory for it, and some leave out what these
-directories hold. Now `unpack` exits `1` for the marker, and for an entry or hard link whose path
-leaves such a directory through a link in it. It finds the second case only as it writes the layer.
-Old images with files in these directories still unpack, with a warning that names the directories.
+Accepted through 2.7.4:
 
-Through 2.7.4, `unpack` also ignored the extended attributes with which overlay storage hides, replaces
-or deletes files. Some runtimes set them from the layer, so the container showed other files than the
-unpacked tree. Now `unpack` exits `1` before it writes or deletes any file for a layer that sets one of
-these:
+- A marker that names no file (`.wh.`, `.wh..` or `.wh...`). Some runtimes refuse it, and others delete a
+  whole directory for it.
+- An entry or hard link whose path leaves a directory of Docker's old AUFS storage, such as
+  `.wh..wh.plnk`, through a link in it. It is found late. Old images with files in these directories still
+  unpack, with a warning that names the directories, because some runtimes leave the files out.
+- An extended attribute with which overlay storage hides, replaces or deletes files:
+    - `trusted.overlay.opaque`, `user.overlay.opaque` or `user.fuseoverlayfs.opaque`, with a value that
+      starts with `y`
+    - `trusted.overlay.redirect` or `user.overlay.redirect`
+    - `trusted.overlay.whiteout` or `user.overlay.whiteout`
+    - `trusted.overlay.whiteouts` or `user.overlay.whiteouts`
+    - `trusted.overlay.metacopy` or `user.overlay.metacopy`. With it, a container can show the content of
+      the lower file, or fail to read the file.
 
-- `trusted.overlay.opaque`, `user.overlay.opaque` or `user.fuseoverlayfs.opaque`, with a value that
-  starts with `y`
-- `trusted.overlay.redirect` or `user.overlay.redirect`
-- `trusted.overlay.whiteout` or `user.overlay.whiteout`
-- `trusted.overlay.whiteouts` or `user.overlay.whiteouts`
-- `trusted.overlay.metacopy` or `user.overlay.metacopy`
+Two tools can write such an attribute with no harm meant, in three ways:
 
-With `metacopy`, a container can show the content of the lower file at that path, or fail to read the
-file.
+- GNU tar with `--xattrs` over the upper directory of an overlay mount with `userxattr` writes
+  `user.overlay.opaque` for a directory that was removed and made again. In the layer, write a
+  `.wh..wh..opq` marker in that directory in its place.
+- GNU tar with `--xattrs`, as root, over the upper directory of a mount with `metacopy=on` writes
+  `trusted.overlay.metacopy` for a file of which only the mode or owner changed. In the layer, write the
+  full file without the attribute.
+- Podman 1.7 with fuse-overlayfs before 0.7.5 may have written `user.fuseoverlayfs.opaque`. Build the
+  image again with a current version.
 
-GNU tar with `--xattrs` writes `user.overlay.opaque` if you run it over the upper directory of an overlay
-mount with `userxattr` in which a directory was removed and made again. In a layer, write a
-`.wh..wh..opq` marker in that directory in its place. As root, over the upper directory of a mount with
-`metacopy=on`, it writes `trusted.overlay.metacopy` for a file of which only the mode or owner was
-changed. In a layer, write the full file without the attribute. Podman 1.7 with fuse-overlayfs before
-0.7.5 may have written `user.fuseoverlayfs.opaque` into an image. Build such an image again with a
-current version. An image with `user.overlay.origin`, which Podman before 5.0 wrote, still unpacks.
+An image with `user.overlay.origin`, which Podman before 5.0 wrote, still unpacks.
 
 </details>
 
