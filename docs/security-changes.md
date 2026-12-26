@@ -599,8 +599,9 @@ What changed, by the last version with the old behavior:
   for `pack go` too.
 - Through 2.7.5: a library in the root, found through a link outside it, read `$ORIGIN` as the folder of
   the link. So it could lead to a host file. Now it takes a file outside the root only from a folder that
-  the program searches, or a library whose own file is outside the root. Other files outside are passed
-  over, and if no other copy is found, `pack` and `graph` exit `1`.
+  the program, or a library whose own file is outside the root, searches or names in a path, or from the
+  folder of a relative `--include` path. Other files outside are passed over, and if no other copy is
+  found, `pack` and `graph` exit `1`.
 
 </details>
 

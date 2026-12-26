@@ -1410,7 +1410,8 @@ impl FromOutside {
         let (at, soname) = (self.path(at), format!("-Wl,-soname,{soname}"));
         let search = format!("-Wl,--enable-new-dtags,-rpath,{search}");
         let from: Vec<_> = from.iter().map(|name| self.path(name)).collect();
-        let mut args = vec!["-shared", "-fPIC", &soname, "-o", &at, &search];
+        let all = "-Wl,--no-as-needed";
+        let mut args = vec!["-shared", "-fPIC", &soname, "-o", &at, &search, all];
         args.extend(from.iter().map(String::as_str));
         cc(&args);
     }
@@ -1445,6 +1446,11 @@ impl FromOutside {
     // `graph` and `pack` of the program, and `pack` of another one with this one added. Each finds the
     // library at `shipped` in the image, or fails with the hint.
     fn check(&self, shipped: Option<&str>, what: &str) {
+        self.check_with(&[], shipped, what);
+    }
+
+    // As `check`, with `--include` options for this program.
+    fn check_with(&self, include: &[&str], shipped: Option<&str>, what: &str) {
         let (prog, plain, out) = (
             self.path("work/prog"),
             self.path("work/plain"),
@@ -1452,11 +1458,14 @@ impl FromOutside {
         );
         let pack = ["pack", "-n", "-o", &out];
         let added = [&pack[..], &[&plain, "--add-binary", &prog]].concat();
-        for args in [
-            &["graph", &prog][..],
-            &[&pack[..], &[&prog]].concat(),
-            &added,
-        ] {
+        let mut runs = vec![
+            [&["graph", &prog][..], include].concat(),
+            [&pack[..], &[&prog], include].concat(),
+        ];
+        if include.is_empty() {
+            runs.push(added);
+        }
+        for args in &runs {
             let _ = std::fs::remove_dir_all(&out);
             let (code, output) = self.run(args);
             assert_eq!(code, Some(i32::from(shipped.is_none())), "{what}: {output}");
@@ -1550,6 +1559,48 @@ fn a_library_in_the_root_finds_the_files_beside_a_program_outside_it() {
     std::fs::remove_file(&host).unwrap();
     std::os::unix::fs::symlink(at.path("root/opt/other/libh.so"), &host).unwrap();
     at.check(Some("/opt/other/libh.so"), "a link into the root");
+}
+
+// A path that the program needs, or that the user includes, names its folder too. One that a library in
+// the root needs does not.
+#[test]
+fn a_path_from_outside_the_root_names_its_folder_for_a_library_in_the_root() {
+    let Some(at) = FromOutside::new() else {
+        return;
+    };
+    std::fs::create_dir(at.path("work/sub")).unwrap();
+    let libs = at.path("root/opt/lib/libs.so");
+    std::os::unix::fs::symlink(&libs, at.path("work/sub/libs.so")).unwrap();
+    for (name, dir) in [
+        ("$ORIGIN/libs.so", "work"),
+        ("$ORIGIN/sub/libs.so", "work/sub"),
+    ] {
+        at.library("root/opt/lib/libs.so", name, "/none", &["g.c"]);
+        at.program("/none", &["root/opt/lib/libs.so"]);
+        let beside = format!("{dir}/libh.so");
+        at.link("$ORIGIN", "libh.so", &beside);
+        at.check(Some(&at.path(&beside)), name);
+        std::fs::remove_file(at.path(&beside)).unwrap();
+    }
+    at.link("$ORIGIN", "libh.so", "work/libh.so");
+    std::fs::copy(at.path("work/plain"), at.path("work/prog")).unwrap();
+    let include = ["--include", "./libs.so"];
+    at.check_with(&include, Some(&at.path("work/libh.so")), "an --include");
+
+    // The library in the root needs a path that leads through the folder back into the root.
+    at.library(
+        "root/opt/other/libk.so",
+        "$ORIGIN/../host/libk.so",
+        "/none",
+        &["f.c"],
+    );
+    at.library("host/libh.so", "libh.so", "/none", &["f.c"]);
+    let from = ["g.c", "root/opt/other/libk.so", "host/libh.so"];
+    at.library("root/opt/lib/libs.so", "libs.so", "$ORIGIN/../host", &from);
+    at.library("root/opt/other/libk.so", "libk.so", "/none", &["f.c"]);
+    std::os::unix::fs::symlink(at.path("root/opt/other/libk.so"), at.path("host/libk.so")).unwrap();
+    at.program("$ORIGIN", &["root/opt/lib/libs.so"]);
+    at.check(None, "a path that a library in the root needs");
 }
 
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an

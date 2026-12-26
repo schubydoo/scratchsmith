@@ -121,9 +121,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   taken. If not, the path is followed from the link under `DIR` on as in a chroot of `DIR`, so it leads
   to no host file.
 - A glibc program outside `DIR` can find a library under `DIR` through a link of yours. For that library,
-  `$ORIGIN` is the folder of the link. It takes a file outside `DIR` only from a folder that the program
-  searches, or a library whose own file is outside `DIR`. So your own libraries beside the program are
-  found, and [no other host file](security-changes.md#sysroot-path-that-leads-out-of-the-root) is.
+  `$ORIGIN` is the folder of the link. It takes a file outside `DIR` only from a folder that the program,
+  or a library whose own file is outside `DIR`, searches or names in a path, or from the folder of a
+  relative `--include` path. It finds
+  [no other host file](security-changes.md#sysroot-path-that-leads-out-of-the-root).
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link under `DIR` on one of these
   paths is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and

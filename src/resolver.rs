@@ -3239,7 +3239,8 @@ fn walk_from(
 
 // What a file under a `--sysroot` root may lead to outside it. The root is untrusted. So a library whose
 // real file is under it, found through a link outside, takes a file outside the root only from a folder
-// that the program searches, or a library whose real file is outside.
+// that the program, or a library whose real file is outside, searches or names in a needed path. The
+// folder of a relative `--include` path counts too, because the user names it.
 #[derive(Clone, Default)]
 struct Outside {
     // Those folders, by their real path.
@@ -3263,8 +3264,9 @@ impl Refused {
         format!(
             "{from} needs `{name}`, and its own search path leads to {}, outside the --sysroot root. \
              A library in the root can take a file outside it only from a directory that {} or \
-             another file outside the root searches. If you want that file, add its directory to the \
-             RUNPATH of {1}, or copy it into a directory in the root that {from} searches.",
+             another file outside the root searches or names in a path. If you want that file, add \
+             its directory to the RUNPATH of {1}, or copy it into a directory in the root that \
+             {from} searches.",
             printable(&self.at),
             printable(program)
         )
@@ -3701,6 +3703,12 @@ impl<'a> GlibcWalk<'a> {
             }
             for (object, i, _) in again {
                 let soname = &object.obj.needed[i];
+                self.log(|| {
+                    let from = object.obj_path.display();
+                    format!(
+                        "{from} needs `{soname}`: searched again with the directories found since"
+                    )
+                });
                 // Not the file that the walk took in its place, so that this one opens its folders too.
                 self.loaded.remove(soname);
                 self.needed(&object, i, soname)?;
@@ -3915,6 +3923,14 @@ impl<'a> GlibcWalk<'a> {
             self.note_miss(object, declared, soname, not_cached);
             return Ok(());
         };
+        // See `Outside`.
+        let from_root = declared && object.obj_path.starts_with(self.root());
+        if !is_bare(soname) && !from_root {
+            let folder = hit.found.parent();
+            let folder = folder.and_then(|folder| canonical_in(self.root(), folder));
+            let folder = folder.filter(|folder| !folder.starts_with(self.root()));
+            self.outside.folders.extend(folder);
+        }
         // The program can open an --include by its path, so its name here answers no other. Its
         // DT_SONAME does.
         let loaded = self.order == Order::AsLoaded || (object.loaded && declared);
