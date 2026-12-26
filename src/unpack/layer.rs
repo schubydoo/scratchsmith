@@ -2,16 +2,19 @@
 //! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
 
 use super::headers::{device_number, fuse_origin, go_owner};
-use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
-use super::scan::{
-    clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
-    scan_layer, still_absent, HeaderDir,
+use super::limits::{
+    escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_MARKER_DIRS, MAX_RECORD_BYTES, SHOWN_MAX,
 };
+use super::scan::{
+    clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, is_opaque,
+    read_paths_two_ways, scan_layer, still_absent, HeaderDir, LayerPlan, MarkerDir,
+};
+use super::sorted::{ends_above, ends_part, shared_len};
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, open_dir_handle,
-    open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root,
-    Walk, Walked, AUFS_DIRS,
+    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, make_marker_dir,
+    open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
+    stat_nofollow, DirId, MarkerParts, Root, Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -132,6 +135,13 @@ pub(super) struct Applied {
     aufs_files: HashSet<DirId>,
     // Whether an entry landed in an AUFS directory (see `AUFS_DIRS`).
     aufs_dirs: bool,
+    // The directories made for whiteouts alone, against MAX_MARKER_DIRS, and whether a layer passed it.
+    marker_dirs: u64,
+    marker_dirs_lost: bool,
+    // The first such directory that the file system cannot hold, as a message shows it.
+    marker_dir_refused: Option<String>,
+    // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
+    differs: Option<String>,
 }
 
 // The most AUFS directories that the warning about them names.
@@ -178,9 +188,11 @@ fn origin_warning(dest: &Path, applied: &Applied) -> Option<String> {
             .into(),
         None => return None,
     };
-    Some(format!(
-        "some container runtimes can show other files than the unpacked tree holds: {about}"
-    ))
+    Some(differ_line(&about))
+}
+
+fn differ_line(about: &str) -> String {
+    format!("some container runtimes can show other files than the unpacked tree holds: {about}")
 }
 
 // The warning about the AUFS directories in the final tree at `dest` (TASK-893). One line, however
@@ -345,7 +357,25 @@ impl Applied {
         });
         let aufs = self.aufs_dirs.then(|| aufs_warning(dest)).flatten();
         let origin = origin_warning(dest, self);
-        Ok(nodes.chain(headers).chain(aufs).chain(origin))
+        let differs = self.differs.as_deref().map(differ_line);
+        let lost = self.marker_dirs_lost.then(|| {
+            format!(
+                "unpack left out directories that container runtimes make: the whiteouts of the \
+                 image's layers lie in more than {MAX_MARKER_DIRS} directories that nothing else makes"
+            )
+        });
+        let refused = self.marker_dir_refused.as_deref().map(|dir| {
+            format!(
+                "unpack left out directories of whiteouts that the file system cannot hold, such as {dir}"
+            )
+        });
+        Ok(nodes
+            .chain(headers)
+            .chain(aufs)
+            .chain(origin)
+            .chain(differs)
+            .chain(lost)
+            .chain(refused))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -406,8 +436,8 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     drop_under(&mut applied.origins, path, keep_self);
 }
 
-// Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
-// then extract its real files. Both paths refuse anything that escapes `dest`.
+// Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers) and make
+// their directories, then extract its real files. All paths refuse anything that escapes `dest`.
 pub(super) fn apply_layer<R: Read + Seek>(
     mut tar: R,
     dest: &Path,
@@ -422,7 +452,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
 
     // Pass 1: read the whole layer before changing anything, so a refused layer leaves `dest`
     // as it was. Then honor its whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears
-    // the directory.
+    // the directory. The opaque ones come first, then the directories of whiteouts, then the rest.
     // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
     // was.
     let mut scan = scan_layer(&mut tar)?;
@@ -433,13 +463,35 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .into_iter()
         .map(|p| clean_marker_path(&p))
         .collect::<Result<Vec<_>>>()?;
-    let (headers, sure_to_make, honored) = read_paths_two_ways(dest.canon, &scan, &markers)?;
+    let LayerPlan {
+        headers,
+        sure_to_make,
+        honored,
+        mut marker_dirs,
+        marker_dirs_new,
+        shared_dirs_new,
+        differs,
+    } = read_paths_two_ways(dest.canon, &scan, &markers)?;
     for header in headers {
         applied.mark_header(&header)?;
     }
     // The directories above the entries too: 20,000 paths can name 20,000,000 (TASK-844).
     applied.check_room(sure_to_make)?;
-    apply_whiteouts(dest, &honored, applied)?;
+    if applied.marker_dirs + marker_dirs_new > MAX_MARKER_DIRS {
+        marker_dirs.clear();
+        applied.marker_dirs_lost = true;
+    } else {
+        // This checks the room again, still before anything changes: `sure_to_make` can leave some of
+        // these out, such as one over a lower file.
+        applied.make(shared_dirs_new)?;
+        applied.marker_dirs += marker_dirs_new;
+    }
+    // The opaque markers first, since they keep a directory of this layer. A plain one deletes it.
+    let (opaque, plain): (Vec<&Path>, _) = honored.into_iter().partition(|path| is_opaque(path));
+    apply_whiteouts(dest, &opaque, applied)?;
+    make_marker_dirs(dest, &marker_dirs, applied)?;
+    apply_whiteouts(dest, &plain, applied)?;
+    applied.differs = applied.differs.take().or(differs);
 
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
@@ -491,6 +543,133 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> 
         }
     }
     Ok(())
+}
+
+// Make the directory of each marker that `read_paths_two_ways` gives, in the order of their paths. One that
+// the file system cannot hold is left out with a warning, and a lower file in its place stays, as unpack
+// made none before TASK-1016.
+fn make_marker_dirs(
+    dest: Dest<'_>,
+    marker_dirs: &[MarkerDir<'_>],
+    applied: &mut Applied,
+) -> Result<()> {
+    let mut held = None;
+    let mut unsure = Unsure::default();
+    for (at, new) in marker_dirs.iter().enumerate() {
+        let root = held_root(&mut held, dest.canon, new.dir)?;
+        let made = make_one_marker_dir(root, dest, new, &mut unsure, applied)
+            .with_context(|| format!("making {}", shown(new.dir.display(), SHOWN_MAX)));
+        if matches!(made, Ok(true)) {
+            unsure.made.first = None;
+            if let Some((aside, image, _)) = unsure.aside.take() {
+                remove_at(&aside.parent, &aside.kept, dest.given)?;
+                forget_under(applied, &image, false);
+            }
+            continue;
+        }
+        let next = marker_dirs.get(at + 1).filter(|_| made.is_ok());
+        unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir))?;
+        made?;
+        applied
+            .marker_dir_refused
+            .get_or_insert_with(|| shown(new.dir.display(), SHOWN_MAX));
+    }
+    Ok(())
+}
+
+fn make_one_marker_dir<'a>(
+    root: Root<'_>,
+    dest: Dest<'_>,
+    new: &'a MarkerDir<'_>,
+    unsure: &mut Unsure<'a>,
+    applied: &mut Applied,
+) -> Result<bool> {
+    if let Some(file) = new.over() {
+        let parent = file.parent().unwrap_or(Path::new(""));
+        let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
+        if let (Some(Walked { dir, image, .. }), Some(name)) = (found, file.file_name()) {
+            let image = image.join(name);
+            if !new.keeps_file() {
+                let at = Place {
+                    parent: &dir,
+                    name,
+                    image: &image,
+                };
+                replace_existing(at, &dest.given.join(parent), true, applied)?;
+                forget_under(applied, &image, false);
+            } else if let Some(aside) = set_aside(dir, name, &dest.given.join(parent))? {
+                unsure.aside = Some((aside, image, file.as_os_str().len()));
+            }
+        }
+    }
+    // No link is in the way, as a path through a lower one was refused.
+    make_marker_dir(root, new.dir, new.from, &mut unsure.made)
+}
+
+// What only refused marker directories needed so far, on the path of the last one. The next one can share
+// a part of it, so that part stays until one that does not. If each removed its own, many could make and
+// remove the same directories again and again.
+#[derive(Default)]
+struct Unsure<'a> {
+    made: MarkerParts,
+    // The lower file whose place one of them takes, with its path in the image and where that ends.
+    aside: Option<(Aside<'a>, PathBuf, usize)>,
+}
+
+impl Unsure<'_> {
+    // Remove those on `path` that the path `next` does not go through.
+    fn clean_up(&mut self, root: Root<'_>, path: &Path, next: &Path) -> Result<()> {
+        let (bytes, next) = (path.as_os_str().as_bytes(), next.as_os_str().as_bytes());
+        let shared = shared_len(bytes, next);
+        let stays = |end: usize| end <= shared && ends_part(next, end);
+        let MarkerParts { first, last } = self.made;
+        let goes =
+            |end: &usize| !stays(*end) && *end <= last && first.is_some_and(|first| *end >= first);
+        if let Some(end) = ends_above(bytes).chain([bytes.len()]).find(goes) {
+            let gone = Path::new(OsStr::from_bytes(&bytes[..end]));
+            let parent = gone.parent().unwrap_or(Path::new(""));
+            let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
+            if let (Some(Walked { dir, .. }), Some(name)) = (found, gone.file_name()) {
+                remove_at(&dir, name, &root.path.join(parent))?;
+            }
+        }
+        self.made.first = first.filter(|first| stays(*first));
+        if let Some((aside, image, _)) = self.aside.take_if(|(.., end)| !stays(*end)) {
+            aside
+                .put_back()
+                .with_context(|| format!("keeping {}", shown(image.display(), SHOWN_MAX)))?;
+        }
+        Ok(())
+    }
+}
+
+// A lower file that has another name while the directory in its place is made.
+struct Aside<'a> {
+    parent: OwnedFd,
+    name: &'a OsStr,
+    kept: OsString,
+}
+
+impl Aside<'_> {
+    fn put_back(&self) -> rustix::io::Result<()> {
+        rustix::fs::renameat(&self.parent, &self.kept, &self.parent, self.name)
+    }
+}
+
+// Give the file `name` in `parent` another name, unless a directory is there already. The name is random,
+// so that no image can foresee it.
+fn set_aside<'a>(parent: OwnedFd, name: &'a OsStr, shown_dir: &Path) -> Result<Option<Aside<'a>>> {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let Some(stat) = stat_nofollow(&parent, name, shown_dir)? else {
+        return Ok(None);
+    };
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Directory {
+        return Ok(None);
+    }
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    let kept = OsString::from(format!(".unpack-{random:x}"));
+    rustix::fs::renameat(&parent, name, &parent, &kept)?;
+    Ok(Some(Aside { parent, name, kept }))
 }
 
 // The identity of what is at `at`, a symlink itself and not its target.
