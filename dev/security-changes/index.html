@@ -4168,9 +4168,15 @@ layer are already applied.</p>
 <p>Docker and BuildKit write none of these. A tool that builds a layer without the layers below can write an
 entry beneath a lower symlink. Put the file at the target of the link, such as <code>run/app.pid</code> for
 <code>var/run/app.pid</code>. <code>unpack</code> has no way around the other cases.</p>
-<p>A path beneath a link that the same layer replaces first with a directory still unpacks. A directory over
-a lower directory does not count: it merges with the lower one and keeps a link beneath it. A path through
-a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS directory (below).</p>
+<p>An entry or marker beneath a link that the same layer replaces first with a directory unpacks. podman
+writes such a marker, <code>.wh..wh..opq</code>, when a build puts a directory in place of a link or file. From 2.6.0
+through 2.7.5, <code>unpack</code> refused it. It still refuses a marker beneath such a link if the marker's own
+directory, or one beneath it, has no entry before what lies in it, or if any entry of the layer lies
+beneath a file or link of that layer. podman does not write that, and runtimes can then keep different
+files.</p>
+<p>A directory over a lower directory does not count: it merges with the lower one and keeps a link beneath
+it. A path through a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS
+directory (below).</p>
 <p>Through 2.5.0, <code>unpack</code> also extracted a marker whose name is not UTF-8 as a file. Now it honors the
 marker, as Docker does.</p>
 <p>Accepted through 2.7.4:</p>

@@ -1879,8 +1879,10 @@ over the link. Other runtimes follow the link. For example:</p>
 </ol>
 <p>These cases are fine or need care:</p>
 <ul>
-<li>An entry is fine there when the same layer replaces that path itself earlier in the tar, such
-  as a directory over the link.</li>
+<li>An entry or whiteout is fine there when the same layer replaces the link itself earlier in the
+  tar with a directory, as podman writes it. A whiteout there deletes nothing. <code>unpack</code> still refuses
+  it if the whiteout's directory, or one beneath it,
+  <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">lacks an entry</a>.</li>
 <li>A directory over a lower directory, such as <code>var/</code> above <code>var/run</code>, merges with it and
   replaces nothing.</li>
 <li>A symlink that the same layer adds is followed only while it leads through no symlink from a
