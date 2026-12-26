@@ -25,6 +25,10 @@ The text of a case names the last version with the old behavior, as in "Through 
 the new one, as in "since 2.6.0".
 
 - Changed in 2.7.6:
+    - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
+      a search path of a glibc program that expands to more than 4 MiB under `--sysroot`
+    - [A `--sysroot` path that leads out of the root](#sysroot-path-that-leads-out-of-the-root):
+      a library in the root that names a folder outside it
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
       any other error of the write
     - [A Nix database that does not fit in `$TMPDIR`](#a-nix-database-that-does-not-fit-in-tmpdir)
@@ -321,6 +325,12 @@ leads to a library, `graph --sysroot` reports the library as missing and exits `
 before. A `note:` line then names the file whose search path has the entry. musl cannot start such a
 program. To fix it, link the program or library that has the path with a shorter `RUNPATH`.
 
+For a glibc program, `pack` and `graph` also try a list that holds a `:` whole, for a directory with a `:`
+in its name. Through 2.7.5, the expanded text had no limit, so a crafted program could make them use
+gigabytes of memory. Now, with `--sysroot`, they skip a path or a whole list that expands to more than
+4 MiB. If only such a text leads to a library, the library is missing and they exit `1`, where they exited
+`0` before. To fix it, link the program or library that has it with a shorter `RUNPATH`.
+
 The library version warning reads the version names under the same limits, and skips a file past
 them. `lint` does not fail on such a file. It cannot tell the libc, so it reports the hardening
 as for a glibc binary.
@@ -576,6 +586,9 @@ worked before, and now give the root's own file or exit `1`:
 - Beside a program outside the root, a path through a link in the root and then out of the root with `..`,
   such as `../root/link/../../host/libfoo.so`, where `link` leads to `usr`. If you want the host's file,
   use a path that goes through no link in the root.
+- A library in the root that a program outside finds through a link of yours, and that needs a file in a
+  folder outside the root that only this library names. If you want that file, add the folder to the
+  `RUNPATH` of the program, or copy the file into a directory in the root that the library searches.
 
 What changed, by the last version with the old behavior:
 
@@ -596,6 +609,11 @@ What changed, by the last version with the old behavior:
 - Through 2.7.4: a relative `--include`, or a library that a program outside the root finds through
   `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file. This was so
   for `pack go` too.
+- Through 2.7.5: a library in the root, found through a link outside it, read `$ORIGIN` as the folder of
+  the link. So it could lead to a host file. Now it takes a file outside the root only from a folder that
+  the program, or a library whose own file is outside the root, searches or names in a path, or from the
+  folder of an `--include` path that is relative or starts with `$ORIGIN/`. Other files outside are
+  passed over. If another copy is found, a warning names both files. If not, `pack` and `graph` exit `1`.
 
 </details>
 
