@@ -292,13 +292,17 @@ shares with its target, as Docker does. So a setuid link to a plain file is list
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
-error for each one in the final image, with its path and type. It also warns about
-[a PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
-container runtimes make a directory that the unpacked tree lacks, about
-[files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
-old image, such as `.wh..wh.plnk`, which some container runtimes leave out, and about
-[an image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
-that of an OCI artifact such as a Helm chart.
+error for each one in the final image, with its path and type. It also warns about:
+
+- [A PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
+  container runtimes make a directory that the unpacked tree lacks.
+- [Files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
+  old image, such as `.wh..wh.plnk`, which some container runtimes leave out.
+- A `user.fuseoverlayfs.origin` attribute that names another path. A container on fuse-overlayfs can then
+  show other files than the unpacked tree. `unpack` prints one line, also for several such attributes,
+  or if the image has more of them than it can check.
+- [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
+  that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -446,6 +450,8 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 
 Unpack into a directory that other local users cannot enter. A user who can write in the tree while
 `unpack` runs, for example in an image directory that is open to all, can change what it holds.
+In some cases `unpack` notices that and
+[stops](security-changes.md#a-target-directory-that-another-user-changes-while-unpack-runs) with exit `1`.
 
 If the mode of a directory lacks read, write or execute permission for the owner, such as `/root` in a
 Fedora image, `unpack` sets it only after the last layer. So a user who is not root can unpack the image,

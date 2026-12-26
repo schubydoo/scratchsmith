@@ -537,12 +537,12 @@ fn dirs() -> MutexGuard<'static, Vec<std::path::PathBuf>> {
 /// ended. For a tool's working directory that can be large: the copy of a root's package database,
 /// and a new rpm database.
 #[derive(Debug)]
-pub(crate) struct DirAtSignal(tempfile::TempDir);
+pub(crate) struct DirAtSignal(crate::tempdir::PrivateDir);
 
 impl DirAtSignal {
     /// `make` runs under the lock, so no signal can miss the directory.
     pub(crate) fn new(
-        make: impl FnOnce() -> std::io::Result<tempfile::TempDir>,
+        make: impl FnOnce() -> std::io::Result<crate::tempdir::PrivateDir>,
     ) -> std::io::Result<Self> {
         install_handler();
         let mut dirs = dirs();
@@ -564,7 +564,7 @@ impl Drop for DirAtSignal {
     fn drop(&mut self) {
         let mut dirs = dirs();
         // Under the lock, so a signal finds it listed or gone.
-        let _ = std::fs::remove_dir_all(self.path());
+        let _ = crate::tempdir::remove(self.path());
         dirs.retain(|dir| dir != self.path());
         drop(dirs);
         // As in `AtSignal`.
@@ -578,7 +578,7 @@ impl Drop for DirAtSignal {
 // make a file in it meanwhile.
 fn remove_at_signal(dir: &std::path::Path) {
     let until = Instant::now() + GRACE;
-    while let Err(e) = std::fs::remove_dir_all(dir) {
+    while let Err(e) = crate::tempdir::remove(dir) {
         if e.kind() == std::io::ErrorKind::NotFound || Instant::now() >= until {
             return;
         }
@@ -1723,6 +1723,13 @@ pub(crate) mod tests {
         }
         let dir = DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap();
         std::fs::write(dir.path().join("file"), "x").unwrap();
+        // TASK-992: with more levels than the process may open files.
+        std::fs::create_dir_all(dir.path().join("d/".repeat(200))).unwrap();
+        let few = rustix::process::Rlimit {
+            current: Some(64),
+            ..rustix::process::getrlimit(rustix::process::Resource::Nofile)
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, few).unwrap();
         remove_dirs();
         assert!(!dir.path().exists());
         // As when `Drop` is stuck in a removal.

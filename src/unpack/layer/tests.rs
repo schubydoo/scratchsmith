@@ -234,12 +234,13 @@ fn an_empty_directory_gets_the_modification_time_of_its_entry() {
     assert!(tmp.path().join("negative").is_dir());
 }
 
-// What a test runs at a step of `put_dir`: 0 before it opens the directory, 1 before it sets the mode.
-type AtDirStep = Box<dyn Fn(usize)>;
-thread_local!(static DIR_STEP: RefCell<Option<(usize, AtDirStep)>> = const { RefCell::new(None) });
+// What a test runs at each step: `put_dir` has one before it opens the directory and one before it sets
+// the mode, and a hard link one after it is made.
+type AtStep = Box<dyn Fn(usize)>;
+thread_local!(static STEP: RefCell<Option<(usize, AtStep)>> = const { RefCell::new(None) });
 
-pub(super) fn dir_step() {
-    DIR_STEP.with_borrow_mut(|hook| {
+pub(super) fn step() {
+    STEP.with_borrow_mut(|hook| {
         if let Some((step, run)) = hook {
             run(*step);
             *step += 1;
@@ -272,9 +273,9 @@ fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
                 std::os::unix::fs::symlink(&to, &dir).unwrap();
             }
         };
-        DIR_STEP.set(Some((0, Box::new(swap))));
+        STEP.set(Some((0, Box::new(swap))));
         let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
-        DIR_STEP.set(None);
+        STEP.set(None);
 
         assert!(dest.join("d").is_symlink(), "the swap did not run");
         assert_eq!(mode_of(&target), 0o700, "{} {swap_at}", target.display());
@@ -285,6 +286,183 @@ fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
             assert_eq!(mode_of(&dest.join("moved")), 0o777);
         }
     }
+}
+
+// TASK-996: a directory from elsewhere that takes the place of the new one keeps its mode, and the
+// layer fails. After the open, the mode goes to the directory that was opened.
+#[test]
+fn a_directory_swapped_in_for_a_new_one_keeps_its_mode() {
+    // The last one cannot be listed, except by root.
+    for (swap_at, mode) in [(0, 0o700), (1, 0o700), (0, 0o300)] {
+        swap_in_a_directory(swap_at, mode, |_| {});
+    }
+}
+
+// Unpack a layer with one directory, and at the step `swap_at` put another one of the mode `mode` in its
+// place. `prepare` gets the target before that.
+fn swap_in_a_directory(swap_at: usize, mode: u32, prepare: impl Fn(&Path)) {
+    use std::os::unix::fs::PermissionsExt;
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o777)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    std::fs::set_permissions(&other, PermissionsExt::from_mode(mode)).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    prepare(&dest);
+    let (dir, moved) = (dest.join("d"), dest.join("moved"));
+    STEP.set(Some((
+        0,
+        Box::new(move |step| {
+            if step == swap_at {
+                std::fs::rename(&dir, &moved).unwrap();
+                std::fs::rename(&other, &dir).unwrap();
+            }
+        }),
+    )));
+    let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
+    STEP.set(None);
+
+    assert!(dest.join("d/sub").is_dir(), "the swap did not run");
+    assert_eq!(mode_of(&dest.join("d")), mode, "{swap_at}");
+    // So that the temporary directory can be removed.
+    for dir in ["d", "moved"] {
+        let open = PermissionsExt::from_mode(mode_of(&dest.join(dir)) | 0o700);
+        std::fs::set_permissions(dest.join(dir), open).unwrap();
+    }
+    if swap_at == 0 {
+        let want = if mode == 0o300 && !rustix::process::geteuid().is_root() {
+            r#"reading "/d""#
+        } else {
+            r#"another directory took the place of "/d" while unpacking, so unpack stopped"#
+        };
+        assert_eq!(result.unwrap_err().to_string(), want);
+    } else {
+        result.unwrap();
+        assert_eq!(mode_of(&dest.join("moved")), 0o777);
+    }
+}
+
+// Give `dir` a default ACL with these permissions for the owner, and r-x for its group and others.
+// `false` if the file system has none.
+fn set_default_acl(dir: &Path, owner: u8) -> bool {
+    let mut acl = vec![2, 0, 0, 0];
+    for (tag, may) in [(1, owner), (4, 5), (0x20, 5)] {
+        acl.extend([tag, 0, may, 0, 0xff, 0xff, 0xff, 0xff]);
+    }
+    let flags = rustix::fs::XattrFlags::empty();
+    match rustix::fs::setxattr(dir, "system.posix_acl_default", &acl, flags) {
+        Err(rustix::io::Errno::NOTSUP) => false,
+        set => {
+            set.unwrap();
+            true
+        }
+    }
+}
+
+// TASK-996: under such a umask, a new directory cannot be listed until it has its mode. A default ACL
+// comes before the umask.
+#[test]
+fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_CLOSED_UMASK";
+    if std::env::var_os(CHILD).is_none() {
+        let test =
+            "unpack::layer::tests::a_directory_that_the_umask_closes_to_its_owner_gets_its_mode";
+        crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+        return;
+    }
+    let closed = rustix::fs::Mode::from_raw_mode(0o477);
+    let tmp = tempfile::tempdir().unwrap();
+    let usual = rustix::process::umask(closed);
+    let layer = tar_with_modes(&[("a/", tar::EntryType::Directory, 0o755)]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert_eq!(mode_of(&tmp.path().join("a")), 0o755);
+
+    rustix::process::umask(usual);
+    if !set_default_acl(tmp.path(), 7) {
+        return crate::test_support::skip_optional("the file system has no ACLs");
+    }
+    swap_in_a_directory(0, 0o300, |dest| {
+        assert!(set_default_acl(dest, 7));
+        rustix::process::umask(closed);
+    });
+    // A coverage build writes its data file at the exit.
+    rustix::process::umask(usual);
+}
+
+// TASK-996: a default ACL that closes new directories to their owner stops no unpack, and one that does
+// not close them opens no other directory.
+#[test]
+fn a_directory_that_a_default_acl_closes_to_its_owner_gets_its_mode() {
+    let dir = tar::EntryType::Directory;
+    for owner in [0, 4, 6, 3] {
+        let tmp = tempfile::tempdir().unwrap();
+        if !set_default_acl(tmp.path(), owner) {
+            return crate::test_support::skip_optional("the file system has no ACLs");
+        }
+        let mut layer = vec![("a/", dir, 0o755), ("a/b/", dir, 0o711), ("c/", dir, 0o500)];
+        // The owner can work in a directory that has no entry of its own only with these permissions.
+        if owner == 3 {
+            layer.push(("p/d/", dir, 0o750));
+        }
+        let mut applied = Applied::default();
+        let layer_tar = tar_with_modes(&layer);
+        apply_layer(Cursor::new(&layer_tar), tmp.path(), &mut applied)
+            .unwrap_or_else(|err| panic!("{owner}: {err:#}"));
+        let dest = std::fs::canonicalize(tmp.path()).unwrap();
+        restore_dir_modes(&dest, &applied.dir_modes).unwrap();
+        for (name, _, mode) in layer {
+            assert_eq!(mode_of(&dest.join(name)), mode, "{owner} {name}");
+        }
+        if owner == 3 {
+            // So that the temporary directory can be removed.
+            let open = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(dest.join("p"), open).unwrap();
+        }
+    }
+    swap_in_a_directory(0, 0o300, |dest| assert!(set_default_acl(dest, 7)));
+}
+
+// TASK-996: another file that takes the name of a new hard link keeps its mode.
+#[test]
+fn a_file_swapped_in_for_a_hard_link_keeps_its_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
+    std::fs::write(&other, b"x").unwrap();
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&other, closed).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    let layer = tar_entries(&[
+        ("f", tar::EntryType::Regular, 0o600, "f"),
+        ("l", tar::EntryType::Link, 0o644, "f"),
+    ]);
+    let link = dest.join("l");
+    STEP.set(Some((
+        0,
+        Box::new(move |_| std::fs::rename(&other, &link).unwrap()),
+    )));
+    apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap();
+    STEP.set(None);
+    assert_eq!(std::fs::read(dest.join("l")).unwrap(), b"x");
+    assert_eq!(mode_of(&dest.join("l")), 0o600);
+    assert_eq!(mode_of(&dest.join("f")), 0o644);
+}
+
+// TASK-996: a directory that takes the place of one whose mode waits for the last layer gains no bits.
+#[test]
+fn a_held_mode_opens_no_directory_that_took_the_place_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = std::fs::canonicalize(tmp.path()).unwrap();
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o577)]);
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap();
+    restore_dir_modes(&dest, &applied.dir_modes).unwrap();
+    assert_eq!(mode_of(&dest.join("d")), 0o577);
+    std::fs::remove_dir(dest.join("d")).unwrap();
+    std::fs::create_dir(dest.join("d")).unwrap();
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(dest.join("d"), closed).unwrap();
+    restore_dir_modes(&dest, &applied.dir_modes).unwrap();
+    assert_eq!(mode_of(&dest.join("d")), 0o500);
 }
 
 // A time field that is no number leaves the directory's time alone, as tar does. A time that cannot
@@ -1131,6 +1309,38 @@ fn a_linked_name_reached_only_through_a_later_symlink_is_not_reported() {
     assert_eq!(report.stripped_setid, ["/e/a"]);
 }
 
+// TASK-1004: the names of a hard link are looked up after the last layer, when a file, or a link to
+// one, can be where their directory was. `d` had a held-back mode too.
+#[test]
+fn a_file_replaces_the_directory_of_a_hard_link() {
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let first = tar_entries(&[
+        ("d/", Directory, 0o500, ""),
+        ("d/e/", Directory, 0o500, ""),
+        ("d/e/f", Regular, 0o644, ""),
+        ("d/e/g", Link, 0o4755, "d/e/f"),
+        ("h", Link, 0o4755, "d/e/f"),
+    ]);
+    let new = |name, kind, target| tar_entries(&[(name, kind, 0o644, target)]);
+    for (second, file) in [
+        (new("d", Regular, "new"), "d"),
+        (new("d/e", Regular, "new"), "d/e"),
+        (new("d/e", Symlink, "../h"), "h"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second)]);
+        let dest = tmp.path().join("out");
+        let result = run(&archive, &dest);
+        let _ = std::fs::set_permissions(
+            dest.join("d"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        );
+        assert_eq!(result.unwrap().stripped_setid, ["/h"], "{file}");
+        assert!(dest.join(file).is_file(), "{file}");
+        assert!(!dest.join("d/e/g").exists(), "{file}");
+    }
+}
+
 #[test]
 fn a_failed_unpack_leaves_directories_that_the_owner_can_remove() {
     use tar::EntryType::{Directory, Regular};
@@ -1751,6 +1961,171 @@ fn a_later_link_out_of_an_aufs_directory_does_not_refuse_the_names_of_a_hard_lin
     ]);
     assert_eq!(report.files, 4);
     assert_eq!(report.stripped_setid, ["/tool"]);
+}
+
+fn with_origin(origin: &str, entry: (tar::Header, Vec<u8>)) -> Vec<(tar::Header, Vec<u8>)> {
+    vec![
+        pax(&[("SCHILY.xattr.user.fuseoverlayfs.origin", origin)]),
+        entry,
+    ]
+}
+
+fn one_file(name: &str) -> (tar::Header, Vec<u8>) {
+    owned(name, 0o644, 0, 0)
+}
+
+fn warns_of_origin(image: &str, origin: &str) -> String {
+    format!(
+        "some container runtimes can show other files than the unpacked tree holds: the attribute \
+         user.fuseoverlayfs.origin of \"{image}\" names \"{origin}\""
+    )
+}
+
+// TASK-997, as measured with fuse-overlayfs 1.1.2 to 1.18: its origin acts only if it names another
+// file that the image still has.
+#[test]
+fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
+    let (with, one) = (with_origin, one_file);
+    let low = || {
+        vec![
+            one("x"),
+            one("y"),
+            dir("a/"),
+            one("a/f"),
+            dir("b/"),
+            one("b/f"),
+        ]
+    };
+    let warnings = |upper: Vec<_>| report_of(vec![low(), upper]).warnings;
+    let warns = warns_of_origin;
+    for (origin, entry, image) in [
+        ("y", one("x"), "/x"),
+        ("./y\0", one("x"), "/x"),
+        ("b/f", one("a/f"), "/a/f"),
+        ("b", dir("a/"), "/a"),
+        ("y", dir("a/"), "/a"),
+        (".", dir("a/"), "/a"),
+        ("../y", one("x"), "/x"),
+        ("/y", one("x"), "/x"),
+    ] {
+        // `/y` can be a path of the image or of the host, so it is read as one of the image.
+        let shown = origin.trim_end_matches('\0');
+        assert_eq!(
+            warnings(with(origin, entry)),
+            [warns(image, shown)],
+            "{origin:?}"
+        );
+    }
+    // Its own path, one that the image lacks, none, and a symlink, which can have no such attribute.
+    for (origin, entry) in [
+        ("x", one("x")),
+        ("./a/", dir("a/")),
+        ("gone", one("x")),
+        ("x/gone", one("x")),
+        ("", one("x")),
+        ("y", symlink("x", "y")),
+    ] {
+        assert_eq!(warnings(with(origin, entry)), [""; 0], "{origin:?}");
+    }
+    assert_eq!(warnings(with(&"y/".repeat(3000), one("x"))), [""; 0]);
+    // A renamed file leaves a whiteout.
+    let mut renamed = with("x", one("new"));
+    renamed.push(one(".wh.x"));
+    assert_eq!(warnings(renamed), [""; 0]);
+    // One line for the image, and none once a later layer replaced or removed the entry.
+    let both = [with("y", one("x")), with("b", dir("a/"))].concat();
+    assert_eq!(warnings(both.clone()), [warns("/a", "b")]);
+    let after = |later| report_of(vec![low(), both.clone(), later]).warnings;
+    assert_eq!(after(vec![one("x"), one(".wh.a")]), [""; 0]);
+    assert_eq!(after(vec![one("x"), dir("a/")]), [""; 0]);
+    // An entry with its own path as origin leads on to the one below it.
+    let own = |name, entry, other| after([with(name, entry), vec![other]].concat());
+    assert_eq!(own("a", dir("a/"), one("x")), [warns("/a", "b")]);
+    assert_eq!(own("x", one("x"), dir("a/")), [warns("/x", "y")]);
+}
+
+// Each case as measured with fuse-overlayfs 1.4.0 to 1.18: an origin belongs to the file, so to each
+// hard link of it.
+#[test]
+fn an_origin_counts_for_every_hard_link_of_its_file() {
+    let (with, one, warns) = (with_origin, one_file, warns_of_origin);
+    let link = |name: &str, to: &str| link_to(name, to, 0o644, 0);
+    let warnings = |upper: Vec<Vec<_>>| {
+        let low = vec![one("x"), one("y"), one("l"), link("m", "l")];
+        report_of([vec![low], upper].concat()).warnings
+    };
+    let by_link = [vec![one("x")], with("y", link("n", "x"))].concat();
+    let by_file = [with("y", one("x")), vec![link("n", "x")]].concat();
+    assert_eq!(warnings(vec![by_link.clone()]), [warns("/n", "y")]);
+    // The name whose entry had the origin is replaced or removed. The file has another one.
+    let replaced = [by_link.clone(), vec![symlink("n", "y")]].concat();
+    assert_eq!(warnings(vec![replaced]), [warns("/x", "y")]);
+    let gone = vec![one(".wh.n")];
+    assert_eq!(warnings(vec![by_link, gone]), [warns("/x", "y")]);
+    assert_eq!(
+        warnings(vec![by_file.clone(), vec![one("x")]]),
+        [warns("/n", "y")]
+    );
+    let both_gone = vec![one(".wh.n"), one("x")];
+    assert_eq!(warnings(vec![by_file, both_gone]), [""; 0]);
+    // It names the file itself, by whichever name.
+    let own = |of_file, of_link| [with(of_file, one("a")), with(of_link, link("c", "a"))].concat();
+    assert_eq!(warnings(vec![own("a", "a")]), [""; 0]);
+    assert_eq!(warnings(vec![own("c", "c")]), [""; 0]);
+    let quiet_link = [with("a", one("a")), vec![link("c", "a")]].concat();
+    assert_eq!(warnings(vec![quiet_link]), [""; 0]);
+    // A symlink has no such attribute, by a hard link neither.
+    let to_link = [vec![symlink("s", "x")], with("y", link("t", "s"))].concat();
+    assert_eq!(warnings(vec![to_link]), [""; 0]);
+    // The path that it names is gone, but the file there has another name, or none.
+    let gone = |origin, whiteouts: &[&str]| {
+        let whiteouts = whiteouts.iter().map(|name| one(name)).collect();
+        warnings(vec![with(origin, one("x")), whiteouts])
+    };
+    assert_eq!(gone("l", &[".wh.l"]), [warns("/x", "l")]);
+    assert_eq!(gone("l", &[".wh.l", ".wh.m"]), [""; 0]);
+    assert_eq!(gone("y", &[".wh.y"]), [""; 0]);
+    // The file is the one that has the origin.
+    let pair = [with("d", one("d")), with("d", link("c", "d"))].concat();
+    assert_eq!(warnings(vec![pair, vec![one(".wh.d")]]), [""; 0]);
+}
+
+// Origins past the limit of the record get one line that names none, unless one in it acts.
+#[test]
+fn more_origins_than_the_record_holds_get_one_line() {
+    let long = format!("gone/{}", "o/".repeat(1900));
+    let mut layer: Vec<_> = (0..1200)
+        .flat_map(|i| with_origin(&long, one_file(&format!("f{i}"))))
+        .collect();
+    layer.extend(with_origin(
+        &format!("{}y", "./".repeat(1950)),
+        one_file("x"),
+    ));
+    let warnings = |layer| report_of(vec![vec![one_file("y"), one_file("z")], layer]).warnings;
+    assert_eq!(
+        warnings(layer.clone()),
+        [
+            "some container runtimes can show other files than the unpacked tree holds: the image has \
+             more user.fuseoverlayfs.origin attributes than unpack can check"
+        ]
+    );
+    let first = with_origin("z", one_file("w"));
+    assert_eq!(
+        warnings([first, layer].concat()),
+        [warns_of_origin("/w", "z")]
+    );
+}
+
+// Past its limit the record takes no more, and nothing fails.
+#[test]
+fn the_record_of_origins_has_a_limit() {
+    let mut applied = Applied::default();
+    let long = PathBuf::from("o".repeat(4000));
+    for i in 0..2000 {
+        applied.mark_origin(Path::new(&format!("/{i}")), Some(long.clone()));
+    }
+    assert!(applied.origin_bytes <= MAX_ORIGIN_BYTES);
+    assert!((1000..1100).contains(&applied.origins.len()));
 }
 
 const LEFT_OUT: &str =

@@ -33,6 +33,7 @@ use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 pub(crate) use self::limits::escape_tar_err;
 use self::limits::{gib, shown, Budget, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
 use self::tar_guard::TarGuard;
+pub(crate) use self::walk::remove_deep;
 use crate::display::printable;
 use crate::platform::Platform;
 use crate::report::{PrivilegedPath, UnpackReport};

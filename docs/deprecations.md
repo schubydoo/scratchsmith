@@ -558,6 +558,7 @@ This list has one line for each group and each case of
     - <a id="a-whiteout-or-entry-that-runtimes-place-differently"></a>[A whiteout or entry that runtimes place differently](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
     - <a id="an-image-whose-layers-decompress-past-16-gib-in-all"></a><a id="an-image-whose-layers-decompress-past-16-gib-in-all-or-a-manifest-of-more-than-500-layers"></a>[An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](security-changes.md#an-image-whose-layers-decompress-past-16-gib-in-all)
     - <a id="an-image-that-makes-more-files-or-longer-paths-than-any-image-holds"></a>[An image that makes more files, or longer paths, than any image holds](security-changes.md#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds)
+    - <a id="a-target-directory-that-another-user-changes-while-unpack-runs"></a>[A target directory that another user changes while `unpack` runs](security-changes.md#a-target-directory-that-another-user-changes-while-unpack-runs)
 - <a id="a-scratchsmith-release"></a>[A scratchsmith release](security-changes.md#a-scratchsmith-release)
     - <a id="checksums-signed-from-another-branch"></a><a id="a-checksumstxt-signed-from-another-branch-than-main"></a>[A `checksums.txt` signed from another branch than `main`](security-changes.md#checksums-signed-from-another-branch)
 
