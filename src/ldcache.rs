@@ -318,26 +318,18 @@ fn search_dir(
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let Some((mut soname, flags)) = crate::resolver::read_elf(&real)
+        let Some((soname, flags)) = crate::resolver::read_elf(&real)
             .ok()
             .and_then(|b| dso_soname(&b, wanted, n))
         else {
             continue;
         };
         types.insert(n, flags);
-        // DT_SONAME is read out of the file and names the link made next to it, so a name
-        // that is not one plain file name would place that link outside the directory.
-        if soname.is_empty() || soname.contains(&b'/') || soname == b"." || soname == b".." {
+        let Some(soname) = cached_name(n, Some(&soname), is_link).map(<[u8]>::to_vec) else {
             continue;
-        }
-        // A link counts as one only when it is named for the soname, or is the `.so` link
-        // for ld(1) whose name starts the soname. Any other link is treated as a file.
-        if is_link && n != soname.as_slice() && !(n.ends_with(b".so") && soname.starts_with(n)) {
-            is_link = false;
-        }
-        if is_link {
-            soname = n.to_vec();
-        }
+        };
+        // A link that is cached under another name than its own is treated as a file.
+        is_link &= n == soname;
         match dlibs.iter_mut().find(|d| d.soname == soname) {
             // Prefer a file to a link, else the newer name.
             Some(d) => {
@@ -1037,6 +1029,27 @@ pub fn host_cache(
     })
 }
 
+/// The name under which ldconfig caches the library with the `DT_SONAME` `soname` that it meets as
+/// `name` in a directory, or `None` if it caches nothing for `name`.
+pub(crate) fn cached_name<'a>(
+    name: &'a [u8],
+    soname: Option<&'a [u8]>,
+    is_link: bool,
+) -> Option<&'a [u8]> {
+    if !is_dso(name) || skipped(name) {
+        return None;
+    }
+    let soname = soname.unwrap_or(name);
+    // DT_SONAME is read out of the file and names the link made next to it, so a name
+    // that is not one plain file name would place that link outside the directory.
+    if soname.is_empty() || soname.contains(&b'/') || soname == b"." || soname == b".." {
+        return None;
+    }
+    // The `.so` link for ld(1), whose name starts the soname.
+    let for_ld = is_link && name.ends_with(b".so") && soname.starts_with(name);
+    Some(if for_ld { name } else { soname })
+}
+
 // `skip_dso_based_on_name`: prelink, rpm and dpkg temporary files.
 fn skipped(name: &[u8]) -> bool {
     // `.#prelink#.XXXXXX`: the marker, then six characters.
@@ -1369,7 +1382,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn host_ldconfig() -> Option<&'static str> {
+    pub(crate) fn host_ldconfig() -> Option<&'static str> {
         ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"]
             .into_iter()
             .find(|p| {

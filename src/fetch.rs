@@ -742,9 +742,30 @@ fn confine_build(
         setting(settings, "GOROOT")?,
     ]
     .map(Path::new);
-    let read = [&read[..], &[modules, &sumdb]].concat();
+    let clang = clang_settings(Path::new("/etc"));
+    let clang = clang.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    let read = [&read[..], &clang, &[modules, &sumdb]].concat();
     crate::confine::confine(command, &read, &[dir, Path::new("/dev/null")])
         .context("confining the cgo build with Landlock")
+}
+
+// The directories of clang's configuration files in `etc`. clang fails if one exists and it cannot
+// read it. `clang` is that of Fedora, RHEL and openSUSE. Alpine, and Fedora's packages of older
+// versions, add the version, as in `clang23`.
+fn clang_settings(etc: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(etc) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let version = name.as_bytes().strip_prefix(b"clang");
+            version.is_some_and(|version| version.iter().all(u8::is_ascii_digit))
+        })
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
 }
 
 // `GOPROXY` splits its value at a comma or a `|`, so everything but a plain path character is
@@ -991,6 +1012,24 @@ pub fn parse_build_info(text: &str) -> Result<BuildInfo> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    // The fixture needs no owner-only dir.
+    #[allow(clippy::disallowed_methods)]
+    fn a_confined_build_reads_only_the_directories_of_clang_in_etc() {
+        let etc = tempfile::tempdir().unwrap();
+        for dir in ["clang", "clang23", "clang-secrets", "clang23.bak", "clangd"] {
+            std::fs::create_dir(etc.path().join(dir)).unwrap();
+        }
+        std::fs::write(etc.path().join("clang22"), "").unwrap();
+        let mut found = clang_settings(etc.path());
+        found.sort();
+        assert_eq!(found, ["clang", "clang23"].map(|dir| etc.path().join(dir)));
+        assert_eq!(
+            clang_settings(&etc.path().join("missing")),
+            Vec::<PathBuf>::new()
+        );
+    }
 
     #[test]
     fn go_command_pins_the_local_toolchain_and_nothing_else() {

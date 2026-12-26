@@ -5,9 +5,10 @@
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
-    names_token, open_flags_in, open_in, push_unique, refuse_unless_library, refuse_unless_regular,
-    reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order,
-    Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    names_of, names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
+    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
+    OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    LOOKUPS_MAX,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -203,9 +204,6 @@ const NAME_MAX: usize = 256;
 // The most directories that the `searches` line of `--verbose` shows.
 const SHOWN_DIRS: usize = 64;
 
-// The lookups in the directories of one search path after which the walk lists them.
-const LOOKUPS_MAX: usize = 10_000;
-
 // A part of a search path that is one directory once `$ORIGIN` is expanded. musl splits after it
 // expands, so an entry is several if the origin holds a separator.
 #[derive(Clone, Copy)]
@@ -325,7 +323,7 @@ struct Names {
     listed: Vec<(u64, usize)>,
     // For the index of a directory, those of its other paths.
     others: HashMap<usize, Vec<usize>>,
-    // The directories that cannot be listed. A file in one can still open.
+    // The directories that `names_of` does not list. A file in one can still open.
     unlisted: Vec<usize>,
 }
 
@@ -365,8 +363,8 @@ impl<P: Copy> Dirs<P> {
         }
     }
 
-    // The first place that has `name`, and the path of it there. After the listing, a name must match
-    // byte for byte, so a file system that ignores case can give another result.
+    // The first place that has `name`, and the path of it there. After many lookups, only the places that
+    // can have it are looked up, as `names_of` lists them.
     fn find(
         &self,
         root: &Path,
@@ -375,9 +373,10 @@ impl<P: Copy> Dirs<P> {
     ) -> Option<(P, PathBuf)> {
         let look = |place: P| {
             let candidate = dir_of(place)?.join(name);
-            found_in(root, &candidate).then_some((place, candidate))
+            exists_in(root, &candidate).then_some((place, candidate))
         };
-        if self.lookups.get() < LOOKUPS_MAX {
+        // An empty name finds the directory itself, which no list holds.
+        if self.lookups.get() < LOOKUPS_MAX || name.is_empty() {
             let mut places = self.places.iter();
             let hit = places.find_map(|place| look(*place));
             let looked = self.places.len() - places.len();
@@ -401,7 +400,7 @@ impl<P: Copy> Dirs<P> {
         let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
         let (mut first, mut others) = (HashMap::new(), HashMap::<_, Vec<_>>::new());
         for (i, place) in self.places.iter().enumerate() {
-            let Some(dir) = dir_of(*place).and_then(|dir| open_dir(root, &dir)) else {
+            let Some(dir) = dir_of(*place).and_then(|dir| open_dir(root, &dir).ok()) else {
                 unlisted.push(i);
                 continue;
             };
@@ -410,17 +409,12 @@ impl<P: Copy> Dirs<P> {
                 others.entry(*before).or_default().push(i);
                 continue;
             }
-            let start = listed.len();
-            let read = rustix::fs::Dir::new(dir).and_then(|mut names| {
-                names.try_for_each(|name| {
-                    listed.push((hasher.hash_one(name?.file_name().to_bytes()), i));
-                    Ok(())
-                })
-            });
-            if read.is_err() {
-                listed.truncate(start);
+            let Ok(names) = names_of(&hasher, &dir) else {
                 unlisted.push(i);
-            } else if let Some(id) = id {
+                continue;
+            };
+            listed.extend(names.into_iter().map(|name| (name, i)));
+            if let Some(id) = id {
                 first.insert(id, i);
             }
         }
@@ -475,6 +469,8 @@ struct OwnPath {
     dirs: OnceCell<Dirs<Place>>,
     texts: OnceCell<(RandomState, Vec<Text>)>,
     skips: OnceCell<Option<&'static str>>,
+    // Whether musl drops the whole path, because it cannot read `$ORIGIN` of the program that has it.
+    dropped: bool,
 }
 
 impl OwnPath {
@@ -660,6 +656,16 @@ fn program_origin(root: &Path, path: &Path) -> PathBuf {
     }
 }
 
+// The own search path of the program at `path`. musl reads `$ORIGIN` for it from `/proc/self/exe`, into a
+// buffer that holds OPENED_MAX bytes (`fixup_rpath`, measured with musl 1.2.6).
+fn of_program(own: OwnPath, root: &Path, path: &Path) -> OwnPath {
+    let long = in_chroot(root, path).as_os_str().len() > OPENED_MAX;
+    OwnPath {
+        dropped: long && own.raw.contains('$'),
+        ..own
+    }
+}
+
 // The text after an `ORIGIN` token, for the text after its `$`.
 fn after_origin(text: &str) -> Option<&str> {
     let braced = text.strip_prefix("{ORIGIN}");
@@ -678,23 +684,9 @@ fn other_token(raw: &str) -> Option<&str> {
     other.map(|(at, _)| dollar_token(&raw[at..]))
 }
 
-// `exists_in`, but for a path in a `--sysroot` root, the kernel looks the whole path up first. Most
-// paths of a search name no file, and the walk of `exists_in` takes a call for each part of one. The
-// lookup takes three calls, whatever the length: a copy of the held root, openat2 and a close. openat2
-// takes no empty path, so the root itself goes to the walk.
-fn found_in(root: &Path, path: &Path) -> bool {
-    let missing = || {
-        let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC;
-        open_flags_in(root, path, flags, |_| Err(std::io::ErrorKind::Other.into()))
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
-    let quick = !is_host(root) && path.starts_with(root) && path != root;
-    !(quick && missing()) && exists_in(root, path)
-}
-
 // What `found_dir` tells of a directory.
 enum FoundDir {
-    // No file in it can be found (`found_in`).
+    // No file in it can be found (`exists_in`).
     Missing,
     // Its device and inode.
     Known((u64, u64)),
@@ -714,14 +706,6 @@ fn found_dir(root: &Path, dir: &Path) -> FoundDir {
         Err(_) if exists_in(root, dir) => FoundDir::Unknown,
         Err(_) => FoundDir::Missing,
     }
-}
-
-// The directory `dir`, to list, opened as a file in the root is.
-fn open_dir(root: &Path, dir: &Path) -> Option<std::fs::File> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let host = |path: &Path| Ok(rustix::fs::open(path, flags, Mode::empty())?.into());
-    open_flags_in(root, dir, flags, host).ok()
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the
@@ -861,7 +845,7 @@ impl MuslOpener {
             loader_name: info.loader_name.clone(),
             program: path.to_path_buf(),
             loaded,
-            inherited: MuslView::default().below(inherited),
+            inherited: MuslView::default().below(of_program(inherited, sysroot.root.path(), path)),
         })
     }
 
@@ -1257,7 +1241,10 @@ impl<'a> MuslWalk<'a> {
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         let root = self.sysroot.root.path();
         let notes = &mut self.resolution.notes;
-        let path = musl_object_dirs(&obj, &obj_path, origin_dir, opened, root, notes);
+        let mut path = musl_object_dirs(&obj, &obj_path, origin_dir, opened, root, notes);
+        if !self.dlopened && obj_path == self.root_path {
+            path = of_program(path, root, &obj_path);
+        }
         let for_children = if path.raw.is_empty() {
             inherited
         } else {
@@ -1396,7 +1383,7 @@ impl<'a> MuslWalk<'a> {
             dirs.extend(hit.real.parent().map(|dir| in_chroot(root, dir)));
         }
         let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-        for path in object.for_children.lists() {
+        for path in object.for_children.lists().filter(|path| !path.dropped) {
             if let Some(text) = path.leading(&dirs, max).map(PathBuf::from) {
                 if fits(&text) {
                     return text;
@@ -1411,7 +1398,20 @@ impl<'a> MuslWalk<'a> {
         if let Some(default) = system.iter().find(|dir| is_default(dir)) {
             return (*default).clone();
         }
-        let (how, reads, fix) = if long.is_some() {
+        let dropped = match via {
+            Via::Own(path, _) => path.dropped,
+            _ => false,
+        };
+        let (how, reads, fix) = if dropped && long.is_none() {
+            (
+                "",
+                format!(
+                    "skips the whole search path of a program whose own path is longer than \
+                     {OPENED_MAX} bytes, because it holds `$ORIGIN`"
+                ),
+                "Use a shorter path for the program, or an absolute directory",
+            )
+        } else if long.is_some() {
             (
                 "",
                 format!(

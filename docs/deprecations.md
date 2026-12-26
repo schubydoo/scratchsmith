@@ -27,6 +27,8 @@ archive that `tar --sparse` wrote, are in [the table of all security changes](se
 | New in | What changed | What to do |
 |---|---|---|
 | 2.7.7 | `--scan-fail-on` fails for an image with a Nix database if `$TMPDIR` [is missing or cannot be written](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) | Set `TMPDIR` to a writable directory with more room |
+| 2.7.7 | With `--sysroot`, `pack` finds [the rpm database of more roots](platforms.md#packages-from-the-database-of-the-root), such as a Rocky Linux 9 root on a Fedora or Ubuntu host. So `--scan-fail-on` also checks the packages of these roots | Update the packages in the root, or [handle the finding](check-image.md#list-the-findings) |
+| 2.7.7 | [`--smoke`](check-image.md#smoke-run-the-image) fails in [three more cases](reference.md#up-to-276-a-smoke-run-whose-program-never-started) in which the program never started | Fix what the messages in the error name |
 | 2.7.6 | `--scan-fail-on` fails if a Nix database of the image [does not fit in `$TMPDIR`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir), or if grype could not copy a file [for any other reason](security-changes.md#scan-fail-on-file-not-checked) | Set `TMPDIR` to a writable directory with more room, or on another file system |
 | 2.7.6 | In a musl image, a library from `--add-binary` can bring [the copies of its libraries that a program in the image leads it to](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run). So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.6 | With `--sysroot`, `pack` and `graph` fail if a library in the root, found through a link outside it, [needs a file outside the root](security-changes.md#sysroot-path-that-leads-out-of-the-root) in a folder that only this library names | Add the folder to the `RUNPATH` of the program as a path from `$ORIGIN`, or copy the file into a directory in the root that the library searches |
@@ -491,7 +493,8 @@ $ cc -Wl,-rpath,/opt/app/lib/riscv64 -o myapp main.c
 </summary>
 
 A library that sits only in such a directory, for example in `x:y` from `RUNPATH` `$ORIGIN/x:y`, is
-missing if `ldconfig` does not cache it under the needed name. Architecture has
+missing if `ldconfig` does not cache it under the needed name. A name that `ldconfig` skips is still
+found, with a warning from `pack`. Architecture has
 [the rules of `ldconfig`](architecture.md#empty-entries-and-a-directory-whose-name-holds-a-colon).
 
 </details>

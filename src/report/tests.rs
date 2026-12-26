@@ -129,6 +129,7 @@ pub(super) fn sample_report() -> PackReport {
         },
         warnings: vec!["NSS module not found: libnss_dns.so.2".into()],
         smoke_ok: Some(true),
+        smoke_start_unproven: false,
         sbom: Some("sbom.json".into()),
         scan: None,
         signed: None,

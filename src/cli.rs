@@ -1762,6 +1762,7 @@ mod tests {
             size: crate::stager::SizeReport::default(),
             warnings: vec![],
             smoke_ok: None,
+            smoke_start_unproven: false,
             sbom: None,
             scan: None,
             signed: None,

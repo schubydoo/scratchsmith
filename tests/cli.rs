@@ -12,7 +12,8 @@ mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
     cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, room_of, sha256_hex, skip_optional,
-    skip_required, small_program, walk_contains, with_small_tmpdir, FAKE_SYFT, RPM_ROW,
+    skip_required, small_program, tiny_static_elf, walk_contains, with_small_tmpdir, FAKE_SYFT,
+    RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -7103,10 +7104,12 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
 // A fake engine. It logs each call to `$FAKE_LOG`, its `run` prints `$FAKE_SAYS` and exits
 // `$FAKE_RUN`, and its `inspect` prints `$FAKE_STARTED`, or fails as for no container when that is
 // `none`. Its `rm` prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then
-// too.
+// too. With `$FAKE_OLD`, its `run` refuses `--pull=never` with that text and `$FAKE_OLD_CODE`.
 const FAKE_ENGINE: &str = r#"echo "$@" >> "$FAKE_LOG"
 case "$1" in
-run) echo "words of the run $FAKE_SAYS" >&2; exit "$FAKE_RUN" ;;
+run) if [ -n "$FAKE_OLD" ] && [ "$2" = --pull=never ]; then
+        echo "$FAKE_OLD" >&2; exit "$FAKE_OLD_CODE"; fi
+    echo "words of the run $FAKE_SAYS" >&2; exit "$FAKE_RUN" ;;
 inspect) if [ "$FAKE_STARTED" = none ]; then echo "no such object" >&2; exit 1; fi
     echo "$FAKE_STARTED" ;;
 rm) if [ -z "$FAKE_RM" ]; then echo "$3"; exit; fi
@@ -7168,7 +7171,7 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             ("125", ran, false),
             ("125", never, true),
             ("125", "none", true),
-            ("3", never, false),
+            ("3", ran, false),
         ] {
             let case = format!("{engine} {code} {started:?}");
             let (stderr, calls) = smoke_with_fake(engine, code, started, "");
@@ -7187,58 +7190,89 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
                 .split(' ')
                 .find(|a| a.starts_with("scratchsmith-smoke-"))
                 .unwrap();
+            let image = run.split(' ').next_back().unwrap();
             assert_eq!(
-                calls.last(),
-                Some(&format!("rm -f {name}")),
+                calls[calls.len() - 2..],
+                [format!("rm -f {name}"), format!("rmi {image}")],
                 "{case}: {calls:?}"
             );
             let asked = calls.iter().any(|c| c.starts_with("inspect "));
-            assert_eq!(asked, code == "125", "{case}: {calls:?}");
+            assert!(asked, "{case}: {calls:?}");
         }
     }
 }
 
-// TASK-746: nerdctl exits 1 for its own failure, as a program can. Only a clear answer that the
-// container never started fails the pack.
+// TASK-746, TASK-762: nerdctl exits 1 for its own failure, as a program can, and docker does so when
+// its daemon is gone. Only a clear answer that the container never started fails the pack.
 #[test]
-fn a_nerdctl_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
+fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
     let fatal = "level=fatal msg=\"no users found\"";
-    for (says, answer, code, warns) in [
-        ("", "exited|", 0, false),
-        (fatal, "none", 1, false),
-        (fatal, "|failed to create shim task", 1, false),
-        ("", "none", 0, true),
-        (fatal, "|", 0, true),
+    for (engine, says, answer, code, warns) in [
+        ("nerdctl", "", "exited|", 0, false),
+        ("nerdctl", fatal, "none", 1, false),
+        ("nerdctl", fatal, "|failed to create shim task", 1, false),
+        ("nerdctl", "", "none", 0, true),
+        ("nerdctl", fatal, "|", 0, true),
+        ("docker", "", "2026-12-22T09:13:10.379108087Z", 0, false),
+        ("docker", "", "0001-01-01T00:00:00Z", 1, false),
+        ("docker", "", "none", 0, true),
+        ("podman", "", "0001-01-01 00:00:00 +0000 UTC", 1, false),
+        ("podman", "", "none", 0, true),
     ] {
         let envs = [
             ("FAKE_RUN", "1"),
             ("FAKE_SAYS", says),
             ("FAKE_STARTED", answer),
         ];
-        let (out, calls) = fake_smoke("nerdctl", &envs);
+        let (out, calls) = fake_smoke(engine, &envs);
         let (stdout, stderr) = (
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
-        let case = format!("{says:?} {answer:?}: {stdout}{stderr}");
+        let case = format!("{engine} {says:?} {answer:?}: {stdout}{stderr}");
         assert_eq!(out.status.code(), Some(code), "{case}");
-        assert_eq!(stdout.contains("smoke-run ok"), code == 0, "{case}");
-        let failed = stderr.contains("nerdctl did not start the container");
+        let ok = code == 0 && !warns;
+        assert_eq!(stdout.contains("smoke-run ok"), ok, "{case}");
+        let failed = stderr.contains(&format!("{engine} did not start the container"));
         assert_eq!(failed, code == 1, "{case}");
         assert_eq!(stderr.contains("may not have run"), warns, "{case}");
-        assert!(calls.last().unwrap().starts_with("rm -f "), "{calls:?}");
+        assert!(calls.iter().any(|c| c.starts_with("rm -f ")), "{calls:?}");
     }
-    // docker and podman are asked only after a 125.
-    for engine in ["docker", "podman"] {
-        let (stderr, calls) = smoke_with_fake(engine, "1", "none", "");
-        assert!(
-            !calls.iter().any(|c| c.starts_with("inspect ")),
-            "{calls:?}"
-        );
-        assert_eq!(stderr, "", "{engine}");
+}
+
+// TASK-816: an engine too old for `--pull=never` still runs the image, and a broken one still fails.
+#[test]
+fn an_engine_too_old_for_pull_never_runs_the_image_without_it() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    for (engine, old_code, old) in [
+        ("docker", "125", "unknown flag: --pull"),
+        (
+            "podman",
+            "125",
+            "Error: invalid argument \"never\" for \"--pull\" flag: strconv.ParseBool",
+        ),
+        ("nerdctl", "1", "level=fatal msg=\"unknown flag: --pull\""),
+    ] {
+        for (run, code) in [("0", 0), ("127", 1)] {
+            let envs = [
+                ("FAKE_RUN", run),
+                ("FAKE_STARTED", "none"),
+                ("FAKE_OLD", old),
+                ("FAKE_OLD_CODE", old_code),
+            ];
+            let (out, calls) = fake_smoke(engine, &envs);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(code), "{engine} {run}: {stderr}");
+            assert!(!stderr.contains("--pull"), "{engine} {run}: {stderr}");
+            let runs: Vec<_> = calls.iter().filter(|c| c.starts_with("run ")).collect();
+            assert_eq!(runs.len(), 2, "{calls:?}");
+            assert!(!runs[1].contains("--pull"), "{calls:?}");
+        }
     }
 }
 
@@ -7261,7 +7295,8 @@ fn a_smoke_container_that_is_not_removed_is_named() {
 }
 
 // TASK-415: the engine owns the container, so a signal that ends the pack must also remove it.
-// The CLI ignores the signal, as it does while PID 1 of the container ignores it.
+// The CLI ignores the signal, as it does while PID 1 of the container ignores it. The container goes
+// before the second name of its image: nerdctl does not remove the name of an image in use.
 #[test]
 fn a_signal_during_the_smoke_run_removes_the_container() {
     use std::os::unix::process::ExitStatusExt;
@@ -7272,6 +7307,7 @@ fn a_signal_during_the_smoke_run_removes_the_container() {
 case "$1" in
 run) trap '' TERM INT; echo $$ > "$FAKE_PID"; exec sleep 60 ;;
 rm) echo "$3" ;;
+rmi) echo "$2" ;;
 esac"#;
     for signal in [libc::SIGTERM, libc::SIGINT] {
         let tmp = tempfile::tempdir().unwrap();
@@ -7306,10 +7342,14 @@ esac"#;
             .split([' ', '\n'])
             .find(|a| a.starts_with("scratchsmith-smoke-"))
             .unwrap();
-        assert_eq!(
-            calls.lines().last(),
-            Some(format!("rm -f {name}").as_str()),
-            "{calls}"
+        let calls: Vec<&str> = calls.lines().collect();
+        let [.., rm, rmi] = calls[..] else {
+            panic!("{calls:?}")
+        };
+        assert_eq!(rm, format!("rm -f {name}"), "{calls:?}");
+        assert!(
+            rmi.starts_with("rmi localhost/scratchsmith-smoke:"),
+            "{calls:?}"
         );
     }
 }
@@ -8446,24 +8486,6 @@ fn a_glibc_pack_is_unchanged_by_the_musl_backend() {
     assert_eq!(first["libc"], "glibc");
     assert_eq!(first["libc"], second["libc"]);
     assert!(a == b, "two packs of {bin} built different archives");
-}
-
-// A minimal static x86-64 ELF: an ELF header and nothing else, so no PT_INTERP and no
-// DT_NEEDED.
-fn tiny_static_elf() -> Vec<u8> {
-    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
-    b.resize(16, 0);
-    b.extend(2u16.to_le_bytes()); // ET_EXEC
-    b.extend(62u16.to_le_bytes()); // EM_X86_64
-    b.extend(1u32.to_le_bytes());
-    for _ in 0..3 {
-        b.extend(0u64.to_le_bytes()); // e_entry, e_phoff, e_shoff
-    }
-    b.extend(0u32.to_le_bytes());
-    for half in [64u16, 56, 0, 64, 0, 0] {
-        b.extend(half.to_le_bytes());
-    }
-    b
 }
 
 // TASK-302: Alpine's `ldconfig` is a stub that writes no cache. It exits 1 up to Alpine 3.22, and

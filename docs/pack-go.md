@@ -205,8 +205,8 @@ through Go's own resolver.
   with cgo off compiles no C code, but [it is not confined either](#fetch-and-pack-a-go-module).
 - **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
     - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
-      the Go root, the module cache, Go's checksum database files and its own temporary
-      directory.
+      clang's settings in `/etc/clang` or a versioned folder such as `/etc/clang23`, the Go root, the
+      module cache, Go's checksum database files and its own temporary directory.
     - It writes only `/dev/null` and that directory. It compiles everything again, without your
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
