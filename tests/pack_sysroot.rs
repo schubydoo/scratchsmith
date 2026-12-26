@@ -2278,7 +2278,9 @@ fn a_sysroot_pack_warns_of_what_a_library_does_not_find_in_the_image() {
     let link = [&*host_lib, "-Wl,--enable-new-dtags,-rpath,$ORIGIN/lib"];
     build(Path::new(&z), "z.so", calls_f, &link);
     let args = ["--add-binary".into(), format!("{z}:{z}"), bin.into()];
-    let effect = format!("{bin} cannot open {z}");
+    // Where `/usr/bin/id` is a link, the warning names the file that it leads to.
+    let real_bin = std::fs::canonicalize(bin).unwrap();
+    let effect = format!("{} cannot open {z}", real_bin.display());
     let add = format!("{host_lib}:{host_lib}");
     let want = unfound_warning(&z, "f.so", lib, &effect, &add);
     assert_eq!(unfound(&base, &args, bin).0, [want]);
