@@ -467,6 +467,41 @@ pub(super) fn refuse_misread_pax(body: &[u8], size: u64) -> Result<()> {
     Ok(())
 }
 
+// The PAX records of the overlay attributes that `unpack` refuses. With them, overlay storage can hide,
+// replace or delete files. With `metacopy`, it shows the data of the lower file, or none can be read.
+// Go-based runtimes set an attribute from a `SCHILY.xattr.` record only, and overlayfs reads `trusted.`
+// as root and `user.` in a rootless mount. fuse-overlayfs, which podman can use in place of overlayfs,
+// reads those two `opaque` names and one of its own. Never match every overlay attribute: podman before
+// 5.0 and buildah before 1.35 wrote `user.overlay.origin` into real images.
+const OVERLAY_RECORDS: [&str; 11] = [
+    "SCHILY.xattr.trusted.overlay.metacopy",
+    "SCHILY.xattr.trusted.overlay.opaque",
+    "SCHILY.xattr.trusted.overlay.redirect",
+    "SCHILY.xattr.trusted.overlay.whiteout",
+    "SCHILY.xattr.trusted.overlay.whiteouts",
+    "SCHILY.xattr.user.fuseoverlayfs.opaque",
+    "SCHILY.xattr.user.overlay.metacopy",
+    "SCHILY.xattr.user.overlay.opaque",
+    "SCHILY.xattr.user.overlay.redirect",
+    "SCHILY.xattr.user.overlay.whiteout",
+    "SCHILY.xattr.user.overlay.whiteouts",
+];
+
+// The first attribute of `OVERLAY_RECORDS` that a runtime sets on the entry's file, from the bytes `read`
+// that stand before the entry. The last of a repeated record counts. An empty value does too, since Go
+// keeps it and the kernel acts on it. For `opaque`, the kernel takes only the value `y`, and fuse-overlayfs
+// any value that starts with `y`.
+pub(super) fn overlay_attribute(read: &Described) -> Option<&'static str> {
+    let body = read.pax.as_deref()?;
+    let records = pax_records(body).unwrap_or_else(|| tar_records(body).collect());
+    let acts = |key: &&str| {
+        let last = records.iter().rev().find(|(k, _)| *k == key.as_bytes());
+        last.is_some_and(|(_, value)| !key.ends_with(".opaque") || value.starts_with(b"y"))
+    };
+    let key = OVERLAY_RECORDS.into_iter().find(acts)?;
+    key.strip_prefix("SCHILY.xattr.")
+}
+
 // A GNU sparse entry of a layer, or a PAX one (formats 0.x and 1.0 mark a regular entry with
 // `GNU.sparse.*` records). tar does not expand the PAX kind, so it would write the sparse map
 // under a different name than the runtime does. `refuse_misread_pax` has passed the PAX header.

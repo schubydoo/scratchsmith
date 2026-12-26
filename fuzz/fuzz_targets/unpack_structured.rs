@@ -23,8 +23,9 @@
 //! also takes its pipe path: the blob spool, and a layer read back from it.
 //!
 //! `Extra` adds what the tar builder and the entries above do not make: hard links, devices, FIFOs,
-//! PAX global headers, modes, AUFS names, image names, and odd image configs. Some links aim at
-//! a folder beside the output, by a relative or an absolute path, and nothing there may change.
+//! PAX global headers, modes, AUFS names, overlay attributes, image names, and odd image configs. Some
+//! links aim at a folder beside the output, by a relative or an absolute path, and nothing there may
+//! change.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -90,7 +91,8 @@ struct Spec {
 #[derive(Arbitrary, Clone, Copy, Debug)]
 struct Extra {
     // The low 4 bits pick the kind and the next 2 the layer. The high bit puts the entry before the
-    // layer's own, where a PAX global header counts as a leading one.
+    // layer's own, where a PAX global header counts as a leading one. The bit between them, with the
+    // high bit of `how`, gives the entry an overlay attribute.
     what: u8,
     // The path of the entry, as `path_of` reads it, or the image that a name is for.
     at: u8,
@@ -157,6 +159,41 @@ const MODES: [u32; 8] = [0o755, 0o644, 0o500, 0o000, 0o4755, 0o2755, 0o6711, 0o1
 // The kernel's mknod cuts 4096 and 1048576 to 0.
 const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
+// One extended attribute, or one given twice, and whether unpack must refuse it on a file.
+type Attribute = (&'static [(&'static str, &'static str)], bool);
+const ATTRIBUTES: [Attribute; 22] = [
+    (&[("trusted.overlay.opaque", "y")], true),
+    (&[("user.overlay.opaque", "yy")], true),
+    (&[("trusted.overlay.redirect", "/b")], true),
+    (&[("user.overlay.redirect", "")], true),
+    (&[("trusted.overlay.whiteout", "")], true),
+    (&[("user.overlay.whiteout", "y")], true),
+    (&[("trusted.overlay.whiteouts", "y")], true),
+    (&[("trusted.overlay.metacopy", "")], true),
+    (&[("user.overlay.metacopy", "y")], true),
+    (
+        &[("user.overlay.opaque", "x"), ("user.overlay.opaque", "y")],
+        true,
+    ),
+    (&[("user.fuseoverlayfs.opaque", "y")], true),
+    (&[("user.overlay.origin", "a")], false),
+    (&[("trusted.overlay.origin", "\n\n")], false),
+    (&[("trusted.overlay.opaque", "x")], false),
+    (&[("user.overlay.opaque", "")], false),
+    (
+        &[
+            ("trusted.overlay.opaque", "y"),
+            ("trusted.overlay.opaque", "x"),
+        ],
+        false,
+    ),
+    (&[("user.overlay.impure", "y")], false),
+    (&[("user.overlay.nlink", "U+1")], false),
+    (&[("trusted.overlay.overlay.opaque", "y")], false),
+    (&[("trusted.overlay.overlay.metacopy", "")], false),
+    (&[("user.a", "trusted.overlay.opaque=y")], false),
+    (&[("user.fuseoverlayfs.opaque", "x")], false),
+];
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
 const HOST: &str = "host";
 const IN_HOST: [&str; 4] = ["", "/a", "/d", "/d/a"];
@@ -204,6 +241,8 @@ struct Meant {
     extracted: bool,
     // unpack must refuse the layer.
     refused: bool,
+    // It does so for an overlay attribute.
+    attribute: bool,
 }
 
 impl Extra {
@@ -219,6 +258,13 @@ impl Extra {
 
     fn leads(self) -> bool {
         self.what >= 0x80
+    }
+
+    // Two bits that no other field reads, so that most inputs from before the attributes decode to the
+    // same layers.
+    fn attribute(self) -> Option<Attribute> {
+        let has = self.what & 0x40 != 0 && self.how & 0x80 != 0;
+        has.then(|| one(&ATTRIBUTES, self.at.wrapping_add(self.to)))
     }
 
     // The form of its kind, up to 15.
@@ -293,6 +339,10 @@ impl Extra {
         let body = [self.how];
         let body = if what == What::File { &body[..] } else { b"" };
         h.set_size(body.len() as u64);
+        let attribute = self.attribute();
+        if let Some((records, _)) = attribute {
+            put_attribute(ar, records);
+        }
         match what {
             What::Symlink | What::HardLink => {
                 let target = self.target(&name, host, near);
@@ -330,9 +380,11 @@ impl Extra {
         }
         // unpack reads each entry whose name is a marker's as one, whatever its type.
         let extracted = !is_marker(&name);
+        let attribute = extracted && attribute.is_some_and(|(_, refused)| refused);
         Meant {
             extracted,
-            refused: refused && (extracted || what == What::Marker),
+            refused: attribute || refused && (extracted || what == What::Marker),
+            attribute,
         }
     }
 
@@ -355,6 +407,7 @@ impl Extra {
         Meant {
             extracted: false,
             refused: refused || is_marker(name),
+            attribute: false,
         }
     }
 
@@ -555,6 +608,7 @@ struct LayerSpec {
 }
 
 // What one layer's tar holds, for the check after a run that succeeds.
+#[allow(clippy::struct_excessive_bools)] // Each is a fact of its own.
 struct Built {
     tar: Vec<u8>,
     // Entries the extraction writes: every one but a `.wh.` marker and a PAX global header.
@@ -566,6 +620,8 @@ struct Built {
     dotdot: bool,
     // An extra entry that unpack must refuse.
     odd: bool,
+    // One of them has an overlay attribute that unpack must refuse.
+    attribute: bool,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -755,6 +811,19 @@ fn put_raw_link(ar: &mut tar::Builder<Vec<u8>>, name: &str, target: &str) {
     let _ = ar.append(&h, &b""[..]);
 }
 
+// A PAX header that gives the next entry these extended attributes.
+fn put_attribute(ar: &mut tar::Builder<Vec<u8>>, records: &[(&str, &str)]) {
+    let mut body = String::new();
+    for (name, value) in records {
+        let record = format!(" SCHILY.xattr.{name}={value}\n");
+        // Each length has two digits, which it counts too.
+        body = format!("{body}{}{record}", record.len() + 2);
+    }
+    let mut h = header(body.len() as u64, tar::EntryType::XHeader);
+    h.set_cksum();
+    let _ = ar.append(&h, body.as_bytes());
+}
+
 // An empty file after a PAX header of `records`.
 fn put_after_pax(ar: &mut tar::Builder<Vec<u8>>, records: &[u8]) {
     let mut h = header(records.len() as u64, tar::EntryType::XHeader);
@@ -767,12 +836,13 @@ fn put_after_pax(ar: &mut tar::Builder<Vec<u8>>, records: &[u8]) {
 // Best-effort: a rejected entry is skipped, never fatal.
 fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) -> Built {
     let mut ar = tar::Builder::new(Vec::new());
-    let (mut extracted, mut sparse, mut odd) = (0, false, false);
+    let (mut extracted, mut sparse, mut odd, mut attribute) = (0, false, false, false);
     let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>, lead: bool, extracted: &mut usize| {
         for extra in extras.iter().filter(|extra| extra.leads() == lead) {
             let meant = extra.put(ar, host, near);
             *extracted += usize::from(meant.extracted);
             odd |= meant.refused;
+            attribute |= meant.attribute;
         }
     };
     put_extras(&mut ar, true, &mut extracted);
@@ -858,6 +928,7 @@ fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) ->
         sparse,
         dotdot,
         odd,
+        attribute,
     }
 }
 
@@ -904,6 +975,8 @@ struct Expect {
     extracted: usize,
     // The first image's layers hold something that unpack must refuse.
     refused: bool,
+    // An overlay attribute among them.
+    attribute: bool,
     // The layout itself does, so no image may unpack.
     layout_refused: bool,
     // The first image has layers, but its config names none.
@@ -1138,6 +1211,7 @@ fn put_layers(
         let own = extras.iter().filter(|extra| extra.in_layer() == Some(i));
         let built = layer_tar(layer, &own.copied().collect::<Vec<_>>(), host, &mut near);
         expect.extracted += built.extracted;
+        expect.attribute |= built.attribute;
         expect.refused |= built.sparse || built.dotdot || built.odd || layer.trail % 16 == 3;
         let tar = built.tar;
         diff_ids.push(format!("sha256:{}", hex(Sha256::digest(&tar))));
@@ -1378,7 +1452,7 @@ fn run(spec: &Spec) -> Outcome {
     let outcome = unpack_and_check(spec, &expect, &archive, &bytes, [&out, &picked]);
 
     let mut after = Outside::new();
-    outside(&base, &[&out, &picked], &mut after)?;
+    outside(&base, &[&out, &picked], &mut after).expect("the surroundings stay readable");
     if after != before {
         let paths = before.keys().chain(after.keys());
         let changed: Vec<_> = paths.filter(|p| before.get(*p) != after.get(*p)).collect();
@@ -1404,6 +1478,17 @@ fn assert_one_line(shown: &str) {
     );
 }
 
+// An attribute that unpack must not refuse changes nothing, so no error is about it. The start keeps out
+// an error that quotes other text of the input.
+fn assert_attribute(expect: &Expect, shown: &str) {
+    let about =
+        shown.starts_with("refusing entry ") && shown.contains(": its extended attribute `");
+    assert!(
+        !about || expect.attribute,
+        "unpack refused an attribute that it must let pass: {shown}"
+    );
+}
+
 // Unpack into the first folder of `to`, and with a platform into the second.
 fn unpack_and_check(
     spec: &Spec,
@@ -1417,6 +1502,7 @@ fn unpack_and_check(
         Err(err) => {
             let shown = format!("{err:#}");
             assert_one_line(&shown);
+            assert_attribute(expect, &shown);
             Err(shown)
         }
         // Success applied every layer, so it read every entry of every one.
@@ -1458,6 +1544,7 @@ fn unpack_and_check(
         Err(err) => {
             let shown = format!("{err:#}");
             assert_one_line(&shown);
+            assert_attribute(expect, &shown);
             if sound_layout(spec) && !expect.layout_refused && !expect.unparsed {
                 let right = match expected {
                     Pick::First | Pick::Refused => true,
@@ -1508,12 +1595,43 @@ fn unpack_and_check(
     Ok(outcome)
 }
 
+// An input that holds nothing but these extras.
+fn only(extras: Vec<Extra>) -> Spec {
+    // A name needs a second image to clash with.
+    let second = ImageSpec {
+        os: 0,
+        arch: 0,
+        variant: 0,
+        place: 0,
+        nested: false,
+        by_config: false,
+        text: String::new(),
+    };
+    let named = extras.iter().any(|extra| extra.what() == What::Name);
+    Spec {
+        layers: Vec::new(),
+        tamper: 1,
+        include_dir_entry: false,
+        manifest_is_index: false,
+        drop_first_digest: 0,
+        sparse_index: 0,
+        second_index: 0,
+        docker_manifest: 0,
+        platform: None,
+        select: false,
+        piped: false,
+        images: named.then_some(second).into_iter().collect(),
+        extras,
+    }
+}
+
 // Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links
 // that lead to the host.
 fn before_the_first_run() {
     // `.wh..wh.plnk/f`, and a mode with the setuid bit.
     const KEPT: u8 = 0o43;
     const SETUID: u8 = 0x40;
+    let attribute = "its extended attribute `";
     let extra = |what, at, to, how| Extra {
         what: (0..)
             .zip(WHATS)
@@ -1529,6 +1647,12 @@ fn before_the_first_run() {
     };
     let leading = |extra: Extra| Extra {
         what: extra.what | 0x80,
+        ..extra
+    };
+    // With the overlay attribute at `at` + `to` in the list, whose first half unpack must refuse.
+    let with = |extra: Extra| Extra {
+        what: extra.what | 0x40,
+        how: extra.how | 0x80,
         ..extra
     };
     // `a`, a link to the folder beside the output.
@@ -1574,34 +1698,29 @@ fn before_the_first_run() {
             vec![extra(What::Name, 0, 0, 0), extra(What::Name, 1, 0, 0)],
             Err("to two images"),
         ),
+        // Harmless attributes, and a refused one on a marker, for which no runtime makes a file.
+        (
+            vec![
+                with(extra(What::File, 0o20, 0, 0)),
+                with(extra(What::HardLink, 1, 0o20, 1)),
+                with(extra(What::Dir, 2, 0o11, 0)),
+                with(extra(What::Marker, 0, 0o54, 0)),
+            ],
+            Ok(3),
+        ),
+        (vec![with(extra(What::File, 0, 0, 0))], Err(attribute)),
+        // The two `metacopy` forms, and the name of fuse-overlayfs.
+        (vec![with(extra(What::File, 0, 7, 0))], Err(attribute)),
+        (vec![with(extra(What::File, 0, 8, 0))], Err(attribute)),
+        (vec![with(extra(What::Dir, 0, 10, 0))], Err(attribute)),
+        (vec![with(extra(What::Dir, 0, 0, 0))], Err(attribute)),
+        (
+            vec![beneath, with(extra(What::HardLink, 1, 0, 0))],
+            Err(attribute),
+        ),
     ];
     for (extras, expected) in cases {
-        // A name needs a second image to clash with.
-        let second = ImageSpec {
-            os: 0,
-            arch: 0,
-            variant: 0,
-            place: 0,
-            nested: false,
-            by_config: false,
-            text: String::new(),
-        };
-        let named = extras.iter().any(|extra| extra.what() == What::Name);
-        let spec = Spec {
-            layers: Vec::new(),
-            tamper: 1,
-            include_dir_entry: false,
-            manifest_is_index: false,
-            drop_first_digest: 0,
-            sparse_index: 0,
-            second_index: 0,
-            docker_manifest: 0,
-            platform: None,
-            select: false,
-            piped: false,
-            images: named.then_some(second).into_iter().collect(),
-            extras,
-        };
+        let spec = only(extras);
         let outcome = run(&spec).expect("the target's own files");
         let right = match (&outcome, expected) {
             (Ok(files), Ok(expected)) => *files == expected,

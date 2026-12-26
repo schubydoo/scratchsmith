@@ -40,6 +40,10 @@
 "\x01\x01\x00\x00\x30\x01\x10\x00\x00\x08"
 # A file, and an opaque whiteout of its folder in the next layer.
 "\x01\x00\x08\x00\x00\x01\x18\x00\x0c\x00"
+# A folder with an overlay attribute that `unpack` refuses. A file and a hard link to it with one that it
+# lets pass, and a marker, which may have any.
+"\x01\x41\x00\x00\x80"
+"\x01\x40\x10\x00\x80\x01\x43\x01\x10\x81\x01\x48\x00\x2c\x80"
 # A device, a PAX global header, and one name for the first and the last of three images.
 "\x01\x04\x02\x00\x00"
 "\x01\x07\x22\x00\x00"
