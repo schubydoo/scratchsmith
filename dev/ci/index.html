@@ -1446,8 +1446,8 @@ Jenkins job and no push to Docker Hub was tested.</p>
 </code></pre></div>
 <p>In GitLab, make a CI/CD variable <code>COSIGN_KEY</code> of the type File, and a masked variable <code>COSIGN_PASSWORD</code>. Protect
 both, so that only protected branches and tags get them, and protect the release tags too. Without the key, the
-signing can fail after the push. Every command of the job sees them, so do not build
-code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older <code>install.sh</code> also reads
+signing can fail after the push. Every command of the job sees both variables, so do
+not build code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older <code>install.sh</code> also reads
 <code>COSIGN_KEY</code> and can refuse a good release.</p>
 <p>With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
 add it only after the signature, use <code>jq</code> and <a href="#jenkins-and-others"><code>crane</code></a>:</p>
@@ -1605,7 +1605,7 @@ as <code>::error::</code> there acts on the job.</p>
 <p>A <code>::</code> at the start of a line, after any leading whitespace, becomes <code>:\u003a</code>. <code>##[</code> anywhere
 becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a string, where it reads back as the
 same text. So a JSON parser sees the same values. An OCI archive at <code>/dev/stdout</code> or
-<code>/dev/stderr</code> is the exception: it goes past the filter, as
+<code>/dev/stderr</code> is one exception: it goes past the filter, as
 <a href="#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a> explains.</p>
 <p>In a hook's output, on standard output or standard error, a line that starts with
 <code>::add-mask::</code> (in lowercase), after any leading whitespace, passes through unchanged.
