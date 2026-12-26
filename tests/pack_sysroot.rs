@@ -1411,16 +1411,15 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
         let out = base.join("out");
         let pack = |src: &Path, dst: &Path| {
             let _ = std::fs::remove_dir_all(&out);
-            let opts = PackOptions {
-                sysroot: Root::new(root.clone()),
-                add_binaries: vec![AddFile {
-                    src: src.to_path_buf(),
-                    dst: dst.to_path_buf(),
-                    bare: false,
-                }],
-                ..Default::default()
-            };
-            scratchsmith::pack::stage_only(Path::new(bin), &out, &opts).map(|_| ())
+            let added = format!("{}:{}", src.display(), dst.display());
+            let args = [
+                "--sysroot".as_ref(),
+                root.as_os_str(),
+                "--add-binary".as_ref(),
+                added.as_ref(),
+                bin.as_ref(),
+            ];
+            common::pack_rootfs(&out, &args).map(|_| ())
         };
         let runs = |at: &Path| {
             std::fs::create_dir_all(out.join("proc")).unwrap();
