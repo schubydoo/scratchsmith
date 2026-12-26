@@ -133,7 +133,7 @@ impl Image<'_> {
 }
 
 impl Loads {
-    /// `None` for a musl program of the host: its search path file lists where each library is.
+    /// `None` for a musl program of the host, which this does not check.
     pub(super) fn new(
         program: &StartFile,
         added: &[StartFile],
@@ -370,7 +370,7 @@ impl<'a> Search<'a> {
 
     // The library that `object` gets for `name`, which the loader reads as one of `names`: its real
     // path, where the loader opens it, and its key in `Process::files`. With a warning if it opens
-    // none, and then as if the image had it where the warning says.
+    // none or another one. After one for none, it goes on as if the image had it where that says.
     fn needed(
         &mut self,
         object: &Opened,
@@ -525,7 +525,8 @@ impl<'a> Search<'a> {
     // A warning if `hit` is another library than the one of `edge`, which the image has at `staged`.
     // Silent if the user chose the file, with an added file or LD_LIBRARY_PATH, or if this cannot tell
     // what the loader does: the file is none that the resolver read, something that is no file is at a
-    // name that the loader tries first, or the need is one of `whole_dirs`.
+    // name that the loader tries first, or the need is one of `whole_dirs` and the cache does not lead to
+    // another copy. Only for a bare name of a glibc program.
     fn other_library(
         &mut self,
         edge: &DepEdge,
@@ -547,7 +548,11 @@ impl<'a> Search<'a> {
             return;
         }
         let need = (edge.program.clone(), edge.soname.clone());
-        if self.loads.whole_dirs.contains(&need) {
+        let dir = staged.parent().unwrap_or(Path::new("/"));
+        let beside = dir.join(&edge.soname);
+        let leads = stager::opened_file(dest, &beside);
+        let by_cache = hit.from_cache && leads == stager::opened_file(dest, staged);
+        if !by_cache && self.loads.whole_dirs.contains(&need) {
             return;
         }
         let mut before = self.paths(dirs, &name).take_while(|path| path != at);
@@ -560,11 +565,8 @@ impl<'a> Search<'a> {
         if by_env || self.is_added(at) || before.any(is_there) {
             return;
         }
-        let dir = staged.parent().unwrap_or(Path::new("/"));
-        let beside = dir.join(&edge.soname);
         let of = printable(&edge.from);
-        let leads = stager::opened_file(dest, &beside);
-        let (found, why) = if hit.from_cache && leads == stager::opened_file(dest, staged) {
+        let (found, why) = if by_cache {
             let why = format!(
                 "because the programs there share one loader cache. To change that, list {} in the \
                  RPATH of {of}, or in its RUNPATH if it has one.",

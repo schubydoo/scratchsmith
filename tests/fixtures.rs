@@ -4121,17 +4121,20 @@ fn a_program_that_gets_its_own_or_an_added_library_is_not_named() {
             ("sys/libv.so.1.0", "libv.so.1", '0'),
             ("sys/libv.so.1.2", "libv.so.1", '2'),
             ("own/libv.so.1", "libv.so.1", '0'),
+            ("far/libv.so.1", "libv.so.1", '2'),
         ],
         &[
             ("opt/libv.so.1", "../sys/libv.so.1.0"),
             ("sys/libv.so.1", "libv.so.1.2"),
             ("col:on/libv.so.1", "../sys/libv.so.1.0"),
+            ("co:py/libv.so.1", "../far/libv.so.1"),
         ],
         &[
             ("a", "opt"),
             ("b", "sys"),
             ("own", "own"),
             ("whole", "col:on"),
+            ("copy", "co:py"),
             ("none", "opt"),
         ],
     );
@@ -4159,4 +4162,61 @@ fn a_program_that_gets_its_own_or_an_added_library_is_not_named() {
     check(&["a", "b"], &["--add-file", &pair], &[127, 12], &[]);
     // `pack` found the library in a directory whose name holds a `:`, where the loader does not look.
     check(&["whole", "b"], &[], &[12, 12], &[]);
+    // But one cache cannot lead both programs to their own copy.
+    let copy = format!(
+        "in the image, {d}/bin/copy loads {d}/sys/libv.so.1 for `libv.so.1`, not {d}/far/libv.so.1, \
+         which `pack` found for it, because the programs there share one loader cache. To change that, \
+         list {d}/far in the RPATH of {d}/bin/copy, or in its RUNPATH if it has one."
+    );
+    check(&["whole", "copy"], &[], &[10, 10], &[copy]);
+}
+
+// The cache has no entry for a name that is no soname, so the loader finds it in a default directory.
+#[test]
+fn a_name_that_only_a_default_directory_has_gives_no_warning() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let root = dir.join("root");
+    versions_of_a_library(
+        &root,
+        &[("usr/lib/libreal.so.1.0", "libreal.so.1", '0')],
+        &[("usr/lib/libv.so.1", "libreal.so.1.0")],
+        &[("d", "opt")],
+    );
+    let host = resolve(&PathBuf::from("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+    let interp = host.interpreter.as_ref().unwrap();
+    let libs = host.libs.iter().map(|lib| (&lib.path, &lib.path));
+    for (from, to) in libs.chain([(&interp.source, &interp.image_path)]) {
+        let to = root.join(to.strip_prefix("/").unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    }
+    let rootfs = dir.join("rootfs");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--packages", "none", "--sysroot"])
+        .arg(&root)
+        .arg("-o")
+        .arg(&rootfs)
+        .arg(root.join("bin/d"))
+        .output()
+        .unwrap();
+    let said = [&out.stdout[..], &out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        !said.contains(" loads ") && !said.contains(" needs `"),
+        "{said}"
+    );
+    let cache = std::fs::read(rootfs.join("etc/ld.so.cache")).unwrap();
+    let names = scratchsmith::ldcache::index(&cache).unwrap();
+    assert!(!names.contains_key(&b"libv.so.1"[..]));
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let status = in_rootfs(&rootfs, Path::new("/bin/d"))
+        .output()
+        .unwrap()
+        .status;
+    assert_eq!(status.code(), Some(10));
 }
