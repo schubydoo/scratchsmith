@@ -3321,7 +3321,7 @@ struct LoadedAtStart {
 // is no --include.
 fn walk_glibc(
     root: (&Path, &ElfInfo, usize),
-    how: (bool, bool, Order),
+    (keeps_host_dir, mut quiet, order): (bool, bool, Order),
     sysroot: &Sysroot,
     build_includes: &[(String, PathBuf)],
     mut start: LoadedAtStart,
@@ -3329,13 +3329,17 @@ fn walk_glibc(
 ) -> Result<(Resolution, LoadedAtStart)> {
     loop {
         let includes = build_includes.to_vec();
+        let how = (keeps_host_dir, quiet, order);
         let (walked, outside) =
             walk_glibc_once(root, how, sysroot, includes, start.clone(), source)?;
         if !outside.grew() {
             return walked;
         }
-        // Each round adds a folder that exists, so this ends.
+        // The walk went on from each file that it had refused too early, so it knows the folders, and a
+        // second round in the loader's order is normally the last. Each round adds a folder that exists,
+        // so this ends. The first round printed its lines.
         start.folders = outside.folders;
+        quiet = true;
     }
 }
 
@@ -3353,6 +3357,8 @@ fn walk_glibc_once(
     }: LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<(Result<(Resolution, LoadedAtStart)>, Outside)> {
+    #[cfg(test)]
+    tests::ROUNDS.set(tests::ROUNDS.get() + 1);
     let libs = lib_values(sysroot, root_info, source);
 
     let mut resolution = Resolution {
@@ -3404,6 +3410,8 @@ fn walk_glibc_once(
             folders,
             refused: Vec::new(),
         },
+        told: HashSet::new(),
+        waiting: Vec::new(),
     };
     walk.log(|| {
         format!(
@@ -3466,6 +3474,11 @@ struct GlibcWalk<'a> {
     // In the order the walk found them.
     misfits: Vec<GlibcMisfit>,
     outside: Outside,
+    // The refused files that a `--verbose` line named.
+    told: HashSet<PathBuf>,
+    // Each search that refused a file outside the root: the object, the index of the name, and the
+    // folders. It goes again if the walk comes to trust one of them (`drain`).
+    waiting: Vec<(std::rc::Rc<GlibcObject>, usize, Vec<PathBuf>)>,
 }
 
 // A library of another arch, with its warning less the effect, which waits for the whole walk: a
@@ -3647,7 +3660,7 @@ impl<'a> GlibcWalk<'a> {
     // The whole walk, from the program or the added library at its root. Returns the RPATH that the
     // root hands on.
     fn program(&mut self, root: WalkItem<RpathView<SearchPath>>) -> Result<RpathView<SearchPath>> {
-        let object = self.search_list(root)?;
+        let object = std::rc::Rc::new(self.search_list(root)?);
         let (declared, includes) = object.obj.needed.split_at(object.declared);
         for (i, soname) in declared.iter().enumerate() {
             self.needed(&object, i, soname)?;
@@ -3657,7 +3670,7 @@ impl<'a> GlibcWalk<'a> {
                 self.needed(&object, declared.len() + i, soname)?;
             }
             self.drain()?;
-            return Ok(object.for_children);
+            return Ok(object.for_children.clone());
         }
         self.drain()?;
         let at_start = (self.visited.clone(), self.loaded.clone());
@@ -3669,19 +3682,35 @@ impl<'a> GlibcWalk<'a> {
             self.drain()?;
             keep_new(&mut self.resolution.edges, edges, &mut seen);
         }
-        Ok(object.for_children)
+        Ok(object.for_children.clone())
     }
 
+    // After a search goes again, `Outside::grew` is true, and `walk_glibc` drops this round's result.
     fn drain(&mut self) -> Result<()> {
-        while let Some(item) = self.queue.pop_front() {
-            self.object(item)?;
+        loop {
+            while let Some(item) = self.queue.pop_front() {
+                self.object(item)?;
+            }
+            let trusted = |folder: &PathBuf| self.outside.folders.contains(folder);
+            let waiting = std::mem::take(&mut self.waiting).into_iter();
+            let (again, waiting): (Vec<_>, Vec<_>) =
+                waiting.partition(|(_, _, folders)| folders.iter().any(trusted));
+            self.waiting = waiting;
+            if again.is_empty() {
+                return Ok(());
+            }
+            for (object, i, _) in again {
+                let soname = &object.obj.needed[i];
+                // Not the file that the walk took in its place, so that this one opens its folders too.
+                self.loaded.remove(soname);
+                self.needed(&object, i, soname)?;
+            }
         }
-        Ok(())
     }
 
     // One object off the queue: its search list, then each name it needs, in order.
     fn object(&mut self, item: WalkItem<RpathView<SearchPath>>) -> Result<()> {
-        let object = self.search_list(item)?;
+        let object = std::rc::Rc::new(self.search_list(item)?);
         for (i, soname) in object.obj.needed.iter().enumerate() {
             self.needed(&object, i, soname)?;
         }
@@ -3853,7 +3882,7 @@ impl<'a> GlibcWalk<'a> {
 
     // One name the object needs: find it, note what ld.so does with it, then refuse, pin and
     // queue the file it names. `i` is its index in the object's `needed`.
-    fn needed(&mut self, object: &GlibcObject, i: usize, soname: &str) -> Result<()> {
+    fn needed(&mut self, object: &std::rc::Rc<GlibcObject>, i: usize, soname: &str) -> Result<()> {
         let declared = i < object.declared;
         let pick = self.find(object, declared, soname);
         self.note_gap(object, soname, &pick);
@@ -3864,11 +3893,20 @@ impl<'a> GlibcWalk<'a> {
             not_cached,
             refused,
         } = pick;
-        for refused in &refused {
-            self.log(|| {
-                let (from, at) = (refused.from.display(), refused.at.display());
-                format!("{from} needs `{soname}`: not {at}, which is outside the --sysroot root")
-            });
+        for new in &refused {
+            // Once per file, however many objects need it.
+            if !self.quiet && self.told.insert(new.at.clone()) {
+                self.log(|| {
+                    let (from, at) = (new.from.display(), new.at.display());
+                    format!(
+                        "{from} needs `{soname}`: not {at}, which is outside the --sysroot root"
+                    )
+                });
+            }
+        }
+        if !refused.is_empty() {
+            let folders = refused.iter().map(|refused| refused.folder.clone());
+            self.waiting.push((object.clone(), i, folders.collect()));
         }
         self.outside.refused.extend(refused);
         let hit = self.walk_pick(found, &skipped);

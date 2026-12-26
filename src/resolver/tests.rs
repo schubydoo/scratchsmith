@@ -2611,6 +2611,87 @@ fn an_entry_that_only_some_cpu_names_make_too_long_is_skipped_for_those() {
     }
 }
 
+thread_local! {
+    // How many times `walk_glibc_once` ran in this thread.
+    pub(super) static ROUNDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Each library outside the root searches the folder of the next one. So the walk trusts one folder after
+// the other, and does not start again for each.
+#[test]
+fn a_chain_of_folders_outside_the_root_takes_two_rounds() {
+    const FOLDERS: usize = 30;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let real = root.join("opt/libs.so");
+    let name = |i: usize| format!("libx{i}.so");
+    let at = |i: usize| base.join(format!("f{i}")).join(name(i));
+    for file in (0..FOLDERS).map(at).chain([exe.clone(), real.clone()]) {
+        touch(&file);
+    }
+    std::os::unix::fs::symlink(&real, base.join("work/libs.so")).unwrap();
+    let needs: Vec<String> = (0..FOLDERS).map(name).collect();
+    let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
+    let folders: Vec<_> = (0..FOLDERS).map(|i| format!("$ORIGIN/../f{i}")).collect();
+    let mut infos = HashMap::from([
+        (
+            exe.clone(),
+            elf(&["libs.so"], &[], &["$ORIGIN:$ORIGIN/../f0"], None),
+        ),
+        (real, elf(&needs, &[], &[&folders.join(":")], None)),
+    ]);
+    for i in 0..FOLDERS {
+        let next = format!("$ORIGIN/../f{}", i + 1);
+        infos.insert(at(i), elf(&[], &[], &[&next], None));
+    }
+    ROUNDS.set(0);
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    assert_eq!((res.missing.len(), res.libs.len()), (0, FOLDERS + 1));
+    assert_eq!(res.hints, Vec::<String>::new());
+    assert_eq!(ROUNDS.get(), 2);
+}
+
+// As above, but each file has a copy in the root, which the walk takes until it trusts the folder. The
+// files outside open the next folder, their copies do not.
+#[test]
+fn a_chain_of_files_with_copies_in_the_root_takes_two_rounds() {
+    const FOLDERS: usize = 30;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let lib = |i: usize| root.join(format!("opt/libs{i}.so"));
+    let outside = |i: usize| base.join(format!("f{i}/libx{i}.so"));
+    let copy = |i: usize| root.join(format!("usr/lib/libx{i}.so"));
+    let mut infos = HashMap::new();
+    let needs: Vec<String> = (0..FOLDERS).map(|i| format!("libs{i}.so")).collect();
+    let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
+    infos.insert(
+        exe.clone(),
+        elf(&needs, &[], &["$ORIGIN:$ORIGIN/../f0"], None),
+    );
+    for i in 0..FOLDERS {
+        let (needed, own) = (format!("libx{i}.so"), format!("$ORIGIN/../f{i}"));
+        let next = format!("$ORIGIN/../f{}", i + 1);
+        infos.insert(lib(i), elf(&[&needed], &[], &[&own], None));
+        infos.insert(outside(i), elf(&[], &[], &[&next], None));
+        infos.insert(copy(i), elf(&[], &[], &[], None));
+    }
+    for file in infos.keys() {
+        touch(file);
+    }
+    for i in 0..FOLDERS {
+        let link = base.join(format!("work/libs{i}.so"));
+        std::os::unix::fs::symlink(lib(i), link).unwrap();
+    }
+    ROUNDS.set(0);
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    let libs: HashSet<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
+    let expected = (0..FOLDERS).flat_map(|i| [lib(i), outside(i)]).collect();
+    assert_eq!(libs, expected);
+    assert_eq!(ROUNDS.get(), 2);
+}
+
 // The CPU-copy fixture: `a/x86_64` ships `libfoo.so.1`, and `a/haswell` links to `cpu`.
 fn cpu_copy_swapped(
     haswell: &str,
