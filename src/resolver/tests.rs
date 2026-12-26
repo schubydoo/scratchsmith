@@ -2583,6 +2583,34 @@ fn the_glibc_arch_warning_reads_no_host_copy_after_a_swap() {
     );
 }
 
+// On the host an entry over PATH_MAX is skipped, and `$PLATFORM` has values of 6, 7 and 8 bytes. So an
+// entry can fit with some of them and not with the others.
+#[test]
+fn an_entry_that_only_some_cpu_names_make_too_long_is_skipped_for_those() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let (exe, lib) = (dir.join("exe"), dir.join("lib/libfoo.so.1"));
+    touch(&exe);
+    touch(&lib);
+    for tokens in [1, 3] {
+        for len in PATH_MAX - 9 * tokens..=PATH_MAX + 2 {
+            // `len` bytes with `x86_64`.
+            let pad = "/.".repeat(len)[..len - 7 * tokens].to_owned();
+            let entry = pad + &"/$PLATFORM".repeat(tokens);
+            for (search, missing) in [(format!("{entry}:$ORIGIN/lib"), 0), (entry, 1)] {
+                let infos = HashMap::from([
+                    (exe.clone(), elf(&["libfoo.so.1"], &[], &[&search], None)),
+                    (lib.clone(), elf(&[], &[], &[], None)),
+                ]);
+                let source = MapSource { infos };
+                let res = resolve_with(&exe, &Sysroot::new("/"), &[], &source).unwrap();
+                assert_eq!(res.missing.len(), missing, "{tokens} {len}");
+                assert_eq!(res.notes, Vec::<String>::new(), "{tokens} {len}");
+            }
+        }
+    }
+}
+
 // The CPU-copy fixture: `a/x86_64` ships `libfoo.so.1`, and `a/haswell` links to `cpu`.
 fn cpu_copy_swapped(
     haswell: &str,

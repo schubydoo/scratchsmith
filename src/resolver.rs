@@ -4448,6 +4448,7 @@ struct CpuEntry {
     owner: PathBuf,
     tag: &'static str,
     entry: String,
+    // Not for a value that makes the entry too long to search (`expanded_max`).
     dirs: Vec<(&'static str, PathBuf)>,
 }
 
@@ -4459,6 +4460,12 @@ impl CpuEntry {
             escape_for_display(&self.entry),
             printable(&self.owner)
         )
+    }
+
+    // The directory with `platform` as the value. `None` if that makes the entry too long to search.
+    fn dir_of(&self, platform: &str) -> Option<&PathBuf> {
+        let mut dirs = self.dirs.iter();
+        dirs.find(|(name, _)| *name == platform).map(|(_, dir)| dir)
     }
 }
 
@@ -4516,13 +4523,15 @@ fn cpu_copy_note(
     };
     let copies: Vec<(CpuEntry, &str, PathBuf)> = X86_64_CPU_PLATFORMS
         .iter()
-        .enumerate()
-        .filter_map(|(i, &name)| {
+        .filter_map(|&name| {
             let (entry, copy) = searched()
-                .map(|(cpu, dir)| {
-                    let dir = cpu.as_ref().map_or(&dir, |entry| &entry.dirs[i].1);
+                .filter_map(|(cpu, dir)| {
+                    let dir = match &cpu {
+                        Some(entry) => entry.dir_of(name)?,
+                        None => &dir,
+                    };
                     let copy = dir.join(soname);
-                    (cpu, copy)
+                    Some((cpu, copy))
                 })
                 .chain(default_dirs.iter().map(|d| (None, d.join(soname))))
                 .find(|(_, copy)| exists_in(by.root, copy))?;
