@@ -5,6 +5,90 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.5 (2026-12-26)
+
+### Fixes
+
+#### Find the libraries of an `--add-binary` library as glibc does ([#1191](https://github.com/schubydoo/scratchsmith/pull/1191))
+
+When a program opens a library, glibc also searches the program's RPATH for what the library needs. `pack` did not do that for a library added with `--add-binary`, so it could ship the wrong copy of a library or fail with `unresolved dependencies`. Now it ships the copy that the real loader picks, or both if two programs need different ones, so an image that worked before only because it got the system's copy can now get the program's own copy, and `--max-size` and `--scan-fail-on` judge the new files. If no program leads the library to copies that load and that `pack` accepts, also by `--deny` and `--require`, `pack` ships the files of before and warns.
+
+#### The `--add-binary` error for `$ORIGIN` gives a command only if it is safe to paste ([#1184](https://github.com/schubydoo/scratchsmith/pull/1184))
+
+If an added program finds libraries through `$ORIGIN` and `DST` is in another directory, the error names the `--add-binary` value to use. That value is now quoted if a path in it holds a space. If a path holds any character other than an ASCII letter, a digit, a space or one of `/._+-`, the error names the paths in words and gives no command.
+
+#### `pack` and `graph` warn about libraries that glibc loads through four rare ELF entries ([#1198](https://github.com/schubydoo/scratchsmith/pull/1198))
+
+glibc's loader also loads the libraries that a program or library names in a `DT_FILTER` or `DT_AUXILIARY` entry and, from glibc 2.32 on, those that a program names in a `DT_AUDIT` or `DT_DEPAUDIT` entry. Through 2.7.4, `pack` and `graph` did not mention them, so an image could lack such a library with no word about it. Now both print a warning on stderr that names the file, the entry and the library, and says what the loader does. They still do not add the library, and the warning says when to name it with `--include`.
+
+#### `lint` reports full RELRO for a file with only a `DT_BIND_NOW` entry ([#1193](https://github.com/schubydoo/scratchsmith/pull/1193))
+
+glibc resolves every symbol at the start of a program that has a `DT_BIND_NOW` entry. Through 2.7.4, `lint` read only the two newer forms of this setting, in `DT_FLAGS` and `DT_FLAGS_1`, so it reported `RELRO: partial` for a file that has just the entry. Now it reports `RELRO: full`, and `--fail-on partial-relro` passes for such a file.
+
+#### An ELF with many loader paths no longer takes a minute or more to check ([#1193](https://github.com/schubydoo/scratchsmith/pull/1193))
+
+A crafted ELF can hold thousands of `PT_INTERP` entries that name one long path. Through 2.7.4, `pack`, `graph` and `lint` read the whole path again for each entry, so a file of 9 MB could take about a minute. Now the time grows only with the size of the file.
+
+#### `pack` warns when syft or grype starts in a private folder ([#1190](https://github.com/schubydoo/scratchsmith/pull/1190))
+
+syft and grype start in a private folder if the directory where you run `pack` holds an entry such as `.grype.yaml`. That can be your home directory. A log or another file that your own configuration names by a relative path could then be lost, with no message. Now a warning says so, if no other warning names a file that the tool does not read. Write an absolute path there, or name your configuration in `GRYPE_CONFIG` or `SYFT_CONFIG`.
+
+#### A repeated search path and the loader's own name are read as the loader reads them ([#1193](https://github.com/schubydoo/scratchsmith/pull/1193))
+
+If a file has more than one `DT_RPATH` or `DT_RUNPATH` list, glibc uses only the last one. Through 2.7.4, `pack` and `graph` searched the lists in order for a glibc program, so they could take another copy of a library than the loader does. Now they search the last list first, and an earlier one only for a library that nothing else finds. `pack` then prints a `note:`. The loader also reads its own name at the memory address of `PT_INTERP`, and `pack` and `graph` now read it there too, because the loader takes a needed library of that name for itself, and musl's loader finds its search path file by it.
+
+#### `lint` and `pack` read each symbol name as the loader does ([#1193](https://github.com/schubydoo/scratchsmith/pull/1193))
+
+The loader reads the name of a function up to its end, also where it lies past the declared size of the string table. Through 2.7.4, scratchsmith stopped at that size. So for a crafted file, `lint` could report `Canary: no` or `Fortify: no` for a program that has them, and `pack` could leave out its `dlopen` warning. Now both read the whole name, unless the file does not settle which bytes the loader finds there. Files from a normal linker give the same report as before.
+
+#### `unpack` reads a layer with a newline in an attribute value ([#1192](https://github.com/schubydoo/scratchsmith/pull/1192))
+
+From 2.0.1 through 2.7.4, `unpack` refused a layer whose PAX header holds a newline in a value, although Docker loads it. A binary `security.capability` value can hold that byte. Now `unpack` writes the same files as Docker. It still refuses the layer if the newline makes the two read another name, link target, size or sparse record.
+
+#### Check library versions against the right copy ([#1191](https://github.com/schubydoo/scratchsmith/pull/1191))
+
+An image can hold two copies of one library. The warning about a missing `GLIBC_`, `GLIBCXX_`, `CXXABI_` or `GCC_` version compared every program with only one of them, so it could warn about a good program or miss a broken one. Now each program and library is checked against the copy that the loader gives it.
+
+### Security
+
+#### An ELF whose program headers do not have the standard size is refused ([#1193](https://github.com/schubydoo/scratchsmith/pull/1193))
+
+Through 2.7.4, scratchsmith ignored the size that an ELF header gives for a program header. musl's loader reads the program headers of a library by that size, so for a crafted library it could load another library than `graph` showed and `pack` staged. Now, as a security exception, `pack`, `graph` and `lint` exit `1` for a file that has program headers and gives them any size but the standard one, where they could exit `0`. Linkers do not write such a file. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-elf-that-the-loader-can-read-in-another-way).
+
+#### A search path entry of a musl program that expands past 4096 bytes is skipped ([#1195](https://github.com/schubydoo/scratchsmith/pull/1195))
+
+`$ORIGIN` in the search path of a musl program or library can expand to a text far longer than any path that Linux opens. Through 2.7.4, scratchsmith kept that text whole, so a crafted program could make `graph` and `pack` use over 1 GB of memory, and `graph --sysroot` could also take minutes. Now, as a security exception, both skip an entry that expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such an entry leads to a library, `graph --sysroot` reports it as missing and exits `1`, where it exited `0` before. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#an-elf-whose-names-exceed-what-any-loader-opens).
+
+#### `pack` refuses a project entry that grype could read in place of the image ([#1190](https://github.com/schubydoo/scratchsmith/pull/1190))
+
+Through 2.7.4, with a file named in `GRYPE_CONFIG`, a `--no-build` pack that staged in the output directory itself, as with an unusable `$TMPDIR`, could let grype read an entry of the project in place of the files of the image. So `--scan-fail-on` could pass without a check of them. Now, as a security exception, such a pack with `--scan` or `--scan-fail-on` exits `1` if the project holds such an entry, where it could exit `0`, and the message names the entry. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image).
+
+#### `--sysroot` takes no host file through a link in the root, also beside the program ([#1184](https://github.com/schubydoo/scratchsmith/pull/1184))
+
+Through 2.7.4, a relative `--include`, or a library that a program outside the `--sysroot` root finds through `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file. `pack` (also `pack go`) and `graph` took that file. Now, as a security exception, they follow such a path from that link on as in a chroot of the root. If they do not find the library that way or, for `$ORIGIN`, in a later directory of the search, they exit `1`, where they exited `0` before. If you want the host's file, use a path that goes through no link in the root. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#sysroot-path-that-leads-out-of-the-root).
+
+#### `unpack` refuses a whiteout that names no file, and a path through a link in an AUFS directory ([#1197](https://github.com/schubydoo/scratchsmith/pull/1197))
+
+Through 2.7.4, `unpack` could write another tree than some container runtimes for a layer that uses these special names. Now, as a security exception, it exits `1`, where it exited `0` before, for a whiteout named `.wh.`, `.wh..` or `.wh...`, and for an entry or hard link whose path leaves a directory such as `.wh..wh.plnk` through a link in it. We know of no tool that writes such a layer. Old images with files in the `.wh..wh.*` directories of Docker's AUFS storage still unpack, and a new warning names those directories, because some runtimes leave the files out. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-whiteout-or-entry-that-runtimes-place-differently).
+
+#### `unpack` sets the mode of a directory without following a link ([#1200](https://github.com/schubydoo/scratchsmith/pull/1200))
+
+Through 2.7.4, `unpack` set the mode of each directory by its path. Another local user who could write in the directory above could make it change the mode of a file or directory outside the output directory. Now it sets the mode on the directory that it opened, and never through a link. The unpacked tree is the same.
+
+#### `unpack` refuses a layer with an overlay attribute that hides, replaces or deletes files ([#1201](https://github.com/schubydoo/scratchsmith/pull/1201))
+
+Through 2.7.4, `unpack` ignored the extended attributes with which overlay storage hides, replaces or deletes files, so some container runtimes could show other files than the unpacked tree. Now, as a security exception, it exits `1`, where it exited `0` before, for a layer that sets one of eleven such attributes, for example `trusted.overlay.opaque` with a value that starts with `y`. Images with `user.overlay.origin`, which old Podman versions wrote, still unpack. [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-whiteout-or-entry-that-runtimes-place-differently) has the list.
+
+### Performance
+
+#### `unpack` is much faster with many deep paths, and takes less memory with many files ([#1194](https://github.com/schubydoo/scratchsmith/pull/1194))
+
+Through 2.7.4, `unpack` took about a minute for a small archive of 20,000 paths that name 1,000 directories in 2,000 bytes each, and about 560 MiB of memory for a layer of 4,000,000 short file names. Now it takes less than 10 seconds and about 95 MiB on the same machine. A layer whose paths would pass the limit of 4,000,000 files, directories and links is now normally refused before that layer writes or deletes anything. The limits themselves are the same.
+
+#### `unpack --platform` is fast when many images share one config ([#1185](https://github.com/schubydoo/scratchsmith/pull/1185))
+
+If the index gives no platform, `unpack --platform` reads it from the config of each image. Through 2.7.4, it read and parsed a config again for each image that names it, so an archive with 200 images and one large config took many seconds. Now it does so once for a config that images share. The image that it picks and the checks of the archive do not change.
+
 ## 2.7.4 (2026-12-25)
 
 ### Fixes
