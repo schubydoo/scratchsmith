@@ -21,14 +21,20 @@
 //! fail when none or several do. When that one is the first image, any error passes, and after a
 //! success only the number of files is compared. Some inputs go through a pipe, so `read_archive`
 //! also takes its pipe path: the blob spool, and a layer read back from it.
+//!
+//! `Extra` adds what the tar builder and the entries above do not make: hard links, devices, FIFOs,
+//! PAX global headers, modes, AUFS names, image names, and odd image configs. Some links aim at
+//! a folder beside the output, by a relative or an absolute path, and nothing there may change.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::platform::Platform;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 // Each bool is one byte of the input, so an enum in its place would change what the stored corpus
@@ -71,9 +77,372 @@ struct Spec {
     select: bool,
     // Feed the archive through a pipe, not a file, so the blobs go to the spool.
     piped: bool,
-    // More images in the index, after the first. Last, and a `Vec`, so an input from before this
-    // field still decodes to the same layers and flags, and is not too short.
+    // More images in the index, after the first. A `Vec`, as `extras` is.
     images: Vec<ImageSpec>,
+    // Last, and a `Vec`, so an input from before this field still decodes to the same layers, flags
+    // and images, and is not too short. An input with extras has a sound layout (`sound_for_extras`).
+    extras: Vec<Extra>,
+}
+
+// One more entry of a layer, a name for an image, or an odd config for the first image. A few bits
+// each pick from a short list, so names meet and links find their targets. An entry is only four
+// bytes, because libFuzzer starts with short inputs.
+#[derive(Arbitrary, Clone, Copy, Debug)]
+struct Extra {
+    // The low 4 bits pick the kind and the next 2 the layer. The high bit puts the entry before the
+    // layer's own, where a PAX global header counts as a leading one.
+    what: u8,
+    // The path of the entry, as `path_of` reads it, or the image that a name is for.
+    at: u8,
+    // The path that a link names, a device's number, the marker, or the names of an image.
+    to: u8,
+    // The low 4 bits pick a form of the kind, and the next 3 the mode. From form 8 on, an entry lies
+    // in the last folder or link before it.
+    how: u8,
+}
+
+// The last file and the last folder or link that the extras made, for a later one to name.
+struct Near {
+    file: String,
+    folder: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    File,
+    Dir,
+    Symlink,
+    HardLink,
+    CharDevice,
+    BlockDevice,
+    Fifo,
+    Global,
+    Marker,
+    Name,
+    Config,
+}
+
+const WHATS: [What; 16] = [
+    What::File,
+    What::Dir,
+    What::Symlink,
+    What::HardLink,
+    What::CharDevice,
+    What::BlockDevice,
+    What::Fifo,
+    What::Global,
+    What::Marker,
+    What::Name,
+    What::Config,
+    What::File,
+    What::Symlink,
+    What::HardLink,
+    What::Marker,
+    What::Global,
+];
+// The three parts of a path, where an empty one drops out.
+const FIRST: [&str; 8] = [
+    "a",
+    "b",
+    "d",
+    ".wh..wh.plnk",
+    ".wh..wh.orph",
+    "/a",
+    "/.wh..wh.plnk",
+    "./b",
+];
+const SECOND: [&str; 8] = ["", "a", "b", "d", "f", ".wh.a", ".wh..wh.plnk", ""];
+const THIRD: [&str; 4] = ["", "a", "b", ".wh.a"];
+const MODES: [u32; 8] = [0o755, 0o644, 0o500, 0o000, 0o4755, 0o2755, 0o6711, 0o1777];
+// The kernel's mknod cuts 4096 and 1048576 to 0.
+const MAJORS: [u32; 4] = [1, 0, 8, 4096];
+const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
+// The folder beside the output, and what a link names in it: the folder itself, or one of these.
+const HOST: &str = "host";
+const IN_HOST: [&str; 4] = ["", "/a", "/d", "/d/a"];
+// The folders between the temporary folder and the output, so that a link with a few `..` too many
+// still ends where the check looks.
+const DEEP: &str = "1/2";
+
+fn one<T: Copy>(of: &[T], pick: u8) -> T {
+    of[usize::from(pick) % of.len()]
+}
+
+fn is_marker(name: &str) -> bool {
+    let last = name.rsplit('/').next();
+    last.is_some_and(|last| last.starts_with(".wh."))
+}
+
+// The path that a byte picks: 3 bits for each of the first two parts, and 2 for the last.
+fn path_of(pick: u8) -> String {
+    let mut path = one(&FIRST, pick).to_string();
+    for part in [one(&SECOND, pick >> 3), one(&THIRD, pick >> 6)] {
+        if !part.is_empty() {
+            path = format!("{path}/{part}");
+        }
+    }
+    path
+}
+
+// Whether a hard link to `target` leaves the image root or names it.
+fn leaves_root(target: &str) -> bool {
+    let mut depth = 0;
+    for part in target.split('/').filter(|part| !matches!(*part, "" | ".")) {
+        match part {
+            ".." if depth == 0 => return true,
+            ".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    depth == 0
+}
+
+// What an extra entry means for a run that succeeds.
+#[derive(Default)]
+struct Meant {
+    // It counts as a file of the report.
+    extracted: bool,
+    // unpack must refuse the layer.
+    refused: bool,
+}
+
+impl Extra {
+    fn what(self) -> What {
+        one(&WHATS, self.what)
+    }
+
+    // Its layer, if it is an entry of one.
+    fn in_layer(self) -> Option<usize> {
+        let entry = !matches!(self.what(), What::Name | What::Config);
+        entry.then_some(usize::from(self.what >> 4) % MAX_LAYERS)
+    }
+
+    fn leads(self) -> bool {
+        self.what >= 0x80
+    }
+
+    // The form of its kind, up to 15.
+    fn form(self) -> u8 {
+        self.how % 16
+    }
+
+    fn name(self, near: &Near) -> String {
+        if self.what() != What::Marker {
+            return match self.form() {
+                0..=7 => path_of(self.at),
+                _ => format!("{}/{}", near.folder, one(&["a", "b", "d", "f"], self.at)),
+            };
+        }
+        let marker = match self.to >> 2 & 0xf {
+            // These three name no file, which unpack must refuse.
+            0 => ".wh.",
+            1 => ".wh..",
+            2 => ".wh...",
+            3..=6 => ".wh..wh..opq",
+            n => one(&[".wh.a", ".wh.b", ".wh.d", ".wh.f"], n),
+        };
+        match (self.to % 4, self.form()) {
+            (3, _) => marker.into(),
+            (_, 0..=7) => format!("{}/{marker}", path_of(self.at)),
+            _ => format!("{}/{marker}", near.folder),
+        }
+    }
+
+    // Where the link `name` leads: into the image, or to `host`, the absolute path of `HOST`.
+    fn target(self, name: &str, host: &str, near: &Near) -> String {
+        let path = path_of(self.to);
+        let in_host = one(&IN_HOST, self.to);
+        match self.form() % 8 {
+            0 => near.file.clone(),
+            1 => path,
+            2 => format!("/{path}"),
+            3 => format!("../{path}"),
+            4 => format!("{host}{in_host}"),
+            5 if self.what() == What::HardLink => format!("../{HOST}{in_host}"),
+            // From the folder of the link to the one that holds the output.
+            5 => {
+                let up = name.split('/').filter(|part| !matches!(*part, "" | "."));
+                format!("{}{HOST}{in_host}", "../".repeat(up.count()))
+            }
+            6 => ".".into(),
+            _ => "../..".into(),
+        }
+    }
+
+    // Adds the entry to a layer.
+    fn put(self, ar: &mut tar::Builder<Vec<u8>>, host: &str, near: &mut Near) -> Meant {
+        let (name, what) = (self.name(near), self.what());
+        if what == What::Global {
+            return self.put_global(ar, &name);
+        }
+        let mut refused = false;
+        let mut h = header(
+            0,
+            match what {
+                What::Dir => tar::EntryType::Directory,
+                What::Symlink => tar::EntryType::Symlink,
+                What::HardLink => tar::EntryType::Link,
+                What::CharDevice => tar::EntryType::Char,
+                What::BlockDevice => tar::EntryType::Block,
+                What::Fifo => tar::EntryType::Fifo,
+                _ => tar::EntryType::Regular,
+            },
+        );
+        h.set_mode(one(&MODES, self.how >> 4));
+        h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        let body = [self.how];
+        let body = if what == What::File { &body[..] } else { b"" };
+        h.set_size(body.len() as u64);
+        match what {
+            What::Symlink | What::HardLink => {
+                let target = self.target(&name, host, near);
+                refused = what == What::HardLink && leaves_root(&target);
+                let field = &mut h.as_old_mut().linkname;
+                if let Some(field) = field.get_mut(..target.len()) {
+                    field.copy_from_slice(target.as_bytes());
+                } else {
+                    let mut long = header(target.len() as u64, tar::EntryType::GNULongLink);
+                    long.set_cksum();
+                    let _ = ar.append(&long, target.as_bytes());
+                }
+            }
+            What::CharDevice | What::BlockDevice => {
+                let (major, minor) = (one(&MAJORS, self.to), one(&MINORS, self.to >> 2));
+                let _ = h.set_device_major(major);
+                let _ = h.set_device_minor(minor);
+                let zero = major.trailing_zeros() >= 12 && minor.trailing_zeros() >= 20;
+                refused = what == What::CharDevice && zero;
+            }
+            What::Marker => {
+                let marker = name.rsplit('/').next();
+                refused =
+                    matches!(marker, Some(".wh." | ".wh.." | ".wh...")) || name == ".wh..wh..opq";
+            }
+            _ => {}
+        }
+        h.set_cksum();
+        let _ = ar.append(&h, body);
+        match what {
+            What::File => near.file.clone_from(&name),
+            // Not a long one, so that each name fits the field of the header.
+            What::Dir | What::Symlink if name.len() < 45 => near.folder.clone_from(&name),
+            _ => {}
+        }
+        // unpack reads each entry whose name is a marker's as one, whatever its type.
+        let extracted = !is_marker(&name);
+        Meant {
+            extracted,
+            refused: refused && (extracted || what == What::Marker),
+        }
+    }
+
+    // A PAX global header, named by its tar header or by a `path` record.
+    fn put_global(self, ar: &mut tar::Builder<Vec<u8>>, name: &str) -> Meant {
+        // The length of a record counts its own digits.
+        let record = format!(" path={name}\n");
+        let len = record.len() + if record.len() + 1 < 10 { 1 } else { 2 };
+        let (stored, body, refused) = match self.form() {
+            5 => (format!("../{name}"), String::new(), true),
+            // The length is wrong.
+            6 => (name.to_string(), format!("5{record}"), true),
+            3 | 4 | 10.. => ("pax_global_header".into(), format!("{len}{record}"), false),
+            _ => (name.to_string(), "13 comment=a\n".into(), false),
+        };
+        let mut h = header(body.len() as u64, tar::EntryType::XGlobalHeader);
+        h.as_old_mut().name[..stored.len()].copy_from_slice(stored.as_bytes());
+        h.set_cksum();
+        let _ = ar.append(&h, body.as_bytes());
+        Meant {
+            extracted: false,
+            refused: refused || is_marker(name),
+        }
+    }
+
+    // Gives one image of the index list a name. Docker takes the first of the two that is not empty.
+    // `names` holds what it takes for each image.
+    fn annotate(self, listed: &mut [serde_json::Value], names: &mut [String]) {
+        const IMAGE: &str = "io.containerd.image.name";
+        const REF: &str = "org.opencontainers.image.ref.name";
+        let at = usize::from(self.at) % listed.len();
+        let name = one(&["app", "b", "", "line\nbreak"], self.to >> 3);
+        let (annotations, name) = match self.to % 8 {
+            0 => (serde_json::json!({ IMAGE: name }), name),
+            1 => (serde_json::json!({ REF: name }), name),
+            2 => (serde_json::json!({ IMAGE: "", REF: name }), name),
+            3 => (serde_json::json!({ IMAGE: 5, REF: name }), name),
+            4..=6 => (serde_json::json!({ IMAGE: "app", REF: name }), "app"),
+            _ => (serde_json::json!(name), ""),
+        };
+        listed[at]["annotations"] = annotations;
+        names[at] = name.into();
+    }
+
+    // An image config of a wrong type or with a repeated key, for an image with these diff IDs.
+    fn config(self, ids: &[String]) -> OddConfig {
+        use Ids::{Named, None, Refused};
+        let ids = serde_json::json!(ids);
+        let (text, reads, parses) = match self.form() {
+            0 => (r#"{"rootfs":"layers"}"#.into(), None, true),
+            1 => (r#"{"rootfs":{"diff_ids":null}}"#.into(), None, true),
+            2 => (format!(r#"{{"rootfs":[{ids}]}}"#), None, true),
+            3 => ("[]".into(), None, true),
+            4 => ("text".into(), None, false),
+            5 => (r#"{"rootfs":{"diff_ids":"x"}}"#.into(), Refused, true),
+            6 => (r#"{"rootfs":{"diff_ids":[1]}}"#.into(), Refused, true),
+            7 => (r#"{"rootfs":{"diff_ids":{}}}"#.into(), Refused, true),
+            8 => ("{".into(), Refused, false),
+            9 => {
+                let rootfs = format!(r#""rootfs":{{"diff_ids":{ids}}}"#);
+                (format!("{{{rootfs},{rootfs}}}"), Refused, false)
+            }
+            10 => {
+                let twice = format!(r#"{{"rootfs":{{"diff_ids":{ids},"diff_ids":[]}}}}"#);
+                (twice, Refused, false)
+            }
+            11 => {
+                let other = format!(r#"{{"rootfs":{{"diff_ids":{ids}}},"Rootfs":{{}}}}"#);
+                (other, Refused, false)
+            }
+            12 => {
+                let other = format!(r#"{{"rootfs":{{"diff_ids":{ids},"Diff_IDs":[]}}}}"#);
+                (other, Refused, false)
+            }
+            13 => {
+                let twice = format!(r#"{{"os":"a","os":"a","rootfs":{{"diff_ids":{ids}}}}}"#);
+                (twice, Refused, false)
+            }
+            _ => {
+                let parts = r#""os":5,"architecture":["amd64"],"variant":{}"#;
+                (
+                    format!(r#"{{{parts},"rootfs":{{"diff_ids":{ids}}}}}"#),
+                    Named,
+                    true,
+                )
+            }
+        };
+        OddConfig {
+            text,
+            ids: reads,
+            parses,
+        }
+    }
+}
+
+struct OddConfig {
+    text: String,
+    ids: Ids,
+    // unpack can read its platform, although it names none.
+    parses: bool,
+}
+
+// What unpack makes of the diff IDs of a config.
+#[derive(Clone, Copy, PartialEq)]
+enum Ids {
+    // They are those it was given.
+    Named,
+    // There are none, which only gets a warning.
+    None,
+    Refused,
 }
 
 // One more image that the index lists. A held one has a layer of its own, a file `img` that
@@ -188,13 +557,15 @@ struct LayerSpec {
 // What one layer's tar holds, for the check after a run that succeeds.
 struct Built {
     tar: Vec<u8>,
-    // Entries the extraction writes: every one but a `.wh.` marker.
+    // Entries the extraction writes: every one but a `.wh.` marker and a PAX global header.
     extracted: usize,
     // A sparse entry, which unpack must refuse before it writes anything.
     sparse: bool,
     // An entry with a `..` part, a hard link above the root, or a file to which tar and Go give
     // different names because of a newline in a PAX value. unpack must refuse each.
     dotdot: bool,
+    // An extra entry that unpack must refuse.
+    odd: bool,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -392,11 +763,19 @@ fn put_after_pax(ar: &mut tar::Builder<Vec<u8>>, records: &[u8]) {
     put_raw_name(ar, "cut", b"");
 }
 
-// Build one layer's uncompressed tar from its entries. Best-effort: a rejected entry is
-// skipped, never fatal.
-fn layer_tar(spec: &LayerSpec) -> Built {
+// Build one layer's uncompressed tar from its entries, with `extras` before and after them.
+// Best-effort: a rejected entry is skipped, never fatal.
+fn layer_tar(spec: &LayerSpec, extras: &[Extra], host: &str, near: &mut Near) -> Built {
     let mut ar = tar::Builder::new(Vec::new());
-    let (mut extracted, mut sparse) = (0, false);
+    let (mut extracted, mut sparse, mut odd) = (0, false, false);
+    let mut put_extras = |ar: &mut tar::Builder<Vec<u8>>, lead: bool, extracted: &mut usize| {
+        for extra in extras.iter().filter(|extra| extra.leads() == lead) {
+            let meant = extra.put(ar, host, near);
+            *extracted += usize::from(meant.extracted);
+            odd |= meant.refused;
+        }
+    };
+    put_extras(&mut ar, true, &mut extracted);
     for e in spec.entries.iter().take(12) {
         let base = rel(&e.path);
         // The name the entry is stored under, as unpack reads it.
@@ -453,13 +832,10 @@ fn layer_tar(spec: &LayerSpec) -> Built {
         };
         if appended.is_ok() {
             sparse |= matches!(e.kind, Kind::Sparse { .. });
-            let marker = stored
-                .rsplit('/')
-                .next()
-                .is_some_and(|n| n.starts_with(".wh."));
-            extracted += usize::from(!marker);
+            extracted += usize::from(!is_marker(&stored));
         }
     }
+    put_extras(&mut ar, false, &mut extracted);
     let dotdot = matches!(spec.dotdot % 16, 5 | 6 | 8 | 9);
     match spec.dotdot % 16 {
         5 => put_raw_name(&mut ar, "a/../../b", b""),
@@ -481,6 +857,7 @@ fn layer_tar(spec: &LayerSpec) -> Built {
         extracted,
         sparse,
         dotdot,
+        odd,
     }
 }
 
@@ -521,6 +898,8 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 }
 
 // What a run that succeeds must report: every entry extracted, and nothing it must refuse.
+#[allow(clippy::struct_excessive_bools)] // Each is a fact of its own.
+#[derive(Default)]
 struct Expect {
     extracted: usize,
     // The first image's layers hold something that unpack must refuse.
@@ -529,7 +908,15 @@ struct Expect {
     layout_refused: bool,
     // The first image has layers, but its config names none.
     unnamed: bool,
+    // The first image's config cannot be parsed, so a pick that reads its platform fails.
+    unparsed: bool,
+    // A folder can be closed to its owner.
+    closed: bool,
 }
+
+// How many layers the first image has at most, and how many extras an input has.
+const MAX_LAYERS: usize = 4;
+const MAX_EXTRAS: usize = 24;
 
 // How many of `Spec::images` go into the archive. More than the 16 that one error names.
 const MAX_IMAGES: usize = 20;
@@ -709,23 +1096,49 @@ fn tamper_diff_ids(tamper: u8, diff_ids: &mut Vec<String>) -> bool {
     }
 }
 
-// Assemble the OCI-layout tarball (oci-layout + index.json + blobs) into `out`.
-fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
-    let mut expect = Expect {
-        extracted: 0,
-        refused: false,
-        layout_refused: false,
-        unnamed: false,
-    };
-    // Each layer: (blob bytes, media type string).
-    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new(); // (digest_name, bytes) to write
+// Gives the images of the index list their names, and says whether two of them share one, which unpack
+// must refuse.
+fn name_images(extras: &[Extra], listed: &mut [serde_json::Value]) -> bool {
+    let mut names = vec![String::new(); listed.len()];
+    for extra in extras.iter().filter(|extra| extra.what() == What::Name) {
+        extra.annotate(listed, &mut names);
+    }
+    (0..listed.len()).any(|a| {
+        let same = |b: usize| names[a] == names[b] && listed[a]["digest"] != listed[b]["digest"];
+        !names[a].is_empty() && (0..a).any(same)
+    })
+}
+
+// Adds the blobs of the first image's layers, and returns their descriptors and diff IDs.
+fn put_layers(
+    spec: &Spec,
+    extras: &[Extra],
+    host: &str,
+    blobs: &mut Vec<(String, Vec<u8>)>,
+    expect: &mut Expect,
+) -> (Vec<serde_json::Value>, Vec<String>) {
     let mut layer_descs: Vec<serde_json::Value> = Vec::new();
     let mut diff_ids: Vec<String> = Vec::new();
-
-    for (i, layer) in spec.layers.iter().take(4).enumerate() {
-        let built = layer_tar(layer);
+    // An extra entry can name a layer that the input does not have, which is then empty but for it.
+    let named = extras.iter().filter_map(|extra| extra.in_layer()).max();
+    let layers = spec.layers.len().min(MAX_LAYERS);
+    let empty = LayerSpec {
+        entries: Vec::new(),
+        media: Media::Tar,
+        split: 0,
+        trail: 0,
+        dotdot: 0,
+    };
+    let mut near = Near {
+        file: "a".into(),
+        folder: "d".into(),
+    };
+    for i in 0..layers.max(named.map_or(0, |last| last + 1)) {
+        let layer = spec.layers.get(i).unwrap_or(&empty);
+        let own = extras.iter().filter(|extra| extra.in_layer() == Some(i));
+        let built = layer_tar(layer, &own.copied().collect::<Vec<_>>(), host, &mut near);
         expect.extracted += built.extracted;
-        expect.refused |= built.sparse || built.dotdot || layer.trail % 16 == 3;
+        expect.refused |= built.sparse || built.dotdot || built.odd || layer.trail % 16 == 3;
         let tar = built.tar;
         diff_ids.push(format!("sha256:{}", hex(Sha256::digest(&tar))));
         let (bytes, media) = match layer.media {
@@ -752,12 +1165,33 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         layer_descs.push(serde_json::Value::Object(desc));
         blobs.push((digest, bytes));
     }
+    (layer_descs, diff_ids)
+}
+
+// Assemble the OCI-layout tarball (oci-layout + index.json + blobs) into `out`. Links to the host
+// lead to `host`.
+fn build_archive(spec: &Spec, host: &str) -> (Vec<u8>, Expect) {
+    let mut expect = Expect::default();
+    let extras = &spec.extras[..spec.extras.len().min(MAX_EXTRAS)];
+    expect.closed = extras
+        .iter()
+        .any(|extra| extra.what() == What::Dir && one(&MODES, extra.how >> 4) & 0o700 != 0o700);
+    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new(); // (digest_name, bytes) to write
+    let (layer_descs, mut diff_ids) = put_layers(spec, extras, host, &mut blobs, &mut expect);
 
     let wrong = tamper_diff_ids(spec.tamper, &mut diff_ids);
+    let odd = extras.iter().find(|extra| extra.what() == What::Config);
+    let odd = odd.map(|extra| extra.config(&diff_ids));
+    let ids = odd.as_ref().map_or(Ids::Named, |odd| odd.ids);
     // An empty list only gets a warning.
-    expect.unnamed = !layer_descs.is_empty() && diff_ids.is_empty();
-    expect.refused |= wrong && !expect.unnamed;
-    let config_bytes = config_of(serde_json::Map::new(), &diff_ids);
+    let none = ids == Ids::None || ids == Ids::Named && diff_ids.is_empty();
+    expect.unnamed = !layer_descs.is_empty() && none;
+    expect.refused |= ids == Ids::Refused || wrong && !none;
+    expect.unparsed = odd.as_ref().is_some_and(|odd| !odd.parses);
+    let config_bytes = match odd {
+        Some(odd) => odd.text.into_bytes(),
+        None => config_of(serde_json::Map::new(), &diff_ids),
+    };
     let config_digest = hex(Sha256::digest(&config_bytes));
     blobs.push((config_digest.clone(), config_bytes.clone()));
 
@@ -784,6 +1218,7 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         ],
     };
     listed.extend(more_images(spec, &mut blobs));
+    expect.layout_refused = name_images(extras, &mut listed);
     let index = serde_json::json!({ "manifests": listed });
 
     // Optionally corrupt one blob's stored name so its content no longer matches — this must
@@ -862,81 +1297,168 @@ fn unpack(
     }
 }
 
-fuzz_target!(|spec: Spec| {
-    let (bytes, expect) = build_archive(&spec);
-    let Ok(tmp) = tempfile::tempdir() else {
-        return;
-    };
-    let archive = tmp.path().join("img.tar");
-    if !spec.piped && std::fs::write(&archive, &bytes).is_err() {
+// Each file and folder under `dir` but those at `skip`, as it is now: its inode and mode, and the
+// links, size and time of a file. A hard link to a file shows in its number of links.
+type Outside = BTreeMap<PathBuf, [i128; 5]>;
+
+fn outside(dir: &Path, skip: &[&Path], found: &mut Outside) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if skip.iter().any(|skip| skip.as_os_str() == path.as_os_str()) {
+            continue;
+        }
+        let meta = path.symlink_metadata()?;
+        let mut state = [meta.ino().into(), meta.mode().into(), 0, 0, 0];
+        if meta.is_dir() {
+            outside(&path, skip, found)?;
+        } else {
+            let time = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
+            state[2..].copy_from_slice(&[meta.nlink().into(), meta.size().into(), time]);
+        }
+        found.insert(path, state);
+    }
+    Ok(())
+}
+
+// Opens every folder under `dir` to its owner, so that the temporary folder can go.
+fn open_up(dir: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_up(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+// Whether a warning is about an entry of a layer: a device, a FIFO, a PAX global header or an AUFS
+// directory. The others are about the index and the config.
+fn about_a_layer(warning: &str) -> bool {
+    warning.starts_with("wrote an empty file at ")
+        || warning.starts_with("some container runtimes ")
+}
+
+// The number of files that `unpack` reports without a platform, or its error. The outer error is the
+// target's own: an input that the host cannot set up is skipped.
+type Outcome = std::io::Result<Result<usize, String>>;
+
+// Takes out what makes unpack refuse the archive before it reads a layer, which more than half of the
+// inputs without extras hold.
+fn sound_for_extras(spec: &mut Spec) {
+    if spec.extras.is_empty() {
         return;
     }
-    // An error quotes text out of the archive (digests, media types, entry paths, tar's own
-    // header text) and `main` prints it to the terminal. None may carry a character that
-    // breaks or reorders a line, or the archive could forge a line of scratchsmith's output.
-    // `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
-    // Entry paths here pass `rel`, so what this mainly reaches is a symlink target that
-    // tar quotes in its own errors.
-    let Ok(result) = unpack(&archive, &bytes, spec.piped, &tmp.path().join("out"), None) else {
-        return;
-    };
-    match result {
+    spec.manifest_is_index = false;
+    spec.drop_first_digest = 0;
+    if !sound_layout(spec) {
+        spec.tamper |= 1;
+        (spec.sparse_index, spec.second_index, spec.docker_manifest) = (0, 0, 0);
+    }
+}
+
+fn run(spec: &Spec) -> Outcome {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let deep = base.join(DEEP);
+    let host = deep.join(HOST);
+    std::fs::create_dir_all(host.join("d"))?;
+    for file in ["a", "d/a"] {
+        std::fs::write(host.join(file), b"host")?;
+    }
+    let (bytes, expect) = build_archive(spec, &host.to_string_lossy());
+    let archive = base.join("img.tar");
+    if !spec.piped {
+        std::fs::write(&archive, &bytes)?;
+    }
+    let (out, picked) = (deep.join("out"), deep.join("picked"));
+    let mut before = Outside::new();
+    outside(&base, &[], &mut before)?;
+
+    let outcome = unpack_and_check(spec, &expect, &archive, &bytes, [&out, &picked]);
+
+    let mut after = Outside::new();
+    outside(&base, &[&out, &picked], &mut after)?;
+    if after != before {
+        let paths = before.keys().chain(after.keys());
+        let changed: Vec<_> = paths.filter(|p| before.get(*p) != after.get(*p)).collect();
+        panic!("unpack changed {changed:?} outside its output");
+    }
+    if expect.closed {
+        open_up(&base)?;
+    }
+    tmp.close().expect("the temporary folder can go");
+    outcome
+}
+
+// An error quotes text out of the archive (digests, media types, entry paths, tar's own
+// header text) and `main` prints it to the terminal. None may carry a character that
+// breaks or reorders a line, or the archive could forge a line of scratchsmith's output.
+// `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
+// Entry paths here pass `rel` or come from fixed lists, so what this mainly reaches is an image
+// name, and a symlink target that tar quotes in its own errors. A warning quotes such text too.
+fn assert_one_line(shown: &str) {
+    assert!(
+        !shown.chars().any(breaks_a_line),
+        "an unpack error or warning carries a character that breaks a line: {shown:?}"
+    );
+}
+
+// Unpack into the first folder of `to`, and with a platform into the second.
+fn unpack_and_check(
+    spec: &Spec,
+    expect: &Expect,
+    archive: &Path,
+    bytes: &[u8],
+    to: [&Path; 2],
+) -> Outcome {
+    let result = unpack(archive, bytes, spec.piped, to[0], None)?;
+    let outcome = match result {
         Err(err) => {
             let shown = format!("{err:#}");
-            assert!(
-                !shown.chars().any(breaks_a_line),
-                "an unpack error carries a character that breaks a line: {shown:?}"
-            );
+            assert_one_line(&shown);
+            Err(shown)
         }
         // Success applied every layer, so it read every entry of every one.
         Ok(report) => {
             assert!(
                 !expect.refused && !expect.layout_refused,
                 "unpack accepted a sparse or `..` entry, bytes after a layer's end, a wrong diff ID, \
-                 a second index.json, or `repositories` without a manifest.json"
+                 a second index.json, `repositories` without a manifest.json, one name for two \
+                 images, or an extra that it must refuse"
             );
             assert_eq!(
                 report.files, expect.extracted,
                 "unpack skipped an entry of a layer"
             );
             assert_eq!(
-                report.warnings.is_empty(),
+                report.warnings.iter().all(|w| about_a_layer(w)),
                 spec.platform.is_none() && spec.images.is_empty() && !expect.unnamed,
-                "unpack warns exactly when the index lists a second manifest, or the config names \
-                 no layers"
+                "but for a layer's own warnings, unpack warns exactly when the index lists a second \
+                 manifest, or the config names no layers"
             );
-            for w in &report.warnings {
-                assert!(
-                    !w.chars().any(breaks_a_line),
-                    "an unpack warning carries a character that breaks a line: {w:?}"
-                );
-            }
+            report.warnings.iter().for_each(|w| assert_one_line(w));
+            Ok(report.files)
         }
-    }
+    };
 
     if !spec.select {
-        return;
+        return Ok(outcome);
     }
     // The last image's platform, so a pick often finds one, or several under one platform's names.
-    let named = images(&spec).last().and_then(|(_, image)| image.flag());
+    let named = images(spec).last().and_then(|(_, image)| image.flag());
     let named = named.or_else(|| {
         let p = spec.platform.as_deref()?;
         format!("{p}/{p}/{p}").parse().ok()
     });
     let wanted = named.unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"));
-    let picked = tmp.path().join("picked");
-    let Ok(result) = unpack(&archive, &bytes, spec.piped, &picked, Some(&wanted)) else {
-        return;
-    };
-    let expected = expected_pick(&spec, &wanted);
+    let result = unpack(archive, bytes, spec.piped, to[1], Some(&wanted))?;
+    let expected = expected_pick(spec, &wanted);
     match result {
         Err(err) => {
             let shown = format!("{err:#}");
-            assert!(
-                !shown.chars().any(breaks_a_line),
-                "an unpack --platform error carries a character that breaks a line: {shown:?}"
-            );
-            if sound_layout(&spec) {
+            assert_one_line(&shown);
+            if sound_layout(spec) && !expect.layout_refused && !expect.unparsed {
                 let right = match expected {
                     Pick::First | Pick::Refused => true,
                     Pick::Image(_) => false,
@@ -963,23 +1485,135 @@ fuzz_target!(|spec: Spec| {
                     );
                 }
                 Pick::Image(i) => assert_eq!(
-                    std::fs::read(picked.join("img")).ok(),
+                    std::fs::read(to[1].join("img")).ok(),
                     Some(i.to_string().into_bytes()),
                     "unpack --platform applied another image"
                 ),
                 _ => panic!("{wanted}: {expected:?} expected, not an unpacked image"),
             }
-            let want = pick_warning(&spec, &expect, &expected);
+            let want = pick_warning(spec, expect, &expected);
+            let others: Vec<_> = report
+                .warnings
+                .iter()
+                .filter(|w| !about_a_layer(w))
+                .collect();
             assert!(
-                report.warnings.len() == usize::from(want.is_some())
-                    && report
-                        .warnings
-                        .iter()
-                        .zip(want)
-                        .all(|(w, want)| w.contains(want)),
+                others.len() == usize::from(want.is_some())
+                    && others.iter().zip(want).all(|(w, want)| w.contains(want)),
                 "{expected:?}: {want:?} expected, not {:?}",
                 report.warnings
             );
         }
     }
+    Ok(outcome)
+}
+
+// Without this, an `unpack` that refuses every extra would pass, and a short run could miss the links
+// that lead to the host.
+fn before_the_first_run() {
+    // `.wh..wh.plnk/f`, and a mode with the setuid bit.
+    const KEPT: u8 = 0o43;
+    const SETUID: u8 = 0x40;
+    let extra = |what, at, to, how| Extra {
+        what: (0..)
+            .zip(WHATS)
+            .find(|(_, w)| *w == what)
+            .map_or(0, |(i, _)| i),
+        at,
+        to,
+        how,
+    };
+    let next_layer = |extra: Extra| Extra {
+        what: extra.what | 0x10,
+        ..extra
+    };
+    let leading = |extra: Extra| Extra {
+        what: extra.what | 0x80,
+        ..extra
+    };
+    // `a`, a link to the folder beside the output.
+    let by_path = extra(What::Symlink, 0, 0, 5);
+    let by_root = extra(What::Symlink, 0, 0, 4);
+    let beneath = extra(What::File, 0o10, 0, 0);
+    let cases = [
+        // A hard link to a file in an AUFS directory, nodes, and a closed folder that gets a file.
+        (
+            vec![
+                leading(extra(What::Global, 0o42, 0, 0)),
+                extra(What::File, KEPT, 0, SETUID),
+                extra(What::HardLink, 1, 0, SETUID),
+                extra(What::CharDevice, 0o12, 0, 0),
+                extra(What::Fifo, 0o22, 0, 0),
+                extra(What::Dir, 0, 0, 0x30),
+                next_layer(beneath),
+            ],
+            Ok(6),
+        ),
+        // It gets the warning about AUFS directories, which is not one about the index.
+        (vec![extra(What::File, KEPT, 0, 0)], Ok(1)),
+        // An absolute link starts at the image root.
+        (vec![by_root, beneath], Ok(2)),
+        (
+            vec![by_path, beneath],
+            Err("a symlink that leaves the target"),
+        ),
+        (
+            vec![by_path, next_layer(beneath)],
+            Err("a symlink from a lower layer"),
+        ),
+        (
+            vec![by_root, next_layer(extra(What::Marker, 0, 0o14, 0))],
+            Err("a symlink from a lower layer"),
+        ),
+        (
+            vec![extra(What::HardLink, 0, 1, 5)],
+            Err("outside the target"),
+        ),
+        (vec![extra(What::HardLink, 0, 1, 4)], Err("does not exist")),
+        (
+            vec![extra(What::Name, 0, 0, 0), extra(What::Name, 1, 0, 0)],
+            Err("to two images"),
+        ),
+    ];
+    for (extras, expected) in cases {
+        // A name needs a second image to clash with.
+        let second = ImageSpec {
+            os: 0,
+            arch: 0,
+            variant: 0,
+            place: 0,
+            nested: false,
+            by_config: false,
+            text: String::new(),
+        };
+        let named = extras.iter().any(|extra| extra.what() == What::Name);
+        let spec = Spec {
+            layers: Vec::new(),
+            tamper: 1,
+            include_dir_entry: false,
+            manifest_is_index: false,
+            drop_first_digest: 0,
+            sparse_index: 0,
+            second_index: 0,
+            docker_manifest: 0,
+            platform: None,
+            select: false,
+            piped: false,
+            images: named.then_some(second).into_iter().collect(),
+            extras,
+        };
+        let outcome = run(&spec).expect("the target's own files");
+        let right = match (&outcome, expected) {
+            (Ok(files), Ok(expected)) => *files == expected,
+            (Err(err), Err(expected)) => err.contains(expected),
+            _ => false,
+        };
+        assert!(right, "{expected:?} expected, not {outcome:?}: {spec:?}");
+    }
+}
+
+fuzz_target!(init: before_the_first_run(), |spec: Spec| {
+    let mut spec = spec;
+    sound_for_extras(&mut spec);
+    let _ = run(&spec);
 });
