@@ -19,7 +19,7 @@ example `binary: app (/work/app)`. The tree shows each library in full the first
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
 tree. If the binary has a loader (`PT_INTERP`) and `graph` finds it, a line after the tree names it.
-Any `warning:` lines come last.
+Any `warning:` lines on standard output come last.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`

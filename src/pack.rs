@@ -631,6 +631,7 @@ fn resolve_libraries(
     let (added_libs, added) = add_binary_libs(binary, start, &mut resolution, opts)?;
     resolution.print_deprecations();
     resolution.print_notes();
+    resolution.print_other_loads();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
         if let Some(source) = &opts.source {
@@ -3170,7 +3171,11 @@ mod tests {
                 .collect(),
             defined: defined.iter().map(|v| (*v).into()).collect(),
         };
-        resolver::Object { info, versions }
+        resolver::Object {
+            info,
+            versions,
+            other_loads: resolver::OtherLoads::default(),
+        }
     }
 
     pub(super) fn with_read_libs(
@@ -3221,15 +3226,18 @@ mod tests {
             pie: false,
             libc: None,
         };
-        let versions = resolver::SymbolVersions::default();
         // Their walk pins what it read, as a real walk does, so the record survives only when
         // the pins merge comes after the record loops.
         theirs
             .pins
             .insert(lib.clone(), Some(resolver::Pin::Digest([7; 32])));
-        theirs
-            .objects
-            .insert(lib, resolver::Object { info, versions });
+        theirs.objects.insert(
+            lib,
+            resolver::Object {
+                info,
+                ..read_object(None, &[], &[])
+            },
+        );
         ours.merge(theirs);
         let denied = check_lib_policy(
             &ours,
@@ -3269,10 +3277,13 @@ mod tests {
             pie: false,
             libc: None,
         };
-        let versions = resolver::SymbolVersions::default();
-        theirs
-            .objects
-            .insert(path.clone(), resolver::Object { info, versions });
+        theirs.objects.insert(
+            path.clone(),
+            resolver::Object {
+                info,
+                ..read_object(None, &[], &[])
+            },
+        );
         theirs
             .elf_types
             .insert(path.clone(), goblin::elf::header::ET_DYN);
@@ -3321,8 +3332,10 @@ mod tests {
         let mut res = resolution(&[]);
         // What the resolver read of the file, which the gate takes its DT_SONAME from.
         let info = resolver::parse_elf_info(&std::fs::read(&real).unwrap()).unwrap();
-        let versions = resolver::SymbolVersions::default();
-        let object = resolver::Object { info, versions };
+        let object = resolver::Object {
+            info,
+            ..read_object(None, &[], &[])
+        };
         res.objects.insert(real.clone(), object);
         res.libs = vec![lib("/opt/app/libcompat.so.1")];
         assert!(deny(&res, "libcompat.so.1"));

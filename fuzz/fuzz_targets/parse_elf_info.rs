@@ -57,6 +57,19 @@ fuzz_target!(|data: &[u8]| {
     // TASK-582: pack reads a library's facts and its symbol versions from one parse, so both
     // run on the same input here.
     let _ = scratchsmith::resolver::symbol_versions(data);
+    // Each warning about another entry that loads a library is one line of bounded length.
+    if let Ok(loads) = scratchsmith::resolver::other_loads(data) {
+        assert!(loads.entries.len() <= scratchsmith::resolver::OTHER_LOADS_MAX);
+        for (kind, name) in &loads.entries {
+            let text = loads.warning(std::path::Path::new("/fuzz/app"), kind, name);
+            assert!(
+                !text.chars().any(scratchsmith::display::breaks_a_line),
+                "{text:?}"
+            );
+            // A name keeps 4096 bytes of the file, each as 6 characters of 3 bytes or fewer.
+            assert!(text.len() <= 18 * 4096 + 512, "{} bytes", text.len());
+        }
+    }
     let info = scratchsmith::resolver::parse_elf_info(data);
     // A refusal quotes at most 4096 bytes of the file, each as 6 characters or fewer, on one line.
     if let Err(err) = &info {

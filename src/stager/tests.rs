@@ -3539,8 +3539,12 @@ fn a_program_that_gets_another_copy_from_the_cache_is_named() {
         );
         let object = |e: &DepEdge| {
             let info = crate::resolver::read_elf_info(&source).unwrap();
-            let versions = crate::resolver::SymbolVersions::default();
-            (e.from.clone(), crate::resolver::Object { info, versions })
+            let object = crate::resolver::Object {
+                info,
+                versions: crate::resolver::SymbolVersions::default(),
+                other_loads: crate::resolver::OtherLoads::default(),
+            };
+            (e.from.clone(), object)
         };
         let warnings = |files: &[(&str, &str)], edges: Vec<DepEdge>| {
             let dest = base.join("dest");
