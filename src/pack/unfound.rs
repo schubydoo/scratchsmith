@@ -1,8 +1,10 @@
-//! Whether the image's own loader finds each library that the resolver found under a `--sysroot`
-//! root. The resolver searches the root, and a search entry can lead elsewhere in the image: the
-//! root's prefix in it is no directory there, and `$ORIGIN` follows the place of an added file.
+//! Whether the image's own loader finds each library that the resolver found, and the same one. The
+//! resolver searches the host or a `--sysroot` root, and the image does not have every link of it.
+//! Under a root, a search entry can also lead elsewhere: the root's prefix in it is no directory in the
+//! image, and `$ORIGIN` follows the place of an added file.
 
 use super::{prose, shell_pair, PackOptions};
+use crate::display::{escape_for_display, printable};
 use crate::ldcache;
 use crate::resolver::{self, last_list, search_entries, DepEdge, ElfInfo, StartFile};
 use crate::stager;
@@ -28,6 +30,45 @@ pub(super) struct Loads {
     // The value of `$LIB`.
     lib: String,
     default_dirs: Vec<PathBuf>,
+    // The `DST` of each `--add-file` and `--add-binary`.
+    added: Vec<PathBuf>,
+    // The program and the name of each edge that `pack` can have found in a directory with a `:` in its
+    // name, where the loader of the host does not look.
+    whole_dirs: HashSet<(PathBuf, String)>,
+    is_host: bool,
+    is_musl: bool,
+}
+
+// See `Loads::whole_dirs`. `lib` is the value of `$LIB`.
+fn whole_dirs(
+    resolution: &resolver::Resolution,
+    root: &Path,
+    lib: &str,
+) -> HashSet<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for (real, object) in &resolution.objects {
+        let (info, at) = (&object.info, resolution.image_path(real));
+        let lists = [&info.rpaths, &info.runpaths].into_iter();
+        let lists = lists.flat_map(|raw| last_list(raw));
+        for list in lists.filter(|list| list.contains(':')) {
+            for dir in resolver::loader_paths(list, &at, info, lib) {
+                if stager::end_of_links(root, &dir).is_some_and(|end| end.is_dir()) {
+                    found.push((real, at.clone(), dir));
+                }
+            }
+        }
+    }
+    let edges = resolution.edges.iter().filter(|e| e.searched.is_none());
+    let unsure = edges.filter(|e| {
+        // A library inherits the RPATH of its program.
+        let mut dirs = found
+            .iter()
+            .filter(|(real, at, _)| **real == e.from || *at == e.program);
+        dirs.any(|(.., dir)| stager::opens_file(root, &dir.join(&e.soname)))
+    });
+    unsure
+        .map(|e| (e.program.clone(), e.soname.clone()))
+        .collect()
 }
 
 // An object that the loader has opened, at its path in the image.
@@ -41,6 +82,8 @@ struct Opened {
 // One process: what it has loaded, and its LD_LIBRARY_PATH.
 #[derive(Clone)]
 struct Process {
+    // The `program` of its edges.
+    program: PathBuf,
     // The names that need no search, each with its tokens expanded.
     names: HashSet<PathBuf>,
     // The files, so that a library that names itself by ever longer paths is loaded once: the staged
@@ -90,7 +133,7 @@ impl Image<'_> {
 }
 
 impl Loads {
-    /// `None` for a pack from the host, which has no prefix to lose.
+    /// `None` for a musl program of the host: its search path file lists where each library is.
     pub(super) fn new(
         program: &StartFile,
         added: &[StartFile],
@@ -98,7 +141,8 @@ impl Loads {
         opts: &PackOptions,
     ) -> Option<Self> {
         let sysroot = opts.sysroot();
-        if sysroot.root().is_host() {
+        let (is_host, is_musl) = (sysroot.root().is_host(), resolution.musl.is_some());
+        if is_host && is_musl {
             return None;
         }
         let packed = (program.path.clone(), resolution.image_path(&program.path));
@@ -120,6 +164,8 @@ impl Loads {
                 .chain([interp.image_path.clone()])
                 .chain(program.object.info.loader_name.as_ref().map(PathBuf::from))
         });
+        let lib = resolver::lib_value(&sysroot, &program.object.info);
+        let whole_dirs = whole_dirs(resolution, sysroot.root().path(), &lib);
         Some(Self {
             files: std::iter::once(packed).chain(added).collect(),
             objects: objects
@@ -127,13 +173,21 @@ impl Loads {
                 .collect(),
             edges,
             loader: loader.collect(),
-            lib: resolver::lib_value(&sysroot, &program.object.info),
+            lib,
+            whole_dirs,
             default_dirs: sysroot.image_default_dirs(),
+            added: {
+                let files = opts.add_files.iter().chain(&opts.add_binaries);
+                files.map(|add| add.dst.clone()).collect()
+            },
+            is_host,
+            is_musl,
         })
     }
 
     /// A warning for each library that the loader does not find in the staged image, with the
-    /// `--add-file` that puts it where the loader looks.
+    /// `--add-file` that puts it where the loader looks, and for each one in whose place it opens
+    /// another library of the image.
     pub(super) fn warnings(&self, image: &Image) -> Vec<String> {
         let Some((packed, added)) = self.files.split_first() else {
             return Vec::new();
@@ -143,13 +197,17 @@ impl Loads {
             image,
             cache_file: &OnceCell::new(),
             cache: OnceCell::new(),
-            default_dirs: self.default_dirs_of(image.dest),
+            default_dirs: self.default_dirs_of(image.dest).into(),
+            staged: self.staged(image.dest),
             warnings: Vec::new(),
         };
         let (main, rpath) = search.program(packed);
         // The packed program opens an `--include` library, or an added one, after its start.
         let edges = self.edges.get(&packed.0).into_iter().flatten();
         let includes = edges.filter(|(edge, _)| !edge.declared);
+        for include in includes.clone() {
+            search.include(packed, include, &main, &rpath);
+        }
         let includes = includes.filter_map(|(e, at)| Some((e.to.clone()?, at.clone())));
         let (programs, libraries): (Vec<_>, Vec<_>) = added.iter().partition(|(real, _)| {
             let info = self.objects.get(real);
@@ -164,6 +222,16 @@ impl Loads {
             search.program(program);
         }
         search.warnings
+    }
+
+    // The real path of the library that the resolver found, by its file in the staged image.
+    fn staged(&self, dest: &Path) -> HashMap<PathBuf, PathBuf> {
+        let edges = self.edges.values().flatten();
+        let places: HashMap<_, _> = edges.map(|(edge, at)| (at, &edge.to)).collect();
+        let places = places.into_iter();
+        places
+            .filter_map(|(at, to)| Some((stager::opened_file(dest, at)?, to.clone()?)))
+            .collect()
     }
 
     // The directories that the image's loader has built in: that of its libc with and without `usr`,
@@ -194,8 +262,17 @@ struct Search<'a> {
     cache_file: &'a OnceCell<Vec<u8>>,
     // The paths for each name. `None` if the cache does not tell.
     cache: OnceCell<Option<Paths<'a>>>,
-    default_dirs: Vec<PathBuf>,
+    default_dirs: Rc<[PathBuf]>,
+    // See `Loads::staged`.
+    staged: HashMap<PathBuf, PathBuf>,
     warnings: Vec<String>,
+}
+
+// The file that the loader opens for a name.
+struct Hit {
+    file: PathBuf,
+    at: PathBuf,
+    from_cache: bool,
 }
 
 impl<'a> Search<'a> {
@@ -205,12 +282,13 @@ impl<'a> Search<'a> {
         let library_path = info.map_or(Vec::new(), |info| {
             self.image.library_path(at, info, &self.loads.lib)
         });
-        let at = self.image.program_at(at);
         let mut process = Process {
+            program: at.clone(),
             names: self.loads.loader.clone(),
             files: HashSet::new(),
             library_path: library_path.into(),
         };
+        let at = self.image.program_at(at);
         let effect = format!("{} cannot start", prose(&at));
         let rpath = info.map_or(Vec::new(), |info| self.rpath(info, &at)).into();
         let program = Opened {
@@ -274,8 +352,8 @@ impl<'a> Search<'a> {
                 let dirs = dirs.get_or_init(|| {
                     self.search_dirs(&object.at, info, &rpath, &process.library_path)
                 });
-                let Some((real, at, file)) = self.needed(&object, name, &names, dirs, effect)
-                else {
+                let found = self.needed(&object, name, &names, dirs, process, effect);
+                let Some((real, at, file)) = found else {
                     continue;
                 };
                 // Known before the next name, as the loader opens the libraries in this order.
@@ -299,6 +377,7 @@ impl<'a> Search<'a> {
         name: &str,
         names: &[PathBuf],
         dirs: &[PathBuf],
+        process: &Process,
         effect: &str,
     ) -> Option<(PathBuf, PathBuf, PathBuf)> {
         let edges = self.loads.edges.get(&object.real)?;
@@ -309,32 +388,30 @@ impl<'a> Search<'a> {
         let bare = names
             .iter()
             .all(|name| resolver::is_bare(&name.to_string_lossy()));
-        // The loader reads a relative path from the working directory.
-        let workdir = Path::new("/").join(self.image.workdir.unwrap_or("/"));
-        let dirs = if bare { dirs } else { &[PathBuf::new()] };
-        let mut tried = dirs.iter().flat_map(|dir| {
-            let dir = workdir.join(dir);
-            names.iter().map(move |name| dir.join(name))
-        });
-        let open = |at: PathBuf| Some((stager::opened_file(self.image.dest, &at)?, at));
-        let mut hit = tried.clone().find_map(open);
-        if hit.is_none() && bare {
-            // A real cache lists a few paths for a name. A crafted one can list any number.
-            const MAX: usize = 100;
-            let cache = self.cache()?;
-            let paths = names
-                .iter()
-                .filter_map(|name| cache.get(name.as_os_str().as_bytes()));
-            hit = paths
-                .flat_map(|paths| paths.iter().take(MAX))
-                .map(|path| PathBuf::from(OsStr::from_bytes(path)))
-                .find_map(open);
-        }
-        if let Some((file, at)) = hit {
+        let defaults = self.default_dirs.clone();
+        let (dirs, defaults) = if bare {
+            (dirs, &defaults[..])
+        } else {
+            (&[PathBuf::new()][..], &[][..])
+        };
+        let mut tried = self.paths(dirs, names).chain(self.paths(defaults, names));
+        if let Some(hit) = self.open(names, dirs, bare) {
+            let own = edges.iter().find(|(e, _)| e.program == process.program);
+            if let Some((edge, staged)) = own {
+                self.other_library(edge, staged, &hit, dirs, process);
+            }
             // Two programs can find a library of one name in two places.
-            let same = edges.iter().find(|(_, staged)| *staged == at);
+            let same = edges.iter().find(|(_, staged)| *staged == hit.at);
             let to = same.and_then(|(edge, _)| edge.to.clone()).unwrap_or(to);
-            return Some((to, at, file));
+            let to = self.staged.get(&hit.file).cloned().unwrap_or(to);
+            return Some((to, hit.at, hit.file));
+        }
+        if bare {
+            self.cache()?;
+        }
+        // For a pack from the host, only a bare name gets this warning.
+        if self.loads.is_host && !bare {
+            return None;
         }
         // `token_warnings` covers the first kind. For an image `workdir_warnings` covers the other, and
         // with `--no-build` the working directory is not known.
@@ -380,8 +457,152 @@ impl<'a> Search<'a> {
         Some((to.clone(), at, to))
     }
 
-    // Where the loader searches for a bare name of an object at `at`, but for the cache. That comes
-    // before the default directories, which matters only for which copy it opens.
+    // The paths of `names` in `dirs`. The loader reads a relative path from the working directory.
+    fn paths<'b>(
+        &self,
+        dirs: &'b [PathBuf],
+        names: &'b [PathBuf],
+    ) -> impl Iterator<Item = PathBuf> + Clone + use<'b> {
+        let workdir = Path::new("/").join(self.image.workdir.unwrap_or("/"));
+        dirs.iter().flat_map(move |dir| {
+            let dir = workdir.join(dir);
+            names.iter().map(move |name| dir.join(name))
+        })
+    }
+
+    // What the loader opens for one of `names`: in `dirs`, or for a bare one also through the cache and
+    // then in the default directories. `None` too if the cache does not tell.
+    fn open(&self, names: &[PathBuf], dirs: &[PathBuf], bare: bool) -> Option<Hit> {
+        // A real cache lists a few paths for a name. A crafted one can list any number.
+        const MAX: usize = 100;
+        let open = |from_cache| {
+            move |at: PathBuf| {
+                let file = stager::opened_file(self.image.dest, &at)?;
+                Some(Hit {
+                    file,
+                    at,
+                    from_cache,
+                })
+            }
+        };
+        let hit = self.paths(dirs, names).find_map(open(false));
+        if hit.is_some() || !bare {
+            return hit;
+        }
+        let cache = self.cache()?;
+        let paths = names
+            .iter()
+            .filter_map(|name| cache.get(name.as_os_str().as_bytes()));
+        let hit = paths
+            .flat_map(|paths| paths.iter().take(MAX))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+            .find_map(open(true));
+        hit.or_else(|| self.paths(&self.default_dirs, names).find_map(open(false)))
+    }
+
+    // The packed program opens an `--include` library by its name, after its start.
+    fn include(
+        &mut self,
+        (real, at): &(PathBuf, PathBuf),
+        (edge, staged): &(DepEdge, PathBuf),
+        main: &Process,
+        rpath: &[PathBuf],
+    ) {
+        let names = [PathBuf::from(&edge.soname)];
+        let Some(info) = self.loads.objects.get(real) else {
+            return;
+        };
+        if !resolver::is_bare(&edge.soname) || main.names.contains(&names[0]) {
+            return;
+        }
+        let at = self.image.program_at(at);
+        let dirs = self.search_dirs(&at, info, rpath, &main.library_path);
+        if let Some(hit) = self.open(&names, &dirs, true) {
+            self.other_library(edge, staged, &hit, &dirs, main);
+        }
+    }
+
+    // A warning if `hit` is another library than the one of `edge`, which the image has at `staged`.
+    // Silent if the user chose the file, with an added file or LD_LIBRARY_PATH, or if this cannot tell
+    // what the loader does: the file is none that the resolver read, something that is no file is at a
+    // name that the loader tries first, or the need is one of `whole_dirs`.
+    fn other_library(
+        &mut self,
+        edge: &DepEdge,
+        staged: &Path,
+        hit: &Hit,
+        dirs: &[PathBuf],
+        process: &Process,
+    ) {
+        let (dest, Hit { file, at, .. }) = (self.image.dest, hit);
+        let name = [PathBuf::from(&edge.soname)];
+        let got = self.staged.get(file);
+        if self.loads.is_musl
+            || !edge.beside_file
+            || edge.as_written
+            || !resolver::is_bare(&edge.soname)
+            || got.is_none()
+            || got == edge.to.as_ref()
+        {
+            return;
+        }
+        let need = (edge.program.clone(), edge.soname.clone());
+        if self.loads.whole_dirs.contains(&need) {
+            return;
+        }
+        let mut before = self.paths(dirs, &name).take_while(|path| path != at);
+        let is_there =
+            |path: PathBuf| stager::end_of_links(dest, &path).is_some_and(|end| end.exists());
+        let by_env = process
+            .library_path
+            .iter()
+            .any(|dir| at.parent() == Some(dir));
+        if by_env || self.is_added(at) || before.any(is_there) {
+            return;
+        }
+        let dir = staged.parent().unwrap_or(Path::new("/"));
+        let beside = dir.join(&edge.soname);
+        let of = printable(&edge.from);
+        let leads = stager::opened_file(dest, &beside);
+        let (found, why) = if hit.from_cache && leads == stager::opened_file(dest, staged) {
+            let why = format!(
+                "because the programs there share one loader cache. To change that, list {} in the \
+                 RPATH of {of}, or in its RUNPATH if it has one.",
+                printable(dir)
+            );
+            (&*beside, why)
+        } else {
+            let why = format!(
+                "because the links to libraries there are not all those of the host. To change that, \
+                 put a copy of that file, named `{}`, in another directory, and list that directory \
+                 first in the RPATH of {of}, or in its RUNPATH if it has one.",
+                escape_for_display(&edge.soname)
+            );
+            (staged, why)
+        };
+        let warning = format!(
+            "in the image, {} loads {} for `{}`, not {}, which `pack` found for it, {why}",
+            printable(&edge.program),
+            printable(at),
+            escape_for_display(&edge.soname),
+            printable(found),
+        );
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
+    // Whether the user put something at `at`, or at a folder above it.
+    fn is_added(&self, at: &Path) -> bool {
+        let real = self.image.plain(at);
+        self.loads.added.iter().any(|dst| {
+            let real_dst = self.image.plain(dst);
+            let in_real = |real: &PathBuf| real_dst.is_some_and(|dst| real.starts_with(dst));
+            at.starts_with(dst) || real.as_ref().is_some_and(in_real)
+        })
+    }
+
+    // Where the loader searches for a bare name of an object at `at` before the cache.
     fn search_dirs(
         &self,
         at: &Path,
@@ -392,11 +613,7 @@ impl<'a> Search<'a> {
         let rpath = rpath.iter().filter(|_| info.runpaths.is_empty());
         let first = rpath.chain(library_path).cloned();
         let runpath = self.entries(&info.runpaths, at, info);
-        unique(
-            first
-                .chain(runpath)
-                .chain(self.default_dirs.iter().cloned()),
-        )
+        unique(first.chain(runpath))
     }
 
     // `None` if a file is there that this cannot read. A warning could then be wrong.

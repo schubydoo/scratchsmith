@@ -929,17 +929,6 @@ pub(crate) fn search_order<'a>(
     order
 }
 
-/// The path that a loader for `machine` takes for each soname of `entries`, which are in the order
-/// of the cache.
-pub(crate) fn taken(entries: &[Entry], machine: u16) -> HashMap<&[u8], &Path> {
-    let mut taken = HashMap::new();
-    for e in entries.iter().filter(|e| e.fits(machine)) {
-        let path = Path::new(std::ffi::OsStr::from_bytes(&e.path));
-        taken.entry(&e.soname[..]).or_insert(path);
-    }
-    taken
-}
-
 /// Set the type of each entry of `cache`, which the host's `ldconfig` wrote, to that of the file its
 /// path leads to, as `entries` from [`link_sonames`] say it. For libraries of two types with one soname
 /// in one directory, `ldconfig` records the type of the one that the file system lists first.
@@ -1650,8 +1639,6 @@ pub(crate) mod tests {
             entry("libz.so.1", "/usr/lib", 0x0303),
         ];
         assert_eq!(order(&types, &[("libz.so.1", "/usr/lib")]), sorted);
-        let path = taken(&types, EM_X86_64)[&b"libz.so.1"[..]];
-        assert_eq!(path, Path::new("/usr/lib/libz.so.1"));
     }
 
     // Each directory must go before the one that sorts before it, so the order turns around, whichever

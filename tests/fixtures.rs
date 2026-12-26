@@ -3983,3 +3983,184 @@ fn a_usage_error_comes_before_an_unread_scan_gate() {
         assert!(!said.contains("grype failed"), "{flags:?}: {said}");
     }
 }
+
+// Libraries `libv.so.1` that return 10 and 12, at `libs`: the path, its soname, and the last digit. The
+// links at `links`. And programs in `bin`, each with its RPATH, that exit with what they get. One whose
+// name starts with `n` needs no library.
+fn versions_of_a_library(
+    dir: &Path,
+    libs: &[(&str, &str, char)],
+    links: &[(&str, &str)],
+    programs: &[(&str, &str)],
+) {
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for (path, soname, digit) in [&[("stub/libv.so.1", "libv.so.1", '0')], libs].concat() {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(p("v.c"), format!("int ver(void){{return 1{digit};}}")).unwrap();
+        let soname = format!("-Wl,-soname,{soname}");
+        cc(&["-shared", "-fPIC", &soname, "-o", &p(path), &p("v.c")]);
+    }
+    for (path, value) in links {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(value, dir.join(path)).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::write(p("m.c"), "int ver(void);int main(void){return ver();}").unwrap();
+    std::fs::write(p("n.c"), "int main(void){return 0;}").unwrap();
+    for (name, rpath) in programs {
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{}", p(rpath));
+        let (out, stub) = (p(&format!("bin/{name}")), p("stub/libv.so.1"));
+        if name.starts_with('n') {
+            cc(&["-o", &out, &p("n.c"), &rpath]);
+        } else {
+            cc(&["-o", &out, &p("m.c"), &stub, &rpath]);
+        }
+    }
+}
+
+// Packs `programs` of `dir` with `args`. Gives the exit code of each in the image, and each warning about
+// a library.
+fn library_warnings_of(
+    dir: &Path,
+    programs: &[&str],
+    args: &[&str],
+) -> (Vec<Option<i32>>, Vec<String>) {
+    let rootfs = dir.join("rootfs");
+    let _ = std::fs::remove_dir_all(&rootfs);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    command.args(["pack", "-n", "--packages", "none", "-o"]);
+    command.arg(&rootfs).args(args);
+    command.arg(dir.join("bin").join(programs[0]));
+    for program in &programs[1..] {
+        command
+            .arg("--add-binary")
+            .arg(dir.join("bin").join(program));
+    }
+    let out = command.output().unwrap();
+    let said = [&out.stdout[..], &out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let about = |line: &&str| line.contains(" loads ") || line.contains(" needs `");
+    let warnings = said.lines().filter(about);
+    let warnings = warnings.map(|line| line.trim().replace("warning: ", ""));
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let codes = programs.iter().map(|program| {
+        let status = in_rootfs(&rootfs, &dir.join("bin").join(program)).output();
+        status.unwrap().status.code()
+    });
+    (codes.collect(), warnings.collect())
+}
+
+fn other_library(dir: &Path, program: &str, got: &str, found: &str) -> String {
+    let dir = dir.display();
+    format!(
+        "in the image, {dir}/bin/{program} loads {dir}/{got} for `libv.so.1`, not {dir}/{found}, which \
+         `pack` found for it, because the links to libraries there are not all those of the host. To \
+         change that, put a copy of that file, named `libv.so.1`, in another directory, and list that \
+         directory first in the RPATH of {dir}/bin/{program}, or in its RUNPATH if it has one."
+    )
+}
+
+fn can_run_versions() -> bool {
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return false;
+    }
+    true
+}
+
+// TASK-987. The image has the name in the directory of `a`'s library alone. So `b` gets that library
+// there, and with no `a` in the image it gets none.
+#[test]
+fn a_program_that_gets_another_library_than_on_the_host_is_named() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    versions_of_a_library(
+        &dir,
+        &[
+            ("sys/libv.so.1.0", "libv.so.1", '0'),
+            ("far/libreal.so.1.2", "libreal.so.1", '2'),
+        ],
+        &[
+            ("opt/libv.so.1", "../sys/libv.so.1.0"),
+            ("sys/libv.so.1", "../far/libreal.so.1.2"),
+        ],
+        &[("a", "opt"), ("b", "sys")],
+    );
+    let warning = other_library(&dir, "b", "sys/libv.so.1", "far/libreal.so.1.2");
+    for programs in [["a", "b"], ["b", "a"]] {
+        let (codes, warnings) = library_warnings_of(&dir, &programs, &[]);
+        assert_eq!(codes, [Some(10); 2], "{warnings:?}");
+        assert_eq!(warnings, [&*warning]);
+    }
+    let (codes, warnings) = library_warnings_of(&dir, &["a"], &[]);
+    assert_eq!((codes, warnings), (vec![Some(10)], vec![]));
+    let (codes, warnings) = library_warnings_of(&dir, &["b"], &[]);
+    let d = dir.display();
+    let pair = format!("{d}/far/libreal.so.1.2:{d}/sys/libv.so.1");
+    let warning = format!(
+        "{d}/bin/b needs `libv.so.1`. The image has it at {d}/far/libreal.so.1.2, where the loader does \
+         not look for it, so {d}/bin/b cannot start. Put it where the loader looks: `--add-file {pair}`"
+    );
+    assert_eq!((codes, warnings), (vec![Some(127)], vec![warning]));
+    let (codes, warnings) = library_warnings_of(&dir, &["b"], &["--add-file", &pair]);
+    assert_eq!((codes, warnings), (vec![Some(12)], vec![]));
+}
+
+// Two versions in one directory, where the image has one file of the name. A program that gets its own
+// library has no warning, and neither has one that gets a file which the user put there.
+#[test]
+fn a_program_that_gets_its_own_or_an_added_library_is_not_named() {
+    if !can_run_versions() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    versions_of_a_library(
+        &dir,
+        &[
+            ("sys/libv.so.1.0", "libv.so.1", '0'),
+            ("sys/libv.so.1.2", "libv.so.1", '2'),
+            ("own/libv.so.1", "libv.so.1", '0'),
+        ],
+        &[
+            ("opt/libv.so.1", "../sys/libv.so.1.0"),
+            ("sys/libv.so.1", "libv.so.1.2"),
+            ("col:on/libv.so.1", "../sys/libv.so.1.0"),
+        ],
+        &[
+            ("a", "opt"),
+            ("b", "sys"),
+            ("own", "own"),
+            ("whole", "col:on"),
+            ("none", "opt"),
+        ],
+    );
+    let d = dir.to_str().unwrap();
+    let named = |program| other_library(&dir, program, "sys/libv.so.1", "sys/libv.so.1.0");
+    let check = |programs: &[&str], args: &[&str], codes: &[i32], want: &[String]| {
+        let (got, warnings) = library_warnings_of(&dir, programs, args);
+        let codes: Vec<_> = codes.iter().copied().map(Some).collect();
+        assert_eq!(got, codes, "{programs:?} {args:?}: {warnings:?}");
+        assert_eq!(warnings, want, "{programs:?} {args:?}");
+    };
+    check(&["a", "b", "own"], &[], &[12, 12, 10], &[named("a")]);
+    // An `--include` is opened by the packed program.
+    let include = ["--include", "libv.so.1"];
+    check(&["none", "b"], &include, &[0, 12], &[named("none")]);
+    // The user chose the file, with an added link or with LD_LIBRARY_PATH.
+    let pair = format!("{d}/link:{d}/opt/libv.so.1");
+    std::os::unix::fs::symlink(dir.join("sys/libv.so.1.2"), dir.join("link")).unwrap();
+    let link = ["--symlinks", "preserve", "--add-file", &pair];
+    check(&["a", "b"], &link, &[12, 12], &[]);
+    let env = format!("LD_LIBRARY_PATH={d}/sys");
+    check(&["a", "b"], &["--env", &env], &[12, 12], &[]);
+    // The loader stops at a directory.
+    let pair = format!("{d}/m.c:{d}/opt/libv.so.1/m.c");
+    check(&["a", "b"], &["--add-file", &pair], &[127, 12], &[]);
+    // `pack` found the library in a directory whose name holds a `:`, where the loader does not look.
+    check(&["whole", "b"], &[], &[12, 12], &[]);
+}

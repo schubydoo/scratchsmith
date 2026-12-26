@@ -3438,7 +3438,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_ld_so_conf() {
     }
     let made = Command::new("mkfifo").arg(dest.join("pipe")).status();
     assert!(made.unwrap().success());
-    let (warnings, _) = generate_ld_cache(&dest, &res).unwrap();
+    let warnings = generate_ld_cache(&dest, &res).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join("etc/ld.so.conf")).unwrap(),
         "/opt/a b\n/opt/a=b\n/opt/c#/lib\n"
@@ -3512,95 +3512,6 @@ fn the_cache_leads_to_the_copy_that_the_resolver_picked() {
         // What an ELF needs goes before an `--include`.
         let include = needs(system, None, false);
         assert_eq!(first(vec![include, needs(&own, None, true)]), sorted);
-    }
-}
-
-// Two programs that need different copies from the cache: one warning for the one that gets the other
-// copy, also when two of its files need the name, and none for a program with a search entry. A copy
-// under another soname has no entry in the cache, so its program gets the other one too. The chain
-// holds two sonames, and the order for the first one decides the second.
-#[test]
-fn a_program_that_gets_another_copy_from_the_cache_is_named() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let host = crate::resolver::host_machine();
-    let warning = |program: &str, soname: &str, got: &str, found: &str, from: &str| {
-        format!(
-            "in the image, {program} loads {got}/{soname} for `{soname}`, not {found}/{soname}, \
-             which `pack` found for it, because the programs there share one loader cache. To \
-             change that, list {found} in the RPATH of {from}, or in its RUNPATH if it has one."
-        )
-    };
-    for machine in [host, foreign_machine()] {
-        let source = base.join(format!("{machine}/ld.so"));
-        make_file(
-            &source,
-            &crate::ldcache::tests::tiny_dso_bytes(machine, None),
-        );
-        let object = |e: &DepEdge| {
-            let info = crate::resolver::read_elf_info(&source).unwrap();
-            let object = crate::resolver::Object {
-                info,
-                versions: crate::resolver::SymbolVersions::default(),
-                other_loads: crate::resolver::OtherLoads::default(),
-            };
-            (e.from.clone(), object)
-        };
-        let warnings = |files: &[(&str, &str)], edges: Vec<DepEdge>| {
-            let dest = base.join("dest");
-            let _ = fs::remove_dir_all(&dest);
-            let libs = files.iter().map(|(path, soname)| {
-                let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(soname.as_bytes()));
-                make_file(&under(&dest, Path::new(path)), &bytes);
-                ResolvedLib {
-                    soname: (*soname).into(),
-                    path: path.into(),
-                }
-            });
-            let res = Resolution {
-                libs: libs.collect(),
-                objects: edges.iter().map(object).collect(),
-                edges,
-                ..with_interp("/lib/ld.so", &source)
-            };
-            let copies = generate_ld_cache(&dest, &res).unwrap().1;
-            copy_warnings(&dest, &copies, |_, _| Vec::new())
-        };
-        let needs = |program: &str, from: &str, to: &str| DepEdge {
-            beside_file: true,
-            declared: true,
-            program: program.into(),
-            ..edge(
-                Path::new(from),
-                Path::new(to).file_name().unwrap().to_str().unwrap(),
-                Path::new(to),
-            )
-        };
-        let (a, b) = ("/a/libz.so.1", "/b/libz.so.1");
-        let two = [(a, "libz.so.1"), (b, "libz.so.1")];
-        let by_entry = DepEdge {
-            searched: Some(a.into()),
-            ..needs("/entry", "/entry", a)
-        };
-        let edges = vec![
-            needs("/main", "/main", b),
-            needs("/added", "/lib/liby.so", a),
-            needs("/added", "/added", a),
-            by_entry,
-        ];
-        let added = warning("/added", "libz.so.1", "/b", "/a", "/lib/liby.so");
-        assert_eq!(warnings(&two, edges), [added], "{machine}");
-
-        let misnamed = [(a, "libother.so.1"), (b, "libz.so.1")];
-        let main = warning("/main", "libz.so.1", "/b", "/a", "/main");
-        let edges = vec![needs("/main", "/main", a)];
-        assert_eq!(warnings(&misnamed, edges), [main], "{machine}");
-
-        let (x, y) = ("/a/libx.so.1", "/b/libx.so.1");
-        let chain = [two[0], two[1], (x, "libx.so.1"), (y, "libx.so.1")];
-        let edges = vec![needs("/main", "/main", b), needs("/added", "/added", x)];
-        let added = warning("/added", "libx.so.1", "/b", "/a", "/added");
-        assert_eq!(warnings(&chain, edges), [added], "{machine}");
     }
 }
 
@@ -3691,7 +3602,7 @@ fn a_foreign_cache_keeps_a_directory_name_with_a_line_break() {
         }],
         ..Default::default()
     };
-    assert_eq!(generate_ld_cache(&dest, &res).unwrap().0, [] as [String; 0]);
+    assert_eq!(generate_ld_cache(&dest, &res).unwrap(), [] as [String; 0]);
     assert_eq!(fs::read(dest.join("etc/ld.so.conf")).unwrap(), b"/lib\n");
     let cache = fs::read(dest.join("etc/ld.so.cache")).unwrap();
     let entries = crate::ldcache::parse(&cache).unwrap();
@@ -3704,7 +3615,7 @@ fn a_directory_name_with_a_line_break_adds_no_line_to_the_musl_path_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("dest");
     let res = musl_res(tmp.path(), &["/opt/sys", "/opt/x\n/evil"]);
-    let (warnings, _) = configure_loader(&dest, &res).unwrap();
+    let warnings = configure_loader(&dest, &res).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join("etc/ld-musl-x86_64.path")).unwrap(),
         "/lib\n/opt/sys\n/usr/lib\n/usr/local/lib\n"
