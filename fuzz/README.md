@@ -93,7 +93,12 @@ carries a character that breaks a line.
   `follow` needs a server that answers. A unit test runs it against two mock servers, with a way back
   to the first one.
 - `Openers::resolve_musl` in `src/pack/add_binary.rs`: `--sysroot` refuses a musl binary, so a target
-  would need a musl loader on the host. `resolve_graph` covers the walk of an added musl library.
+  would need a musl loader on the host. `resolve_graph` covers the walk of an added musl library. For the
+  same reason, no target reaches the musl half of the check in `src/pack/unfound.rs` for a second copy of
+  an added library. It splits search paths that `parse_elf_info` read, and escapes what it prints.
+- `pull_refused`, `start_time` and `nerdctl_started` in `src/smoke.rs`: they read a short answer of the
+  engine, or look for fixed words in the run's stderr. Tests in `src/smoke.rs` and `tests/cli.rs` hold
+  the cases.
 - `rpm::keep_wanted` and `OddAnswers`: `rpm_headers` runs the same reader and field reads as the first.
   What is left is a comparison with the owners and a size limit. The second counts the answers of
   `rpm` that are empty or hold a line that is no row, which `rpm_rows` covers, and escapes and quotes

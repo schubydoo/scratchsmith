@@ -1433,7 +1433,8 @@ impl<'a> MuslWalk<'a> {
                     "skips the whole search path of a program whose own path is longer than \
                      {OPENED_MAX} bytes, because it holds `$ORIGIN`"
                 ),
-                "Use a shorter path for the program, or an absolute directory",
+                "Use a shorter path for the program, or an absolute directory in place of each \
+                 `$ORIGIN`",
             )
         } else if long.is_some() {
             (
