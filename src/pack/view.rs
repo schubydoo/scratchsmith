@@ -563,9 +563,10 @@ mod tests {
         }
         // The value of the one link is too long in each place.
         let deep = base.join("deep");
-        std::fs::create_dir_all(deep.join("d/".repeat(1400))).unwrap();
-        put(&deep.join("file"), "x");
-        symlink("/file", deep.join("d/".repeat(1400)).join("link")).unwrap();
+        let dir = deep.join("d/".repeat(200));
+        std::fs::create_dir_all(&dir).unwrap();
+        put(&deep.join(far().strip_prefix("/").unwrap()), "x");
+        symlink(far(), dir.join("link")).unwrap();
         let said = make(&deep, &[long, wide]).err().unwrap();
         assert!(said.contains("/d/link into "), "{said}");
         let err = make(&tree, &[base.join("none")]).err().unwrap();
@@ -651,14 +652,24 @@ mod tests {
         ]
     }
 
-    // 1,400 directories take 4,200 bytes of `../`, and a link holds 4,095.
+    // A link holds 4,095 bytes. In a view, one 200 directories down to this path takes 600 of `../` more
+    // than the path. Short paths need 1,400 directories, and the removal of a tree holds a file open for
+    // each one (TASK-951).
+    fn far() -> PathBuf {
+        long_dir(Path::new("/"), 3700)
+    }
+
     #[test]
     fn a_link_too_deep_for_a_view_warns_and_the_sbom_has_its_record() {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         required!(runs("syft"), "no syft");
         let (_tmp, base) = base();
-        let link = format!("{}{STATUS}", "/d".repeat(1400));
-        let mut opts = options(record_behind(&base, &link));
+        let link = format!("{}{STATUS}", "/d".repeat(200));
+        let mut files = record_behind(&base, &link);
+        files[0].dst = far();
+        std::fs::remove_file(base.join("link")).unwrap();
+        symlink(far(), base.join("link")).unwrap();
+        let mut opts = options(files);
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
         let report = pack(id, &opts, Sink::OciArchive(base.join("image.tar"))).unwrap();
         let said = report.warnings.join("\n");
@@ -866,8 +877,10 @@ mod tests {
         let (_tmp, base) = base();
         let mut files = record_behind_a_dotdot(&base);
         // Too deep for each view.
-        let deep = format!("{}/link", "/d".repeat(1400));
-        files.push(added(&base.join("l"), &deep));
+        let deep = format!("{}/link", "/d".repeat(200));
+        symlink(far(), base.join("far")).unwrap();
+        files.push(added(&base.join("status"), far().to_str().unwrap()));
+        files.push(added(&base.join("far"), &deep));
         let mut opts = options(files);
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
         let report = pack(id, &opts, Sink::Rootfs(base.join("warns"))).unwrap();

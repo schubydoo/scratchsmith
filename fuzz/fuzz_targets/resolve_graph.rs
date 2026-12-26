@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 // The dynamic-linking facts the fuzzer controls for one object. Strings stay arbitrary — they drive
 // token expansion and soname lookup, and are only ever read, never used to create files.
-#[derive(Arbitrary, Debug)]
+#[derive(Arbitrary, Debug, Default)]
 struct Facts {
     interpreter: Option<String>,
     needed: Vec<String>,
@@ -55,6 +55,8 @@ enum Entry {
     OriginLibs,
     OriginBraced,
     OriginPlatform,
+    OriginEscape,
+    Origin,
     Lib,
     Dir(LibDir),
     Missing,
@@ -68,6 +70,8 @@ impl Entry {
             Entry::OriginLibs => "$ORIGIN/libs",
             Entry::OriginBraced => "${ORIGIN}/",
             Entry::OriginPlatform => "$ORIGIN/$PLATFORM",
+            Entry::OriginEscape => "$ORIGIN/\u{1b}libs",
+            Entry::Origin => "$ORIGIN",
             Entry::Lib => "/$LIB",
             Entry::Dir(dir) => dir.abs(),
             Entry::Missing => "/opt/none",
@@ -139,12 +143,16 @@ enum LibDir {
     LibGnu,
     AppLibs,
     AppColon,
+    // A directory whose name holds an escape, for the texts that name where a library is.
+    AppEscape,
     // `/app/$PLATFORM` read as `x86_64`, and as a CPU name glibc picks on some Intel CPUs.
     AppX86_64,
     AppHaswell,
     // musl's default system dir, and one that only a path file names.
     Lib,
     OptSys,
+    // Beside the binary, if it is at the top.
+    Top,
 }
 
 impl LibDir {
@@ -156,15 +164,18 @@ impl LibDir {
             LibDir::LibGnu => "/lib/x86_64-linux-gnu",
             LibDir::AppLibs => "/app/libs",
             LibDir::AppColon => "/app/x:y",
+            LibDir::AppEscape => "/app/\u{1b}libs",
             LibDir::AppX86_64 => "/app/x86_64",
             LibDir::AppHaswell => "/app/haswell",
             LibDir::Lib => "/lib",
             LibDir::OptSys => "/opt/sys",
+            LibDir::Top => "/",
         }
     }
 }
 
-#[derive(Arbitrary, Debug)]
+#[derive(Arbitrary, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // each is one byte of the input, and they combine freely
 struct Scenario {
     root: Facts,
     libs: Vec<Lib>,
@@ -185,10 +196,20 @@ struct Scenario {
     // Links inside the sysroot, each with an arbitrary value: absolute, relative, `..` past
     // the root, or a loop. The resolver must read every one inside the root.
     links: Vec<Link>,
-    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, so an
-    // input from before this field still decodes to the same files, facts and links. Its left-over
-    // bytes can add names.
+    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`.
     origin_names: Vec<OriginName>,
+    // Bare names of placed libraries for the binary's DT_NEEDED. An arbitrary string rarely is one,
+    // and without a library that is found, no warning about its architecture or its directory comes.
+    bare_names: Vec<BareName>,
+    // Put the binary at the top of the root, where musl's loader reads `$ORIGIN` as empty.
+    at_top: bool,
+}
+
+// The file name of a placed library, and an entry for the binary's RUNPATH.
+#[derive(Arbitrary, Debug)]
+struct BareName {
+    lib: u8,
+    entry: Option<Entry>,
 }
 
 // `ORIGIN_DIRS[dir]` and the file name of a placed library.
@@ -199,9 +220,9 @@ struct OriginName {
     include: bool,
 }
 
-// The binary is in `/app`. As glibc's loader expands them, the second and the third can name a
-// placed library. The first and the last cannot, because none is placed in `/app` itself or in a
-// `lib` directory below it.
+// As glibc's loader expands them. For a binary in `/app`, the second and the third can name a placed
+// library. The first and the last cannot, because none is placed in `/app` itself or in a `lib`
+// directory below it. For one at the top, the first, the third and the last can, but not the second.
 const ORIGIN_DIRS: [&str; 4] = [
     "$ORIGIN/",
     "$ORIGIN/libs/",
@@ -278,16 +299,18 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
-fuzz_target!(|scn: Scenario| {
+// The warnings of the walk, or none if it fails.
+#[allow(clippy::too_many_lines)] // one straight run: build the root, resolve, check
+fn check(scn: Scenario) -> Vec<String> {
     let Ok(tmp) = tempfile::tempdir() else {
-        return;
+        return Vec::new();
     };
     let root = tmp.path();
 
-    // The binary under resolution, at a fixed $ORIGIN.
-    let exe = root.join("app/exe");
+    // The binary under resolution, at one of two fixed $ORIGINs.
+    let exe = root.join(if scn.at_top { "exe" } else { "app/exe" });
     if touch(&exe).is_err() {
-        return;
+        return Vec::new();
     }
 
     let mut root_facts = scn.root;
@@ -419,14 +442,24 @@ fuzz_target!(|scn: Scenario| {
         };
         list.push(format!("{dir}{file}"));
     }
+    if let Some(info) = infos.get_mut(&canonical(&exe)) {
+        for name in scn.bare_names.iter().take(8).filter(|_| !placed.is_empty()) {
+            let file = placed[usize::from(name.lib) % placed.len()].file_name();
+            info.needed
+                .extend(file.and_then(|f| f.to_str()).map(String::from));
+            info.runpaths
+                .extend(name.entry.as_ref().map(|entry| entry.text().to_owned()));
+        }
+    }
     let source = MapSource { infos, unreadable };
     if scn.musl && !placed.is_empty() {
         let library = &placed[usize::from(scn.added) % placed.len()];
         if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
-            for line in added.hints.iter().chain(&added.notes) {
+            let lines = added.hints.iter().chain(&added.notes);
+            for line in lines.chain(&added.arch_warnings) {
                 assert!(
                     !line.chars().any(breaks_a_line),
-                    "an added library's hint or note breaks a line: {line:?}"
+                    "an added library's hint, note or warning breaks a line: {line:?}"
                 );
             }
         }
@@ -439,8 +472,8 @@ fuzz_target!(|scn: Scenario| {
     //
     // Of the errors, only the `$PLATFORM` one is checked, because it is the one that quotes a
     // search-path entry, an arbitrary `String`. The names of the files here all pass `safe_name`,
-    // so an error or a hint that names a real file has nothing to escape. The missing-library
-    // text below also quotes paths, built from an arbitrary DT_NEEDED string.
+    // so only the directory `AppEscape` gives a text that names a real file something to escape. The
+    // missing-library text below also quotes paths, built from an arbitrary DT_NEEDED string.
     //
     // `is_control` is the Cc category only. The line and paragraph separators and the
     // bidirectional overrides are not in it, and each one also breaks or reverses a line.
@@ -454,7 +487,7 @@ fuzz_target!(|scn: Scenario| {
                     "an error carries a character that breaks a line: {msg:?}"
                 );
             }
-            return;
+            return Vec::new();
         }
     };
     for hint in &resolution.hints {
@@ -470,6 +503,22 @@ fuzz_target!(|scn: Scenario| {
         !missing.chars().any(breaks_a_line),
         "the missing-library text carries a character that breaks a line: {missing:?}"
     );
+    // The warnings name each library with its directory, and for musl a search entry as musl reads it.
+    // Without an `$ORIGIN` in the search path of some object, musl reads none in another way.
+    let origin = |info: &ElfInfo| {
+        let mut entries = info.rpaths.iter().chain(&info.runpaths);
+        entries.any(|entry| entry.contains('$'))
+    };
+    for warning in &resolution.arch_warnings {
+        assert!(
+            !warning.chars().any(breaks_a_line),
+            "a warning carries a character that breaks a line: {warning:?}"
+        );
+        assert!(
+            !warning.contains("through `$ORIGIN`") || source.infos.values().any(origin),
+            "no search path holds a token: {warning:?}"
+        );
+    }
     // The musl walk's note quotes a search path string out of the binary.
     if scn.musl {
         for note in &resolution.notes {
@@ -479,4 +528,49 @@ fuzz_target!(|scn: Scenario| {
             );
         }
     }
+    resolution.arch_warnings
+}
+
+// Random input rarely gets to these warnings, so check that a plain case does.
+fn before_the_first_run() {
+    let case = |musl, dir, entry, machine| Scenario {
+        musl,
+        place_interp: true,
+        interp_core: Some(false),
+        at_top: true,
+        libs: vec![Lib {
+            name: "liba.so".into(),
+            dir,
+            facts: Facts {
+                is_64: true,
+                machine,
+                ..Facts::default()
+            },
+            unreadable: false,
+            non_elf: false,
+            no_facts: false,
+        }],
+        bare_names: vec![BareName {
+            lib: 0,
+            entry: Some(entry),
+        }],
+        ..Scenario::default()
+    };
+    // The loader reads `$ORIGIN` as empty.
+    let [misread] = &check(case(true, LibDir::Top, Entry::Origin, 62))[..] else {
+        panic!("not one warning for `$ORIGIN`");
+    };
+    assert!(misread.contains("through `$ORIGIN`"), "{misread}");
+    // A library of another architecture, in a directory with an escape in its name.
+    for musl in [false, true] {
+        let entry = Entry::Dir(LibDir::AppEscape);
+        let [misfit] = &check(case(musl, LibDir::AppEscape, entry, 183))[..] else {
+            panic!("not one warning for the architecture");
+        };
+        assert!(misfit.contains("resolved to"), "{misfit}");
+    }
+}
+
+fuzz_target!(init: before_the_first_run(), |scn: Scenario| {
+    check(scn);
 });

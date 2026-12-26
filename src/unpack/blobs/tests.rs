@@ -74,13 +74,14 @@ fn a_sparse_archive_spools_only_the_layer_being_applied() {
     }
     drop(file);
     let spooled = || {
-        SPOOL_FILES
-            .take()
+        let files = SPOOL_FILES.take().unwrap();
+        files
             .iter()
             .map(|f| f.metadata().unwrap().len())
             .collect::<Vec<_>>()
     };
 
+    SPOOL_FILES.set(Some(Vec::new()));
     run(&path, &tmp.path().join("out")).unwrap();
     let sizes = spooled();
     // The blob spool, then one spool per layer, each the layer as tar reads it.
@@ -88,6 +89,7 @@ fn a_sparse_archive_spools_only_the_layer_being_applied() {
     assert_eq!(sizes, [&[0][..], &layer_lens].concat());
 
     let piped = piped(tmp.path(), dense.clone());
+    SPOOL_FILES.set(Some(Vec::new()));
     run(&piped, &tmp.path().join("out2")).unwrap();
     let sizes = spooled();
     // Every blob in the blob spool; only the gzip layer gets a spool of its own.
