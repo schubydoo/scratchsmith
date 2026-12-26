@@ -304,6 +304,20 @@ error for each one in the final image, with its path and type. It also warns abo
 - A `user.fuseoverlayfs.origin` attribute that names another path. A container on fuse-overlayfs can then
   show other files than the unpacked tree. `unpack` prints one line, also for several such attributes,
   or if the image has more of them than it can check.
+- A whiteout that some container runtimes read in another way, so that a container can show other files. We
+  know of no tool that writes one. `unpack` keeps the files, as overlay storage does, and prints one line
+  for the image, for:
+    - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
+      before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that
+    - a whiteout after an entry that the layer puts under a link or file of its own
+    - an opaque whiteout beneath a file of a lower layer, or above the directory of an earlier whiteout that
+      has no entry
+- Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
+  these directories for that layer, and container runtimes do.
+- A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
+  name of over 255 bytes. `unpack` leaves out that directory and those above it that only it needs, and
+  keeps a lower file in their place. If the image has the directory right above the long name, `unpack`
+  exits `1`.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
 
@@ -335,9 +349,10 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
-also exits `1`, and its error names the limit. The limits are a hard ceiling, not a sign of a
-crafted image. An honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an
-uncompressed layer is over 2050 MiB, or all layers together are over 16 GiB.
+also exits `1`, and its error names the limit. Only the one for the directories of whiteouts warns
+instead. The other limits are a hard ceiling, not a sign of a crafted image. An honest image cannot be
+unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over 2050 MiB, or all layers
+together are over 16 GiB.
 
 <details markdown="1">
 <summary markdown="block">
@@ -433,6 +448,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | All layers together, once decompressed | 16 GiB |
 | Layers that one manifest lists | 500 |
 | Files, directories and links in all, with the parent directories that the path of an entry makes | 4,000,000 |
+| Directories that whiteouts alone make. Past it, `unpack` makes none for the layer, and warns | 100,000 |
 | The path of one entry or PAX global header, before or after its symlinks resolve | 64 KiB |
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
@@ -581,6 +597,9 @@ These cases are fine or need care:
   it if the whiteout's directory, or one beneath it,
   [lacks an entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), or if any
   entry of the layer lies beneath a file or link of the layer itself.
+- A whiteout whose directory the image lacks makes that directory, up to
+  [the limit](#the-limits-of-unpack). If a lower layer has a file there, the directory replaces it. Both
+  are as in overlay storage.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a

@@ -1385,9 +1385,10 @@ fn apply_layer_errors_escape_entry_paths() {
 
     // Our refusal of a `..` entry (raw header: tar's builder rejects `..` itself).
     let escaping = tar_of_raw_names(&[(&format!("../{EVIL}"), b"")]);
-    // tar's own extraction error, and a whiteout's failed stat, beneath a regular file.
+    // An entry beneath a regular file, and a whiteout's failed stat of a name past NAME_MAX.
     let blocked = tar_of(&[("f\x1b[2J/g\nforged", b"y")]);
-    let whiteout = tar_of(&[("f\x1b[2J/.wh.g\nforged", b"")]);
+    let long = format!(".wh.\x1b[2Jg\nforged{}", "n".repeat(300));
+    let whiteout = tar_of(&[(&long, b"")]);
 
     for layer in [escaping, blocked, whiteout] {
         assert_escaped(
@@ -1525,7 +1526,9 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("low")).unwrap();
         let scan = scan_layer(Cursor::new(&tar)).unwrap();
-        let (_, counted, _) = read_paths_two_ways(tmp.path(), &scan, &[]).unwrap();
+        let counted = read_paths_two_ways(tmp.path(), &scan, &[])
+            .unwrap()
+            .sure_to_make;
         assert_eq!(counted, sure, "{first}");
         let near = |left| Applied {
             made: MAX_IMAGE_ENTRIES - left,
@@ -1538,6 +1541,102 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
         let mut applied = near(made);
         apply_layer(Cursor::new(&tar), tmp.path(), &mut applied).unwrap();
         assert_eq!(applied.made, MAX_IMAGE_ENTRIES, "{first}");
+    }
+}
+
+// A directory that whiteouts and entries share counts once against the limit for the whole image, over
+// two layers, and one with an entry of its own counts as that entry.
+#[test]
+fn the_directories_that_whiteouts_and_entries_share_count_as_made() {
+    let deep = "a/".repeat(10);
+    let file = |path: String| (path, None);
+    let dir = |path: String| (path, Some(tar::EntryType::Directory));
+    let marker = |p: &str, m: &str| file(format!("{p}/{deep}{m}/.wh.q"));
+    // Each with what it makes, and how many of these are for whiteouts alone.
+    for (paths, made, alone) in [
+        (vec![file(format!("p/{deep}f"))], 12, 0),
+        (vec![file(format!("p/{deep}f")), marker("p", "m")], 12, 1),
+        (
+            vec![
+                marker("p", "m"),
+                marker("p", "n"),
+                file(format!("p/{deep}f")),
+            ],
+            12,
+            2,
+        ),
+        (
+            vec![
+                marker("p", "m"),
+                dir("p/a/".into()),
+                file(format!("p/{deep}f")),
+            ],
+            12,
+            1,
+        ),
+        (
+            vec![dir("p/".into()), marker("p", "m"), dir(format!("p/{deep}"))],
+            11,
+            1,
+        ),
+        (
+            vec![
+                marker("low", "m"),
+                dir("low/".into()),
+                file(format!("low/{deep}f")),
+            ],
+            12,
+            1,
+        ),
+        (
+            vec![
+                file(format!("d/{deep}f")),
+                marker("d", "m"),
+                file("d/.wh..wh..opq".into()),
+            ],
+            11,
+            1,
+        ),
+    ] {
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|(p, kind)| (p.as_str(), *kind, 0o755, ""))
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("low"), b"low").unwrap();
+        std::fs::create_dir(tmp.path().join("d")).unwrap();
+        let mut applied = Applied::default();
+        apply_layer(
+            Cursor::new(&tar_entries(&entries)),
+            tmp.path(),
+            &mut applied,
+        )
+        .unwrap();
+        assert_eq!(
+            (applied.made, applied.marker_dirs),
+            (made, alone),
+            "{paths:?}"
+        );
+        // Over a second layer with the same shape, room for one less is refused before it changes anything.
+        let next: Vec<_> = paths
+            .iter()
+            .map(|(p, kind)| (format!("x/{p}"), *kind))
+            .collect();
+        let next: Vec<_> = next
+            .iter()
+            .map(|(p, kind)| (p.as_str(), *kind, 0o755, ""))
+            .collect();
+        let next = tar_entries(&next);
+        let scan = scan_layer(Cursor::new(&next)).unwrap();
+        let sure = read_paths_two_ways(tmp.path(), &scan, &scan.markers)
+            .unwrap()
+            .sure_to_make;
+        applied.made = MAX_IMAGE_ENTRIES + 1 - sure;
+        apply_layer(Cursor::new(&next), tmp.path(), &mut applied).unwrap_err();
+        assert!(!tmp.path().join("x").exists());
+        applied.made -= 1;
+        apply_layer(Cursor::new(&next), tmp.path(), &mut applied).unwrap();
+        assert_eq!(applied.made, MAX_IMAGE_ENTRIES, "{paths:?}");
     }
 }
 
@@ -1627,20 +1726,6 @@ fn a_whiteout_error_names_the_target_as_given() {
     let err = apply_layer(Cursor::new(&layer), &given, &mut Applied::default()).unwrap_err();
     let shown = given.join("d").join(&name);
     assert_eq!(err.to_string(), format!("stat \"{}\"", shown.display()));
-}
-
-// TASK-514: a whiteout beneath a regular file fails, and the walk names the place under its root.
-#[test]
-fn a_whiteout_beneath_a_lower_file_names_the_file() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dest = std::fs::canonicalize(tmp.path()).unwrap();
-    std::fs::write(dest.join("f"), b"x").unwrap();
-    let layer = tar_of(&[("f/.wh.x", b"")]);
-    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!("opening \"{}\"", dest.join("f").display())
-    );
 }
 
 // TASK-489: an entry for the root itself is counted and left alone.

@@ -1493,6 +1493,7 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
+        || warning.starts_with("unpack left out directories ")
 }
 
 // The number of files that `unpack` reports without a platform, or its error. The outer error is the
@@ -1567,6 +1568,27 @@ fn assert_attribute(expect: &Expect, shown: &str) {
     );
 }
 
+// The directories of the last layer's whiteouts, which runtimes make, but for one that another whiteout of
+// the layer deletes. None for a layer that can write through a link, or for an input with extras.
+fn whiteout_dirs(spec: &Spec) -> Vec<String> {
+    let last = spec.layers.iter().take(MAX_LAYERS).next_back();
+    let entries = last.map_or(&[][..], |layer| &layer.entries);
+    let entries = &entries[..entries.len().min(12)];
+    // A file or directory can have the name of a whiteout too.
+    let odd = |e: &EntrySpec| matches!(e.kind, Kind::Symlink(_)) || is_marker(rel(&e.path));
+    if !spec.extras.is_empty() || entries.iter().any(odd) {
+        return Vec::new();
+    }
+    let of = |kind: fn(&Kind) -> bool| entries.iter().filter(move |e| kind(&e.kind));
+    let deleted: Vec<String> = of(|k| matches!(k, Kind::Whiteout))
+        .map(|e| rel(&e.path))
+        .collect();
+    let plain = deleted.iter().map(|path| dir_and_base(path).0);
+    let opaque = of(|k| matches!(k, Kind::Opaque)).map(|e| opaque_dir(&rel(&e.path)));
+    let kept = |dir: &String| !deleted.iter().any(|gone| Path::new(dir).starts_with(gone));
+    plain.chain(opaque).filter(kept).collect()
+}
+
 // Unpack into the first folder of `to`, and with a platform into the second.
 fn unpack_and_check(
     spec: &Spec,
@@ -1602,6 +1624,13 @@ fn unpack_and_check(
                  manifest, or the config names no layers"
             );
             report.warnings.iter().for_each(|w| assert_one_line(w));
+            for dir in whiteout_dirs(spec) {
+                let kind = std::fs::symlink_metadata(to[0].join(&dir)).map(|m| m.is_dir());
+                assert!(
+                    matches!(kind, Ok(true)),
+                    "{dir} of a whiteout is no directory: {kind:?}"
+                );
+            }
             Ok(report.files)
         }
     };
@@ -2292,8 +2321,45 @@ fn before_the_first_run() {
         };
         assert!(right, "{expected:?} expected, not {outcome:?}: {spec:?}");
     }
+    whiteouts_over_a_lower_layer_unpack();
     a_sound_pax_entry_unpacks();
     odd_paths_match();
+}
+
+// Over a file `a` and a directory `d`, whiteouts whose directory the image lacks, or has as a file, or
+// that an opaque one clears. `run` checks that each gets its directory.
+fn whiteouts_over_a_lower_layer_unpack() {
+    let layer = |entries: Vec<(&str, Kind)>| LayerSpec {
+        entries: entries
+            .into_iter()
+            .map(|(path, kind)| EntrySpec {
+                path: path.into(),
+                kind,
+            })
+            .collect(),
+        media: Media::Tar,
+        split: 0,
+        trail: 0,
+        dotdot: 0,
+    };
+    let mut spec = only(Vec::new());
+    spec.layers = vec![
+        layer(vec![
+            ("a", Kind::File(vec![1])),
+            ("d/e/f", Kind::File(vec![1])),
+        ]),
+        layer(vec![
+            ("n/m/q", Kind::Whiteout),
+            ("a/q", Kind::Opaque),
+            ("a/b/q", Kind::Whiteout),
+            ("d/e/f", Kind::Whiteout),
+            ("d/i/f", Kind::File(vec![1])),
+            ("d/q", Kind::Opaque),
+        ]),
+    ];
+    assert_eq!(whiteout_dirs(&spec).len(), 5);
+    let outcome = run(&spec).expect("the target's own files");
+    assert_eq!(outcome, Ok(3));
 }
 
 // Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short
