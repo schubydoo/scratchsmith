@@ -1491,7 +1491,10 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
   cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, and
   an <code>--add-binary</code> library that brings libraries of its own.</li>
 <li><strong>Soname links.</strong> For a glibc image, Scratchsmith makes a link named for each library's soname
-  next to the library, but not for a file that <code>--add-file</code> or <code>--add-binary</code> names. For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
+  next to the library, but not for a file that only <code>--add-file</code> or <code>--add-binary</code> brings.
+  An <code>--add-binary</code> library that no other file in the image needs gets a link only where a library that
+  it loads needs it back.
+  For a binary of the host's architecture, the host's <code>ldconfig</code> runs with <code>-X</code>,
   so it makes no link itself. The links follow the rules of <code>ldconfig</code>, but they are not always the
   same: a soname that holds a <code>/</code>, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its <code>ldconfig</code> makes. So can a subdirectory of <code>glibc-hwcaps</code> that holds a staged
@@ -1606,7 +1609,7 @@ other differences in the image.</p>
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
    finds a library outside those defaults, the image gets its own path file that lists that directory
-   and the defaults.</li>
+   and the defaults. If an added program gives the loader another name, its path file is another one.</li>
 <li><strong>"Already loaded" goes by file name.</strong> musl never reads <code>DT_SONAME</code>. A name matches an
    object found under the same file name, or the same file by device and inode.</li>
 <li><strong>A glibc libc is not loaded.</strong> musl takes a library that defines <code>__libc_start_main</code> and

@@ -2996,8 +2996,8 @@ such a soname, but it did not see each one that <code>ldconfig</code> of glibc 2
 crafted file.</p>
 <p>Now <code>pack</code> makes these links itself, only next to the library, and <code>ldconfig</code> makes none. Before that,
 <code>pack</code> reads the soname of every ELF staged so far as each version of <code>ldconfig</code> does, refuses one with
-a <code>..</code> part, and exits <code>1</code>. A file that <code>--add-file</code> or <code>--add-binary</code> names comes later, so it gets no
-check, no link and no entry in the loader's cache. A build can also write such a soname with no harm
+a <code>..</code> part, and exits <code>1</code>. A file that only <code>--add-file</code> or <code>--add-binary</code> brings comes later, so it
+gets no check, no link and no entry in the loader's cache. A build can also write such a soname with no harm
 meant, when it passes the output path of the library, such as <code>../lib/libx.so</code>, to the linker as the
 soname. <code>pack</code> cannot tell it from the attack. A soname that holds <code>/</code> with no <code>..</code> part, such as
 <code>/opt/lib/libx.so.1</code>, still packs, and gets no link. The error names the file and its soname. It shows
