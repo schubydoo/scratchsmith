@@ -1594,8 +1594,8 @@ error for each one in the final image, with its path and type. It also warns abo
   these directories for that layer, and container runtimes do.</li>
 <li>A whiteout in a directory that the image lacks and the file system cannot hold, such as <code>n/&lt;name&gt;/</code> with a
   name of over 255 bytes. <code>unpack</code> leaves out that directory and those above it that only it needs, and
-  keeps a lower file in their place. If the image has the directory right above the long name, <code>unpack</code>
-  exits <code>1</code>.</li>
+  keeps a lower file in their place. If the directory right above the long name is the root of the
+  image, or a lower layer has it, <code>unpack</code> exits <code>1</code>.</li>
 <li><a href="../security-changes/#a-layer-that-the-image-config-does-not-name">An image config that names no layers</a>, as
   that of an OCI artifact such as a Helm chart.</li>
 </ul>

@@ -1915,7 +1915,8 @@ This shipped as a fix under the wrong-exit-<code>0</code> rule.</p>
 <p>Up to 2.7.6, <code>pack --smoke</code> could print <code>smoke-run ok</code> and exit <code>0</code> in these cases, although the program
 never started. From 2.7.7, they exit <code>1</code>:</p>
 <ul>
-<li>docker or podman says that the container never started, and its command ended with a code other than <code>125</code></li>
+<li>docker or podman says that the container never started, before the 15 second limit, and its command
+  did not end with code <code>125</code></li>
 <li>the kernel refused the entrypoint with <code>exec format error</code>, in an image for the host's architecture</li>
 <li>glibc's loader refused a library version, and more than 64 KiB of other messages followed</li>
 </ul>

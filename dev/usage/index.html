@@ -1755,9 +1755,9 @@ syft gets <code>dir:</code> and the path of the tree. grype gets the path with <
   and on an rpm host, rpmdb builds the database of the package records there.</li>
 <li>the copy in the output directory</li>
 </ul>
-<p>A second run does not build or download the program of <code>pack go</code> or <code>pack github</code> again. That
-program has no such fallback. Without a writable <code>$TMPDIR</code> that <a href="../reference/#temporary-directories">has room for it</a>,
-the pack exits <code>1</code>.</p>
+<p>A second run does not build or download the program of <code>pack go</code> or <code>pack github</code> again. The program
+itself has no fallback to the output directory. Without a writable <code>$TMPDIR</code> that
+<a href="../reference/#temporary-directories">has room for it</a>, the pack exits <code>1</code>.</p>
 </details>
 <h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
 <p>Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no

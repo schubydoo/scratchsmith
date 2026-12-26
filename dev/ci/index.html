@@ -1690,9 +1690,12 @@ certificate store. It runs every subcommand that needs no external tool. That is
 <code>--completions</code> flags.
 <code>doctor</code> is the one that looks like an exception: it probes for each external tool and reports
 every one as missing, which is the right answer on an image that carries none.</p>
-<p>Two subcommands do not run there. <code>pack</code> needs ldconfig for a dynamic glibc binary, plus a
-container engine for the default sink and strip, syft or grype for the options that use them.
-<code>verify</code> needs cosign. The <code>:toolbox</code> image below runs both.</p>
+<p><code>verify</code> does not run there, because it needs cosign. <code>pack</code> needs ldconfig for a dynamic glibc
+binary of the image's architecture, plus a container engine for the default sink and strip, syft or
+grype for the options that use them. So there it works only in simple cases, such as a static program
+with <code>--oci-archive</code> or <code>--push</code>. Add <code>--tmpfs /tmp</code> to <code>docker run</code>, because the image has no <code>/tmp</code>,
+and let the image's user, 65532, write to the directory of the archive. The <code>:toolbox</code> image below
+runs both.</p>
 <details>
 <summary>
 <h3 id="registry-certificates-in-the-from-scratch-release-image">Registry certificates in the <code>FROM scratch</code> release image<a class="headerlink" href="#registry-certificates-in-the-from-scratch-release-image" title="Permanent link">&para;</a></h3>
