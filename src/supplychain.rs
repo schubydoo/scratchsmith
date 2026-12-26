@@ -797,7 +797,7 @@ pub struct Loss {
     /// Which of `DAMAGED` the tool could not read, because of what is in the file. Not set for
     /// `ImageFile`, whose error can look the same.
     pub unread: [bool; DAMAGED.len()],
-    /// Until [`NixDatabases::second_look`], only `Fine`, or `NoPackage` for any tree.
+    /// Until `NixDatabases::second_look`, only `Fine`, or `NoPackage` for any tree.
     pub nix: Nix,
     /// Whether an entry came into the directory of the pack while the tool ran there, and it could read
     /// that as its configuration, or in place of the tree.
