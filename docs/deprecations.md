@@ -21,7 +21,8 @@ security case is on the page [Security changes](security-changes.md).
 
 This table lists the changes that are most likely to stop a job or to change its result. **Read each
 row whose version is newer than the one you use now.** From 2.6.3, for example, start at the rows for
-2.6.4 and read up. Rarer cases, such as crafted files, are in [Security changes](security-changes.md).
+2.6.4 and read up. A command that fails exits `1`, unless the row names another code. Rarer cases, such as an
+archive that `tar --sparse` wrote, are in [the table of all security changes](security-changes.md#the-cases-by-version).
 
 | New in | What changed | What to do |
 |---|---|---|
@@ -32,6 +33,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 | 2.7.5 | With `--sysroot`, a library that a program outside the root finds through `$ORIGIN`, a relative `--include` or, since 2.7.4, the path of a program or added file no longer goes [through a link in the root to a host file](security-changes.md#sysroot-path-that-leads-out-of-the-root) | Use a path to the host file that goes through no link in the root |
 | 2.7.4 | `verify` ignores [cosign variables that replace what it checks](security-changes.md#cosign-variable-in-verify), such as `COSIGN_KEY`. A job that set it to check a signature by a key now fails | Run `cosign verify --key` for that image |
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |
+| 2.7.3 | `--push`, `index` and `verify` fail if the name of your registry redirects to another address that [redirects again and needs the login](security-changes.md#login-after-a-second-redirect) | Name the real registry in the image reference, and run `docker login` for it |
 | 2.7.3 | With cosign 3 before 3.1.6, `verify` now fails for an image that has [an attestation and no signature](security-changes.md#an-image-with-an-attestation-and-no-signature). Other versions of cosign refused it before | Sign the digest of the image with `cosign sign` |
 | 2.7.3 | In `verify --certificate-identity-regexp`, each alternative of a pattern with <code>&#124;</code> [matches only at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored) | Write what can come before it, as in <code>^(a&#124;.&#42;b)$</code> |
 | 2.7.2 | A scan gate can fail on a finding that your project's `.grype.yaml` ignored. syft and grype [ignore a configuration file](security-changes.md#scanner-configuration-in-the-working-directory) in the directory where `pack` runs. Only the `fail-on-severity` value of that grype file still counts | If you trust the project, set `GRYPE_CONFIG=.grype.yaml` or `SYFT_CONFIG=.syft.yaml` |
@@ -59,7 +61,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 | 2.6.0 | With `--sysroot`, a link in the root that names the program or an added file [by its host path](security-changes.md#sysroot-path-that-leads-out-of-the-root) no longer works | Make the link relative, or name the real file |
 | 2.6.0 | With `--sysroot` and an explicit `sbom` or `image` in `--packages`, `pack` fails if the package database [has an absolute link or a directory that it cannot list](security-changes.md#sysroot-package-database) | Make the link relative and the directory readable, or use `--packages none` |
 | 2.6.0 | `unpack` refuses an archive that `docker save` wrote from [two images for one platform](security-changes.md#an-oci-archive-whose-manifestjson-names-another-image) | Save each image to its own archive |
-| 2.6.0 | `unpack` refuses a layer with an entry [beneath a symlink of a lower layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), such as `var/run/app.pid` on Debian | Put the file at the target of the link, such as `run/app.pid` |
+| 2.6.0 | `unpack` refuses a layer with an entry [beneath a symlink of a lower layer](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), such as `var/run/app.pid` on Debian. Since 2.7.6, it unpacks again if the layer replaces the link with a directory, as podman writes | Put the file at the target of the link, such as `run/app.pid` |
 | 2.6.0 | In GitHub Actions, [workflow commands](ci.md#in-ci) in the output of a hook do nothing, except `::add-mask::` | Write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` or `$GITHUB_STEP_SUMMARY`, or print the command in a step of its own |
 | 2.6.0 | The text output of [`graph`](inspect.md#inspect-the-dependency-graph) starts with `binary: ` | Read `graph --format json` |
 | 2.5.0 | `--scan` with `--sbom` no longer counts Go vulnerabilities in code that the program does not link, so a `--scan-fail-on` gate can pass where it failed | To count them too, scan the saved SBOM with `grype sbom:sbom.json` |

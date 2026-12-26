@@ -317,7 +317,7 @@ names what it refused. Some can hit honest input, such as:
 - in rare cases, a layer that Docker wrote with a newline in a long or non-ASCII path or link target, or
   with a rare set of file capabilities on such a path.
   [Security changes](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer) has the
-  exact cases, and says how to get the files.
+  details, and says how to get the files.
 - in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
@@ -334,7 +334,7 @@ run a refused image until you know who built it, or that the cause of the refusa
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
 also exits `1`, and its error names the limit. The limits are a hard ceiling, not a sign of a
-crafted image. An honest image with a layer over 2 GiB, or over 16 GiB in all, cannot be unpacked.
+crafted image. An honest image with a layer over 2050 MiB, or over 16 GiB in all, cannot be unpacked.
 
 <details markdown="1">
 <summary markdown="block">
