@@ -130,11 +130,14 @@ def security() -> list[str]:
     for part in re.split(r"^(?=<details\b|## )", page, flags=re.M):
         for title in re.findall(r"^### (.+)$", part, re.M):
             cases[title] = (set().union(*slugs(part)), part)
-    rows = re.findall(r"^\| (\d+\.\d+\.\d+) \| (.+) \|$", section(*TABLE), re.M)
+    table = re.findall(r"^\|(?! Version |-)(.*)$", section(*TABLE), re.M)
+    rows = [m.groups() for row in table if (m := re.fullmatch(r" (\d+\.\d+\.\d+) \| (.+) \|\s*", row))]
     if not cases or not rows:
         return [f"{TABLE[0]} has no cases, or no table under '{TABLE[1]}'"]
     versions = [version(number) for number, _ in rows]
     found = []
+    if len(rows) != len(table):
+        found.append(f"a row of the table in {TABLE[0]} does not start with a version such as 2.7.0")
     if versions != sorted(versions, reverse=True):
         found.append(f"the table in {TABLE[0]} is not in the order of the versions, newest first")
     for number, cells in rows:
@@ -162,37 +165,50 @@ def security() -> list[str]:
 
 
 def fragments(cases: dict[str, tuple[set[str], str]], of_case: dict[str, set[str]]) -> list[str]:
-    """Compare the rows after the version of Cargo.toml with the ``security`` changesets."""
+    """Compare the rows with the released versions and with the changesets of the next one."""
+    texts = {p: p.read_text("utf-8") for p in sorted((ROOT / ".changeset").glob("*.md"))}
+    # The same front matter as in check_changesets.py.
+    kinds = {p: set(re.findall(r"\A---\s*\ndefault: (\S+)\s*\n", t)) for p, t in texts.items()}
+    released = set(re.findall(r"^## (\d+\.\d+\.\d+)\b", read("CHANGELOG.md"), re.M))
     number = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"', read("Cargo.toml"), re.M)
-    if not number:
-        return ["Cargo.toml has no version: update scripts/check_doc_lists.py"]
+    if not number or not released:
+        return ["Cargo.toml or CHANGELOG.md has no version: update scripts/check_doc_lists.py"]
     major, minor, patch = map(int, number.groups())
-    after = {(major, minor, patch + 1), (major, minor + 1, 0), (major + 1, 0, 0)}
+    pending = set().union(*kinds.values())
+    if "major" in pending:
+        after = f"{major + 1}.0.0"
+    elif "minor" in pending:
+        after = f"{major}.{minor + 1}.0"
+    else:
+        after = f"{major}.{minor}.{patch + 1}"
     found = []
     linked: set[str] = set()
-    for path in sorted((ROOT / ".changeset").glob("*.md")):
-        text = path.read_text("utf-8")
-        if not text.startswith("---\ndefault: security\n"):
+    for path, text in texts.items():
+        if "security" not in kinds[path]:
             continue
         links = set(re.findall(r"/security-changes/#([\w-]+)", text))
         titles = [title for title, (anchors, _) in cases.items() if anchors & links]
         linked.update(titles)
+        name = path.relative_to(ROOT)
         if not titles:
-            found.append(
-                f"{path.relative_to(ROOT)} links to no case. Write the case in {TABLE[0]}, and link to it "
-                "with https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>"
+            print(
+                f"NOTE {name} links to no case of {TABLE[0]}. If it uses the security exception, write the "
+                "case, and link to it with "
+                "https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>"
             )
-        for title in titles:
-            if not any(version(n) in after for n in of_case[title]):
-                found.append(
-                    f'{path.relative_to(ROOT)} changes the case "{title}", and the table in {TABLE[0]} '
-                    "has no row for it with the version of the next release"
-                )
+        elif not any(after in of_case[title] for title in titles):
+            found.append(
+                f'{name} links to the case "{titles[0]}", and the table in {TABLE[0]} has no row for it '
+                f"with the version {after}"
+            )
     for title, numbers in of_case.items():
-        for n in sorted(numbers):
-            if version(n) > (major, minor, patch) and version(n) not in after:
-                found.append(f"the table in {TABLE[0]} has a row for {n}, which is not the next release")
-            elif version(n) in after and title not in linked:
+        for n in sorted(numbers - released):
+            if n != after:
+                found.append(
+                    f'the table in {TABLE[0]} has a row for {n} on the case "{title}". CHANGELOG.md has no '
+                    f"such version. Name the release that has the change (the next one is {after})"
+                )
+            elif title not in linked:
                 found.append(
                     f'the table in {TABLE[0]} has a row for {n} on the case "{title}", '
                     "and no changeset of the type security links to that case"

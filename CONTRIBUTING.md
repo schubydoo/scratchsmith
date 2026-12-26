@@ -189,12 +189,13 @@ A change that breaks one of these is wrong, even with every test green:
   exceptions need no deprecation cycle in a minor or patch: the
   [security exception](COMPATIBILITY.md#the-security-exception) and the
   [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). The security
-  exception asks for:
-  - a `security` changeset that links to the case, with
+  exception needs the maintainer's approval, and asks for:
+  - a `security` changeset that names any new exit code and links to the case, with
     `https://schubydoo.github.io/scratchsmith/latest/security-changes/#<anchor>`
   - the case in `docs/security-changes.md`, in the form of the others. Leave out "What to do" only if there
     is nothing to do. If the title has a `--flag`, give the `<details>` line an `id`.
-  - a row in the table there, with the version of the next patch release
+  - a row in the table there, with the version of the next release: a patch, or a minor if a `minor` changeset
+    waits in `.changeset/`
   - one line under "All cases" in `docs/deprecations.md`
   - a row under "Upgrade within 2.x" there, if the case can stop a job with ordinary input
 
@@ -336,7 +337,8 @@ also these:
   and packs and runs curl with `--ca-certs`
 - the secret scan and CodeQL
 - `scripts/check_doc_lists.py`: compares lists in the docs with the code, such as the architecture
-  map in `AGENTS.md`, and checks that each security case has its row, its line and its changeset
+  map in `AGENTS.md`, and checks that each security case has its row and its line, and each
+  new row its changeset
 - `scripts/check_markdown_links.py`: checks the links in the Markdown files that lead to a file or
   heading of this repository, and that no old anchor in `scripts/docs_anchors.txt` is lost
 - `scripts/check_changesets.py`: checks the changesets

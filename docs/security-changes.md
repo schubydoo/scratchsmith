@@ -166,7 +166,8 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 - **Before:** through 1.7.2, a library name or the program interpreter (`PT_INTERP`) could lead to any
   host file, such as `~/.docker/config.json`, which then shipped in the image. Through 2.5.0, so could an
   NSS module.
-- **Now:** `pack` and `graph` refuse such a file if it is not an ELF, and exit `1`.
+- **Now:** `pack` and `graph` refuse such a library or loader if it is not an ELF, `pack` refuses such an
+  NSS module, and both exit `1`.
 - **Also hits:** nothing known. No loader can use such a file.
 - **What to do:** name a real library in the binary, or leave the NSS module out with `--nss`. A data file
   from `--include` still stages. If a library deeper in the tree names it too, a warning says that the
@@ -203,8 +204,8 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 - **Changed in:** 2.6.0, 2.7.5 and 2.7.6
 - **Before:** through 2.5.0, the names in a small crafted file could make scratchsmith use gigabytes of
   memory. Through 2.7.5, so could a search path that `$ORIGIN` makes longer.
-- **Now:** `pack` and `graph` exit `1` for an ELF with a name or a search path over 4096 bytes, more than
-  65536 names, or more than 1 MiB of names. They skip a path that `$ORIGIN` makes longer than 4096 bytes
+- **Now:** `pack` and `graph` exit `1` for an ELF with a name, or one path of its search list, over 4096
+  bytes, more than 65536 names, or more than 1 MiB of names. They skip a path that `$ORIGIN` makes longer than 4096 bytes
   (musl) or 4 MiB (glibc with `--sysroot`). A library that only such a path leads to is missing: exit `1`.
 - **Also hits:** nothing known. A real binary has tens of names.
 - **What to do:** link the file with a shorter `RUNPATH`. Do so too if a warning says that musl skips a
@@ -223,8 +224,8 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
 - **Before:** through 2.5.0, a library's soname such as `../../../bin/sh` could make `ldconfig` replace a
   file elsewhere in the image or, in a pack without root, on the host. Through 2.7.1, a few crafted
   sonames still could.
-- **Now:** `pack` refuses such a soname and exits `1`, if the image is for the host's architecture. An
-  image for another architecture gets no such link.
+- **Now:** `pack` refuses such a soname and exits `1`, if the image is a glibc image for the host's
+  architecture. A musl image, or one for another architecture, gets no such link.
 - **Also hits:** a library whose build passed an output path such as `../lib/libx.so` as the soname.
 - **What to do:** rebuild the library with a plain soname, or leave the file out. If the program opens it
   by its path, add it and the libraries that it needs with `--add-file`, which gives them no link and no
@@ -525,8 +526,9 @@ a stream and the `--output` directory of `--no-build`.
   `--scan-fail-on` then passed without a check of it.
 - **Now:** the pack exits `1`. Common causes are a `$TMPDIR` with too little room, or one that is missing
   or read-only with `--no-build`, or a file size limit. Since 2.7.4, it also does for an archive name of
-  about 245 bytes or more, and for a path in the image that starts with `/gomodule-`. Since 2.7.6, it does
-  for any other error, such as no free memory or a lost network file system.
+  about 245 bytes or more, and if grype could not copy a file whose path in the image starts with
+  `/gomodule-`. Since 2.7.6, it does for any other error, such as no free memory or a lost network file
+  system.
 - **Also hits:** an image with nothing to find in that file.
 - **What to do:** set `TMPDIR` to a writable directory with more room, or on another file system if this
   one refuses the name of an archive. Shorten a long archive name.
@@ -699,14 +701,15 @@ a stream and the `--output` directory of `--no-build`.
 - **Changed in:** 2.7.0 and 2.7.6
 - **Before:** through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. Another user who
   could write there could lead a write out of it, or swap the tree that `--scan-fail-on` reads.
-- **Now:** the pack copies the finished tree into `DIR`. If it cannot use its private folder, it still
-  [stages in `DIR`](deprecations.md#output-staged-in-place), with none of these checks. It exits `1` if an
-  entry of another user appears there. If another user or your group can change `DIR`, it
-  also exits `1` if something takes a name that the pack copies, or replaces or removes an entry of the
-  tree. Other entries of your own user, such as a cache of syft or grype, only give a warning. The SBOM
-  and the scan do not cover them. The pack does not see a
-  change to the content of a file that it copied. On a network file system that shows
-  one owner for several users, such as NFS with `all_squash`, another user's entry only gives a warning.
+- **Now:** the pack copies the finished tree into `DIR`. It exits `1` if an entry of another user appears
+  there. If another user or your group can change `DIR`, it also exits `1` if something takes a name that
+  the pack copies, or replaces or removes an entry of the tree. Other entries of your own user, such as a
+  cache of syft or grype, only give a warning. The SBOM and the scan do not cover them. The limits:
+    - The pack does not see a change to the content of a file that it copied.
+    - On a network file system that shows one owner for several users, such as NFS with `all_squash`,
+      another user's entry only gives a warning.
+    - If the pack cannot use its private folder, it still [stages in `DIR`
+      itself](deprecations.md#output-staged-in-place), with none of these checks.
 - **Also hits:** a shared directory in which a process of your own replaces or removes an entry of the
   tree.
 - **What to do:** use a directory that only you can change. If a warning names a cache of syft or grype,
