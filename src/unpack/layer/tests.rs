@@ -327,6 +327,23 @@ fn a_directory_swapped_in_for_a_new_one_keeps_its_mode() {
     }
 }
 
+// TASK-996: under such a umask, a new directory cannot be listed until it has its mode.
+#[test]
+fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_CLOSED_UMASK";
+    if std::env::var_os(CHILD).is_none() {
+        let test =
+            "unpack::layer::tests::a_directory_that_the_umask_closes_to_its_owner_gets_its_mode";
+        crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o477));
+    let layer = tar_with_modes(&[("a/", tar::EntryType::Directory, 0o755)]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert_eq!(mode_of(&tmp.path().join("a")), 0o755);
+}
+
 // TASK-996: another file that takes the name of a new hard link keeps its mode.
 #[test]
 fn a_file_swapped_in_for_a_hard_link_keeps_its_mode() {
@@ -352,7 +369,7 @@ fn a_file_swapped_in_for_a_hard_link_keeps_its_mode() {
     assert_eq!(mode_of(&dest.join("f")), 0o644);
 }
 
-// TASK-996: so does a directory that takes the place of one whose mode waits for the last layer.
+// TASK-996: a directory that takes the place of one whose mode waits for the last layer gains no bits.
 #[test]
 fn a_held_mode_opens_no_directory_that_took_the_place_of_its_own() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1868,15 +1885,29 @@ fn a_later_link_out_of_an_aufs_directory_does_not_refuse_the_names_of_a_hard_lin
     assert_eq!(report.stripped_setid, ["/tool"]);
 }
 
+fn with_origin(origin: &str, entry: (tar::Header, Vec<u8>)) -> Vec<(tar::Header, Vec<u8>)> {
+    vec![
+        pax(&[("SCHILY.xattr.user.fuseoverlayfs.origin", origin)]),
+        entry,
+    ]
+}
+
+fn one_file(name: &str) -> (tar::Header, Vec<u8>) {
+    owned(name, 0o644, 0, 0)
+}
+
+fn warns_of_origin(image: &str, origin: &str) -> String {
+    format!(
+        "some container runtimes can show other files than the unpacked tree holds: the attribute \
+         user.fuseoverlayfs.origin of \"{image}\" names \"{origin}\""
+    )
+}
+
 // TASK-997, as measured with fuse-overlayfs 1.1.2 to 1.18: its origin acts only if it names another
 // path that the image still has.
 #[test]
 fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
-    let with = |origin: &str, entry: (tar::Header, Vec<u8>)| {
-        let key = "SCHILY.xattr.user.fuseoverlayfs.origin";
-        vec![pax(&[(key, origin)]), entry]
-    };
-    let one = |name: &str| owned(name, 0o644, 0, 0);
+    let (with, one) = (with_origin, one_file);
     let low = || {
         vec![
             one("x"),
@@ -1888,12 +1919,7 @@ fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
         ]
     };
     let warnings = |upper: Vec<_>| report_of(vec![low(), upper]).warnings;
-    let warns = |image: &str, origin: &str| {
-        format!(
-            "some container runtimes can show other files than the unpacked tree holds: the \
-             attribute user.fuseoverlayfs.origin of \"{image}\" names \"{origin}\""
-        )
-    };
+    let warns = warns_of_origin;
     for (origin, entry, image) in [
         ("y", one("x"), "/x"),
         ("./y\0", one("x"), "/x"),
@@ -1903,7 +1929,6 @@ fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
         (".", dir("a/"), "/a"),
         ("../y", one("x"), "/x"),
         ("/y", one("x"), "/x"),
-        ("y", link_to("n", "x", 0o644, 0), "/n"),
     ] {
         // `/y` can be a path of the image or of the host, so it is read as one of the image.
         let shown = origin.trim_end_matches('\0');
@@ -1939,6 +1964,78 @@ fn an_origin_that_names_another_path_of_the_image_gets_one_warning() {
     let own = |name, entry, other| after([with(name, entry), vec![other]].concat());
     assert_eq!(own("a", dir("a/"), one("x")), [warns("/a", "b")]);
     assert_eq!(own("x", one("x"), dir("a/")), [warns("/x", "y")]);
+}
+
+// Each case as measured with fuse-overlayfs 1.4.0 to 1.18: an origin belongs to the file, so to each
+// hard link of it.
+#[test]
+fn an_origin_counts_for_every_hard_link_of_its_file() {
+    let (with, one, warns) = (with_origin, one_file, warns_of_origin);
+    let link = |name: &str, to: &str| link_to(name, to, 0o644, 0);
+    let warnings = |upper: Vec<Vec<_>>| {
+        let low = vec![one("x"), one("y"), one("l"), link("m", "l")];
+        report_of([vec![low], upper].concat()).warnings
+    };
+    let by_link = [vec![one("x")], with("y", link("n", "x"))].concat();
+    let by_file = [with("y", one("x")), vec![link("n", "x")]].concat();
+    assert_eq!(warnings(vec![by_link.clone()]), [warns("/n", "y")]);
+    // The name whose entry had the origin is replaced or removed. The file has another one.
+    let replaced = [by_link.clone(), vec![symlink("n", "y")]].concat();
+    assert_eq!(warnings(vec![replaced]), [warns("/x", "y")]);
+    let gone = vec![one(".wh.n")];
+    assert_eq!(warnings(vec![by_link, gone]), [warns("/x", "y")]);
+    assert_eq!(
+        warnings(vec![by_file.clone(), vec![one("x")]]),
+        [warns("/n", "y")]
+    );
+    let both_gone = vec![one(".wh.n"), one("x")];
+    assert_eq!(warnings(vec![by_file, both_gone]), [""; 0]);
+    // It names the file itself, by whichever name.
+    let own = |of_file, of_link| [with(of_file, one("a")), with(of_link, link("c", "a"))].concat();
+    assert_eq!(warnings(vec![own("a", "a")]), [""; 0]);
+    assert_eq!(warnings(vec![own("c", "c")]), [""; 0]);
+    let quiet_link = [with("a", one("a")), vec![link("c", "a")]].concat();
+    assert_eq!(warnings(vec![quiet_link]), [""; 0]);
+    // A symlink has no such attribute, by a hard link neither.
+    let to_link = [vec![symlink("s", "x")], with("y", link("t", "s"))].concat();
+    assert_eq!(warnings(vec![to_link]), [""; 0]);
+    // The path that it names is gone, but the file there has another name, or none.
+    let gone = |origin, whiteouts: &[&str]| {
+        let whiteouts = whiteouts.iter().map(|name| one(name)).collect();
+        warnings(vec![with(origin, one("x")), whiteouts])
+    };
+    assert_eq!(gone("l", &[".wh.l"]), [warns("/x", "l")]);
+    assert_eq!(gone("l", &[".wh.l", ".wh.m"]), [""; 0]);
+    assert_eq!(gone("y", &[".wh.y"]), [""; 0]);
+    // The file is the one that has the origin.
+    let pair = [with("d", one("d")), with("d", link("c", "d"))].concat();
+    assert_eq!(warnings(vec![pair, vec![one(".wh.d")]]), [""; 0]);
+}
+
+// Origins past the limit of the record get one line that names none, unless one in it acts.
+#[test]
+fn more_origins_than_the_record_holds_get_one_line() {
+    let long = format!("gone/{}", "o/".repeat(1900));
+    let mut layer: Vec<_> = (0..1200)
+        .flat_map(|i| with_origin(&long, one_file(&format!("f{i}"))))
+        .collect();
+    layer.extend(with_origin(
+        &format!("{}y", "./".repeat(1950)),
+        one_file("x"),
+    ));
+    let warnings = |layer| report_of(vec![vec![one_file("y"), one_file("z")], layer]).warnings;
+    assert_eq!(
+        warnings(layer.clone()),
+        [
+            "some container runtimes can show other files than the unpacked tree holds: the image has \
+             more user.fuseoverlayfs.origin attributes than unpack can check"
+        ]
+    );
+    let first = with_origin("z", one_file("w"));
+    assert_eq!(
+        warnings([first, layer].concat()),
+        [warns_of_origin("/w", "z")]
+    );
 }
 
 // Past its limit the record takes no more, and nothing fails.

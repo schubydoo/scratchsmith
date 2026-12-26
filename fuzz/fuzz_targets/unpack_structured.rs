@@ -161,7 +161,7 @@ const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
 // One extended attribute, or one given twice, and whether unpack must refuse it on a file.
 type Attribute = (&'static [(&'static str, &'static str)], bool);
-const ATTRIBUTES: [Attribute; 22] = [
+const ATTRIBUTES: [Attribute; 24] = [
     (&[("trusted.overlay.opaque", "y")], true),
     (&[("user.overlay.opaque", "yy")], true),
     (&[("trusted.overlay.redirect", "/b")], true),
@@ -188,11 +188,13 @@ const ATTRIBUTES: [Attribute; 22] = [
         false,
     ),
     (&[("user.overlay.impure", "y")], false),
-    (&[("user.fuseoverlayfs.origin", "b")], false),
+    (&[("user.overlay.nlink", "U+1")], false),
     (&[("trusted.overlay.overlay.opaque", "y")], false),
-    (&[("user.fuseoverlayfs.origin", "../b")], false),
+    (&[("trusted.overlay.overlay.metacopy", "")], false),
     (&[("user.a", "trusted.overlay.opaque=y")], false),
     (&[("user.fuseoverlayfs.opaque", "x")], false),
+    (&[("user.fuseoverlayfs.origin", "b")], false),
+    (&[("user.fuseoverlayfs.origin", "../b")], false),
 ];
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
 const HOST: &str = "host";
@@ -1659,7 +1661,7 @@ fn before_the_first_run() {
     let by_path = extra(What::Symlink, 0, 0, 5);
     let by_root = extra(What::Symlink, 0, 0, 4);
     let beneath = extra(What::File, 0o10, 0, 0);
-    let origin = with(extra(What::File, 0, 17, 0));
+    let origin = with(extra(What::File, 0, 22, 0));
     let cases = [
         // A hard link to a file in an AUFS directory, nodes, and a closed folder that gets a file.
         (
@@ -1705,7 +1707,7 @@ fn before_the_first_run() {
                 with(extra(What::File, 0o20, 0, 0)),
                 with(extra(What::HardLink, 1, 0o20, 1)),
                 with(extra(What::Dir, 2, 0o11, 0)),
-                with(extra(What::Marker, 0, 0o54, 0)),
+                with(extra(What::Marker, 0, 0o254, 0)),
             ],
             Ok(3),
         ),
