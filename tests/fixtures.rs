@@ -2539,6 +2539,93 @@ fn a_glibc_library_added_to_a_musl_image_is_refused() {
     );
 }
 
+// TASK-971. Each program of a musl image can open an added library, and musl then searches the search
+// path of that program too. Checked by musl's own loader, in the image.
+#[test]
+fn an_added_musl_library_gets_what_each_program_leads_it_to() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    for sub in ["own", "tools"] {
+        std::fs::create_dir(at(sub)).unwrap();
+    }
+    std::fs::write(at("dep.c"), "int dep(void){return DEP;}").unwrap();
+    std::fs::write(
+        at("plugin.c"),
+        "int dep(void);int plugin(void){return dep();}",
+    )
+    .unwrap();
+    std::fs::write(
+        at("main.c"),
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int c,char**v){void*h=dlopen(v[1],RTLD_NOW);if(!h){puts(dlerror());return 9;}\
+         return ((int(*)(void))dlsym(h,\"plugin\"))();}",
+    )
+    .unwrap();
+    for (sub, value) in [("own", 1), ("tools", 2)] {
+        let value = format!("-DDEP={value}");
+        let lib = at(&format!("{sub}/libdep.so"));
+        let soname = "-Wl,-soname,libdep.so";
+        musl_gcc(&["-shared", "-fPIC", soname, &value, "-o", &lib, &at("dep.c")]);
+    }
+    let (plugin, dep) = (at("plugin.so"), at("own/libdep.so"));
+    musl_gcc(&["-shared", "-fPIC", "-o", &plugin, &at("plugin.c"), &dep]);
+    let program = |name: &str, sub: &str| {
+        let rpath = format!("-Wl,-rpath,{}", at(sub));
+        musl_gcc(&["-o", &at(name), &at("main.c"), &rpath]);
+        dir.join(name)
+    };
+    let (none, own) = (program("none", "no"), program("own/app", "own"));
+    let tool = program("tools/app", "tools");
+    let pack = |app: &Path, more: &[&str]| {
+        let rootfs = dir.join("rootfs");
+        let _ = std::fs::remove_dir_all(&rootfs);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(&rootfs)
+            .args(["--add-binary", &plugin, "--add-binary"])
+            .arg(&tool)
+            .args(more)
+            .arg(app)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+        let has = |sub: &str| {
+            let lib = dir.join(sub).join("libdep.so");
+            rootfs.join(lib.strip_prefix("/").unwrap()).exists()
+        };
+        let runs = |app: &Path| {
+            let out = in_rootfs(&rootfs, app).arg(&plugin).output().unwrap();
+            chroot_available().then(|| out.status.code().unwrap())
+        };
+        ((has("own"), has("tools")), runs(app), runs(&tool))
+    };
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let ran = |code| chroot_available().then_some(code);
+    // Only the added program leads to a copy. Through 2.7.5, the pack failed.
+    assert_eq!(pack(&none, &[]), ((false, true), ran(9), ran(2)));
+    // The two programs lead to two copies.
+    assert_eq!(pack(&own, &[]), ((true, true), ran(1), ran(2)));
+    // The copy for the added program must not refuse what packs without it.
+    let other = format!("{}:{}", at("dep.c"), at("tools/libdep.so"));
+    let (_, packed, _) = pack(&own, &["--add-file", &other]);
+    assert_eq!(packed, ran(1));
+    // Nor a link to it.
+    std::fs::rename(at("tools/libdep.so"), at("libdep.so.1")).unwrap();
+    std::os::unix::fs::symlink("../libdep.so.1", at("tools/libdep.so")).unwrap();
+    assert_eq!(pack(&own, &[]), ((true, true), ran(1), ran(2)));
+    let (_, packed, _) = pack(&own, &["--add-file", &other]);
+    assert_eq!(packed, ran(1));
+}
+
 // TASK-705: the other direction. A musl library needs `libc.so`, which on a glibc host is a linker
 // script or missing, so the resolver's own error names neither libc.
 #[test]

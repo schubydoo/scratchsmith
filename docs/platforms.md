@@ -31,7 +31,9 @@ What changes for a musl binary:
 - **One libc per image.** An `--add-binary` program or library of the other libc fails the pack.
 - **Added libraries follow musl's rules.** An `--add-binary` shared library resolves as the
   packed program sees it when it `dlopen`s the library, with the program's search path after the
-  library's own.
+  library's own. The image also gets what
+  [an `--add-binary` program](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run)
+  leads the library to.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with

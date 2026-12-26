@@ -282,6 +282,11 @@ the added library needs from the first of these that works:
 If none of them finds every library, the pack fails. `pack` does not accept a copy that would fail `--deny` or
 `--require`, or one at whose path you add another file with `--add-file` or `--add-binary`.
 
+In a musl image, `pack` takes the libraries that the packed program leads the added library to, and also
+those that an `--add-binary` program leads it to. It leaves out the copies of an `--add-binary` program that are
+not complete, that bring a warning, or that `pack` does not accept. If the packed program does not lead the
+library to all that it needs, those of the `--add-binary` programs must be complete, or the pack fails.
+
 A library that also names a loader, such as `libcap.so.2`, can start as a program. So the image also has what
 it needs to start, and the pack fails if a search for the library alone does not find all of that. A
 position-independent program without the flag `DF_1_PIE` counts as such a library too.

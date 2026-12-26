@@ -725,6 +725,28 @@ fn the_origin_at_the_top_of_the_root_is_empty_or_a_slash() {
     }
 }
 
+// What musl reads `raw` as with the origin `origin`.
+fn texts(raw: &str, origin: &str) -> Vec<Option<String>> {
+    let origin = Origin::new(Path::new(origin));
+    let pieces = origin.pieces(raw);
+    pieces.map(|piece| origin.text(raw, piece)).collect()
+}
+
+// musl splits after it expands. The parts between two separators of the origin come once.
+#[test]
+fn an_origin_with_separators_splits_an_entry() {
+    let read = |raw: &str, origin: &str| -> Vec<String> {
+        let texts = texts(raw, origin).into_iter();
+        texts.map(Option::unwrap).collect()
+    };
+    assert_eq!(
+        read("/x$ORIGIN/y${ORIGIN}z:/p:$ORIGIN/q", "/a:/b\n:/c"),
+        ["/x/a", "/b", "", "/c/y/a", "/cz", "/p", "/a", "/c/q"]
+    );
+    assert_eq!(read("$ORIGIN$ORIGIN", "/a:"), ["/a", "/a", ""]);
+    assert_eq!(read("$ORIGIN/x:/y", "/a"), ["/a/x", "/y"]);
+}
+
 // musl expands in one pass, so a `$ORIGIN` in the origin directory itself stays as is.
 #[test]
 fn origin_expands_in_one_pass() {
@@ -826,12 +848,14 @@ fn an_entry_that_only_musl_reads_as_too_long_warns() {
     ]);
     let res = resolve(&exe, root, infos);
     assert_eq!(path_of(&res, "libb.so"), second);
-    let [warning] = &res.arch_warnings[..] else {
+    let [first, second] = &res.arch_warnings[..] else {
         panic!("{:?}", res.arch_warnings);
     };
+    assert!(first.contains("needs `liba.so`"), "{first}");
+    assert!(first.contains("it is longer than 511 bytes"), "{first}");
     assert!(
-        warning.contains("skips that entry, because it is too long there"),
-        "{warning}"
+        second.contains("skips that entry, because it is too long there"),
+        "{second}"
     );
 }
 
@@ -927,6 +951,162 @@ fn a_library_beside_a_directory_with_a_colon_gives_no_warning() {
     assert_eq!(res.arch_warnings, [""; 0]);
 }
 
+// TASK-979. musl opens no path of more than 511 bytes on a search path, the name included. Measured
+// with musl 1.2.6 on Alpine 3.25: with `liba.so`, an entry of 503 bytes works and one of 504 does not.
+#[test]
+fn a_library_behind_an_entry_that_is_too_long_for_musl_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    // A directory of `len` bytes, as the image names it.
+    let deep = |len: usize| {
+        let dir = format!("/{}", "d/".repeat(100));
+        let dir = format!("{dir}{}/{}", "x".repeat(200), "y".repeat(len - 402));
+        assert_eq!(dir.len(), len);
+        touch(&root.join(&dir[1..]).join("liba.so"));
+        dir
+    };
+    let (fits, long) = (deep(503), deep(504));
+    let check = |exe: &Path, runpath: &str, warns: bool| {
+        let infos = HashMap::from([(exe.to_path_buf(), bin(&["liba.so"], &[], &[runpath]))]);
+        let res = resolve(exe, root, infos);
+        assert!(res.missing.is_empty(), "{:?}", res.missing);
+        let warned = res.arch_warnings.iter().filter(|warning| {
+            warning.contains("skips that entry of the search path, because it is longer than 511")
+        });
+        assert_eq!(warned.count(), usize::from(warns), "{runpath}");
+        assert_eq!(res.arch_warnings.len(), usize::from(warns), "{runpath}");
+        res
+    };
+    check(&exe, &fits, false);
+    check(&exe, &long, true);
+    // The length is that of musl's text, so a shorter text of the same directory is enough.
+    let slashes = format!("/d{}", "/".repeat(600));
+    touch(&root.join("d/liba.so"));
+    check(&exe, &slashes, true);
+    check(&exe, &format!("{slashes}:/d"), false);
+    // The walk finds nothing past PATH_MAX, and then the shorter text.
+    check(&exe, &format!("/d{}:/d", "/".repeat(4094)), false);
+    // Another library of the name does not help, because the image does not have it.
+    check(&exe, &format!("{long}:/d"), true);
+    // `$ORIGIN` counts as what it expands to, less the root.
+    let at = |dir: &str| {
+        let exe = root.join(&dir[1..]).join("exe");
+        touch(&exe);
+        exe
+    };
+    check(&at(&fits), "$ORIGIN", false);
+    check(&at(&long), "$ORIGIN", true);
+
+    // The entry of a program above.
+    let libb = root.join("app/libb.so");
+    touch(&libb);
+    let runpath = format!("$ORIGIN:{long}");
+    let infos = HashMap::from([
+        (exe.clone(), bin(&["libb.so"], &[], &[&runpath])),
+        (libb.clone(), elf(&["liba.so"], &[], &[], None)),
+    ]);
+    let warnings = resolve(&exe, root, infos).arch_warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let start = format!("{} needs `liba.so`", libb.display());
+    assert!(warnings[0].starts_with(&start), "{warnings:?}");
+
+    // An entry of the path file, unless a default directory has the file too.
+    fs::create_dir_all(root.join("etc")).unwrap();
+    let path_file = root.join("etc/ld-musl-x86_64.path");
+    fs::write(&path_file, format!("{fits}\n")).unwrap();
+    check(&exe, "/no", false);
+    fs::write(&path_file, format!("{long}\n/usr/lib\n")).unwrap();
+    let res = check(&exe, "/no", true);
+    assert_eq!(res.musl.unwrap().system_dirs, [PathBuf::from(&long)]);
+    let real = root.join("usr/lib/liba.so");
+    touch(&real);
+    let link = root.join(&long[1..]).join("liba.so");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("/usr/lib/liba.so", &link).unwrap();
+    check(&exe, "/no", false);
+}
+
+// TASK-982. The list of the names in the directories gives what a lookup in each one gives.
+#[test]
+fn the_names_of_many_directories_give_the_same_first_one() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    with_both_opens(|how| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path()).join("sr");
+        for at in ["a/x", "b/x", "b/y", "closed/z", "c/z", "c/deep/w"] {
+            touch(&root.join(at));
+        }
+        symlink("no", root.join("a/y")).unwrap();
+        symlink("/b/y", root.join("a/v")).unwrap();
+        symlink("/c", root.join("link")).unwrap();
+        // It opens the names in it, and lists none.
+        let closed = root.join("closed");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o300)).unwrap();
+        let raw = "/no:/a:/a/.:/closed:/b:/link:/c:/c/deep:/a/x:/";
+        for root in [root.as_path(), Path::new("/")] {
+            let raw = if is_host(root) {
+                raw.replace('/', &format!("{}/", tmp.path().join("sr").display()))
+                    .replace("//", "/")
+            } else {
+                raw.to_owned()
+            };
+            let (looks, lists) = (
+                OwnPath::new(&raw, root, root, root),
+                OwnPath::new(&raw, root, root, root),
+            );
+            for name in ["x", "y", "z", "v", "w", "no", ".", "..", "a"] {
+                let plain = looks.dirs(root).map(|dir| dir.join(name));
+                let plain = plain.into_iter().find(|at| found_in(root, at));
+                let found = |path: &OwnPath| path.find(root, name).map(|(_, at)| at);
+                assert_eq!(found(&looks), plain, "{how}: {name}");
+                found(&lists);
+                lists.dirs.get().unwrap().lookups.set(LOOKUPS_MAX);
+                assert_eq!(found(&lists), plain, "{how}: {name}");
+            }
+            assert!(looks.dirs.get().unwrap().names.get().is_none());
+            assert!(lists.dirs.get().unwrap().names.get().is_some());
+        }
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+}
+
+// TASK-982. The lookups of a walk grow with the entries and with the names, not with their product.
+#[test]
+fn many_entries_and_many_names_are_searched_in_little_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let names: Vec<String> = (0..1000).map(|i| format!("l{i}.so")).collect();
+    let needed: Vec<&str> = names.iter().map(String::as_str).collect();
+    for i in 0..20_000 {
+        fs::create_dir_all(root.join(format!("app/d/{i}"))).unwrap();
+    }
+    touch(&root.join("app/last/l7.so"));
+    let origins = |i: usize| format!("$ORIGIN/d/{i}:");
+    for (shape, entry) in [
+        (
+            "no directory",
+            (&|i| format!("/no/{i}:")) as &dyn Fn(usize) -> String,
+        ),
+        ("directories", &origins),
+        ("one directory", &|i| {
+            let bits = (0..15).map(|bit| if i >> bit & 1 == 1 { "/./" } else { "/" });
+            format!("/lib{}:", bits.collect::<String>())
+        }),
+    ] {
+        let raw: String = (0..20_000).map(entry).collect();
+        let runpath = raw + "$ORIGIN/last";
+        let infos = HashMap::from([(exe.clone(), bin(&needed, &[], &[&runpath]))]);
+        let started = std::time::Instant::now();
+        let res = resolve(&exe, root, infos);
+        assert_eq!(res.missing.len(), 999, "{shape}");
+        assert_eq!(path_of(&res, "l7.so"), root.join("app/last/l7.so"));
+        // About a second in a debug build. A lookup of each name in each directory takes a minute.
+        assert!(started.elapsed().as_secs() < 20, "{shape}");
+    }
+}
+
 // TASK-953. The origin of each library holds a `:`, or the text of the one before it.
 #[test]
 fn an_origin_that_splits_does_not_grow_with_each_library() {
@@ -936,20 +1116,15 @@ fn an_origin_that_splits_does_not_grow_with_each_library() {
     let exe = root.join("a:b/exe");
     touch(&exe);
     std::os::unix::fs::symlink("a:b", root.join("a")).unwrap();
-    let path = OwnPath::new("", Path::new("/a:b"), Path::new("/a:b"), Path::new("/"));
     let long = format!("$ORIGIN{}", "/".repeat(4095));
-    let expanded = path.opened.expand(&long);
     assert_eq!(
-        expanded,
+        texts(&long, "/a:b"),
         [
             Some("/a".to_owned()),
             Some(format!("b{}", "/".repeat(4095)))
         ]
     );
-    assert_eq!(
-        path.opened.expand(&(long + "/")),
-        [Some("/a".to_owned()), None]
-    );
+    assert_eq!(texts(&(long + "/"), "/a:b"), [Some("/a".to_owned()), None]);
 
     let runpath = format!("$ORIGIN{}", "/".repeat(4000));
     let name = |i: usize| format!("l{i}.so");
@@ -1036,7 +1211,10 @@ fn the_origin_of_a_program_at_the_top_is_empty_for_musl() {
         let obj = bin(&[], &[], &["$ORIGIN"]);
         let path = musl_object_dirs(&obj, app, dir, &origin, root, &mut Vec::new());
         assert_eq!(path.dirs(root).collect::<Vec<_>>(), [dir], "{app:?}");
-        assert_eq!(path.opened.expand(&path.raw), [Some(opened.to_owned())]);
+        assert_eq!(
+            texts(&path.raw, &path.opened.text),
+            [Some(opened.to_owned())]
+        );
     }
 }
 

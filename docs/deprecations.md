@@ -25,6 +25,7 @@ row whose version is newer than the one you use now.** From 2.6.3, for example, 
 
 | New in | What changed | What to do |
 |---|---|---|
+| 2.7.6 | In a musl image, a library from `--add-binary` can bring [the copies of its libraries that an added program leads it to](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run). So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.5 | In a glibc image, a library from `--add-binary` can bring [another copy of a library that it needs](configure-image.md#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run), or two copies. So `--max-size` or `--scan-fail-on` can give another result | Check the libraries in the pack report. Then change the limit, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.4 | `verify` ignores [cosign variables that replace what it checks](security-changes.md#cosign-variable-in-verify), such as `COSIGN_KEY`. A job that set it to check a signature by a key now fails | Run `cosign verify --key` for that image |
 | 2.7.3 | `pack --sbom --sign` fails after the push if cosign [cannot read a private folder](security-changes.md#sign-with-a-private-sbom) in `$TMPDIR`. This can happen if your `cosign` is a script that starts a container | Mount `$TMPDIR` in that container at the same path |

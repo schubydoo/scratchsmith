@@ -14,7 +14,7 @@
 
 mod musl;
 
-pub(crate) use self::musl::resolve_musl_library;
+pub(crate) use self::musl::MuslOpener;
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,

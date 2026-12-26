@@ -4,7 +4,10 @@
 use super::glibc::symbol_version_warnings;
 use super::{library_names, object_of, prose, shell_pair, PackOptions};
 use crate::display;
-use crate::resolver::{self, is_bare, last_list, search_entries, Opener, StartFile, Sysroot};
+use crate::resolver::{
+    self, is_bare, last_list, search_entries, MuslOpener, Opener, StartFile, Sysroot,
+    MUSL_DEFAULT_DIRS,
+};
 use crate::stager::{self, lexical_image_path, AddFile, SymlinkMode};
 use anyhow::{anyhow, bail, Context, Result};
 use goblin::elf::header::ET_DYN;
@@ -53,20 +56,20 @@ pub(super) fn add_binary_libs(
             added_libs_fit(binary, main, start, theirs, &shown)?;
             Ok(needs_host_dir)
         };
+        let accept = |walk: resolver::Resolution| {
+            refuse_climbing_soname(&walk)?;
+            refuse_denied(&walk, &opts.deny)?;
+            fits(&walk)?;
+            without_placed(walk, &placed)
+        };
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A).
-        let (theirs, alone) = if !main.is_musl() {
-            openers.resolve(i, start, *kind, &shown, |walk| {
-                refuse_climbing_soname(&walk)?;
-                refuse_denied(&walk, &opts.deny)?;
-                fits(&walk)?;
-                without_placed(walk, &placed)
-            })
-        } else if *kind == Kind::Library {
-            resolver::resolve_musl_library(start, program, sysroot).map(|walk| (walk, None))
+        let (theirs, alone) = if main.is_musl() {
+            let walk = openers.resolve_musl(i, start, *kind, accept);
+            walk.map(|walk| (walk, None))
         } else {
-            resolver::resolve_start(start, sysroot, &[]).map(|walk| (walk, None))
+            openers.resolve(i, start, *kind, &shown, accept)
         }
         // Without the resolver's own error, whose hint is to rebuild the library.
         .map_err(|e| match needs_musl(binary, main, &info.needed, &shown) {
@@ -263,11 +266,19 @@ fn without_placed(
         !libs.iter().any(|lib| lib.path == to)
             && placed.iter().any(|file| same(file) && there(file))
     };
-    let opened = walk.opened_paths();
-    let opened = opened.filter(|(_, _, to)| !theirs.iter().any(|lib| lib.path == *to));
-    let opened = opened.map(|(_, path, to)| (at(&path), to));
+    let opened = walk.opened_paths().map(|(_, path, to)| (path, to));
+    // The files that the stager makes for musl's search.
+    let musl = walk.musl.iter();
+    let links = musl.flat_map(|search| search.links.iter().map(|(path, to)| (path.clone(), &**to)));
+    let opened = opened.chain(links);
+    let opened = opened.filter(|(_, to)| !theirs.iter().any(|lib| lib.path == *to));
+    let opened = opened.map(|(path, to)| (at(&path), to));
     let opened = opened.filter(|(path, to)| !is_itself(path, to));
     taken.extend(opened.map(|(path, _)| path));
+    let is_default = |dir: &PathBuf| MUSL_DEFAULT_DIRS.iter().any(|d| Path::new(d) == dir);
+    let musl = walk.musl.iter();
+    let lists = musl.filter(|search| !search.system_dirs.iter().all(is_default));
+    taken.extend(lists.map(|search| search.path_file.clone()));
     let clash = |file: &&Placed| {
         let meets = |dst: &Path| {
             let mut taken = taken.iter();
@@ -320,8 +331,8 @@ impl Kind {
     }
 }
 
-// The programs of a glibc image, each of which can open an added library. The library then takes a
-// name that the program has loaded, and searches the program's RPATH after its own.
+// The programs of an image, each of which can open an added library. The library then takes a name
+// that the program has loaded, and searches the program's RPATH (for musl, or its RUNPATH) after its own.
 struct Openers<'a> {
     // The packed binary first.
     programs: Vec<Program<'a>>,
@@ -334,12 +345,20 @@ struct Program<'a> {
     start: &'a StartFile,
     // Whether the image has it in its directory of the host, less the root.
     keeps_place: bool,
-    // Walked for the first library that needs it.
+    // Walked for the first library that needs it: `opener` for a glibc program, else `musl`.
     opener: OnceCell<Result<Opener>>,
+    musl: OnceCell<Result<MuslOpener>>,
 }
 
 impl Program<'_> {
     fn open(&self, library: &StartFile, sysroot: &Sysroot) -> Result<resolver::Resolution> {
+        if self.start.object.info.is_musl() {
+            let opener = self
+                .musl
+                .get_or_init(|| MuslOpener::new(self.start, sysroot));
+            let opener = opener.as_ref().map_err(|e| anyhow!("{e:#}"))?;
+            return opener.resolve(library, sysroot);
+        }
         let opener = self.opener.get_or_init(|| Opener::new(self.start, sysroot));
         let opener = opener.as_ref().map_err(|e| anyhow!("{e:#}"))?;
         let mut walk = opener.resolve(library, sysroot)?;
@@ -366,6 +385,7 @@ impl<'a> Openers<'a> {
             // It is in the image before the search of the cache's names.
             keeps_place: false,
             opener: OnceCell::new(),
+            musl: OnceCell::new(),
         };
         let files = added.iter().zip(files).enumerate();
         let programs = files.filter(|(_, (_, (_, kind)))| *kind != Kind::Library);
@@ -376,6 +396,7 @@ impl<'a> Openers<'a> {
                 start,
                 keeps_place: add.dst.parent() == Path::new("/").join(place).parent(),
                 opener: OnceCell::new(),
+                musl: OnceCell::new(),
             }
         });
         Self {
@@ -454,6 +475,40 @@ impl<'a> Openers<'a> {
         } else {
             (opened, Some(alone))
         })
+    }
+
+    // As `resolve`, for a musl image. The walk of the packed binary is the first answer, as before 2.7.6,
+    // or for a file that starts, its own. The libraries that another program leads the file to join it.
+    fn resolve_musl(
+        &self,
+        i: usize,
+        file: &StartFile,
+        kind: Kind,
+        accept: impl Fn(resolver::Resolution) -> Result<resolver::Resolution>,
+    ) -> Result<resolver::Resolution> {
+        let (packed, added) = self.programs.split_at(1);
+        let (first, packed) = if kind == Kind::Library {
+            (packed[0].open(file, self.sysroot), &[][..])
+        } else {
+            (resolver::resolve_start(file, self.sysroot, &[]), packed)
+        };
+        if kind == Kind::Program || file.object.info.needed.is_empty() {
+            return first;
+        }
+        let others = packed.iter().chain(added).filter(|p| p.added != Some(i));
+        let others = others.filter_map(|p| p.open(file, self.sysroot).ok());
+        let others: Vec<_> = others.filter(found_all).collect();
+        // A walk with a warning is one that the program can fail to load.
+        let usable = others.iter().filter(|walk| walk.arch_warnings.is_empty());
+        let mut usable = usable.filter_map(|walk| accept(walk.clone()).ok());
+        match first {
+            Ok(first) if found_all(&first) => Ok(join(first, usable)),
+            // The pack fails without another walk.
+            first => match usable.next() {
+                Some(walk) => Ok(join(walk, usable)),
+                None => others.into_iter().next().map_or(first, Ok),
+            },
+        }
     }
 }
 
