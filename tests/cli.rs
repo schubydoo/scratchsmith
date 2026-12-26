@@ -6895,14 +6895,13 @@ rm) if [ -z "$FAKE_RM" ]; then echo "$3"; exit; fi
     echo "$FAKE_RM" >&2; case "$0" in */nerdctl) ;; *) exit 1 ;; esac ;;
 esac"#;
 
-// Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
-fn fake_smoke(engine: &str, envs: &[(&str, &str)]) -> (std::process::Output, Vec<String>) {
+// Run `pack --smoke` on `bin` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
+fn fake_smoke(bin: &std::path::Path, engine: &str, envs: &[(&str, &str)]) -> (Output, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
-    let bin = small_program(tmp.path()).expect("checked by the caller");
     let log = tmp.path().join("log");
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--smoke", "--packages", "none", "--runtime", engine])
-        .arg(&bin)
+        .arg(bin)
         .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
         .env("FAKE_LOG", &log)
         .envs(envs.iter().copied())
@@ -6913,13 +6912,19 @@ fn fake_smoke(engine: &str, envs: &[(&str, &str)]) -> (std::process::Output, Vec
 }
 
 // `fake_smoke` for a pack that must pass: the standard error and the logged calls.
-fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String, Vec<String>) {
+fn smoke_with_fake(
+    bin: &std::path::Path,
+    engine: &str,
+    code: &str,
+    started: &str,
+    rm: &str,
+) -> (String, Vec<String>) {
     let envs = [
         ("FAKE_RUN", code),
         ("FAKE_STARTED", started),
         ("FAKE_RM", rm),
     ];
-    let (out, calls) = fake_smoke(engine, &envs);
+    let (out, calls) = fake_smoke(bin, engine, &envs);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{engine} {code} {started}: {stderr}");
     (stderr, calls)
@@ -6929,9 +6934,10 @@ fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String
 // container is removed in every case, by the name that `run` gave it.
 #[test]
 fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
-    if small_fixture().is_none() {
-        return skip_required("no id binary to pack");
-    }
+    let built = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(built.path()) else {
+        return skip_required("no program to pack");
+    };
     // What each engine answered on a real host for a container that ran, and one that did not.
     for (engine, ran, never) in [
         (
@@ -6953,7 +6959,7 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             ("3", ran, false),
         ] {
             let case = format!("{engine} {code} {started:?}");
-            let (stderr, calls) = smoke_with_fake(engine, code, started, "");
+            let (stderr, calls) = smoke_with_fake(&bin, engine, code, started, "");
             assert_eq!(stderr.contains("exited 125"), warns, "{case}: {stderr}");
             assert_eq!(
                 stderr.contains("words of the run"),
@@ -6985,9 +6991,10 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
 // its daemon is gone. Only a clear answer that the container never started fails the pack.
 #[test]
 fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
-    if small_fixture().is_none() {
-        return skip_required("no id binary to pack");
-    }
+    let built = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(built.path()) else {
+        return skip_required("no program to pack");
+    };
     let fatal = "level=fatal msg=\"no users found\"";
     for (engine, says, answer, code, warns) in [
         ("nerdctl", "", "exited|", 0, false),
@@ -7006,7 +7013,7 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
             ("FAKE_SAYS", says),
             ("FAKE_STARTED", answer),
         ];
-        let (out, calls) = fake_smoke(engine, &envs);
+        let (out, calls) = fake_smoke(&bin, engine, &envs);
         let (stdout, stderr) = (
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
@@ -7025,9 +7032,10 @@ fn a_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
 // TASK-816: an engine too old for `--pull=never` still runs the image, and a broken one still fails.
 #[test]
 fn an_engine_too_old_for_pull_never_runs_the_image_without_it() {
-    if small_fixture().is_none() {
-        return skip_required("no id binary to pack");
-    }
+    let built = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(built.path()) else {
+        return skip_required("no program to pack");
+    };
     for (engine, old_code, old) in [
         ("docker", "125", "unknown flag: --pull"),
         (
@@ -7044,7 +7052,7 @@ fn an_engine_too_old_for_pull_never_runs_the_image_without_it() {
                 ("FAKE_OLD", old),
                 ("FAKE_OLD_CODE", old_code),
             ];
-            let (out, calls) = fake_smoke(engine, &envs);
+            let (out, calls) = fake_smoke(&bin, engine, &envs);
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert_eq!(out.status.code(), Some(code), "{engine} {run}: {stderr}");
             assert!(!stderr.contains("--pull"), "{engine} {run}: {stderr}");
@@ -7058,16 +7066,17 @@ fn an_engine_too_old_for_pull_never_runs_the_image_without_it() {
 // TASK-415: a container that stays is named, and one that was never made is no failure.
 #[test]
 fn a_smoke_container_that_is_not_removed_is_named() {
-    if small_fixture().is_none() {
-        return skip_required("no id binary to pack");
-    }
+    let built = tempfile::tempdir().unwrap();
+    let Some(bin) = small_program(built.path()) else {
+        return skip_required("no program to pack");
+    };
     for engine in ["docker", "nerdctl"] {
-        let (stderr, _) = smoke_with_fake(engine, "0", "", "the daemon is busy");
+        let (stderr, _) = smoke_with_fake(&bin, engine, "0", "", "the daemon is busy");
         let fix = format!("Remove it with `{engine} rm -f scratchsmith-smoke-");
         assert!(stderr.contains(&fix), "{stderr}");
         assert!(stderr.contains("the daemon is busy"), "{stderr}");
         for gone in ["Error: No such container: scratchsmith-smoke-1-2", ""] {
-            let (stderr, _) = smoke_with_fake(engine, "0", "", gone);
+            let (stderr, _) = smoke_with_fake(&bin, engine, "0", "", gone);
             assert_eq!(stderr, "", "{engine} {gone:?}");
         }
     }
