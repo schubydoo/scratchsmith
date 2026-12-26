@@ -31,6 +31,7 @@ the new one, as in "since 2.6.0".
     - [A `--sysroot` package lookup or `os-release` past its limit](#sysroot-package-lookup-past-its-limit)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs):
       a directory or link of another user in the place of one that the pack just made
+    - [A target directory that another user changes while `unpack` runs](#a-target-directory-that-another-user-changes-while-unpack-runs)
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
       a search path entry of a musl program that `$ORIGIN` makes too long
@@ -1655,7 +1656,7 @@ entry anyway.
 Now `unpack` refuses a layer with a PAX record that has a wrong length or no `=`, and exits `1`. It
 refuses the layer before it writes any file from it, and the error names the entry. Docker's tar
 reader refuses such a record too. Docker also refuses some that `unpack` still reads, such as a user
-name with a zero byte, or an empty line after the last record.
+name with a zero byte, or an empty line where a record would start.
 
 From 2.0.1 through 2.7.4, `unpack` took each newline as the end of a record. So it refused a layer
 with a newline in the value of a record, which Docker loads. The binary value of the
@@ -1992,6 +1993,23 @@ same way. A layer of 2.6 million files with paths of 100 bytes stays under that 
 
 Through 2.7.1, the limits on paths did not count the names of PAX global headers, and the 64 MiB did
 not count device, FIFO and AUFS file paths.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A target directory that another user changes while `unpack` runs
+
+</summary>
+
+Through 2.7.5, `unpack` could set the mode of an entry on a file or directory that is not from the
+image, if another user of the machine changed the target directory while it ran. Now the mode of a hard
+link goes to the file that it was made from. If another directory, with something in it, takes the place
+of one that `unpack` just made, `unpack` can stop with exit `1`.
+
+Only something else that writes in the target while `unpack` runs can cause this, so no working unpack
+depends on it. Unpack into a directory that other users cannot enter.
 
 </details>
 
