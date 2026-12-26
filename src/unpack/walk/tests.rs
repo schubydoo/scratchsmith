@@ -525,7 +525,8 @@ fn the_walk_refuses_a_lower_symlink_behind_an_own_one() {
     assert!(!tmp.path().join("real/app").exists());
 }
 
-// TASK-466: after ENOSYS or EPERM, the rest of the layer takes the walk without a new try.
+// TASK-466: after ENOSYS or EPERM, the parents of the layer's other entries take the walk without a new
+// try. This layer has no hard link, whose target would try again.
 // Any other error keeps the fast path for each next file (the root-level `a/` tries none).
 #[test]
 fn openat2_is_not_tried_again_after_enosys_or_eperm() {
@@ -552,6 +553,45 @@ fn openat2_is_not_tried_again_after_enosys_or_eperm() {
                 text.as_bytes()
             );
         }
+    }
+}
+
+// Without openat2, `still_absent` opens each directory on its own and gives the same warnings.
+#[test]
+fn the_warnings_about_global_headers_need_no_openat2() {
+    use crate::unpack::fixtures::{ended, pax, raw_entry};
+    use tar::EntryType::{Directory, Regular, Symlink, XGlobalHeader};
+    allow_fast_path();
+    let header = |path: &str| {
+        let (header, body) = pax(&[("path", path)]);
+        raw_entry(XGlobalHeader, "g", header.size().unwrap(), &body)
+    };
+    // In turn: absent at the third part, all there, a link, a file, and absent from the start.
+    let headers = ["a/b/c/d/h", "a/b/h", "link/b/h", "file/b/h", "gone/b/h"];
+    let headers = ended(headers.iter().flat_map(|path| header(path)).collect());
+    let later = tar_shapes(&[
+        ("a/", Directory, ""),
+        ("a/b/", Directory, ""),
+        ("link", Symlink, "a"),
+        ("file", Regular, "1"),
+    ]);
+    for errno in [None, Some(rustix::io::Errno::NOSYS)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        for layer in [&headers, &later] {
+            apply_layer(Cursor::new(layer), tmp.path(), &mut applied).unwrap();
+        }
+        OPENAT2_ERRNO.with(|e| e.set(errno));
+        let warnings = applied.warnings(tmp.path()).map(Iterator::collect);
+        OPENAT2_ERRNO.with(|e| e.set(None));
+        let warnings: Vec<String> = warnings.unwrap();
+        let want = [("a/b/c", "a/b/c/d/h"), ("gone", "gone/b/h")].map(|(dir, name)| {
+            format!(
+                "some container runtimes make the directory \"{dir}\" for PAX global header \
+                 \"{name}\" in a layer; unpack does not"
+            )
+        });
+        assert_eq!(warnings, want, "{errno:?}");
     }
 }
 

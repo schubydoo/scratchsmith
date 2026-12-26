@@ -40,11 +40,12 @@ pub(super) fn chmod_fd(fd: &OwnedFd, mode: u32, shown_path: &Path) -> Result<()>
     })
 }
 
-// Open `rel` under `root` as if `root` were `/`, one component at a time. A symlink is followed
+// Open `rel` under `root` as if `root` were `/`. It gives what the walk gives: a symlink is followed
 // by its text (an absolute one restarts at `root`, and `..` stops there), as the image sees it.
-// Every step opens relative to the directory before it, with O_NOFOLLOW. O_PATH needs only
-// search permission, as `canonicalize` did. Returns the directory and its path in the image;
-// `None` means absent, not a directory, or a symlink loop.
+// `open_dir_in_root_at` tries `open_at_once` first, and the walk opens each part relative to the
+// directory before it, with O_NOFOLLOW. O_PATH needs only search permission, as `canonicalize` did.
+// Returns the directory and its path in the image; `None` means absent, not a directory, or a
+// symlink loop.
 pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>> {
     let fd = open_root(root).with_context(|| opening_in(root, rel))?;
     let root = Root {
@@ -55,9 +56,9 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
 }
 
 // The directory that `walk_in_root_at` finds with `mode`, which makes nothing: `Lookup` or `Strict`.
-// `open_at_once` answers first where every part is a directory. It reads the parts in order, so if it
-// finds one missing, no symlink came before that part, and the walk would stop there too. Any other
-// error is left to the walk, so every refusal stays the walk's.
+// For a path of plain names, `open_at_once` answers first where every part is a directory. It reads
+// the parts in order, so if it finds one missing, no symlink came before that part, and the walk would
+// stop there too. Any other error is left to the walk, so every refusal stays the walk's.
 pub(super) fn open_dir_in_root_at(
     root: Root<'_>,
     rel: &Path,
@@ -84,7 +85,8 @@ pub(super) fn open_dir_in_root_at(
 // the root. That answers what the walk answers when every part is a directory already. If the
 // first part that is no directory is missing, `make_missing` makes the rest. Any other case (a
 // symlink, a file, an old kernel) falls back to the walk, so every refusal stays the walk's
-// (TASK-466). After ENOSYS or EPERM, `fast` is cleared and the rest of the layer takes the walk.
+// (TASK-466). After ENOSYS or EPERM, `fast` is cleared, and the parents of the layer's other entries take
+// the walk. The target of a hard link tries openat2 each time.
 pub(super) fn make_dir_in_root(
     root: Root<'_>,
     rel: &Path,
@@ -117,6 +119,8 @@ pub(super) fn make_dir_in_root(
 fn open_at_once(root: Root<'_>, rel: &Path) -> rustix::io::Result<Walked> {
     // From the parts, as the walk builds it, so `a/./b` gives `/a/b` here too.
     let rel: PathBuf = rel.components().collect();
+    #[cfg(test)]
+    OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
     let dir = match openat2_fails() {
         Some(errno) => Err(errno),
         None => open_beneath(root.fd, &rel),
@@ -166,7 +170,10 @@ pub(super) fn deepest_dir(
         let (at, from) = deepest.map_or((root, 0), |(end, fd)| (fd.as_fd(), end + 1));
         #[cfg(test)]
         count_read(end - from);
-        open_beneath(at, Path::new(OsStr::from_bytes(&path[from..end]))).ok()
+        match openat2_fails() {
+            Some(_) => None,
+            None => open_beneath(at, Path::new(OsStr::from_bytes(&path[from..end]))).ok(),
+        }
     })
 }
 
@@ -271,13 +278,12 @@ thread_local!(static OPENAT2_HITS: std::cell::Cell<usize> = const { std::cell::C
 #[cfg(test)]
 thread_local!(pub(super) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
-// Counts the openat2 attempts, so a test can show which path an entry took.
+// Counts the paths that `open_at_once` tried, so a test can show which path an entry took.
 #[cfg(test)]
 thread_local!(static OPENAT2_TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 #[cfg(test)]
 fn openat2_fails() -> Option<rustix::io::Errno> {
-    OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
     if UNPACK_FORCE_WALK.with(std::cell::Cell::get) {
         // Not ENOENT, which `make_missing` answers.
         return Some(rustix::io::Errno::LOOP);

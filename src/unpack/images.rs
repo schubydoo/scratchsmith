@@ -163,7 +163,7 @@ fn manifest_for(
                 continue;
             }
             // `None`: another manifest named the same config, whose label, if it has one, is in
-            // `seen` and which does not match.
+            // `seen_set` and which does not match.
             let Some(parts) = platform_parts(configs, descriptor, &manifest, &wanted)? else {
                 continue;
             };
