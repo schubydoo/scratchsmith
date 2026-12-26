@@ -5776,6 +5776,226 @@ fn a_nix_database_without_room_in_tmpdir_fails_the_scan_gate() {
     }
 }
 
+// TASK-1003: nothing can be written in `$TMPDIR`, so grype would miss a Nix database without a word.
+#[test]
+fn a_nix_database_with_an_unusable_tmpdir_fails_the_scan_gate() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if rustix::process::geteuid().is_root() {
+        skip_required("root can write in a read-only directory");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let tools = fake_tools(&base, &[("grype", r#"echo '{"matches":[]}'"#)]);
+    std::fs::write(base.join("db"), "x").unwrap();
+    std::fs::create_dir(base.join("read-only")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o555);
+    std::fs::set_permissions(base.join("read-only"), mode).unwrap();
+    let nix = "db:/nix/var/nix/db/db.sqlite";
+    for (run, (tmpdir, add, gate, why)) in [
+        (
+            "missing",
+            nix,
+            "--scan-fail-on=low",
+            "no such file or directory",
+        ),
+        ("read-only", nix, "--scan-fail-on=low", "permission denied"),
+        ("missing", nix, "--scan", ""),
+        ("missing", "db:/var/db.sqlite", "--scan-fail-on=low", ""),
+        (".", nix, "--scan-fail-on=low", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", gate, "--add-file", add])
+            .args(["-o", &format!("out-{run}"), bin])
+            .current_dir(&base)
+            .env("PATH", &tools)
+            .env("TMPDIR", tmpdir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        let code = i32::from(!why.is_empty());
+        assert_eq!(out.status.code(), Some(code), "{run}: {said}");
+        if code == 1 {
+            let want = format!(
+                "this pack: grype cannot write its copy of the Nix database \
+                 /nix/var/nix/db/db.sqlite in {tmpdir} ({why}), so the scan would miss its packages. \
+                 Set TMPDIR to a writable directory"
+            );
+            assert!(said.contains(&want), "{run}: {said}");
+        }
+    }
+}
+
+// TASK-1003: a quota can fill up while the scan runs, and grype logs no error for a Nix database. The fake
+// finds its packages only when `$FINDS` says so: `again` is the second try, with the database alone and at
+// its own path, which the user's configuration can leave out.
+#[test]
+fn a_nix_database_that_a_tool_lost_during_the_run_fails_the_scan_gate() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let tool = r#"tree=${1#dir:}; n=0; lost=
+if [ "$(ls "$tree")" = "${AT%%/*}" ]; then
+  echo "$*" >> "$ASKED"; cmp "$tree/$AT" "$DB" >&2 || exit 9
+  [ "$FINDS" != again ] || n=3
+  [ "$FINDS" != fails ] || { echo 'no way' >&2; exit 1; }
+  lost="[0000] TRACE error=write $TMPDIR/syft-1/archive-a.jar: disk quota exceeded location=/a.jar"
+  [ "$FINDS" != loses ] || echo "$lost" >&2
+elif [ "$FINDS" = first ]; then n=3; fi
+echo "[0000] DEBUG discovered $n packages cataloger=nix-cataloger from=syft" >&2
+[ -z "$lost" ] || [ "$FINDS" != loses-last ] || echo "$lost" >&2
+for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
+echo '{"matches":[]}'"#;
+    let old = format!("case \"$*\" in *--from*) echo no >&2; exit 1;; esac\n{tool}");
+    let tools = fake_tools(&base, &[("syft", tool), ("grype", tool)]);
+    std::fs::create_dir(base.join("old")).unwrap();
+    let old_tools = fake_tools(&base.join("old"), &[("grype", &old)]);
+    std::fs::write(base.join("db"), "a database").unwrap();
+    let nix = "db:/nix/var/nix/db/db.sqlite";
+    let deep = "db:/a/nix/var/nix/db/db.sqlite";
+    let lost = "found no package in a Nix database of the image, but a second try did, so the";
+    let empty =
+        "found no package in a Nix database of the image, which can be empty, damaged or left out";
+    let failed = "a Nix database of the image, and a second try failed, so the";
+    let loses = "and a second try could not unpack or copy a file of the image in";
+    let gate = "--scan-fail-on=low";
+    for (run, (path, flag, add, finds, asked, code, want)) in [
+        (&tools, gate, nix, "first", 0, 0, ""),
+        (&tools, gate, nix, "again", 1, 1, lost),
+        (&old_tools, gate, nix, "again", 1, 1, lost),
+        (&tools, gate, nix, "never", 1, 0, empty),
+        (&tools, "--scan", nix, "again", 1, 0, lost),
+        (&tools, "--sbom", nix, "again", 1, 0, lost),
+        (&tools, gate, "db:/var/db", "again", 0, 0, ""),
+        (&tools, gate, deep, "again", 1, 1, lost),
+        (&tools, gate, nix, "fails", 1, 1, failed),
+        (&tools, "--sbom", nix, "fails", 1, 0, failed),
+        (&tools, gate, nix, "loses", 1, 1, loses),
+        (&tools, gate, nix, "loses-last", 1, 1, loses),
+        (&tools, "--scan", nix, "loses-last", 1, 0, loses),
+        (&tools, "--sbom", nix, "loses", 1, 0, loses),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let log = base.join(format!("asked-{run}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", flag, "--add-file", add])
+            .args(["-o", &format!("out-{run}"), bin])
+            .current_dir(&base)
+            .env("PATH", path)
+            .env("TMPDIR", &base)
+            .env("FINDS", finds)
+            .env("DB", base.join("db"))
+            .env("AT", add.strip_prefix("db:/").unwrap())
+            .env("ASKED", &log)
+            .output()
+            .unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{run}: {said}");
+        let lines = std::fs::read_to_string(log).map_or(0, |log| log.lines().count());
+        // A grype that fails gets the arguments for an old one too.
+        let again = usize::from(finds == "fails" && flag == gate);
+        assert_eq!(lines, asked + again, "{run}: {said}");
+        assert_eq!(said.contains("no way"), finds == "fails", "{run}: {said}");
+        assert!(said.contains(want), "{run}: {said}");
+        let warned = said.contains("Nix database");
+        assert_eq!(warned, !want.is_empty(), "{run}: {said}");
+        if flag == "--sbom" {
+            assert_eq!(
+                std::fs::read_to_string(base.join("sbom.json")).unwrap(),
+                "{}\n"
+            );
+        }
+    }
+}
+
+// The pack stages in the output directory, on another file system than `$TMPDIR`, so the database cannot be
+// linked there. The room is enough for one copy, and it must be left to the tool.
+#[test]
+fn a_second_look_at_a_nix_database_leaves_its_room_to_the_tool() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("db"), vec![1; 6 << 20]).unwrap();
+    std::fs::write(tmp.path().join("more"), vec![1; 12 << 20]).unwrap();
+    let grype = r#"n=0
+if [ -e ../ran ]; then cp "$1/nix/var/nix/db/db.sqlite" "$TMPDIR/copy" && n=3; fi
+: > ../ran
+echo "[0000] DEBUG discovered $n packages cataloger=nix-cataloger from=syft" >&2
+echo '{"matches":[]}'"#;
+    let dir = tmp.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    let path = fake_tools(&dir, &[("grype", grype)]);
+    let pack = r#""$0" pack -n -o out --packages none --scan-fail-on=low \
+        --add-file ../db:/nix/var/nix/db/db.sqlite --add-file ../more:/more "$1""#;
+    let Some(out) = with_small_tmpdir(&dir, "10m", &path, pack, bin) else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("but a second try did"), "{said}");
+}
+
+// TASK-1020 and TASK-1003: an entry that comes into the project while a tool runs there can change what it
+// reads. The arguments for an old grype also let an entry take the place of the tree.
+#[test]
+fn an_entry_that_comes_while_grype_runs_is_told_and_fails_the_gate() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let old = r#"case "$*" in *--from*) echo 'unknown flag: --from' >&2; exit 1;; esac"#;
+    let replace = r#"mkdir -p "${1%/*}"; echo '{"matches":[]}' > "$1""#;
+    let configure = "echo 'ignore: []' > .grype.yaml";
+    let other = "mkdir -p .grype-db; : > dir:";
+    let gate = "--scan-fail-on=low";
+    for (run, (start, plant, flag, code, told)) in [
+        (old, replace, gate, 1, true),
+        (old, configure, gate, 1, true),
+        (old, configure, "--scan", 0, true),
+        (old, other, gate, 0, false),
+        ("", configure, gate, 1, true),
+        ("", configure, "--scan", 0, true),
+        ("", replace, gate, 0, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = base.join(run.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let grype = format!("{start}\n{plant}\necho '{{\"matches\":[]}}'");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", flag, "-o", "out", bin])
+            .current_dir(&dir)
+            .env(
+                "PATH",
+                fake_tools(&base.join(format!("t{run}")), &[("grype", &grype)]),
+            )
+            .env_remove("GRYPE_CONFIG")
+            .output()
+            .unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{run}: {said}");
+        let want = "while grype ran, an entry came into the directory of the pack";
+        assert_eq!(said.contains(want), told, "{run}: {said}");
+    }
+}
+
 // TASK-922: a grype without `--from` gets `dir:/tree`, which it opens as a file first. With a named
 // configuration it starts in the project, and the path of the tree is known if the pack stages in the
 // output directory.
