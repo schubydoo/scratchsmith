@@ -15,8 +15,10 @@ name: Push auth smoke (live GHCR)
 # never run unattended. It targets a dedicated throwaway package (`<repo>-authtest`) with
 # FIXED tags, kept separate from the real `scratchsmith` package. GITHUB_TOKEN can neither delete
 # a package nor reliably make it private, so the cleanup job deletes the whole throwaway package
-# using a separate PAT secret, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT with
-# delete:packages). Without that secret the cleanup job warns and skips, and the package must be
+# using a separate PAT, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT with delete:packages). It is
+# a secret of the environment ghcr-cleanup, whose branch policy allows main only, so a run from
+# another branch cannot start the cleanup job. The push job refuses such a run first, so it leaves
+# no package behind. Without the secret the cleanup job warns and skips, and the package must be
 # deleted by hand. The `keep_package` input skips cleanup on purpose, so the signed
 # image stays up for manual `cosign verify` checks; delete it by hand afterwards.
 
@@ -53,6 +55,14 @@ jobs:
       packages: write # push the image to GHCR
       id-token: write # cosign keyless signing (OIDC)
     steps:
+      - name: Require the branch main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Start this workflow from main, not '$REF': the cleanup job runs only there."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -91,7 +101,7 @@ jobs:
           docker pull "$PUSH_REF"
           docker run --rm "$PUSH_REF"
       # Prove the signature scratchsmith created actually verifies. Identity is this
-      # workflow via keyless OIDC; the regexp is ref-agnostic so it holds on any branch/tag.
+      # workflow via keyless OIDC; the regexp leaves the ref open.
       - name: Verify the signature with cosign
         run: |
           set -euo pipefail
@@ -232,13 +242,14 @@ jobs:
         run: echo "::notice::keep_package is set, so cleanup was skipped. If this run pushed $PUSH_REF or $GO_REF, they stay in GHCR. Delete the package by hand when done."
 
   # Delete the throwaway package so it doesn't linger (public) in the namespace. Runs even if the
-  # job above failed. GITHUB_TOKEN can't delete packages, so this uses a separate PAT secret;
-  # without it, warn and skip rather than fail the run. `keep_package` skips it. A job of its own,
-  # so that no tool which the job above downloads or builds runs beside that secret.
+  # job above failed. GITHUB_TOKEN can't delete packages, so this uses a separate PAT, a secret
+  # of the environment; without it, warn and skip rather than fail the run. `keep_package` skips it.
+  # A job of its own, so that no tool which the job above downloads or builds runs beside that secret.
   cleanup:
     name: delete the throwaway package
     needs: push-ghcr
-    if: always() && !inputs.keep_package
+    if: always() && !inputs.keep_package && github.ref == 'refs/heads/main'
+    environment: ghcr-cleanup
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
@@ -250,7 +261,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${CLEANUP_TOKEN:-}" ]; then
-            echo "::warning::GHCR_CLEANUP_TOKEN not set — leaving package '$PACKAGE'. Delete it by hand, or add the secret (a PAT with delete:packages) so future runs self-clean."
+            echo "::warning::GHCR_CLEANUP_TOKEN not set — leaving package '$PACKAGE'. Delete it by hand, or add the secret (a PAT with delete:packages) to the environment ghcr-cleanup so future runs self-clean."
             exit 0
           fi
           # One dedicated package for this test, so delete the whole thing (not a single version).
