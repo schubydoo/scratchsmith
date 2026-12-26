@@ -606,10 +606,10 @@ fn global_names_two_ways<'a>(
 //   that only get a warning.
 // Also returned are the count of `entries_two_ways` and the markers to honor. The others lie beneath a
 // link or file that this layer replaces before them. They delete nothing, and the link is still there
-// when the markers are honored, so to honor one would delete what the link leads to. Such a marker is
-// refused if a directory that matters to it has no entry of its own, or an entry goes through a link
-// of the layer: one runtime then deletes a file of this layer that another keeps. No tool that
-// writes a directory tree as a layer leaves out a directory.
+// when the markers are honored, so to honor one would delete what the link leads to. A marker beneath
+// such a link is refused if its directory, or one beneath it, has no entry before what lies in it, or
+// an entry goes through a file or link of the layer: one runtime can then delete a file of this layer
+// that another keeps. We know of no tool that leaves out a directory when it writes a tree as a layer.
 pub(super) fn read_paths_two_ways<'a>(
     dest: &'a Path,
     scan: &'a LayerScan,
@@ -714,7 +714,7 @@ fn marker_two_ways<'a>(
         if matches!(below, Lower::Link | Lower::Other)
             && held.here().is_some_and(|e| e.first < before)
         {
-            replaced = Some(part);
+            replaced = Some((part, below));
         } else if below == Lower::Link {
             bail!(
                 "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
@@ -724,16 +724,21 @@ fn marker_two_ways<'a>(
             );
         }
     }
-    let Some(part) = replaced else {
+    let Some((part, below)) = replaced else {
         return Ok(true);
     };
     // `held` is now at the marker's own directory.
     let whole = held.here().is_some_and(|e| e.first < before && !e.gaps);
     if !whole || entries.through_link {
+        // Beneath a lower file is nothing to delete, and no link that could lead elsewhere. The layer
+        // unpacked before, so it still does.
+        if below == Lower::Other {
+            return Ok(true);
+        }
         bail!(
             "refusing whiteout {}: the same layer replaces {} with a directory, but has no earlier \
-             entry for each directory there, or has an entry beneath a link of its own, so \
-             container runtimes can place it another way",
+             entry for each directory there, or has an entry beneath a file or link of its own, \
+             so container runtimes can place it another way",
             shown_marker(),
             shown(part.display(), SHOWN_MAX)
         );

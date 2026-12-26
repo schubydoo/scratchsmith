@@ -896,21 +896,17 @@ fn a_marker_in_a_replaced_directory_that_lacks_an_entry_refuses_the_layer() {
             ],
         ),
     ] {
-        for lower in [("var/run", Some(Symlink), 0o777, "/run"), file("var/run")] {
-            let tmp = tempfile::tempdir().unwrap();
-            let dest = tmp.path();
-            let first = tar_entries(&[file("run/old.pid"), lower]);
-            apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
-            let before = tree_of(dest);
-            let layer = tar_entries(&layer);
-            match apply_layer(Cursor::new(&layer), dest, &mut Applied::default()) {
-                Ok(_) => unpacked.push(case),
-                Err(err) => {
-                    let err = format!("{err:#}");
-                    let why = err.contains("entry for each directory there");
-                    assert!(why, "{case}: {err}");
-                    assert_eq!(tree_of(dest), before, "{case}");
-                }
+        let tmp = lower_var_run_link();
+        let dest = tmp.path();
+        let before = tree_of(dest);
+        let layer = tar_entries(&layer);
+        match apply_layer(Cursor::new(&layer), dest, &mut Applied::default()) {
+            Ok(_) => unpacked.push(case),
+            Err(err) => {
+                let err = format!("{err:#}");
+                let why = err.contains("entry for each directory there");
+                assert!(why, "{case}: {err}");
+                assert_eq!(tree_of(dest), before, "{case}");
             }
         }
     }
@@ -930,6 +926,83 @@ fn a_marker_in_a_replaced_directory_that_lacks_an_entry_refuses_the_layer() {
     apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
     assert!(tmp.path().join("var/run/a/b/f").is_file());
     assert!(tmp.path().join("run/old.pid").is_file());
+}
+
+// Such a layer over a lower file has always unpacked, unless the marker is in the very directory that
+// replaces the file.
+#[test]
+fn a_marker_in_a_replaced_file_that_lacks_an_entry_deletes_nothing() {
+    use tar::EntryType::{Directory, Symlink};
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    let link = |path, to| (path, Some(Symlink), 0o777, to);
+    let cleared = |rest: &[_]| {
+        let first = [dir("var/"), file("var/.wh..wh..opq"), dir("var/run/")];
+        [&first[..], rest].concat()
+    };
+    let mut refused = Vec::new();
+    for (layer, want) in [
+        (
+            vec![dir("var/run/"), file("var/run/c/.wh..wh..opq")],
+            &["var/", "var/run/"][..],
+        ),
+        (
+            vec![dir("var/run/"), file("var/run/c/.wh.f"), dir("var/run/c/")],
+            &["var/", "var/run/", "var/run/c/"],
+        ),
+        (
+            vec![
+                dir("var/run/"),
+                dir("var/run/c/"),
+                file("var/run/c/.wh..wh..opq"),
+                file("var/run/c/i/f"),
+            ],
+            &[
+                "var/",
+                "var/run/",
+                "var/run/c/",
+                "var/run/c/i/",
+                "var/run/c/i/f",
+            ],
+        ),
+        (
+            vec![
+                dir("var/run/"),
+                dir("var/run/c/"),
+                file("var/run/c/.wh.x"),
+                link("z", "d"),
+                file("z/g"),
+            ],
+            &["d/g", "var/", "var/run/", "var/run/c/", "z -> d"],
+        ),
+        (
+            cleared(&[file("var/run/.wh..wh..opq"), file("var/run/i/f")]),
+            &["var/", "var/run/", "var/run/i/", "var/run/i/f"],
+        ),
+        (
+            cleared(&[file("var/run/.wh.q"), file("var/run/i/f")]),
+            &["var/", "var/run/", "var/run/i/", "var/run/i/f"],
+        ),
+        (
+            cleared(&[file("var/run/.wh..wh..opq"), link("z", "/d"), file("z/g")]),
+            &["d/g", "var/", "var/run/", "z -> /d"],
+        ),
+        (
+            cleared(&[file("var/run/.wh.q"), link("z", "/d"), file("z/g")]),
+            &["d/g", "var/", "var/run/", "z -> /d"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        let first = tar_entries(&[dir("d/"), file("d/f"), file("var/run")]);
+        apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
+        let layer = tar_entries(&layer);
+        match apply_layer(Cursor::new(&layer), dest, &mut Applied::default()) {
+            Ok(_) => assert_eq!(tree_of(dest), [&["d/", "d/f"][..], want].concat()),
+            Err(err) => refused.push(format!("{err:#}")),
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
 }
 
 // A runtime that applies a layer file by file deletes through the link that is still there.
