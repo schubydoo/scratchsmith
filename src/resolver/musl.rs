@@ -298,6 +298,8 @@ struct Names {
     hasher: RandomState,
     // The hash of each name with the index of its directory, sorted.
     listed: Vec<(u64, usize)>,
+    // For the index of a directory, those of its other paths.
+    others: HashMap<usize, Vec<usize>>,
     // The directories that cannot be listed. A file in one can still open.
     unlisted: Vec<usize>,
 }
@@ -338,7 +340,8 @@ impl<P: Copy> Dirs<P> {
         }
     }
 
-    // The first place that has `name`, and the path of it there.
+    // The first place that has `name`, and the path of it there. After the listing, a name must match
+    // byte for byte, so a file system that ignores case can give another result.
     fn find(
         &self,
         root: &Path,
@@ -361,6 +364,8 @@ impl<P: Copy> Dirs<P> {
         let from = names.listed.partition_point(|(h, _)| *h < hash);
         let listed = names.listed[from..].iter().take_while(|(h, _)| *h == hash);
         let mut places: Vec<_> = listed.map(|(_, i)| *i).collect();
+        let others = places.iter().filter_map(|i| names.others.get(i));
+        places.extend(others.flatten().copied().collect::<Vec<_>>());
         places.extend(&names.unlisted);
         places.sort_unstable();
         places.into_iter().find_map(|i| look(self.places[i]))
@@ -369,20 +374,36 @@ impl<P: Copy> Dirs<P> {
     fn list(&self, root: &Path, dir_of: impl Fn(P) -> Option<PathBuf>) -> Names {
         let hasher = RandomState::new();
         let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
+        let (mut first, mut others) = (HashMap::new(), HashMap::<_, Vec<_>>::new());
         for (i, place) in self.places.iter().enumerate() {
-            let names = dir_of(*place).and_then(|dir| names_in(root, &dir));
-            match names {
-                Some(names) => {
-                    let names = names.iter();
-                    listed.extend(names.map(|name| (hasher.hash_one(name.as_slice()), i)));
-                }
-                None => unlisted.push(i),
+            let Some(dir) = dir_of(*place).and_then(|dir| open_dir(root, &dir)) else {
+                unlisted.push(i);
+                continue;
+            };
+            let id = dir.metadata().ok().map(|meta| id_of(&meta));
+            if let Some(before) = id.and_then(|id| first.get(&id)) {
+                others.entry(*before).or_default().push(i);
+                continue;
+            }
+            let start = listed.len();
+            let read = rustix::fs::Dir::new(dir).and_then(|mut names| {
+                names.try_for_each(|name| {
+                    listed.push((hasher.hash_one(name?.file_name().to_bytes()), i));
+                    Ok(())
+                })
+            });
+            if read.is_err() {
+                listed.truncate(start);
+                unlisted.push(i);
+            } else if let Some(id) = id {
+                first.insert(id, i);
             }
         }
         listed.sort_unstable();
         Names {
             hasher,
             listed,
+            others,
             unlisted,
         }
     }
@@ -670,14 +691,12 @@ fn found_dir(root: &Path, dir: &Path) -> FoundDir {
     }
 }
 
-// The names in the directory `dir`, opened as a file in the root is.
-fn names_in(root: &Path, dir: &Path) -> Option<Vec<Vec<u8>>> {
-    use rustix::fs::{Dir, Mode, OFlags};
+// The directory `dir`, to list, opened as a file in the root is.
+fn open_dir(root: &Path, dir: &Path) -> Option<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let host = |path: &Path| Ok(rustix::fs::open(path, flags, Mode::empty())?.into());
-    let dir = Dir::new(open_flags_in(root, dir, flags, host).ok()?).ok()?;
-    dir.map(|entry| Some(entry.ok()?.file_name().to_bytes().to_vec()))
-        .collect()
+    open_flags_in(root, dir, flags, host).ok()
 }
 
 // The `$` token at the start of `text`, for a note: `${...}` through its brace, else `$` and the
@@ -949,13 +968,7 @@ pub(super) fn resolve_musl(
         .collect();
     let host = |i: usize| Some(system[i].0.clone());
     let system_dirs = Dirs::new(sysroot.root.path(), 0..system.len(), host);
-    let mut defaults: Vec<PathBuf> = Vec::new();
-    for (_, image) in &system {
-        let is_default = MUSL_DEFAULT_DIRS.iter().any(|dir| Path::new(dir) == image);
-        if is_default && !defaults.contains(image) {
-            defaults.push(image.clone());
-        }
-    }
+    let listed = system.iter().map(|(_, image)| image.clone()).collect();
     let search = MuslSearch {
         path_file,
         system_dirs: Vec::new(),
@@ -987,7 +1000,7 @@ pub(super) fn resolve_musl(
         loader,
         system,
         system_dirs,
-        defaults,
+        listed,
         resolution,
         search,
         loaded,
@@ -1020,6 +1033,15 @@ struct Misfit {
     advice: String,
 }
 
+// A warning of `opened_in`, held until the walk ends.
+struct Misread {
+    // The directories that have the library, as the image names them.
+    dirs: Vec<PathBuf>,
+    // The longest one that musl opens the library in.
+    max: usize,
+    warning: String,
+}
+
 // The musl walk: what it reads against, and what it has found so far.
 struct MuslWalk<'a> {
     sysroot: &'a Sysroot,
@@ -1034,8 +1056,8 @@ struct MuslWalk<'a> {
     system: Vec<(PathBuf, PathBuf)>,
     // Those that exist, by index.
     system_dirs: Dirs<usize>,
-    // Those that are musl's defaults, as the image names them.
-    defaults: Vec<PathBuf>,
+    // Each as the image names it.
+    listed: HashSet<PathBuf>,
     resolution: Resolution,
     search: MuslSearch,
     // `loaded`, `visited` and `taken` are as in `GlibcWalk`, but `visited` holds the loader too.
@@ -1046,8 +1068,7 @@ struct MuslWalk<'a> {
     libc_copies: HashSet<PathBuf>,
     // In the order the walk first took them.
     misfits: Vec<Misfit>,
-    // The warnings of `opened_in`.
-    misread: Vec<String>,
+    misread: Vec<Misread>,
     // As in `MuslStart`.
     dlopened: bool,
     order: Order,
@@ -1357,10 +1378,12 @@ impl<'a> MuslWalk<'a> {
                 long.get_or_insert(text);
             }
         }
-        // The image can lack every other system dir.
-        let mut defaults = self.defaults.iter();
-        if let Some(default) = defaults.find(|default| dirs.contains(&default.as_path())) {
-            return default.clone();
+        let system = dirs.iter().filter_map(|dir| self.listed.get(*dir));
+        let system: Vec<_> = system.filter(|dir| fits(dir)).collect();
+        // The image can lack every other system dir, which only `finish` knows.
+        let is_default = |dir: &Path| MUSL_DEFAULT_DIRS.iter().any(|d| Path::new(d) == dir);
+        if let Some(default) = system.iter().find(|dir| is_default(dir)) {
+            return (*default).clone();
         }
         let (how, reads, fix) = if long.is_some() {
             (
@@ -1400,8 +1423,15 @@ impl<'a> MuslWalk<'a> {
             escape_for_display(name),
             printable(dir),
         );
-        push_unique(&mut self.misread, warning);
-        long.unwrap_or_else(|| in_chroot(root, dir))
+        let opened = system.first().map(|dir| (*dir).clone()).or(long);
+        if !self.misread.iter().any(|held| held.warning == warning) {
+            self.misread.push(Misread {
+                dirs: dirs.into_iter().map(Path::to_path_buf).collect(),
+                max,
+                warning,
+            });
+        }
+        opened.unwrap_or_else(|| in_chroot(root, dir))
     }
 
     fn note_miss(&mut self, object: &MuslObject, declared: bool, name: &str) {
@@ -1601,7 +1631,14 @@ impl<'a> MuslWalk<'a> {
     fn finish(mut self) -> (Resolution, MuslLoaded) {
         // Nothing else in this walk writes them.
         self.resolution.arch_warnings = self.arch_warnings();
-        self.resolution.arch_warnings.append(&mut self.misread);
+        // The image's path file lists the system dirs that the walk used, so musl searches them.
+        let is_found = |held: &Misread| {
+            let mut dirs = self.search.system_dirs.iter();
+            dirs.any(|dir| dir.as_os_str().len() <= held.max && held.dirs.contains(dir))
+        };
+        let misread = self.misread.iter().filter(|held| !is_found(held));
+        let warnings = misread.map(|held| held.warning.clone());
+        self.resolution.arch_warnings.extend(warnings);
         self.resolution.musl = Some(self.search);
         (self.resolution, self.loaded)
     }

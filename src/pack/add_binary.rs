@@ -492,7 +492,10 @@ impl<'a> Openers<'a> {
         } else {
             (resolver::resolve_start(file, self.sysroot, &[]), packed)
         };
-        if kind == Kind::Program || file.object.info.needed.is_empty() {
+        let is_complete = first.as_ref().is_ok_and(found_all);
+        // A file that starts must start, as before.
+        let must_start = kind == Kind::Both && !is_complete;
+        if kind == Kind::Program || must_start || file.object.info.needed.is_empty() {
             return first;
         }
         let others = packed.iter().chain(added).filter(|p| p.added != Some(i));
@@ -502,7 +505,7 @@ impl<'a> Openers<'a> {
         let usable = others.iter().filter(|walk| walk.arch_warnings.is_empty());
         let mut usable = usable.filter_map(|walk| accept(walk.clone()).ok());
         match first {
-            Ok(first) if found_all(&first) => Ok(join(first, usable)),
+            Ok(first) if is_complete => Ok(join(first, usable)),
             // The pack fails without another walk.
             first => match usable.next() {
                 Some(walk) => Ok(join(walk, usable)),

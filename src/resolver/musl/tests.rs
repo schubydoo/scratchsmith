@@ -1027,6 +1027,52 @@ fn a_library_behind_an_entry_that_is_too_long_for_musl_warns() {
     check(&exe, "/no", false);
 }
 
+// The path file of the image lists a system directory that the walk used, so musl finds the library
+// there although its entry is too long. That is known only when the walk ends.
+#[test]
+fn a_long_entry_for_a_system_directory_that_the_image_lists_does_not_warn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let exe = setup(root);
+    let dir = root.join("opt/lib");
+    let (found, above) = (dir.join("liba.so"), root.join("app/libb.so"));
+    for file in [
+        &found,
+        &above,
+        &dir.join("libz.so"),
+        &dir.join("sub/libd.so"),
+    ] {
+        touch(file);
+    }
+    fs::create_dir_all(root.join("etc")).unwrap();
+    fs::write(root.join("etc/ld-musl-x86_64.path"), "/opt/lib\n").unwrap();
+    let alias = format!("/opt/lib{}", "/.".repeat(300));
+    let walk = |needed: &[&str]| {
+        let infos = HashMap::from([
+            (exe.clone(), bin(needed, &[], &["$ORIGIN"])),
+            (above.clone(), elf(&["liba.so"], &[], &[&alias], None)),
+            (
+                found.clone(),
+                elf(&["libd.so"], &[], &["$ORIGIN/sub"], None),
+            ),
+        ]);
+        let res = resolve(&exe, root, infos);
+        assert!(res.missing.is_empty(), "{:?}", res.missing);
+        res
+    };
+    let res = walk(&["libb.so"]);
+    let [warning] = &res.arch_warnings[..] else {
+        panic!("{:?}", res.arch_warnings);
+    };
+    assert!(warning.contains("needs `liba.so`"), "{warning}");
+    assert_eq!(res.musl.unwrap().system_dirs, [""; 0].map(PathBuf::from));
+    for needed in [["libb.so", "libz.so"], ["libz.so", "libb.so"]] {
+        let res = walk(&needed);
+        assert_eq!(res.arch_warnings, [""; 0], "{needed:?}");
+        assert_eq!(res.musl.unwrap().system_dirs, [PathBuf::from("/opt/lib")]);
+    }
+}
+
 // TASK-982. The list of the names in the directories gives what a lookup in each one gives.
 #[test]
 fn the_names_of_many_directories_give_the_same_first_one() {
@@ -1043,14 +1089,18 @@ fn the_names_of_many_directories_give_the_same_first_one() {
         // It opens the names in it, and lists none.
         let closed = root.join("closed");
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o300)).unwrap();
-        let raw = "/no:/a:/a/.:/closed:/b:/link:/c:/c/deep:/a/x:/";
+        // The long path of `/b` can be too long for a name, so its other path stays too.
+        let long = format!("/c{}/../b", "/.".repeat(1925));
+        let entries = [
+            "/no", "/a", "/a/.", "/closed", &long, "/b", "/link", "/c", "/c/deep", "/a/x", "/",
+        ];
         for root in [root.as_path(), Path::new("/")] {
-            let raw = if is_host(root) {
-                raw.replace('/', &format!("{}/", tmp.path().join("sr").display()))
-                    .replace("//", "/")
+            let at = if is_host(root) {
+                canonical(tmp.path()).join("sr").display().to_string()
             } else {
-                raw.to_owned()
+                String::new()
             };
+            let raw = entries.map(|entry| at.clone() + entry).join(":");
             let (looks, lists) = (
                 OwnPath::new(&raw, root, root, root),
                 OwnPath::new(&raw, root, root, root),
@@ -1065,15 +1115,16 @@ fn the_names_of_many_directories_give_the_same_first_one() {
                 assert_eq!(found(&lists), plain, "{how}: {name}");
             }
             assert!(looks.dirs.get().unwrap().names.get().is_none());
-            assert!(lists.dirs.get().unwrap().names.get().is_some());
+            let names = lists.dirs.get().unwrap().names.get().unwrap();
+            assert!(!names.others.is_empty(), "{how}");
         }
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     });
 }
 
-// TASK-982. The lookups of a walk grow with the entries and with the names, not with their product.
+// TASK-982. A very long search path does not hold up the walk.
 #[test]
-fn many_entries_and_many_names_are_searched_in_little_time() {
+fn a_very_long_search_path_is_searched_in_little_time() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &canonical(tmp.path());
     let exe = setup(root);
@@ -1102,7 +1153,7 @@ fn many_entries_and_many_names_are_searched_in_little_time() {
         let res = resolve(&exe, root, infos);
         assert_eq!(res.missing.len(), 999, "{shape}");
         assert_eq!(path_of(&res, "l7.so"), root.join("app/last/l7.so"));
-        // About a second in a debug build. A lookup of each name in each directory takes a minute.
+        // About a second in a debug build.
         assert!(started.elapsed().as_secs() < 20, "{shape}");
     }
 }

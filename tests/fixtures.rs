@@ -2626,6 +2626,59 @@ fn an_added_musl_library_gets_what_each_program_leads_it_to() {
     assert_eq!(packed, ran(1));
 }
 
+// A library that names a loader must also find all that it needs as a program, whatever a program that
+// opens it finds.
+#[test]
+fn an_added_musl_library_that_starts_must_find_its_libraries_alone() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::write(at("dep.c"), "int dep(void){return 1;}").unwrap();
+    std::fs::write(
+        at("both.c"),
+        "const char i[] __attribute__((section(\".interp\")))=\"/lib/ld-musl-x86_64.so.1\";\
+         int dep(void);int both(void){return dep();}",
+    )
+    .unwrap();
+    std::fs::write(at("main.c"), "int main(void){return 0;}").unwrap();
+    for sub in ["own", "alone"] {
+        std::fs::create_dir(at(sub)).unwrap();
+        let lib = at(&format!("{sub}/libdep.so"));
+        let soname = "-Wl,-soname,libdep.so";
+        musl_gcc(&["-shared", "-fPIC", soname, "-o", &lib, &at("dep.c")]);
+    }
+    let rpath = |sub: &str| format!("-Wl,-rpath,{}", at(sub));
+    let app = at("app");
+    musl_gcc(&["-o", &app, &at("main.c"), &rpath("own")]);
+    let pack = |sub: &str| {
+        let (both, dep) = (at("both.so"), at("own/libdep.so"));
+        let (source, rpath) = (at("both.c"), rpath(sub));
+        musl_gcc(&["-shared", "-fPIC", "-o", &both, &source, &dep, &rpath]);
+        let info = read_elf_info(Path::new(&both)).unwrap();
+        assert!(info.is_musl() && !info.pie, "{info:?}");
+        let rootfs = dir.join(format!("rootfs-{sub}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .arg(&rootfs)
+            .args(["--add-binary", &both, &app])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let lib = rootfs.join(&at(sub)[1..]).join("libdep.so");
+        (out.status.code(), stderr, lib.exists())
+    };
+    let (code, stderr, ..) = pack("no");
+    assert_eq!(code, Some(1), "{stderr}");
+    let missing = "unresolved dependencies: \"libdep.so\"";
+    assert!(stderr.contains(missing), "{stderr}");
+    let (code, stderr, has_own) = pack("alone");
+    assert_eq!((code, has_own), (Some(0), true), "{stderr}");
+}
+
 // TASK-705: the other direction. A musl library needs `libc.so`, which on a glibc host is a linker
 // script or missing, so the resolver's own error names neither libc.
 #[test]
