@@ -27,7 +27,8 @@ impl Drop for PrivateDir {
     }
 }
 
-fn remove(dir: &Path) -> std::io::Result<()> {
+/// Remove `dir` and all in it, as a drop of its [`PrivateDir`] does.
+pub(crate) fn remove(dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.raw_os_error() == Some(rustix::io::Errno::MFILE.raw_os_error()) => {
             crate::unpack::remove_deep(dir).map_err(|e| std::io::Error::other(format!("{e:#}")))
@@ -95,21 +96,26 @@ mod tests {
             },
         )
         .unwrap();
-        for close in [false, true] {
-            let dir = private_tempdir_in(outside.path(), ".tmp").unwrap();
-            let path = dir.path().to_path_buf();
+        for how in ["drop", "close", "drop at signal"] {
+            let make = || private_tempdir_in(outside.path(), ".tmp");
+            let (mut dir, mut at_signal) = (None, None);
+            let path = if how == "drop at signal" {
+                let made = at_signal.insert(crate::proc::DirAtSignal::new(make).unwrap());
+                made.path().to_path_buf()
+            } else {
+                dir.insert(make().unwrap()).path().to_path_buf()
+            };
             let deep = path.join("d/".repeat(200));
             fs::create_dir_all(&deep).unwrap();
             fs::write(deep.join("f"), "x").unwrap();
             std::os::unix::fs::symlink(outside.path(), deep.join("link")).unwrap();
             let e = fs::remove_dir_all(&path).unwrap_err();
             assert_eq!(e.raw_os_error(), Some(24), "the tree is not too deep: {e}");
-            if close {
-                dir.close().unwrap();
-            } else {
-                drop(dir);
+            match dir {
+                Some(dir) if how == "close" => dir.close().unwrap(),
+                dir => drop((dir, at_signal)),
             }
-            assert!(!path.exists(), "close: {close}");
+            assert!(!path.exists(), "{how}");
             assert!(outside.path().join("keep").exists());
         }
     }

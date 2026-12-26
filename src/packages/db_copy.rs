@@ -79,13 +79,13 @@ impl std::fmt::Display for NoPlace {
     }
 }
 
-/// The copy, removed when this is dropped.
+/// The copy, removed when this is dropped, or when a signal ends scratchsmith.
 #[derive(Debug)]
 pub(super) struct DbCopy {
     root: PathBuf,
     // The name of each `Odd::Block` file, and its refusal.
     blocked: Vec<(String, String)>,
-    _dir: crate::tempdir::PrivateDir,
+    _dir: crate::proc::DirAtSignal,
 }
 
 impl DbCopy {
@@ -123,8 +123,10 @@ impl DbCopy {
 
     fn within(manager: Manager, root: &Path, dir: &Path, limit: u64, place: &Path) -> Result<Self> {
         let no_place = || NoPlace(place.to_path_buf());
-        let tmp =
-            crate::tempdir::private_tempdir_in(place, "scratchsmith-db-").with_context(no_place)?;
+        let tmp = crate::proc::DirAtSignal::new(|| {
+            crate::tempdir::private_tempdir_in(place, "scratchsmith-db-")
+        })
+        .with_context(no_place)?;
         // rpm ignores a `--root` that is not absolute and reads the host's database.
         let private = std::fs::canonicalize(tmp.path()).with_context(no_place)?;
         let to = private.join(dir.strip_prefix(root).unwrap_or(dir));

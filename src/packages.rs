@@ -15,6 +15,7 @@
 //! dpkg and rpm. The rpm half is in `crate::rpm`: an rpm database is binary, so its records
 //! are a small database built by rpm itself, where dpkg's are text files.
 
+use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod db_copy;
+pub(crate) mod tool;
 
 /// A place the package data can go, selectable with `--packages` / the `packages` config key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
@@ -160,6 +162,8 @@ pub struct Owners {
     /// Bundled files dpkg was NOT asked about, because their host path holds a character it
     /// would read as a pattern. They look unowned in `packages`, so the caller says so.
     pub unasked: Vec<String>,
+    /// What rpm's answers leave out, each a warning. Empty for dpkg.
+    pub missed: Vec<String>,
     records: Records,
 }
 
@@ -202,6 +206,8 @@ pub struct Database {
     manager: Manager,
     // `None` is the host's own. An error is why the root's was refused, for the lookup to give.
     copy: Result<Option<db_copy::DbCopy>, String>,
+    // For a private copy. A database that comes from anywhere can keep a tool busy for good.
+    deadline: Option<Deadline>,
     /// What is wrong with a database that rpm still answers for.
     pub warning: Option<String>,
 }
@@ -216,20 +222,27 @@ impl Database {
                 .map(Some)
                 .map_err(|e| format!("{e:#}"))
         };
+        // After the copy, so a slow disk under the root takes no time from the lookup.
+        let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
         Database {
             manager,
             copy,
+            deadline,
             warning: None,
         }
     }
 
-    // The root that the tools are given.
-    fn tool_root(&self) -> Result<&Path> {
-        match &self.copy {
-            Ok(None) => Ok(Path::new("/")),
-            Ok(Some(copy)) => Ok(copy.root()),
+    // Where the tools read it.
+    fn source(&self) -> Result<Source<'_>> {
+        let root = match &self.copy {
+            Ok(None) => Path::new("/"),
+            Ok(Some(copy)) => copy.root(),
             Err(why) => bail!("{why}"),
-        }
+        };
+        Ok(Source {
+            root,
+            deadline: self.deadline,
+        })
     }
 }
 
@@ -267,15 +280,15 @@ fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
     use crate::rpm::Contents;
     let dir = crate::rpm::database_dir(root)?;
     let mut db = Database::open(Manager::Rpm, root, &dir, spare);
-    let Ok(tools) = db.tool_root().map(Path::to_path_buf) else {
+    let Ok(tools) = db.source() else {
         return Some(db);
     };
     let files = || {
-        let at = crate::rpm::db_dir_in(&tools);
+        let at = crate::rpm::db_dir_in(tools.root);
         at.map_or_else(Vec::new, |at| db_copy::rpm_main_files(&at))
     };
     let before = files();
-    let why = match crate::rpm::contents(&tools) {
+    let why = match crate::rpm::contents(tools) {
         Ok(Contents::Packages) => return Some(db),
         Ok(Contents::Unnamed) => {
             db.warning = Some(format!(
@@ -378,6 +391,7 @@ pub fn owners(
     let host = Database {
         manager,
         copy: Ok(None),
+        deadline: None,
         warning: None,
     };
     owners_in(&host, Path::new("/"), files, conventions, want_records)
@@ -403,7 +417,7 @@ pub fn owners_in(
         .filter_map(|(host, image)| Some((in_db(root, host)?, image.clone())))
         .collect();
     let files = files.as_slice();
-    let tools = db.tool_root()?;
+    let tools = db.source()?;
     match db.manager {
         Manager::Dpkg => {
             dpkg_owners(root, tools, files, conventions, want_records).map_err(|e| match &db.copy {
@@ -413,13 +427,14 @@ pub fn owners_in(
         }
         Manager::Rpm => {
             // rpm takes a literal path, so no path is left unasked.
-            let (packages, headers) = crate::rpm::owners(tools, files, conventions, want_records)?;
+            let found = crate::rpm::owners(tools, files, conventions, want_records)?;
             let owners = |headers| Owners {
-                packages,
+                packages: found.packages,
                 unasked: Vec::new(),
+                missed: found.missed,
                 records: Records::Rpm(headers),
             };
-            match headers {
+            match found.headers {
                 Ok(headers) => Ok(owners(headers)),
                 Err(cause) => Err(RecordsFailed {
                     owners: owners(Vec::new()),
@@ -550,10 +565,10 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     Ok(())
 }
 
-// `root` is where the files are, and `tools` the root that dpkg-query is given.
+// `root` is where the files are, and `tools` where dpkg-query reads the database.
 fn dpkg_owners(
     root: &Path,
-    tools: &Path,
+    tools: Source,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     want_records: bool,
@@ -632,6 +647,7 @@ fn dpkg_owners(
     Ok(Owners {
         packages,
         unasked,
+        missed: Vec::new(),
         records: Records::Dpkg(records),
     })
 }
@@ -649,7 +665,7 @@ fn dpkg_owners(
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
 // all (it reads as unowned), and every answer is kept only when it is for a path that was
 // asked, so a package can never enter the report for a file the image does not hold.
-fn search(root: &Path, tools: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
+fn search(root: &Path, tools: Source, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
     let asked = asked_paths(host_paths);
     let shorts = short_spellings(root, &asked);
     let args = search_args(&asked, &shorts);
@@ -800,25 +816,25 @@ fn dpkg_command(root: &Path) -> Command {
 // Run dpkg-query and return its stdout. `ok` lists the exit codes that are an answer; any
 // other one is an error that carries dpkg's own words, so a broken database is never read
 // as "no packages".
-fn dpkg_query(root: &Path, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<String> {
+fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<String> {
     if args.is_empty() {
         return Ok(String::new());
     }
-    let out = dpkg_command(root)
+    let mut command = dpkg_command(from.root);
+    command
         .args(flags)
         // `--` so a path can never be read as an option.
         .arg("--")
         .args(args)
         // The output is parsed, and `DbCopy::explain` reads the messages, so the text must not
         // depend on the user's locale.
-        .env("LC_ALL", "C")
-        .output()
-        .context("running dpkg-query")?;
+        .env("LC_ALL", "C");
+    let out = tool::output(&mut command, from.deadline)?;
     if !out.status.code().is_some_and(|code| ok.contains(&code)) {
         bail!(
             "dpkg-query {} failed ({}):{}",
             flags[0],
-            out.status,
+            tool::ended(out.status, "dpkg-query", from.deadline),
             crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
@@ -1112,7 +1128,10 @@ pub fn stage_records_in(
             // rpm builds the database in a directory of its own, and only its bytes come
             // here. They are placed like any other record, at the host's database path, and
             // no write goes through a link or over a file already there.
-            let files = crate::rpm::build_database(headers).map_err(skipped)?;
+            // Headers from a `--sysroot` root can be anything, so their import has the limits of a
+            // lookup, with a time of its own: other work of the pack comes between the two.
+            let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
+            let files = crate::rpm::build_database(headers, deadline).map_err(skipped)?;
             let db_dir = crate::rpm::db_dir_in(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
@@ -1144,8 +1163,10 @@ pub fn stage_records_in(
                 }
                 // The read stays in the root too, so a link swapped in after the walk
                 // cannot lead to a host file (TASK-562).
-                crate::resolver::read_in_root(root, &real).ok()
+                read_os_release(root, &real).transpose()
             })
+            .transpose()
+            .map_err(skipped)?
             .with_context(|| format!("reading {whose} os-release, which names the distribution"))
             .map_err(skipped)?;
         create_dirs(rootfs, &rootfs.join("etc"), &mut staged.dirs)?;
@@ -1153,6 +1174,40 @@ pub fn stage_records_in(
         staged.files.push(os_release);
     }
     Ok(staged)
+}
+
+// Real ones take under 1 KiB.
+const MAX_OS_RELEASE: u64 = 1 << 20;
+
+// The os-release at `path`, or `None` if it cannot be read. One in a `--sysroot` root can be any
+// file, so a large one is an error. It is not skipped for the next candidate, which can name
+// another distribution.
+fn read_os_release(root: &Path, path: &Path) -> Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    if crate::resolver::is_host(root) {
+        return Ok(std::fs::read(path).ok());
+    }
+    let Ok(file) = crate::resolver::open_in(root, path, true) else {
+        return Ok(None);
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_OS_RELEASE + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    if bytes.len() as u64 > MAX_OS_RELEASE {
+        bail!(
+            "cannot record packages: {} is larger than 1 MiB, so it is no os-release",
+            crate::display::printable(path)
+        );
+    }
+    Ok(Some(bytes))
 }
 
 // Write one record as a new file. O_EXCL does not follow a link at the final component,
@@ -1272,6 +1327,98 @@ mod tests {
             assert_ne!(shipped.as_deref(), Some("ID=host\n"), "walk: {walk}");
             let err = format!("{:#}", result.expect_err("the root has no os-release left"));
             assert!(err.contains("os-release"), "walk: {walk}: {err}");
+        }
+    }
+
+    const SLOW_IMPORT: &str = "SCRATCHSMITH_TEST_SLOW_IMPORT";
+
+    // The child half of the test below, which sets PATH and the time limit.
+    #[test]
+    fn imports_with_a_slow_rpmdb() {
+        let Some(dir) = std::env::var_os(SLOW_IMPORT).map(PathBuf::from) else {
+            return;
+        };
+        let owners = Owners {
+            records: Records::Rpm(b"headers".to_vec()),
+            ..Owners::default()
+        };
+        let err = stage_records_in(&dir.join("a"), &owners, &[], &dir.join("root")).unwrap_err();
+        assert!(err.is::<RecordsSkipped>(), "{err:#}");
+        assert!(err.to_string().contains("did not finish within"), "{err:#}");
+        let rootfs = dir.join("b");
+        let files = crate::rpm::build_database(b"headers", None).unwrap();
+        assert_eq!(files[0].1, b"headers");
+        // A host with no os-release fails after the import.
+        if let Err(err) = stage_records(&rootfs, &owners, &[]) {
+            assert!(format!("{err:#}").contains("os-release"), "{err:#}");
+        }
+    }
+
+    // Only the import of headers from a `--sysroot` root has a time limit.
+    #[test]
+    fn a_slow_import_is_stopped_only_for_a_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        for made in ["tools", "a", "b", "root/etc"] {
+            std::fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        std::fs::write(dir.join("root/etc/os-release"), "ID=root\n").unwrap();
+        // A child writes the scripts: a fork in another test thread could hold our write fd open,
+        // and the exec would then fail (ETXTBSY).
+        let scripts = r#"cd "$0" && printf '#!/bin/sh\necho /db\n' > rpm &&
+            printf '#!/bin/sh\n/bin/sleep 2; /bin/mkdir "$3/db"; /bin/cat > "$3/db/x"\n' > rpmdb &&
+            chmod 755 rpm rpmdb"#;
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", scripts])
+            .arg(dir.join("tools"))
+            .status();
+        assert!(wrote.unwrap().success());
+        let envs = [
+            (SLOW_IMPORT, dir.clone()),
+            ("PATH", dir.join("tools")),
+            ("SCRATCHSMITH_TEST_LOOKUP_MS", PathBuf::from("500")),
+        ];
+        crate::test_support::rerun("packages::tests::imports_with_a_slow_rpmdb", envs)
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    }
+
+    // An os-release of a root is read through its link, up to 1 MiB. A larger file, sparse or not,
+    // is refused, not passed over for the other candidate.
+    #[test]
+    fn a_large_os_release_of_a_root_is_refused() {
+        let real = b"ID=root\n".to_vec();
+        let mut most = real.clone();
+        most.resize(1 << 20, b'#');
+        for (bytes, len, refused) in [
+            (&real, real.len(), false),
+            (&most, most.len(), false),
+            (&most, most.len() + 1, true),
+            (&real, 300 << 20, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let (root, rootfs) = (base.join("root"), base.join("rootfs"));
+            for dir in ["root/etc", "root/usr/lib", "rootfs"] {
+                std::fs::create_dir_all(base.join(dir)).unwrap();
+            }
+            let file = root.join("etc/real");
+            std::fs::write(&file, bytes).unwrap();
+            let sized = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+            sized.set_len(len as u64).unwrap();
+            std::os::unix::fs::symlink("real", root.join("etc/os-release")).unwrap();
+            std::fs::write(root.join("usr/lib/os-release"), "ID=other\n").unwrap();
+            let staged = stage_records_in(&rootfs, &Owners::default(), &[], &root);
+            let shipped = std::fs::read(rootfs.join("etc/os-release")).ok();
+            if refused {
+                let err = staged.expect_err("too large");
+                // The kind that the default selection only warns about.
+                assert!(err.is::<RecordsSkipped>(), "{len}: {err:#}");
+                assert!(err.to_string().contains("larger than 1 MiB"), "{err:#}");
+                assert_eq!(shipped, None, "{len}");
+            } else {
+                assert!(staged.is_ok(), "{len}: {:#}", staged.unwrap_err());
+                assert_eq!(shipped.as_ref(), Some(bytes), "{len}");
+            }
         }
     }
 
@@ -2115,7 +2262,7 @@ mod tests {
         // asked, so dpkg-query does not run and the answer is empty on every host.
         let found = search(
             Path::new("/"),
-            Path::new("/"),
+            Source::host(),
             &[PathBuf::from("/usr/bin/i?")],
         )
         .unwrap();
@@ -2126,7 +2273,7 @@ mod tests {
         // filter at work and not a host that knows nothing.
         let literal = search(
             Path::new("/"),
-            Path::new("/"),
+            Source::host(),
             &[PathBuf::from("/usr/bin/id")],
         )
         .unwrap();
@@ -2285,7 +2432,11 @@ mod tests {
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
         let owned = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
-        let alone = search(&root, &root, std::slice::from_ref(&owned)).unwrap();
+        let tools = Source {
+            root: &root,
+            deadline: None,
+        };
+        let alone = search(&root, tools, std::slice::from_ref(&owned)).unwrap();
         assert_eq!(
             alone,
             [("libfake1:arm64".into(), owned.to_string_lossy().into())]
@@ -2310,7 +2461,7 @@ mod tests {
             one.map(|_| ()).map_err(|e| e.raw_os_error()),
             Err(Some(libc::E2BIG))
         );
-        assert_eq!(search(&root, &root, &host).unwrap(), alone);
+        assert_eq!(search(&root, tools, &host).unwrap(), alone);
     }
 
     #[test]
