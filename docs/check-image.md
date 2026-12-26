@@ -556,13 +556,11 @@ These results fail the pack, because the binary did not start:
 
 - a library or the loader is missing
 - the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
-  A `weak version` in that message does not stop the program, so it does not count. But if the run
-  prints about 64 KiB or more on standard error, scratchsmith keeps only the end of it and cannot
-  rule out a refusal. Then a `weak version` in the kept part fails the pack too.
+  A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
-- the runtime did not exec the entrypoint
-- with `--runtime nerdctl`, the run exits with code 1, and nerdctl's messages show that the
-  container never started
+- the runtime did not exec the entrypoint, or the kernel refused it (`exec format error`)
+- the engine says that the container never started. If the run exits with code 125, this only warns
+  until 3.0, as described below.
 - the run exits with code 126 or 127, which shells use for a command that did not run
 
 Scratchsmith reads a loader failure from standard error, at any exit code. So a program that starts
@@ -574,12 +572,19 @@ If the run prints no such message, these runs pass:
 - an app that starts and exits with an error code other than 126 or 127
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.
-- with `--runtime nerdctl`, a run that exits with code 1, when nerdctl gives no clear answer whether
-  the container started. A warning on standard error quotes its messages.
+- a run after which the engine gives no clear answer whether the container started, for example
+  because its daemon stopped, or whose container had not started after the 15 seconds. The program may
+  not have run, so a warning on standard error quotes the engine's messages, and the text report does
+  not say `smoke-run ok`.
 
-Scratchsmith removes the container after the run, also when the run fails or when
-[a signal ends scratchsmith](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
-remove it can take 30 seconds, or 10 seconds after a signal. If the removal fails, a warning on
+The run uses a second, random name for the image, `localhost/scratchsmith-smoke:<id>`, so it tests the
+image of this pack. But two programs with the same file name still share the name
+`scratchsmith/<name>:packed`, and it stays with the image that was loaded last. So give the files
+different names if you pack them at the same time.
+
+Scratchsmith removes the container and the second name after the run, also when the run fails or when
+[a signal ends scratchsmith](reference.md#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each
+removal can take 30 seconds, or 10 seconds after a signal. If one fails, a warning on
 standard error gives the command to run. After a signal, there is no such warning.
 
 `--smoke` needs the default load sink. With `--no-build`, `--oci-archive` or `--push` (or a
@@ -594,7 +599,7 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
-  name with a `$` token. The program started, but that object will not.
+  name with a `$` token. The program can start, but that object will not.
 
 ## Check the hardening of a binary
 

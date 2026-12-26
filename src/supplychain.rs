@@ -1173,7 +1173,7 @@ fn run_to_end(
     let relay = match io {
         Io::Captured => None,
         Io::Terminal => {
-            let relay = crate::proc::Relay::start(Some(crate::proc::LiveQuote::default()));
+            let relay = crate::proc::Relay::start();
             Some(relay.with_context(|| format!("starting the copy of the output of {tool}"))?)
         }
     };

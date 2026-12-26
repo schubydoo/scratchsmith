@@ -35,7 +35,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// How long to let a smoke-run's entrypoint run before treating it as "started".
+/// How long to let a smoke-run's entrypoint run before it is stopped.
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path and what syft could not
@@ -844,7 +844,9 @@ fn bundled_files(
 fn staged_size(dir: &Path) -> Result<u64> {
     let mut total = 0u64;
     for entry in crate::walk(dir) {
-        let md = entry?.metadata()?;
+        let md = entry
+            .and_then(|entry| entry.metadata())
+            .map_err(crate::walk_error)?;
         if md.is_file() {
             total += md.len();
         }
@@ -1101,11 +1103,13 @@ enum Delivered {
     Rootfs {
         staged_dir: String,
     },
-    /// `smoked` is true when the smoke-run started the binary. A failed smoke-run is an error,
-    /// so the report's `smoke_ok` is never `Some(false)`.
+    /// `smoked` is true when the smoke-run passed. A failed smoke-run is an error, so the
+    /// report's `smoke_ok` is never `Some(false)`. `start_unproven`: it passed with a warning
+    /// that the program may not have run.
     EngineLoad {
         tag: String,
         smoked: bool,
+        start_unproven: bool,
     },
     OciArchive {
         archive: String,
@@ -1139,10 +1143,16 @@ fn report(
 ) -> PackReport {
     let (mut tag, mut archive, mut pushed, mut staged_dir) = (None, None, None, None);
     let (mut smoke_ok, mut signed) = (None, None);
+    let mut smoke_start_unproven = false;
     match delivered {
         Delivered::Rootfs { staged_dir: dir } => staged_dir = Some(dir),
-        Delivered::EngineLoad { tag: t, smoked } => {
+        Delivered::EngineLoad {
+            tag: t,
+            smoked,
+            start_unproven,
+        } => {
             tag = Some(t);
+            smoke_start_unproven = start_unproven;
             smoke_ok = smoked.then_some(true);
         }
         Delivered::OciArchive { archive: a } => archive = Some(a),
@@ -1166,6 +1176,7 @@ fn report(
         size: c.size,
         warnings: c.warnings,
         smoke_ok,
+        smoke_start_unproven,
         sbom: c.sbom,
         scan: c.scan,
         signed,
@@ -1889,25 +1900,36 @@ pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
 
 fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let mut s = stage_for_image(binary, opts)?;
-    let ((), ms) = timed(|| image::load_into_engine(&s.tree, &s.tag, &s.cfg, opts.runtime))?;
+    let smoke_image = opts.smoke.then(|| smoke::SmokeImage::new(opts.runtime));
+    let smoke_name = smoke_image.as_ref().map(smoke::SmokeImage::name);
+    let ((), ms) =
+        timed(|| image::load_into_engine(&s.tree, &s.tag, smoke_name, &s.cfg, opts.runtime))?;
+    if let Some(image) = &smoke_image {
+        image.loaded();
+    }
     s.clock.timings.deliver_ms = Some(ms);
 
-    let mut smoked = false;
-    if opts.smoke {
+    let (mut smoked, mut start_unproven) = (false, false);
+    if let Some(name) = smoke_name {
         let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
             smoke::smoke_run(
                 opts.runtime,
-                &s.tag,
+                name,
                 platform.as_deref(),
                 &[],
                 SMOKE_TIMEOUT_SECS,
             )
         })?;
         s.clock.timings.smoke_ms = Some(ms);
+        let entrypoint = match s.cfg.entrypoint.first() {
+            Some(first) => first.clone(),
+            None => s.tree.entrypoint.to_string_lossy().into_owned(),
+        };
         let warnings = smoke_verdict(
             &outcome,
             platform.as_deref(),
+            &entrypoint,
             &s.will_not_start,
             opts.runtime,
         )?;
@@ -1915,21 +1937,28 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
+        start_unproven = outcome.start_unproven();
     }
     let tag = s.tag.clone();
-    Ok((Delivered::EngineLoad { tag, smoked }, s.into_common()))
+    let delivered = Delivered::EngineLoad {
+        tag,
+        smoked,
+        start_unproven,
+    };
+    Ok((delivered, s.into_common()))
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
-// pass may come with warnings for standard error. One is for an exit code 1 that nerdctl gave no
-// clear answer about. The others are deprecations: an exit code 125 from a container that the
-// engine does not say has started, or a gap the pack already warned of (`will_not_start`), fails
-// the pack only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an
-// --add-binary file the program never runs leaves a working image, so failing either in a minor
-// would break a pack that works.
+// pass may come with warnings for standard error. One is for a run that the engine gave no clear
+// answer about, or had not started at the time limit. The others are deprecations: an exit code
+// 125 from a container that the engine does not say has started, or a gap the pack already warned
+// of (`will_not_start`), fails the pack only in 3.0 (decision with TASK-346 F27). Both passed
+// before 2.6.0, and a gap in an --add-binary file the program never runs leaves a working image,
+// so failing either in a minor would break a pack that works.
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
+    entrypoint: &str,
     will_not_start: &[String],
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
@@ -1944,9 +1973,15 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    if outcome.loader_failed() {
+    if outcome.loader_failed() || outcome.exec_refused(entrypoint) {
+        // Only the end of the messages is quoted, so say what an earlier one was.
+        let why = if outcome.version_refused() {
+            "the image could not start the binary, because the loader refused a library version"
+        } else {
+            "the image could not start the binary"
+        };
         bail!(
-            "smoke-run failed: the image could not start the binary. Its messages:{}",
+            "smoke-run failed: {why}. Its messages:{}",
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
@@ -1974,14 +2009,27 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
     }
+    if outcome.timed_out && outcome.engine_says_started == Some(smoke::Started::Never) {
+        warnings.push(format!(
+            "{} had not started the smoke-run's container at the time limit, so the program did \
+             not run. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    }
     // The pack already warned that the binary, an added binary or a staged library needs a
     // version or a library path that the image lacks. The loader refuses that in the binary and
     // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
+        let what = if outcome.start_unproven() {
+            "This will not start"
+        } else {
+            "The program started, but this will not"
+        };
         warnings.push(format!(
             "--smoke passing a pack that warned that a file will not start is deprecated, and \
-             3.0 will fail the pack. The program started, but this will not: {}",
+             3.0 will fail the pack. {what}: {}",
             will_not_start.join("; ")
         ));
     }
@@ -2266,6 +2314,11 @@ mod tests {
 
     pub(super) const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
 
+    #[test]
+    fn a_walk_error_of_the_size_check_is_escaped() {
+        crate::tests::escapes_a_walk_error(staged_size);
+    }
+
     // TASK-781: such as a Go module that syft downloads for its license.
     #[test]
     fn a_temporary_file_that_a_tool_could_not_write_is_no_lost_file_of_the_image() {
@@ -2458,15 +2511,10 @@ mod tests {
     #[test]
     fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
         // TASK-346 (F27): 125 and a known gap warn until 3.0.
-        let ran = |code, stderr: &str| smoke::SmokeOutcome {
-            code,
-            stdout: String::new(),
-            stderr: stderr.into(),
-            engine_says_started: None,
-        };
+        let ran = smoke::SmokeOutcome::of;
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
-            smoke_verdict(&outcome, None, gaps, runtime).map_err(|e| format!("{e:#}"))
+            smoke_verdict(&outcome, None, "/app", gaps, runtime).map_err(|e| format!("{e:#}"))
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
@@ -2481,6 +2529,22 @@ mod tests {
         assert!(lines[0].contains("exited 125"), "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         assert!(lines[0].contains("Error response from daemon"), "{lines:?}");
+        // The kernel refused the entrypoint.
+        let err = verdict(ran(Some(255), "exec /app: exec format error"), &[]).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        // At the time limit, nothing fails, and only a running container gives no warning.
+        for (says, warning) in [
+            (smoke::Started::Yes, None),
+            (smoke::Started::Never, Some("at the time limit")),
+            (smoke::Started::Unclear, Some("may not have run")),
+        ] {
+            let mut slow = ran(None, "");
+            slow.timed_out = true;
+            slow.engine_says_started = Some(says);
+            let lines = verdict(slow, &[]).unwrap();
+            assert_eq!(lines.len(), usize::from(warning.is_some()), "{lines:?}");
+            assert!(warning.is_none_or(|w| lines[0].contains(w)), "{lines:?}");
+        }
         // TASK-746: nerdctl exits 1 for its own failure. A clear answer fails, an unclear one warns.
         let mut never = ran(Some(1), "no users found");
         never.engine_says_started = Some(smoke::Started::Never);
@@ -2510,9 +2574,14 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         assert!(lines[0].contains("/opt/tool needs GLIBC_2.38"), "{lines:?}");
-        // Both at once give both lines.
+        assert!(lines[0].contains("The program started, but"), "{lines:?}");
+        // Both at once give both lines, and the second does not say that the program started.
         let both = verdict(ran(Some(125), ""), std::slice::from_ref(&gap)).unwrap();
         assert_eq!(both.len(), 2, "{both:?}");
+        assert!(
+            both[1].contains("This will not start: /opt/tool"),
+            "{both:?}"
+        );
     }
 
     // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
@@ -2681,9 +2750,11 @@ mod tests {
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
+            let start_unproven = false;
             let engine = Delivered::EngineLoad {
                 tag: "app:1".into(),
                 smoked,
+                start_unproven,
             };
             assert_eq!(
                 fields(report(engine, common(), &Root::host(), None)),

@@ -48,3 +48,25 @@ pub mod watch;
 pub(crate) fn walk(root: &std::path::Path) -> walkdir::WalkDir {
     walkdir::WalkDir::new(root).follow_links(false).max_open(32)
 }
+
+/// An error of `walk` on one line. Its text quotes the path, and walkdir 3 keeps the cause apart.
+pub(crate) fn walk_error(err: walkdir::Error) -> anyhow::Error {
+    let text = format!("{:#}", anyhow::Error::new(err));
+    anyhow::Error::msg(display::escape_if_line_breaking(&text).into_owned())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    /// `read` fails to walk a tree whose path holds what breaks a line. Its error must show neither
+    /// raw, and still name the path and the cause.
+    pub(crate) fn escapes_a_walk_error<T>(read: impl Fn(&std::path::Path) -> anyhow::Result<T>) {
+        let err = read("/nonexistent/a\nerror: b\x1b[2J".as_ref()).err();
+        let text = format!("{:#}", err.expect("the walk must fail"));
+        assert!(!text.contains(crate::display::breaks_a_line), "{text:?}");
+        assert!(
+            text.contains(r"/nonexistent/a\nerror: b\u{1b}[2J"),
+            "{text}"
+        );
+        assert!(text.contains("No such file or directory"), "{text}");
+    }
+}
