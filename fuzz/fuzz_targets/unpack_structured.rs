@@ -1570,8 +1570,23 @@ fn before_the_first_run() {
             Err("outside the target"),
         ),
         (vec![extra(What::HardLink, 0, 1, 4)], Err("does not exist")),
+        (
+            vec![extra(What::Name, 0, 0, 0), extra(What::Name, 1, 0, 0)],
+            Err("to two images"),
+        ),
     ];
     for (extras, expected) in cases {
+        // A name needs a second image to clash with.
+        let second = ImageSpec {
+            os: 0,
+            arch: 0,
+            variant: 0,
+            place: 0,
+            nested: false,
+            by_config: false,
+            text: String::new(),
+        };
+        let named = extras.iter().any(|extra| extra.what() == What::Name);
         let spec = Spec {
             layers: Vec::new(),
             tamper: 1,
@@ -1584,7 +1599,7 @@ fn before_the_first_run() {
             platform: None,
             select: false,
             piped: false,
-            images: Vec::new(),
+            images: named.then_some(second).into_iter().collect(),
             extras,
         };
         let outcome = run(&spec).expect("the target's own files");
