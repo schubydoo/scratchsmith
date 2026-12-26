@@ -127,24 +127,11 @@ pub const FAKE_SYFT: &str = r#"for a; do case "$a" in *=*) echo '{}' > "${a#*=}"
 
 /// The directory, made under `dir`, that holds one executable script per `(name, body)`. As a
 /// `PATH` on its own it hides every host tool.
-///
-/// A child writes each script, so this process never holds a write fd to it. Another test
-/// thread that forks while such an fd is open keeps a copy until its exec, and an exec of
-/// the script in that window fails with ETXTBSY (Text file busy).
 pub fn fake_tools_dir(dir: &Path, tools: &[(&str, &str)]) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("tools");
     std::fs::create_dir_all(&bin).unwrap();
     for (name, body) in tools {
-        let path = bin.join(name);
-        let status = Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$1" > "$0""#])
-            .arg(&path)
-            .arg(format!("#!/bin/sh\n{body}\n"))
-            .status()
-            .unwrap();
-        assert!(status.success(), "writing {}: {status}", path.display());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&bin.join(name), format!("#!/bin/sh\n{body}\n"));
     }
     bin
 }
@@ -309,7 +296,7 @@ impl FakeRpm {
         self.rewrite("rpm", &rpm_script(arms));
     }
 
-    // Through fake_tools_dir's writer, for the same ETXTBSY reason. `tools` is `<dir>/tools`.
+    // `tools` is `<dir>/tools`.
     fn rewrite(&self, name: &str, body: &str) {
         fake_tools_dir(self.tools.parent().unwrap(), &[(name, body)]);
     }
@@ -326,6 +313,23 @@ impl FakeRpm {
             })
             .collect()
     }
+}
+
+/// `scratchsmith pack -n -o <rootfs> <args>`, for a test that runs a program of the rootfs: a child
+/// writes the files, as with [`write_program`]. The JSON report, or the text of the error.
+pub fn pack_rootfs(rootfs: &Path, args: &[&std::ffi::OsStr]) -> Result<serde_json::Value, String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "--packages", "none", "--format", "json", "-o"])
+        .arg(rootfs)
+        .args(args)
+        .output()
+        .unwrap();
+    if out.status.success() {
+        return Ok(serde_json::from_slice(&out.stdout).unwrap());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let (_, error) = stderr.split_once("error: ").expect("an error");
+    Err(error.trim_end().to_owned())
 }
 
 /// Does `root` contain a file named `name`, at any depth?
@@ -598,4 +602,6 @@ fn tool_runs(bin: &str, args: &[&str]) -> bool {
 mod test_support;
 // Not every crate calls both, and `dead_code` does not cover an unused re-export.
 #[allow(unused_imports)]
-pub use test_support::{dso32_bytes, ended, one_page_pipe, skip_optional, skip_required};
+pub use test_support::{
+    dso32_bytes, ended, one_page_pipe, skip_optional, skip_required, write_program,
+};

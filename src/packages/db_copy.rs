@@ -338,14 +338,12 @@ mod tests {
     }
 
     fn fifo(at: &Path) {
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            at,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        special(at, rustix::fs::FileType::Fifo);
+    }
+
+    fn special(at: &Path, kind: rustix::fs::FileType) {
+        let mode = rustix::fs::Mode::from_raw_mode(0o600);
+        rustix::fs::mknodat(rustix::fs::CWD, at, kind, mode, 0).unwrap();
     }
 
     // Every file under `dir`, by its path from there, sorted.
@@ -453,16 +451,13 @@ mod tests {
             (Manager::Dpkg, DPKG, "triggers/File", "status"),
             (Manager::Dpkg, DPKG, "info", "status"),
         ] {
-            for socket in [false, true] {
+            // A socket from mknod: a bind takes no path over 107 bytes.
+            for kind in [rustix::fs::FileType::Fifo, rustix::fs::FileType::Socket] {
                 let (_tmp, root) = root_with(dir);
                 let at = root.join(dir).join(name);
                 std::fs::create_dir_all(at.parent().unwrap()).unwrap();
                 std::fs::write(root.join(dir).join(beside), "x").unwrap();
-                let bind = || std::os::unix::net::UnixListener::bind(&at).unwrap();
-                let _socket = socket.then(bind);
-                if !socket {
-                    fifo(&at);
-                }
+                special(&at, kind);
                 let err = DbCopy::new(manager, &root, &root.join(dir), &[]).unwrap_err();
                 let err = err.to_string();
                 assert!(
