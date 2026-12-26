@@ -231,7 +231,7 @@ const ATTRIBUTES: [Attribute; 25] = [
     (&[("user.fuseoverlayfs.opaque", "x")], false),
     (&[("user.fuseoverlayfs.origin", "b")], false),
     (&[("user.fuseoverlayfs.origin", "../b")], false),
-    // At the end, so that most stored inputs keep their attribute.
+    // At the end, so that the fixed cases below keep their numbers.
     (&[("user.overlay.whiteouts", "")], true),
 ];
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
@@ -1467,6 +1467,14 @@ fn outside(dir: &Path, skip: &[&Path], found: &mut Outside) -> std::io::Result<(
     Ok(())
 }
 
+fn assert_same(before: &Outside, after: &Outside) {
+    if after != before {
+        let paths = before.keys().chain(after.keys());
+        let changed: Vec<_> = paths.filter(|p| before.get(*p) != after.get(*p)).collect();
+        panic!("unpack changed {changed:?} outside its output");
+    }
+}
+
 // Opens every folder under `dir` to its owner, so that the temporary folder can go.
 fn open_up(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -1526,11 +1534,7 @@ fn run(spec: &Spec) -> Outcome {
 
     let mut after = Outside::new();
     outside(&base, &[&out, &picked], &mut after).expect("the surroundings stay readable");
-    if after != before {
-        let paths = before.keys().chain(after.keys());
-        let changed: Vec<_> = paths.filter(|p| before.get(*p) != after.get(*p)).collect();
-        panic!("unpack changed {changed:?} outside its output");
-    }
+    assert_same(&before, &after);
     if expect.closed {
         open_up(&base)?;
     }
@@ -1746,7 +1750,6 @@ const KEYS: [&str; 19] = [
     "GNU.sparse.name",
     "GNU.sparse.map",
 ];
-// From the first one with a newline on, a line of the value can be a record to the tar crate.
 const VALUES: [&[u8]; 28] = [
     b"",
     b"0",
@@ -1771,9 +1774,10 @@ const VALUES: [&[u8]; 28] = [
     b"a\nb",
     b"\n",
     b"a\n\nb",
+    // From here on, a line of the value is a record to the tar crate.
     b"a\n12 path=tar",
     b"a\n10 size=3",
-    b"a\n9 uid=5",
+    b"a\n8 uid=5",
     b"a\n22 GNU.sparse.major=1",
     b"a\n41 SCHILY.xattr.trusted.overlay.opaque=y",
 ];
@@ -2110,7 +2114,13 @@ fn run_pax(entry: &PaxEntry) -> std::io::Result<()> {
     std::fs::write(&archive, one_layer(entry.layer()))?;
     let out = tmp.path().join(DEEP).join("out");
     std::fs::create_dir_all(tmp.path().join(DEEP))?;
-    match scratchsmith::unpack::run(&archive, &out) {
+    let mut before = Outside::new();
+    outside(tmp.path(), &[], &mut before)?;
+    let unpacked = scratchsmith::unpack::run(&archive, &out);
+    let mut after = Outside::new();
+    outside(tmp.path(), &[&out], &mut after).expect("the surroundings stay readable");
+    assert_same(&before, &after);
+    match unpacked {
         Ok(report) => {
             report.warnings.iter().for_each(|w| assert_one_line(w));
             entry.check(&out, &report);
@@ -2242,7 +2252,7 @@ fn before_the_first_run() {
         // The origin of fuse-overlayfs, which names the first file.
         (vec![extra(What::File, 1, 0, 0), origin], Ok(2)),
         (vec![with(extra(What::File, 0, 0, 0))], Err(attribute)),
-        // The two `metacopy` forms, and the name of fuse-overlayfs.
+        // The two `metacopy` forms, the name of fuse-overlayfs, and `whiteouts`.
         (vec![with(extra(What::File, 0, 7, 0))], Err(attribute)),
         (vec![with(extra(What::File, 0, 8, 0))], Err(attribute)),
         (vec![with(extra(What::File, 0, 24, 0))], Err(attribute)),
@@ -2275,16 +2285,23 @@ fn a_sound_pax_entry_unpacks() {
         how: 0,
         raw: [key, b"=", value].concat(),
     };
-    let entry = PaxEntry {
-        what: 0b100,
-        records: vec![
+    let headers = [
+        vec![
             record(b"comment", b"a\nb"),
             record(b"path", b"b/c"),
             record(b"uid", b"7"),
         ],
-    };
-    assert!(entry.is_plain(), "{entry:?}");
-    run_pax(&entry).expect("the target's own files");
+        // Only tar sees an owner.
+        vec![record(b"comment", b"a\n8 uid=5")],
+    ];
+    for records in headers {
+        let entry = PaxEntry {
+            what: 0b100,
+            records,
+        };
+        assert!(entry.is_plain(), "{entry:?}");
+        run_pax(&entry).expect("the target's own files");
+    }
 }
 
 fuzz_target!(init: before_the_first_run(), |input: Input| {

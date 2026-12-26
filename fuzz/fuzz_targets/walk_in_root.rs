@@ -57,7 +57,7 @@ struct Case {
     outside: Vec<u8>,
 }
 
-// Links in the host tree, and what they lead to from the folder above both trees.
+// Links in the host tree, each with its value.
 const HOST_LINKS: [(&str, &str); 4] = [
     ("in", "../root"),
     ("in_a", "../root/a"),

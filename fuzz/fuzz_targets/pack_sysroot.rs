@@ -8,20 +8,22 @@
 //! resolver found. A needed path with the root's prefix, or a search entry over a link that the image
 //! lacks, is the usual way to miss one.
 //!
-//! No warning and no refusal may hold a character that breaks a line. For the first two that one `--add-file` alone
-//! fixes, the image has no file at that path, and a pack with that option does not give the warning
-//! again. If one says that a program loads another library, the image has both, and they are two files.
-//! If it blames the shared cache, the loaded path is also the first one that the cache lists.
+//! No warning and no refusal may hold a character that breaks a line. For the first two warnings that
+//! one `--add-file` alone fixes, the image has no file at that path, and a pack with that option does
+//! not give the warning again. If one says that a program loads another library, the image has both, and
+//! they are two files. If it blames the shared cache, the loaded path is also the first one that the
+//! cache lists.
 //!
 //! A program can be marked as a PIE, which makes it no library. A packed image holds each name of
-//! `--require` and none of `--deny`. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
+//! `--require` and none of `--deny`. It can lack a required name that is only the `DT_SONAME` of a
+//! library that the loader finds under another name. A crafted file can name libraries in `DT_AUDIT`, `DT_DEPAUDIT`,
 //! `DT_FILTER` and `DT_AUXILIARY`, and `other_loads` reads back what the loader would take of them.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
 use scratchsmith::pack::{stage_only, PackOptions};
 use scratchsmith::packages::PackagesSelection;
-use scratchsmith::resolver::{canonical_in, other_loads, Root};
+use scratchsmith::resolver::{canonical_in, other_loads, parse_elf_info, Root};
 use scratchsmith::stager::{AddFile, NssSelection};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -37,7 +39,8 @@ const DT_RPATH: u64 = 15;
 const DT_RUNPATH: u64 = 29;
 const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_1_PIE: usize = 0x0800_0000;
-// In the order that `other_loads` gives them. The first two count in a program only.
+// `other_loads` gives the first two first, in this order, and only for a program. The others keep the
+// order of the file.
 const OTHER_TAGS: [(u64, &str); 4] = [
     (0x6fff_fefc, "DT_AUDIT"),
     (0x6fff_fefb, "DT_DEPAUDIT"),
@@ -467,21 +470,42 @@ fn check_other_copy(image: &Path, warning: &str) {
     assert_ne!(loaded, found, "{warning}");
 }
 
-// Whether the image holds a file or a link of that name.
-fn holds(image: &Path, name: &str) -> std::io::Result<bool> {
-    let mut dirs = vec![image.to_path_buf()];
+// Each file and link of the image.
+fn files_of(image: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut files, mut dirs) = (Vec::new(), vec![image.to_path_buf()]);
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            if entry.file_name() == name {
-                return Ok(true);
-            }
-            if entry.file_type()?.is_dir() {
-                dirs.push(entry.path());
-            }
+            let found = if entry.file_type()?.is_dir() {
+                &mut dirs
+            } else {
+                &mut files
+            };
+            found.push(entry.path());
         }
     }
-    Ok(false)
+    Ok(files)
+}
+
+// Whether `name` is the `DT_SONAME` of a library that the image holds under another name that a file
+// needs, or under `opened`. `--require` counts it, but no loader has to open a file of that name.
+fn is_only_soname(image: &Path, files: &[PathBuf], name: &str, opened: Option<&str>) -> bool {
+    let read = |file: &PathBuf| {
+        let is_file = file.symlink_metadata().ok()?.is_file();
+        let bytes = is_file.then(|| std::fs::read(file)).and_then(Result::ok)?;
+        Some((file.clone(), parse_elf_info(&bytes).ok()?))
+    };
+    let objects: Vec<_> = files.iter().filter_map(read).collect();
+    let needed = objects.iter().flat_map(|(_, info)| &info.needed);
+    let needed = needed.filter_map(|need| need.rsplit('/').next());
+    let others: Vec<_> = needed.chain(opened).filter(|need| *need != name).collect();
+    objects.iter().any(|(file, info)| {
+        let leads = |at: &&PathBuf| {
+            others.iter().any(|other| at.ends_with(other))
+                && canonical_in(image, at).as_ref() == Some(file)
+        };
+        info.soname.as_deref() == Some(name) && files.iter().any(|at| leads(&at))
+    })
 }
 
 // The warnings of the pack, or `None` if it refused the case. The outer error is the target's own.
@@ -498,10 +522,16 @@ fn run(input: &Input) -> std::io::Result<Option<Vec<String>>> {
             return Ok(None);
         }
     };
-    for (names, want) in [(&opts.require, true), (&opts.deny, false)] {
-        for name in names {
-            assert_eq!(holds(&image, name)?, want, "{name:?}");
-        }
+    let files = files_of(&image)?;
+    let holds = |name: &str| files.iter().any(|file| file.ends_with(name));
+    let opened_name = input.case.opened.as_ref();
+    let opened_name = opened_name.map(|(at, _)| pick(&NAMES, at.name));
+    for name in &opts.require {
+        let right = holds(name) || is_only_soname(&image, &files, name, opened_name);
+        assert!(right, "the image lacks the required {name:?}");
+    }
+    for name in &opts.deny {
+        assert!(!holds(name), "the image holds the denied {name:?}");
     }
     for warning in &report.warnings {
         assert!(!warning.chars().any(breaks_a_line), "{warning:?}");
@@ -628,6 +658,31 @@ fn check_extras(name: u8) {
     }
 }
 
+// A required name that only a link in the root has. The image holds that link.
+fn check_required_link() {
+    let place = |name| Place { dir: 1, name };
+    let case = Case {
+        program: Object {
+            needed: vec![Need::Name(0)],
+            search: vec![Entry::Dir(1)],
+            runpath: true,
+        },
+        libraries: vec![Library {
+            at: place(3),
+            soname: None,
+            object: Object::default(),
+        }],
+        links: vec![(place(0), place(3))],
+        ..Case::default()
+    };
+    let require = Extra {
+        what: 1,
+        of: 0,
+        names: [0, 0],
+    };
+    assert!(run_plain(case, vec![require]).is_some());
+}
+
 // A library that finds another through `$ORIGIN`, added over a link in `dir`: ld.so would look there.
 fn check_origin(dir: u8) {
     let library = |name, object| Library {
@@ -666,6 +721,9 @@ fn before_the_first_run() {
     check_plain_cases(6, 6);
     check_extras(0);
     check_extras(6);
+    // The image has no link by the `DT_SONAME` of `e f.so`.
+    check_extras(4);
+    check_required_link();
     check_origin(6);
 }
 

@@ -14,8 +14,9 @@
 //! seeds the walk from the library and inherits the program's directories.
 //! The throwaway sysroot is a `--sysroot`, so every lookup goes through `canonical_in`. Links
 //! with arbitrary values drive its walk, and each one must resolve inside the root.
-//! The loader can know itself by another name than `PT_INTERP`. A needed name that equals it must lead
-//! to the loader, and musl's search path file must lie where that name puts it.
+//! The loader can know itself by another name than `PT_INTERP`. A needed name that equals it (for
+//! glibc, a name without a `/`) must lead to the loader, and musl's search path file must lie where that
+//! name puts it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
