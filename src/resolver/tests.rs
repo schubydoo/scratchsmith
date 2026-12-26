@@ -3317,9 +3317,7 @@ fn an_included_fifo_whose_read_failed_is_not_read_again() {
             let (bytes, _) = read_bounded_open(root, path, path, regular, TEST_CAP, false)?;
             Ok(ObjectRead {
                 info: link_info_of(path, &bytes)?,
-                pin: None,
-                versions: SymbolVersions::default(),
-                regular: false,
+                ..ObjectRead::default()
             })
         }
     }
@@ -5233,8 +5231,8 @@ impl<S: LinkInfoSource> LinkInfoSource for Counting<S> {
         Ok(ObjectRead {
             info,
             pin,
-            versions: SymbolVersions::default(),
             regular: fs::metadata(path).is_ok_and(|meta| meta.is_file()),
+            ..ObjectRead::default()
         })
     }
 }
@@ -7142,4 +7140,234 @@ fn a_long_chain_of_rpath_views_drops_without_recursion() {
     let view = (0..200_000).fold(RpathView::default(), RpathView::below);
     assert_eq!(view.lists().count(), 200_000);
     drop(view);
+}
+
+// A 64-bit little-endian ELF with these strings and dynamic entries, and a loader path if `program`.
+// The entries come before a DT_NULL, and a name's value is its offset in the strings.
+fn with_entries(program: bool, strings: &[u8], entries: &[[u64; 2]]) -> Vec<u8> {
+    let interp = b"/ld.so\0";
+    let headers = 64 + 4 * 56;
+    let names = headers + interp.len();
+    let table = (names + strings.len()).next_multiple_of(8);
+    let place = [[5, names as u64], [10, strings.len() as u64]];
+    let entries = [&place, entries, &[[0, 0]]].concat();
+    let whole = table + entries.len() * 16;
+    let mut file = b"\x7fELF\x02\x01\x01".to_vec();
+    file.resize(16, 0);
+    for half in [3u16, goblin::elf::header::EM_X86_64, 1, 0] {
+        file.extend(half.to_le_bytes());
+    }
+    for word in [0u64, 64, 0] {
+        file.extend(word.to_le_bytes());
+    }
+    for half in [0u16, 0, 64, 56, 4, 64, 0, 0] {
+        file.extend(half.to_le_bytes());
+    }
+    let interp_type = if program { 3 } else { 0 };
+    for (kind, start, len) in [
+        (6u32, 64, 4 * 56),
+        (interp_type, headers, interp.len()),
+        (1, 0, whole),
+        (2, table, entries.len() * 16),
+    ] {
+        file.extend(kind.to_le_bytes());
+        file.extend(6u32.to_le_bytes());
+        for value in [start, start, start, len, len, 8] {
+            file.extend((value as u64).to_le_bytes());
+        }
+    }
+    file.extend(interp);
+    file.extend(strings);
+    file.resize(table, 0);
+    file.extend(entries.concat().iter().flat_map(|n| n.to_le_bytes()));
+    file
+}
+
+const AUDIT: u64 = 0x6fff_fefc;
+const DEPAUDIT: u64 = 0x6fff_fefb;
+const FILTER: u64 = 0x7fff_ffff;
+const AUXILIARY: u64 = 0x7fff_fffd;
+
+#[test]
+fn the_entries_that_load_a_library_are_read_as_glibc_reads_them() {
+    let strings = b"\0a.so\0b.so\0:\0";
+    let [a, b, colon] = [1, 6, 11];
+    let entries = [
+        [AUDIT, a],
+        [AUXILIARY, a],
+        [FILTER, a],
+        [FILTER, b],
+        [FILTER, a],
+        [AUDIT, b],
+        [DEPAUDIT, colon],
+        // Outside the file.
+        [FILTER, 9999],
+    ];
+    let read = |program| {
+        let bytes = with_entries(program, strings, &entries);
+        parse_elf_info(&bytes).unwrap();
+        let found = other_loads(&bytes).unwrap();
+        assert!(!found.more);
+        found.entries
+    };
+    let own = |list: &[(&'static str, &str)]| -> Vec<_> {
+        list.iter()
+            .map(|(kind, name)| (*kind, (*name).to_owned()))
+            .collect()
+    };
+    let filters = own(&[
+        ("DT_AUXILIARY", "a.so"),
+        ("DT_FILTER", "a.so"),
+        ("DT_FILTER", "b.so"),
+    ]);
+    // Of a library, glibc reads no audit entry, and of a program the last of each type.
+    assert_eq!(read(false), filters);
+    assert_eq!(read(true), [own(&[("DT_AUDIT", "b.so")]), filters].concat());
+}
+
+// Many entries, each with a long name that starts at another byte of one string.
+#[test]
+fn a_file_with_many_entries_that_load_a_library_gives_few_short_lines() {
+    let mut strings = vec![b'\n'; 200_000];
+    strings.push(0);
+    let entries: Vec<_> = (0..100_000).map(|at| [FILTER, at]).collect();
+    let bytes = with_entries(false, &strings, &entries);
+    let path = PathBuf::from("/lib/libmany.so");
+    let object = parse_elf(&bytes, true).unwrap();
+    let mut resolution = Resolution::default();
+    resolution.objects.insert(path, object);
+    let warnings = resolution.other_load_warnings();
+    // The names have equal starts, so their warnings are equal lines.
+    let [one, last] = &warnings[..] else {
+        panic!("{} warnings", warnings.len());
+    };
+    assert!(one.len() < 3 * NAME_MAX && one.contains("\\n...`"), "{one}");
+    assert!(!one.contains('\n'));
+    assert!(last.contains("more than 16 entries"), "{last}");
+
+    let distinct: Vec<u8> = (0..99)
+        .flat_map(|n| format!("lib{n:02}.so\0").into_bytes())
+        .collect();
+    let entries: Vec<_> = (0..99).map(|n| [FILTER, n * 9]).collect();
+    let bytes = with_entries(false, &distinct, &entries);
+    let object = parse_elf(&bytes, true).unwrap();
+    resolution.objects.insert("/lib/libmany.so".into(), object);
+    assert_eq!(resolution.other_load_warnings().len(), OTHER_LOADS_MAX + 1);
+    // musl reads none of them.
+    resolution.musl = Some(MuslSearch::default());
+    assert_eq!(resolution.other_load_warnings(), [] as [String; 0]);
+}
+
+#[test]
+fn a_library_that_the_loader_finds_by_the_name_of_an_entry_gives_no_warning() {
+    let long = ["a.so"; OTHER_LOADS_MAX + 1].join(":");
+    // The entry, the library's file and DT_SONAME, and whether it warns.
+    let cases = [
+        (FILTER, "libown.so", "lib1.so", Some("libown.so"), false),
+        (FILTER, "libown.so", "lib1.so", Some("libother.so"), true),
+        (FILTER, "libfile.so", "libfile.so", None, false),
+        // `ldconfig` skips a file of this name.
+        (FILTER, "libown.so", "own.so", Some("libown.so"), true),
+        (FILTER, "/lib/libfile.so", "libfile.so", None, true),
+        // One name, not a list.
+        (FILTER, "liba.so:liba.so", "liba.so", None, true),
+        (AUDIT, "liba.so::liba.so", "liba.so", None, false),
+        (AUDIT, "liba.so:libb.so", "liba.so", None, true),
+        (AUDIT, &long[5..], "lib1.so", Some("a.so"), false),
+        (AUDIT, &long, "lib1.so", Some("a.so"), true),
+    ];
+    let resolution = |tag, name: &str, file: &str, soname: Option<&str>| {
+        let strings = [b"\0", name.as_bytes(), b"\0"].concat();
+        let bytes = with_entries(tag == AUDIT, &strings, &[[tag, 1]]);
+        let app = parse_elf(&bytes, true).unwrap();
+        let mut lib = app.clone();
+        lib.other_loads = OtherLoads::default();
+        lib.info.soname = soname.map(str::to_owned);
+        let path = Path::new("/lib").join(file);
+        Resolution {
+            libs: vec![ResolvedLib {
+                soname: "any".into(),
+                path: path.clone(),
+            }],
+            objects: [("/app".into(), app), (path, lib)].into(),
+            ..Resolution::default()
+        }
+    };
+    let warns = |resolution: &Resolution| resolution.other_load_warnings().len() == 1;
+    for (tag, name, file, soname, want) in cases {
+        let found = resolution(tag, name, file, soname);
+        assert_eq!(warns(&found), want, "{tag:#x} {name} {file} {soname:?}");
+    }
+    // The cache gives a library only to an object of its class and machine.
+    let change: [fn(&mut ElfInfo); 2] = [
+        |info| info.is_64 = false,
+        |info| info.machine = goblin::elf::header::EM_AARCH64,
+    ];
+    for change in change {
+        let mut other = resolution(FILTER, "liba.so", "liba.so", None);
+        assert!(!warns(&other));
+        let lib = other.objects.get_mut(Path::new("/lib/liba.so")).unwrap();
+        change(&mut lib.info);
+        assert!(warns(&other));
+    }
+    // What the walk found for the same object under the same name.
+    let edge = |name: &str| DepEdge {
+        from: "/app".into(),
+        soname: name.into(),
+        to: Some("/lib/lib1.so".into()),
+        ..DepEdge::default()
+    };
+    let (x, relative) = ("x.so", "sub/x.so");
+    let from = |from: &str| DepEdge {
+        from: from.into(),
+        ..edge(x)
+    };
+    let lost = DepEdge {
+        to: None,
+        ..edge(x)
+    };
+    let as_written = DepEdge {
+        as_written: true,
+        ..edge(x)
+    };
+    for (name, edge, want) in [
+        (x, edge(x), false),
+        ("/opt/x.so", edge("/opt/x.so"), false),
+        (relative, edge(relative), true),
+        (x, from("/lib/lib1.so"), true),
+        (x, lost, true),
+        (x, as_written, true),
+    ] {
+        let mut found = resolution(FILTER, name, "lib1.so", None);
+        found.edges.push(edge.clone());
+        assert_eq!(warns(&found), want, "{edge:?}");
+    }
+}
+
+// A scan of the edges for each name takes about 100 times as long.
+#[test]
+fn many_libraries_with_entries_that_load_a_library_are_checked_in_little_time() {
+    const LIBS: usize = 3000;
+    let strings: Vec<u8> = (0..16)
+        .flat_map(|n| format!("x{n:02}\0").into_bytes())
+        .collect();
+    let entries: Vec<_> = (0..16).map(|n| [FILTER, n * 4]).collect();
+    let object = parse_elf(&with_entries(false, &strings, &entries), true).unwrap();
+    let mut resolution = Resolution::default();
+    for n in 0..LIBS {
+        let path = PathBuf::from(format!("/lib/lib{n:04}.so"));
+        resolution.objects.insert(path.clone(), object.clone());
+        resolution.edges.push(DepEdge {
+            from: "/app".into(),
+            soname: format!("lib{n:04}.so"),
+            to: Some(path.clone()),
+            ..DepEdge::default()
+        });
+        let soname = String::new();
+        resolution.libs.push(ResolvedLib { soname, path });
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(resolution.other_load_warnings().len(), LIBS * 16);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
 }

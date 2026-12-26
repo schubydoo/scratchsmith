@@ -446,17 +446,29 @@ impl<'a> Elf<'a> {
     /// past `DT_STRSZ`. A name whose place in memory is not certain ends with the string table, or is
     /// left out if it starts past it.
     pub fn symbols(&self) -> impl Iterator<Item = (Sym, &'a [u8])> + '_ {
-        let is_strtab = |entry: &Dyn| entry.d_tag == dynamic::DT_STRTAB;
-        let entries = self.dynamic.iter().flat_map(Dynamic::entries);
-        let strings = entries.filter(is_strtab).last().map(|entry| entry.d_val);
+        let strings = self.strings_address();
         self.dynsyms.iter().filter_map(move |symbol| {
-            let offset = symbol.st_name;
-            let address = strings.filter(|_| !self.dynstrtab.ends_at_nul(offset));
-            let name = address
-                .and_then(|start| self.string_at(start.wrapping_add(offset as u64) & self.word()))
-                .or_else(|| self.dynstrtab.get_at(offset).map(str::as_bytes))?;
+            let name = self.loaded_name(strings, symbol.st_name)?;
             Some((symbol, name))
         })
+    }
+
+    /// The name of the dynamic entry `entry` as a loader reads it, by the rules of `symbols`.
+    pub(crate) fn entry_name(&self, entry: &Dyn) -> Option<&'a [u8]> {
+        self.loaded_name(self.strings_address(), at(entry.d_val))
+    }
+
+    fn strings_address(&self) -> Option<u64> {
+        let is_strtab = |entry: &Dyn| entry.d_tag == dynamic::DT_STRTAB;
+        let entries = self.dynamic.iter().flat_map(Dynamic::entries);
+        entries.filter(is_strtab).last().map(|entry| entry.d_val)
+    }
+
+    fn loaded_name(&self, strings: Option<u64>, offset: usize) -> Option<&'a [u8]> {
+        let address = strings.filter(|_| !self.dynstrtab.ends_at_nul(offset));
+        address
+            .and_then(|start| self.string_at(start.wrapping_add(offset as u64) & self.word()))
+            .or_else(|| self.dynstrtab.get_at(offset).map(str::as_bytes))
     }
 
     /// The name that the loader of a program takes for itself, if it is not `interpreter`. The kernel
