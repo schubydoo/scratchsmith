@@ -526,9 +526,68 @@ fn printed(command: &[String], until: Instant) -> bool {
     out.is_some_and(|out| rustix::io::ioctl_fionread(out).is_ok_and(|n| n > 0))
 }
 
+// The directories of the `DirAtSignal`s that are held.
+static DIRS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+fn dirs() -> MutexGuard<'static, Vec<std::path::PathBuf>> {
+    DIRS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A temporary directory that a signal which ends scratchsmith removes too, after the children
+/// ended. For what comes from an untrusted root and can be large.
+#[derive(Debug)]
+pub(crate) struct DirAtSignal(tempfile::TempDir);
+
+impl DirAtSignal {
+    /// `make` runs under the lock, so no signal can miss the directory.
+    pub(crate) fn new(
+        make: impl FnOnce() -> std::io::Result<tempfile::TempDir>,
+    ) -> std::io::Result<Self> {
+        install_handler();
+        let mut dirs = dirs();
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            drop(dirs);
+            park();
+        }
+        let dir = make()?;
+        dirs.push(dir.path().to_path_buf());
+        Ok(Self(dir))
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+}
+
+impl Drop for DirAtSignal {
+    fn drop(&mut self) {
+        let mut dirs = dirs();
+        // Under the lock, so a signal finds it listed or gone.
+        let _ = std::fs::remove_dir_all(self.path());
+        dirs.retain(|dir| dir != self.path());
+        drop(dirs);
+        // As in `AtSignal`.
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            park();
+        }
+    }
+}
+
+// Again for a while on a failure: a thread of scratchsmith, or a child that is still ending, can
+// make a file in it meanwhile.
+fn remove_at_signal(dir: &std::path::Path) {
+    let until = Instant::now() + GRACE;
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() == std::io::ErrorKind::NotFound || Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, copy the rest of what a `Relay` holds, run the `AtSignal` commands, then end
-// scratchsmith by `signal`, so the exit status is the one it had with no handler.
+// left, remove the `DirAtSignal`s, copy the rest of what a `Relay` holds, run the `AtSignal`
+// commands, then end scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
         let watched = watched();
@@ -552,6 +611,10 @@ fn end_by(signal: i32) -> ! {
     }
     for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
+    }
+    let left = dirs().clone();
+    for dir in &left {
+        remove_at_signal(dir);
     }
     drain_relays();
     let commands = at_signal().clone();

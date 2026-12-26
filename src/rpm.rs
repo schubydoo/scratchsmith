@@ -8,10 +8,10 @@
 //! database from them in a private directory. rpm writes its own database, in whatever
 //! backend the host uses, so nothing here knows the on-disk format.
 
+use crate::packages::tool::{self, Deadline, Source};
 use crate::packages::Package;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 #[must_use]
 pub fn available() -> bool {
     database_dir(Path::new("/")).is_some()
-        && matches!(contents(Path::new("/")), Ok(Contents::Packages))
+        && matches!(contents(Source::host()), Ok(Contents::Packages))
 }
 
 /// The directory of the rpm database under `root`, found as the root sees it, if there is one.
@@ -42,16 +42,16 @@ pub(crate) enum Contents {
     Nothing,
 }
 
-/// What the database under `root` holds. `root` is the host's `/` or the private copy of a
-/// `--sysroot` root's database, never that root: rpm can write there.
+/// What the database in `from` holds. That is the host's `/` or the private copy of a `--sysroot`
+/// root's database, never that root: rpm can write there.
 ///
 /// Almost every database knows the package that provides `rpm`, and one index answers that. The name
 /// varies (`rpm-ndb` on openSUSE Leap), so the question is by capability. An image can have that
 /// package removed, so the answer "none" leads to the slower question for any package at all.
-pub(crate) fn contents(root: &Path) -> Result<Contents> {
+pub(crate) fn contents(from: Source) -> Result<Contents> {
     let ask = |args: &[&str]| {
-        let mut command = rpm_in(root, "rpm");
-        command.args(args).output().context("running rpm")
+        let mut command = rpm_in(from.root, "rpm");
+        tool::output(command.args(args), from.deadline)
     };
     let provider = ask(&["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])?;
     let known = provider.status.success();
@@ -135,23 +135,31 @@ struct Nevra {
     arch: String,
 }
 
+/// The answer to [`owners`].
+pub(crate) struct Found {
+    pub(crate) packages: Vec<Package>,
+    /// The header list of `packages`. A `Result` of its own: when only it fails, the owners are
+    /// still known, and a caller that can do without the records keeps them.
+    pub(crate) headers: Result<Vec<u8>>,
+    /// What rpm's answers leave out, each a warning.
+    pub(crate) missed: Vec<String>,
+}
+
 /// Ask rpm which packages own `files` (`(host path, image path)` pairs), and credit each
 /// `(package, image path)` in `conventions` to that package if it is installed. Returns the
 /// packages for the report and, when `want_records` is set, their header list for the
 /// records. The export behind that list reads every package on the host, so a pack that only
-/// fills the report does not pay for it. The list is a `Result` of its own: when only it
-/// fails, the owners are still known, and a caller that can do without the records keeps them.
-/// `root` is the one that `contents` was asked about.
+/// fills the report does not pay for it. `from` is the one that `contents` was asked about.
 ///
 /// # Errors
 ///
-/// Fails when rpm cannot answer for a file or a package. Failed records are the inner `Result`.
-pub fn owners(
-    root: &Path,
+/// Fails when rpm cannot answer for a file or a package. Failed records are in `Found::headers`.
+pub(crate) fn owners(
+    from: Source,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     want_records: bool,
-) -> Result<(Vec<Package>, Result<Vec<u8>>)> {
+) -> Result<Found> {
     const ROW: &str = "%{NAME}\\t%{EPOCHNUM}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\n";
     // `rpm -qf` takes a literal path, and exits 1 for one that no package owns. `rpm -q` exits
     // 1 for a package that is not installed: nobody to credit.
@@ -172,23 +180,36 @@ pub fn owners(
     // and its exit code counts failures, so a batch could only credit by position and could
     // hide a database error among honest "no" answers. The calls run side by side instead.
     let answers = in_parallel(&asks, |(args, subject, no, _)| {
-        rpm_query(root, args, subject, no)
+        rpm_query(from, args, subject, no)
     })?;
     // Keyed by package, with the source rpm beside the image paths it owns.
     let mut found: BTreeMap<Nevra, (String, Vec<String>)> = BTreeMap::new();
-    for ((.., image), rows) in asks.iter().zip(answers) {
-        for (nevra, source) in rows.iter().flat_map(|r| r.lines()).filter_map(parse_row) {
+    let mut odd = OddAnswers::default();
+    for ((_, subject, no, image), answer) in asks.iter().zip(answers) {
+        let Some(answer) = answer else {
+            continue;
+        };
+        odd.look(subject, &answer, no);
+        for (nevra, source) in answer.rows.lines().filter_map(parse_row) {
             let entry = found.entry(nevra).or_insert_with(|| (source, Vec::new()));
             entry.1.push(image.to_string_lossy().into_owned());
         }
     }
+    let mut missed: Vec<String> = odd.warning().into_iter().collect();
     if found.is_empty() {
-        return Ok((Vec::new(), Ok(Vec::new())));
+        // One warning is enough: an unusable answer says more.
+        missed.extend(missed.is_empty().then(|| no_owner_warning(files)).flatten());
+        return Ok(Found {
+            packages: Vec::new(),
+            headers: Ok(Vec::new()),
+            missed,
+        });
     }
+    missed.extend(no_name_warning(&found));
 
-    let records = if want_records {
+    let headers = if want_records {
         let wanted: Vec<&Nevra> = found.keys().collect();
-        export_headers(root, &wanted)
+        export_headers(from, &wanted)
     } else {
         Ok(Vec::new())
     };
@@ -212,25 +233,89 @@ pub fn owners(
             }
         })
         .collect();
-    Ok((packages, records))
+    Ok(Found {
+        packages,
+        headers,
+        missed,
+    })
+}
+
+// The subjects that rpm said yes for (exit 0) with an answer that names no package, or with a
+// line that is no row, as from a damaged database or a name that holds a line break. Such a file
+// would read as owned by nobody, or by a wrong package.
+#[derive(Default)]
+struct OddAnswers {
+    count: usize,
+    // The first one, and what rpm said.
+    first: Option<(String, String)>,
+}
+
+impl OddAnswers {
+    fn look(&mut self, subject: &std::ffi::OsStr, answer: &Answer, no: &str) {
+        let odd = answer
+            .rows
+            .lines()
+            .find(|line| parse_row(line).is_none() && !line.contains(no));
+        if odd.is_none() && !answer.rows.is_empty() {
+            return;
+        }
+        self.count += 1;
+        self.first.get_or_insert_with(|| {
+            // With no line of its own, rpm gives the reason as an error.
+            let errors = || answer.said.lines().find(|line| line.starts_with("error:"));
+            let said = odd.or_else(errors).unwrap_or_default();
+            (subject.to_string_lossy().into_owned(), said.to_string())
+        });
+    }
+
+    fn warning(self) -> Option<String> {
+        let (subject, said) = self.first?;
+        let more = match self.count {
+            1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        Some(format!(
+            "--packages: rpm gave an unusable answer for {}{more}, so their packages can be missing \
+             or wrong. The database can be damaged. rpm said:{}",
+            crate::display::printable(Path::new(&subject)),
+            crate::proc::quote_output(said.as_bytes(), 1),
+        ))
+    }
+}
+
+// An rpm distribution always owns its C library, so "not owned" for that one too is a sign of a
+// damaged index, and not of files that no package brought.
+fn no_owner_warning(files: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let c_library = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        (path.starts_with("/usr") || path.starts_with("/lib") || path.starts_with("/lib64"))
+            && (name == "libc.so.6" || name.starts_with("libc-2."))
+    };
+    files.iter().any(|(host, _)| c_library(host)).then(|| {
+        "--packages: rpm finds no owner for any bundled file, not even the C library, so the \
+         packages can be missing. The database can be damaged"
+            .to_string()
+    })
+}
+
+// rpm prints an empty name, or `(none)`, for a header that has none.
+fn no_name_warning(found: &BTreeMap<Nevra, (String, Vec<String>)>) -> Option<String> {
+    let (_, (_, files)) = found
+        .iter()
+        .find(|(nevra, _)| ["", "(none)"].contains(&nevra.name.as_str()))?;
+    Some(format!(
+        "--packages: rpm gives no name for the package that owns {}, so the SBOM and the scan can \
+         miss it. The database can be damaged",
+        crate::display::printable(Path::new(files.first()?))
+    ))
 }
 
 // The headers of `wanted`, out of `rpmdb --exportdb`, read from its pipe one header at a time
 // (TASK-453): the export holds every package on the host, and only a few are kept. Both pipes
 // are read on threads, stderr so a chatty rpmdb cannot fill its pipe and stall, and both so a
 // pipe that a process rpmdb left behind holds open cannot hold the pack (TASK-617).
-fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
-    let mut command = rpm_in(root, "rpmdb");
-    command
-        .arg("--exportdb")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // A group of its own, so what rpmdb leaves behind is killed with it. Not `proc::own_group`:
-    // its parent-death SIGKILL is the lock risk named above `rpm_query`. Watched instead, so a
-    // Ctrl-C, which no longer reaches a group of its own, is passed on to the group.
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")?;
+fn export_headers(from: Source, wanted: &[&Nevra]) -> Result<Vec<u8>> {
+    let mut child = spawn_export(from)?;
     let (stderr, stdout) = take_pipes(&mut child)?;
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (messages_ended, messages) = std::sync::mpsc::channel();
@@ -239,12 +324,13 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         crate::proc::read_tail_into(stderr, crate::proc::STDERR_KEPT, &tail);
         let _ = messages_ended.send(());
     });
+    let most = from.deadline.map_or(usize::MAX, |_| MAX_KEPT);
     let owned: Vec<Nevra> = wanted.iter().map(|&n| n.clone()).collect();
     let (export_ended, export) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let wanted: Vec<&Nevra> = owned.iter().collect();
         let mut headers = Headers::new(stdout);
-        let kept = keep_wanted(&mut headers, &wanted);
+        let kept = keep_wanted(&mut headers, &wanted, most);
         // Closing the pipe ends an export that is still writing.
         let read = (kept, headers.ended, headers.count, headers.cut_short);
         drop(headers);
@@ -254,7 +340,8 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     // the process outside rpmdb's group closes the pipe. Under `pack --watch` that is one
     // thread and one fd per such pack, accepted: the pack must not wait for that process.
     let mut grace_spent = false;
-    let (kept, ended, count, cut_short) = match until_sent(&export, &child, &mut grace_spent) {
+    let sent = until_sent(&export, &child, &mut grace_spent, from.deadline);
+    let (kept, ended, count, cut_short) = match sent {
         Ok(read) => read,
         Err(why) => {
             let (error, ended) = unread_export(why);
@@ -272,7 +359,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     if signalled {
         stop(&child);
     }
-    let messages_cut = until_sent(&messages, &child, &mut grace_spent).err();
+    let messages_cut = until_sent(&messages, &child, &mut grace_spent, None).err();
     let messages = {
         let said = said
             .lock()
@@ -347,6 +434,25 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     Ok(kept)
 }
 
+fn spawn_export(from: Source) -> Result<std::process::Child> {
+    let mut command = rpm_in(from.root, "rpmdb");
+    command
+        .arg("--exportdb")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A group of its own, so what rpmdb leaves behind is killed with it. Not `proc::own_group`:
+    // its parent-death SIGKILL is the lock risk named above `rpm_query`. Watched instead, so a
+    // Ctrl-C, which no longer reaches a group of its own, is passed on to the group. A private copy
+    // has no lock that matters.
+    if from.deadline.is_some() {
+        tool::confine(&mut command);
+    } else {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")
+}
+
 // The pipes of a spawned rpmdb. Both are piped, so neither is missing. If one were, rpmdb is
 // stopped and reaped, so no return leaves it running, or its pid watched.
 fn take_pipes(
@@ -379,6 +485,7 @@ fn unread_export(why: Unsent) -> (anyhow::Error, bool) {
             false,
         ),
         // Not read to its end: an early error, so a running rpmdb is stopped.
+        Unsent::Late(deadline) => (deadline.error(), false),
         Unsent::ReaderFailed => (anyhow!("the reader of rpmdb's output failed"), false),
     }
 }
@@ -417,7 +524,7 @@ const EXIT_AFTER_EXPORT: Duration = Duration::from_secs(5);
 const PIPES_AFTER_EXIT: Duration = crate::proc::GRACE;
 
 // Why a pipe's reader thread sent nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum Unsent {
     // rpmdb has exited, and the pipe is still open past the grace: a process it left behind
     // holds it, one outside its group once the group has been killed.
@@ -426,16 +533,18 @@ enum Unsent {
     Unchecked,
     // The thread ended without sending: it panicked.
     ReaderFailed,
+    // rpmdb still runs at the deadline.
+    Late(Deadline),
 }
 
-// What a pipe's reader thread sends on `sent`. While rpmdb runs, the wait has no limit, as the
-// read had before. Once rpmdb has exited, the pipe gets `PIPES_AFTER_EXIT` to close; then
+// What a pipe's reader thread sends on `sent`. While rpmdb runs, only `deadline` limits the wait. Once rpmdb has exited, the pipe gets `PIPES_AFTER_EXIT` to close; then
 // rpmdb's group is killed, once (`grace_spent`), and the pipe gets `PIPES_AFTER_EXIT` more.
 // rpmdb must not be reaped yet.
 fn until_sent<T>(
     sent: &std::sync::mpsc::Receiver<T>,
     child: &std::process::Child,
     grace_spent: &mut bool,
+    deadline: Option<Deadline>,
 ) -> Result<T, Unsent> {
     use std::sync::mpsc::RecvTimeoutError;
     let gone = loop {
@@ -443,7 +552,11 @@ fn until_sent<T>(
             Ok(value) => return Ok(value),
             Err(RecvTimeoutError::Disconnected) => return Err(Unsent::ReaderFailed),
             Err(RecvTimeoutError::Timeout) => match life(child) {
-                Life::Runs => {}
+                Life::Runs => {
+                    if let Some(deadline) = deadline.filter(|d| d.passed()) {
+                        return Err(Unsent::Late(deadline));
+                    }
+                }
                 gone => break gone,
             },
         }
@@ -479,7 +592,7 @@ fn said_text(messages: &[u8], cut: Option<Unsent>) -> String {
             "Its messages, cut short because scratchsmith could not check whether rpmdb still \
              runs:{quoted}"
         ),
-        Some(Unsent::ReaderFailed) => {
+        Some(Unsent::ReaderFailed | Unsent::Late(_)) => {
             format!("Its messages, cut short because their reader failed:{quoted}")
         }
     }
@@ -599,9 +712,17 @@ fn in_parallel_with<J: Sync, A: Send>(
         .collect()
 }
 
-// Each `rpm_query` child is not watched by `proc` and not killed on a SIGTERM to scratchsmith:
-// it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
-// stale Berkeley DB locks. Ctrl-C reaches the queries through the process group.
+// What rpm printed with exit 0: the rows on stdout, and its messages on stderr.
+struct Answer {
+    rows: String,
+    said: String,
+}
+
+// On the host's own database, an `rpm_query` child is not watched by `proc` and not killed on a
+// SIGTERM to scratchsmith: it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11
+// reader can leave stale Berkeley DB locks. On a private copy, which can hold anything, it has a
+// deadline and is killed at it, or with scratchsmith (`packages::tool`).
+// Ctrl-C reaches the host's queries through the process group.
 // `rpmdb --exportdb` runs in a group of its own (TASK-617), watched, so a signal to
 // scratchsmith is passed on to that group, then SIGKILL after proc's grace, as `stop` does.
 // Nor is rpmdb spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL comes with
@@ -612,20 +733,20 @@ fn in_parallel_with<J: Sync, A: Send>(
 // every failed argument, a database that will not open included, and a broken database must
 // never read as "nothing is owned". Anything else is an error with rpm's own words.
 fn rpm_query(
-    root: &Path,
+    from: Source,
     args: &[&str],
     subject: &std::ffi::OsStr,
     no_answer: &str,
-) -> Result<Option<String>> {
-    let out = rpm_in(root, "rpm")
-        .args(args)
-        .arg(subject)
-        .output()
-        .context("running rpm")?;
+) -> Result<Option<Answer>> {
+    let mut command = rpm_in(from.root, "rpm");
+    let out = tool::output(command.args(args).arg(subject), from.deadline)?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     match out.status.code() {
-        Some(0) => Ok(Some(stdout)),
+        Some(0) => Ok(Some(Answer {
+            rows: stdout,
+            said: stderr.into_owned(),
+        })),
         Some(1) if said_no(&stdout, &stderr, no_answer, &subject.to_string_lossy()) => Ok(None),
         _ => bail!(
             "rpm {} failed ({}):{}",
@@ -801,18 +922,32 @@ impl<R: std::io::Read> Headers<R> {
     }
 }
 
+// The most bytes of kept headers from a private copy. A database can list one header again and
+// again.
+const MAX_KEPT: usize = 256 << 20;
+
 /// The headers of `wanted` packages out of a header list, byte for byte and in their original
-/// order, and the packages they belong to. The list is read to its end.
+/// order, and the packages they belong to. The list is read to its end. More than `most` bytes of
+/// them is an error.
 fn keep_wanted<R: std::io::Read>(
     headers: &mut Headers<R>,
     wanted: &[&Nevra],
+    most: usize,
 ) -> Result<(Vec<u8>, Vec<Nevra>)> {
     let mut kept = Vec::new();
     let mut matched: Vec<Nevra> = Vec::new();
     while let Some(header) = headers.next_header()? {
         if let Some(nevra) = header_nevra(&header).filter(|n| wanted.contains(&n)) {
+            if header.len() > most.saturating_sub(kept.len()) {
+                bail!(
+                    "the headers of the owning packages take more than {} MiB",
+                    most >> 20
+                );
+            }
             kept.extend_from_slice(&header);
-            matched.push(nevra);
+            if !matched.contains(&nevra) {
+                matched.push(nevra);
+            }
         }
     }
     Ok((kept, matched))
@@ -837,7 +972,7 @@ fn no_header_lost(wanted: &[&Nevra], matched: &[Nevra]) -> Result<()> {
 // `keep_wanted` and `no_header_lost` over a list in memory.
 #[cfg(test)]
 fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
-    let (kept, matched) = keep_wanted(&mut Headers::new(list), wanted)?;
+    let (kept, matched) = keep_wanted(&mut Headers::new(list), wanted, usize::MAX)?;
     no_header_lost(wanted, &matched)?;
     Ok(kept)
 }
@@ -933,7 +1068,7 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails or
 /// writes no database.
 pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
-    let tmp = crate::tempdir::private_tempdir(".tmp")
+    let tmp = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp"))
         .context("creating a directory to build the rpm database in")?;
     // rpm ignores a `--root` that is not absolute and would then write to the HOST database
     // path, so the root is made absolute first. A failure to do so is an error, never a
@@ -948,24 +1083,13 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
     }
     let db_dir = db_dir_in(&root).context("asking rpm where its database lives")?;
     // Not `rpm_in`: that drops `--root` for `/`, and this one must always name the private root.
-    let mut child = rpm_command("rpmdb")
-        .arg("--importdb")
-        .arg("--root")
-        .arg(&root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("running rpmdb --importdb")?;
-    // The stdin handle is dropped at the end of this statement, so rpmdb sees the end of
-    // the list. If rpmdb exits early the write fails with a broken pipe, which is held in
-    // `fed` so that rpm's own words are reported first.
-    let fed = child
-        .stdin
-        .take()
-        .context("rpmdb has no stdin")?
-        .write_all(headers);
-    let out = child.wait_with_output().context("waiting for rpmdb")?;
+    // The headers can come from any `--sysroot` root, so the import has limits too. It opens no
+    // database of the host.
+    let mut command = rpm_command("rpmdb");
+    command.arg("--importdb").arg("--root").arg(&root);
+    // If rpmdb exits early the write fails with a broken pipe, which is held in `fed` so that
+    // rpm's own words are reported first.
+    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, Deadline::start())?;
     if !out.status.success() {
         bail!(
             "rpmdb --importdb failed ({}):{}",
@@ -1381,6 +1505,19 @@ mod tests {
         assert!(filter_headers(&[], &[&want_glibc]).is_err());
         // Nothing wanted is nothing kept, from any list.
         assert_eq!(filter_headers(&list, &[]).unwrap(), [] as [u8; 0]);
+    }
+
+    // One header listed again and again is kept only up to the cap, and its key once.
+    #[test]
+    fn the_kept_headers_have_a_cap() {
+        let glibc = header("glibc", None, "2.43", "9.fc44", "x86_64");
+        let want = nevra("glibc", 0, "2.43", "9.fc44", "x86_64");
+        let list = glibc.repeat(3);
+        let keep = |most| keep_wanted(&mut Headers::new(&list[..]), &[&want], most);
+        let (kept, matched) = keep(list.len()).unwrap();
+        assert_eq!((kept, matched.len()), (list.clone(), 1));
+        let err = keep(list.len() - 1).unwrap_err();
+        assert!(err.to_string().contains("take more than"), "{err}");
     }
 
     // TASK-453: a header past rpm's own limits is refused from its 16-byte lead, before its

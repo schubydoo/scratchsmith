@@ -24,6 +24,8 @@ part that changed.
 The text of a case names the last version with the old behavior, as in "Through 2.5.0", or the first with
 the new one, as in "since 2.6.0".
 
+- Changed in 2.7.6:
+    - [A `--sysroot` package lookup or `os-release` past its limit](#sysroot-package-lookup-past-its-limit)
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
       a search path entry of a musl program that `$ORIGIN` makes too long
@@ -622,6 +624,33 @@ refusal, pack with `--packages none`. dpkg and rpm write readable, regular files
 distro image takes tens of megabytes, so no working image depends on a refused one.
 [Packages from the database of the root](platforms.md#packages-from-the-database-of-the-root) has the
 details.
+
+</details>
+
+<details markdown="1" id="sysroot-package-lookup-past-its-limit">
+<summary markdown="block">
+
+### A `--sysroot` package lookup or `os-release` past its limit
+
+</summary>
+
+Through 2.7.5, `--packages` with `--sysroot` had no limit. So a crafted package database under the root
+could hold the pack forever, and an `os-release` of any size was read into memory and copied to the image.
+
+Now the lookup has these limits:
+
+- 5 minutes for the whole lookup
+- 256 MiB of memory for the data of `rpm` or `rpmdb`, and 2 GiB for `dpkg-query`
+- 32 MiB of output from one run of a tool, and 256 MiB of rpm package headers to keep
+- 1 MiB for the root's `os-release`
+
+Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` key) fails the pack with
+exit `1`. Before, the pack did not end, or it exited `0`. The default and `report` warn, and the exit
+code stays `0`. To go around a limit, pack with `--packages none`.
+
+A lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds, and an `os-release` of a
+distro has less than 1 KiB. So no working image depends on more. A lookup in the host's own database has
+no limit.
 
 </details>
 

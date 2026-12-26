@@ -405,6 +405,9 @@ tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
+With `--sysroot`, the `--packages` lookup has [limits on time, memory and output](platforms.md#packages-from-the-database-of-the-root)
+too. A lookup in the host's own database has none.
+
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`, if scratchsmith
 can make one. It [reads that log](check-image.md#files-that-syft-and-grype-copy-to-tmpdir).
 
@@ -423,7 +426,8 @@ names and that configuration, which can include a secret, such as a database URL
 </summary>
 
 If scratchsmith ends early, the running tool ends too. syft, grype, ldconfig, the cosign checks of
-`verify`, `rpmdb --exportdb` (for the rpm package records), the `go install` of `pack go` and each
+`verify`, `rpmdb --exportdb` (for the rpm package records), `rpm` and `dpkg-query` on the copy of a
+`--sysroot` root's database, the `go install` of `pack go` and each
 hook run in a process group of their own. So a terminal's Ctrl-C does not reach them directly.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
@@ -644,10 +648,12 @@ remove it, which is a warning. You can remove it.
 so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
-If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
+If a signal ends scratchsmith, it removes the two directories of the `--packages` lookup: the copy of
+the package database, `scratchsmith-db-*`, and the rpm database of the records. Only SIGKILL or a crash
+leaves them. The other directories can stay behind, and so can an `--output` directory
 that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
 default `sbom.json`. Remove the output directory before you pack again. The directory of the program
-is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. The copy of a package
-database is `scratchsmith-db-*`, and it can also be in
+is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. A copy of a package
+database that stayed can also be in
 [one of the other places](platforms.md#packages-from-the-database-of-the-root). You can remove that copy and the
 directories under `$TMPDIR` too.
