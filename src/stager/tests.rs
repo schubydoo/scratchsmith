@@ -3604,23 +3604,29 @@ fn a_program_that_gets_another_copy_from_the_cache_is_named() {
     }
 }
 
-// Two x86 types with one soname in one directory. ldconfig alone records the type of the entry that
-// the file system lists first. Ten sonames, with their files made in both orders, would not all come
-// out right by chance.
+// Two types of the host with one soname in one directory. ldconfig alone records the type of the
+// entry that the file system lists first. Ten sonames, with their files made in both orders, would
+// not all come out right by chance.
 #[test]
 fn the_cache_names_the_type_that_the_soname_link_leads_to() {
-    if crate::resolver::host_machine() != 62 {
-        crate::test_support::skip_optional("only the ldconfig of x86_64 takes the types of x86");
-        return;
-    }
+    let machine = crate::resolver::host_machine();
+    // The 32-bit machine and the type of a 64-bit library.
+    let (small, wide_type) = match machine {
+        62 => (3, 0x0303),
+        183 => (40, 0x0a03),
+        _ => {
+            crate::test_support::skip_optional("the types of this host's ldconfig are not known");
+            return;
+        }
+    };
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("dest");
     let mut res = Resolution::default();
     for i in 0..10 {
         for (kind, newer_is_64) in [("a", true), ("b", false)] {
             let soname = format!("lib{kind}{i}.so.1");
-            let wide = crate::ldcache::tests::tiny_dso_bytes(62, Some(soname.as_bytes()));
-            let narrow = crate::test_support::dso32_bytes(3, &soname);
+            let wide = crate::ldcache::tests::tiny_dso_bytes(machine, Some(soname.as_bytes()));
+            let narrow = crate::test_support::dso32_bytes(small, &soname);
             fs::create_dir_all(dest.join("opt/lib")).unwrap();
             let link = dest.join("opt/lib").join(&soname);
             std::os::unix::fs::symlink(format!("{soname}.5"), link).unwrap();
@@ -3638,7 +3644,7 @@ fn the_cache_names_the_type_that_the_soname_link_leads_to() {
     }
     // A program needs a copy in a directory that sorts later, so its entry goes first.
     let system = Path::new("/usr/lib/liba0.so.1");
-    let bytes = crate::ldcache::tests::tiny_dso_bytes(62, Some(b"liba0.so.1"));
+    let bytes = crate::ldcache::tests::tiny_dso_bytes(machine, Some(b"liba0.so.1"));
     make_file(&under(&dest, system), &bytes);
     res.libs.push(ResolvedLib {
         soname: "liba0.so.1".into(),
@@ -3657,7 +3663,7 @@ fn the_cache_names_the_type_that_the_soname_link_leads_to() {
     assert_eq!(first.path, system.as_os_str().as_bytes());
     for e in &entries {
         let want = if e.soname.starts_with(b"liba") {
-            0x0303
+            wide_type
         } else {
             0x0003
         };
