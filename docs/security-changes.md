@@ -2006,11 +2006,10 @@ not count device, FIFO and AUFS file paths.
 Through 2.7.5, `unpack` could set the mode of an entry on a file or directory that is not from the
 image, if another user of the machine changed the target directory while it ran. Now the mode of a hard
 link goes to the file that it was made from. If another directory, with something in it, takes the place
-of one that `unpack` just made, that directory keeps its mode, and `unpack` exits `1`.
+of one that `unpack` just made, that directory keeps its mode, and `unpack` can stop with exit `1`.
 
-Only another user who can write in the target can cause this, so no working unpack depends on it. What
-such a user put there before `unpack` came to that name still counts as part of the target. So unpack
-into a directory that other users cannot enter.
+Only something else that writes in the target while `unpack` runs can cause this, so no working unpack
+depends on it. Unpack into a directory that other users cannot enter.
 
 </details>
 
