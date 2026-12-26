@@ -181,7 +181,8 @@ The text of a case names the last version with the old behavior, as in "Through 
       a warning about a relative path in your own configuration
     - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image)
     - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently):
-      a whiteout that names no file, and a path through a link in an AUFS directory
+      a whiteout that names no file, a path through a link in an AUFS directory, and an overlay
+      attribute
 
 </details>
 
@@ -1948,6 +1949,21 @@ refuse such a marker, others delete a whole directory for it, and some leave out
 directories hold. Now `unpack` exits `1` for the marker, and for an entry or hard link whose path
 leaves such a directory through a link in it. It finds the second case only as it writes the layer.
 Old images with files in these directories still unpack, with a warning that names the directories.
+
+Through 2.7.4, `unpack` also ignored the extended attributes with which overlay storage hides, replaces
+or deletes files of the layers below. Some runtimes set them from the layer, so the container showed
+other files than the unpacked tree. Now `unpack` exits `1` before it writes or deletes any file for a
+layer that sets one of these:
+
+- `trusted.overlay.opaque` or `user.overlay.opaque`, with a value that starts with `y`
+- `trusted.overlay.redirect` or `user.overlay.redirect`
+- `trusted.overlay.whiteout` or `user.overlay.whiteout`
+- `trusted.overlay.whiteouts` or `user.overlay.whiteouts`
+
+GNU tar with `--xattrs` writes `user.overlay.opaque` if you run it over the upper directory of an overlay
+mount with `userxattr` in which a directory was removed and made again. In a layer, write a
+`.wh..wh..opq` marker in that directory in its place. An image with `user.overlay.origin`, which Podman
+before 5.0 wrote, still unpacks.
 
 </details>
 

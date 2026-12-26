@@ -3,7 +3,8 @@
 
 use super::blobs::SPOOL_BUF;
 use super::headers::{
-    device_number, global_header_names, is_sparse, read_two_ways, refuse_zero_byte,
+    device_number, global_header_names, is_sparse, overlay_attribute, read_two_ways,
+    refuse_zero_byte,
 };
 use super::limits::{
     escape_tar_err, shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, MAX_LAYER_PATHS, SHOWN_MAX,
@@ -242,6 +243,7 @@ pub(super) fn global_in_use(name: &Path) -> anyhow::Error {
 // Docker and BuildKit use, cannot).
 pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut tar = super::bound_tar_meta(tar, "a layer");
+    let described = tar.entry();
     let mut whiteouts = Vec::new();
     let mut path_bytes = 0;
     let mut entries = Entries::default();
@@ -278,6 +280,14 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
                 bail!(
                     "refusing entry {} in a layer: a character device with the number 0:0, which \
                      hides the file of a lower layer in some container runtimes",
+                    shown(path.display(), SHOWN_MAX)
+                );
+            }
+            // TASK-894. A marker makes no file, so runtimes set no attribute for one.
+            if let Some(attribute) = overlay_attribute(&described.borrow()) {
+                bail!(
+                    "refusing entry {} in a layer: its extended attribute `{attribute}` makes some \
+                     container runtimes hide, replace or delete files of the layers below",
                     shown(path.display(), SHOWN_MAX)
                 );
             }

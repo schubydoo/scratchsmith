@@ -459,3 +459,98 @@ fn a_zero_byte_in_a_name_or_link_target_refuses_the_layer() {
     apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
     assert!(tmp.path().join("named").is_file());
 }
+
+// A layer whose entry `name` of the type `kind` has the PAX records `records`.
+fn described(records: &[(&str, &str)], name: &str, kind: tar::EntryType) -> Vec<u8> {
+    let (mut h, body) = file(name, b"");
+    h.set_entry_type(kind);
+    if kind.is_hard_link() || kind.is_symlink() {
+        h.set_link_name("first").unwrap();
+    }
+    raw_layer(vec![file("first", b"1"), pax(records), (h, body)])
+}
+
+// TASK-894: a runtime sets these on the file, and overlayfs then hides or replaces lower files.
+#[test]
+fn an_overlay_attribute_that_changes_lower_files_refuses_the_layer() {
+    let dir = tar::EntryType::Directory;
+    for (attribute, value) in [
+        ("trusted.overlay.opaque", "y"),
+        ("trusted.overlay.redirect", "/e"),
+        ("trusted.overlay.whiteout", "y"),
+        ("trusted.overlay.whiteouts", "y"),
+        ("user.overlay.opaque", "y"),
+        ("user.overlay.redirect", "/e"),
+        ("user.overlay.whiteout", "y"),
+        ("user.overlay.whiteouts", "y"),
+        // fuse-overlayfs hides lower files for these two.
+        ("trusted.overlay.opaque", "yy"),
+        ("user.overlay.opaque", "yes"),
+        // Go keeps an empty value, and overlayfs acts on it.
+        ("user.overlay.redirect", ""),
+        ("trusted.overlay.whiteout", ""),
+    ] {
+        let key = format!("SCHILY.xattr.{attribute}");
+        let err = refused(&described(&[(&key, value)], "d\x1b[2J", dir));
+        let want = format!(
+            "refusing entry \"d\\u{{1b}}[2J\" in a layer: its extended attribute `{attribute}` makes"
+        );
+        assert!(err.contains(&want), "{err}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+    }
+    let opaque = "SCHILY.xattr.user.overlay.opaque";
+    for kind in [
+        tar::EntryType::Regular,
+        tar::EntryType::Link,
+        tar::EntryType::Symlink,
+    ] {
+        let err = refused(&described(&[(opaque, "y")], "f", kind));
+        assert!(err.contains("extended attribute"), "{kind:?}: {err}");
+    }
+    // The last of a repeated record counts, also after a value with a newline, where tar stops.
+    for records in [
+        &[(opaque, "x"), (opaque, "y")][..],
+        &[("comment", "a\n\nb"), (opaque, "y")],
+    ] {
+        let err = refused(&described(records, "d", dir));
+        assert!(err.contains("extended attribute"), "{records:?}: {err}");
+    }
+}
+
+#[test]
+fn an_overlay_attribute_that_is_not_refused_unpacks() {
+    let unpacks = |layer: &[u8], what: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        apply_layer(Cursor::new(layer), tmp.path(), &mut Applied::default())
+            .unwrap_or_else(|err| panic!("{what}: {err:#}"));
+        assert!(tmp.path().join("after").is_file(), "{what}");
+    };
+    let dir = tar::EntryType::Directory;
+    let opaque = "SCHILY.xattr.trusted.overlay.opaque";
+    for records in [
+        // Podman before 5.0 and buildah before 1.35 wrote this one.
+        &[("SCHILY.xattr.user.overlay.origin", "\0\u{1}")][..],
+        &[("SCHILY.xattr.user.overlay.impure", "y")],
+        &[("SCHILY.xattr.user.overlay.nlink", "U+1")],
+        &[(opaque, "x")],
+        &[(opaque, "Y")],
+        &[(opaque, "")],
+        &[(opaque, "y"), (opaque, "x")],
+        &[(opaque, "y"), (opaque, "")],
+        // The form for an overlay mount inside another one.
+        &[("SCHILY.xattr.trusted.overlay.overlay.opaque", "y")],
+        // No Go-based runtime reads this record.
+        &[("LIBARCHIVE.xattr.trusted.overlay.opaque", "eQ==")],
+        // Only a line of another value.
+        &[("comment", "a\n41 SCHILY.xattr.trusted.overlay.opaque=y")],
+    ] {
+        unpacks(&described(records, "d", dir), &format!("{records:?}"));
+    }
+    // Runtimes make no file for a marker, and ignore the records of a global header.
+    let acts = [(opaque, "y")];
+    let marker = described(&acts, ".wh.gone", tar::EntryType::Regular);
+    unpacks(&marker, "a marker");
+    let (mut global, body) = pax(&acts);
+    global.set_entry_type(tar::EntryType::XGlobalHeader);
+    unpacks(&raw_layer(vec![(global, body)]), "a global header");
+}
