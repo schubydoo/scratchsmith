@@ -1493,6 +1493,7 @@ fn open_up(dir: &Path) -> std::io::Result<()> {
 fn about_a_layer(warning: &str) -> bool {
     warning.starts_with("wrote an empty file at ")
         || warning.starts_with("some container runtimes ")
+        || warning.starts_with("unpack left out directories ")
 }
 
 // The number of files that `unpack` reports without a platform, or its error. The outer error is the

@@ -1544,6 +1544,102 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
     }
 }
 
+// A directory that whiteouts and entries share counts once against the limit for the whole image, over
+// two layers, and one with an entry of its own counts as that entry.
+#[test]
+fn the_directories_that_whiteouts_and_entries_share_count_as_made() {
+    let deep = "a/".repeat(10);
+    let file = |path: String| (path, None);
+    let dir = |path: String| (path, Some(tar::EntryType::Directory));
+    let marker = |p: &str, m: &str| file(format!("{p}/{deep}{m}/.wh.q"));
+    // Each with what it makes, and how many of these are for whiteouts alone.
+    for (paths, made, alone) in [
+        (vec![file(format!("p/{deep}f"))], 12, 0),
+        (vec![file(format!("p/{deep}f")), marker("p", "m")], 12, 1),
+        (
+            vec![
+                marker("p", "m"),
+                marker("p", "n"),
+                file(format!("p/{deep}f")),
+            ],
+            12,
+            2,
+        ),
+        (
+            vec![
+                marker("p", "m"),
+                dir("p/a/".into()),
+                file(format!("p/{deep}f")),
+            ],
+            12,
+            1,
+        ),
+        (
+            vec![dir("p/".into()), marker("p", "m"), dir(format!("p/{deep}"))],
+            11,
+            1,
+        ),
+        (
+            vec![
+                marker("low", "m"),
+                dir("low/".into()),
+                file(format!("low/{deep}f")),
+            ],
+            12,
+            1,
+        ),
+        (
+            vec![
+                file(format!("d/{deep}f")),
+                marker("d", "m"),
+                file("d/.wh..wh..opq".into()),
+            ],
+            11,
+            1,
+        ),
+    ] {
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|(p, kind)| (p.as_str(), *kind, 0o755, ""))
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("low"), b"low").unwrap();
+        std::fs::create_dir(tmp.path().join("d")).unwrap();
+        let mut applied = Applied::default();
+        apply_layer(
+            Cursor::new(&tar_entries(&entries)),
+            tmp.path(),
+            &mut applied,
+        )
+        .unwrap();
+        assert_eq!(
+            (applied.made, applied.marker_dirs),
+            (made, alone),
+            "{paths:?}"
+        );
+        // Over a second layer with the same shape, room for one less is refused before it changes anything.
+        let next: Vec<_> = paths
+            .iter()
+            .map(|(p, kind)| (format!("x/{p}"), *kind))
+            .collect();
+        let next: Vec<_> = next
+            .iter()
+            .map(|(p, kind)| (p.as_str(), *kind, 0o755, ""))
+            .collect();
+        let next = tar_entries(&next);
+        let scan = scan_layer(Cursor::new(&next)).unwrap();
+        let sure = read_paths_two_ways(tmp.path(), &scan, &scan.markers)
+            .unwrap()
+            .sure_to_make;
+        applied.made = MAX_IMAGE_ENTRIES + 1 - sure;
+        apply_layer(Cursor::new(&next), tmp.path(), &mut applied).unwrap_err();
+        assert!(!tmp.path().join("x").exists());
+        applied.made -= 1;
+        apply_layer(Cursor::new(&next), tmp.path(), &mut applied).unwrap();
+        assert_eq!(applied.made, MAX_IMAGE_ENTRIES, "{paths:?}");
+    }
+}
+
 // TASK-516: the check for room before a layer changes anything only reads the count.
 #[test]
 fn a_layer_refused_for_room_leaves_the_count_as_it_was() {

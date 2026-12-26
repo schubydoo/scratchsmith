@@ -134,8 +134,9 @@ pub(super) struct Applied {
     aufs_files: HashSet<DirId>,
     // Whether an entry landed in an AUFS directory (see `AUFS_DIRS`).
     aufs_dirs: bool,
-    // The directories made for whiteouts alone, against MAX_MARKER_DIRS.
+    // The directories made for whiteouts alone, against MAX_MARKER_DIRS, and whether a layer passed it.
     marker_dirs: u64,
+    marker_dirs_lost: bool,
     // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
     differs: Option<String>,
 }
@@ -354,11 +355,18 @@ impl Applied {
         let aufs = self.aufs_dirs.then(|| aufs_warning(dest)).flatten();
         let origin = origin_warning(dest, self);
         let differs = self.differs.as_deref().map(differ_line);
+        let lost = self.marker_dirs_lost.then(|| {
+            format!(
+                "unpack left out directories that container runtimes make: the whiteouts of the \
+                 image's layers lie in more than {MAX_MARKER_DIRS} directories that nothing else makes"
+            )
+        });
         Ok(nodes
             .chain(headers)
             .chain(aufs)
             .chain(origin)
-            .chain(differs))
+            .chain(differs)
+            .chain(lost))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -419,8 +427,8 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     drop_under(&mut applied.origins, path, keep_self);
 }
 
-// Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
-// then extract its real files. Both paths refuse anything that escapes `dest`.
+// Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers) and make
+// their directories, then extract its real files. All paths refuse anything that escapes `dest`.
 pub(super) fn apply_layer<R: Read + Seek>(
     mut tar: R,
     dest: &Path,
@@ -435,7 +443,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
 
     // Pass 1: read the whole layer before changing anything, so a refused layer leaves `dest`
     // as it was. Then honor its whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears
-    // the directory.
+    // the directory. The opaque ones come first, then the directories of whiteouts, then the rest.
     // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
     // was.
     let mut scan = scan_layer(&mut tar)?;
@@ -452,7 +460,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
         honored,
         mut marker_dirs,
         marker_dirs_new,
-        mut differs,
+        shared_dirs_new,
+        differs,
     } = read_paths_two_ways(dest.canon, &scan, &markers)?;
     for header in headers {
         applied.mark_header(&header)?;
@@ -461,13 +470,10 @@ pub(super) fn apply_layer<R: Read + Seek>(
     applied.check_room(sure_to_make)?;
     if applied.marker_dirs + marker_dirs_new > MAX_MARKER_DIRS {
         marker_dirs.clear();
-        differs.get_or_insert_with(|| {
-            format!(
-                "the whiteouts lie in more than {MAX_MARKER_DIRS} directories that the image does not \
-                 hold, and unpack makes none for this layer"
-            )
-        });
+        applied.marker_dirs_lost = true;
     } else {
+        // `sure_to_make` holds these too, unless it is 0.
+        applied.make(shared_dirs_new)?;
         applied.marker_dirs += marker_dirs_new;
     }
     // The opaque markers first, since they keep a directory of this layer. A plain one deletes it.

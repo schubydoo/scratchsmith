@@ -305,11 +305,13 @@ error for each one in the final image, with its path and type. It also warns abo
 - A whiteout that some container runtimes read in another way, so that a container can show other files. We
   know of no tool that writes one. `unpack` keeps the files, as overlay storage does, and prints one line
   for the image, for:
-    - an opaque whiteout after an entry in a directory of the layer that has no entry before it
+    - an opaque whiteout of a directory above the entry's own, after an entry whose directory has no entry
+      before it, such as `d/.wh..wh..opq` after `d/i/f` with no `d/i/` before that
     - a whiteout after an entry that the layer puts under a link or file of its own
     - an opaque whiteout beneath a file of a lower layer, or above the directory of an earlier whiteout that
       has no entry
-    - whiteouts in more absent directories than [the limit](#the-limits-of-unpack)
+- Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
+  these directories for that layer, and container runtimes do.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
 
@@ -341,7 +343,8 @@ run a refused image until you know who built it, or that the cause of the refusa
   (see [An archive that also holds a `manifest.json` for `docker load`](#an-archive-that-also-holds-a-manifestjson-for-docker-load))
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
-also exits `1`, and its error names the limit. The limits are a hard ceiling, not a sign of a
+also exits `1`, and its error names the limit. Only the one for the directories of whiteouts warns
+instead. The limits are a hard ceiling, not a sign of a
 crafted image. An honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an
 uncompressed layer is over 2050 MiB, or all layers together are over 16 GiB.
 
@@ -588,7 +591,8 @@ These cases are fine or need care:
   it if the whiteout's directory, or one beneath it,
   [lacks an entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), or if any
   entry of the layer lies beneath a file or link of the layer itself.
-- A whiteout whose directory the image lacks makes that directory. If a lower layer has a file there, the
+- A whiteout whose directory the image lacks makes that directory, up to
+  [the limit](#the-limits-of-unpack). If a lower layer has a file there, the
   directory replaces it. Both are as in overlay storage.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.

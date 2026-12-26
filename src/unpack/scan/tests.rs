@@ -1048,8 +1048,11 @@ fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
 }
 
 // Runtimes make the directory of a marker, and a marker deletes nothing beneath a lower file
-// (TASK-1016). Each tree is the one that podman shows with overlay storage. A warning says where its vfs
-// storage shows another one.
+// (TASK-1016). Each tree is the one that podman shows with overlay storage, if that can load the layer.
+// It cannot load `n/.wh.q` with `.wh.n`, nor the two rows where `z/g` or `z/f` comes before a marker in
+// `d`. A warning says where its vfs storage shows other files. There is none where only an empty directory
+// differs, which vfs keeps for `.wh.d` before `d/n/.wh.q` and for `.wh.low` before `low/.wh.q`, or where
+// vfs refuses the layer, as for a plain marker beneath the file `low`.
 #[test]
 fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
     use tar::EntryType::{Directory, Symlink};
@@ -1116,6 +1119,17 @@ fn a_marker_gets_its_directory_and_a_warning_where_runtimes_differ() {
             vec![link("z", "d"), file("z/f"), file("d/.wh.f")],
             &["d/", "d/f", "low", "z -> d"],
             "the whiteout \"d/.wh.f\" comes after \"z/f\", which lies",
+        ),
+        // Also if the directory there has a later entry.
+        (
+            vec![link("z", "d"), file("z/i/g"), opaque, dir("z/i/")],
+            &["d/", "d/i/", "d/i/g", "low", "z -> d"],
+            "the whiteout \"d/.wh..wh..opq\" comes after \"z/i/g\", which lies",
+        ),
+        (
+            vec![link("z", "d"), file("z/i/f"), file("d/i/.wh.f"), dir("z/i/")],
+            &["d/", "d/f", "d/i/", "d/i/f", "low", "z -> d"],
+            "the whiteout \"d/i/.wh.f\" comes after \"z/i/f\", which lies",
         ),
         (vec![file("d/.wh.f"), link("z", "d"), file("z/f")], &["d/", "d/f", "low", "z -> d"], ""),
     ] {
@@ -1203,7 +1217,7 @@ fn whiteouts_in_too_many_absent_directories_make_none() {
         let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
         assert_eq!(warnings.is_empty(), made, "{warnings:?}");
         assert!(
-            made || warnings[0].contains("in more than 100000 directories"),
+            made || warnings[0].starts_with("unpack left out directories "),
             "{warnings:?}"
         );
     }

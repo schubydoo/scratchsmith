@@ -459,7 +459,8 @@ fn walk_in_root_at(
                     pending.push_front(part.to_os_string());
                 }
             }
-            // A marker beneath a regular file is a broken layer, so say so, as before.
+            // An entry, or the target of a hard link, right beneath a file that is no directory: the
+            // layer is broken, so say so.
             _ if last => return Err(Errno::NOTDIR).with_context(opening),
             _ => return Ok(None),
         }
