@@ -1,31 +1,5 @@
 # Comparison & limitations
 
-## Why not just static-link + `FROM scratch`?
-
-If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**: it
-needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
-linking *cannot* help:
-
-- **Closed-source or vendor binaries** you cannot recompile.
-- **glibc binaries** that rely on **NSS** (glibc's modules for name and user lookups), **`dlopen`**
-  (plugins), or **locales**. Static glibc breaks these quietly, often only in production.
-- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for the
-  libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module
-  and packs it with its libraries.
-- Anything where "just rebuild it static" is not on the table.
-
-Scratchsmith packs a static binary too: it stages the single file, with no loader and no libraries. You
-get the same non-root image, SBOM and hardening report, with no Dockerfile. For a Go program, `pack go`
-also does the static build, with cgo off.
-
-## Where the libraries come from
-
-`pack` copies the loader and the libraries from the host that runs it, or from the root that you name
-with [`--sysroot`](platforms.md#pack-against-a-sysroot). The image does not get updates on its own. To
-ship a fix for a library, update that host or root, pack again, and push the new image.
-[`--scan`](check-image.md#scan-for-vulnerabilities) reports the known vulnerabilities that grype finds in what
-you pack.
-
 ## How Scratchsmith compares
 
 The tools differ mainly in **what you feed them**.
@@ -63,6 +37,32 @@ updates it. Its `base` image has glibc, libssl, CA certificates and time zone da
   libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.
 
 <sub>*Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.*</sub>
+
+## Where the libraries come from
+
+`pack` copies the loader and the libraries from the host that runs it, or from the root that you name
+with [`--sysroot`](platforms.md#pack-against-a-sysroot). The image does not get updates on its own. To
+ship a fix for a library, update that host or root, pack again, and push the new image.
+[`--scan`](check-image.md#scan-for-vulnerabilities) reports the known vulnerabilities that grype finds in what
+you pack.
+
+## Why not just static-link + `FROM scratch`?
+
+If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking *cannot* help:
+
+- **Closed-source or vendor binaries** you cannot recompile.
+- **glibc binaries** that rely on **NSS** (glibc's modules for name and user lookups), **`dlopen`**
+  (plugins), or **locales**. Static glibc breaks these quietly, often only in production.
+- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for the
+  libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module
+  and packs it with its libraries.
+- Anything where "just rebuild it static" is not on the table.
+
+Scratchsmith packs a static binary too: it stages the single file, with no loader and no libraries. You
+get the same non-root image, SBOM and hardening report, with no Dockerfile. For a Go program, `pack go`
+also does the static build, with cgo off.
 
 ## Limitations
 

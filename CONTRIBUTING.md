@@ -70,8 +70,7 @@ without it. If tests fail with `Too many open files`, run `ulimit -n 4096` in th
 On your own machine, the tools in this list are optional. If one is absent, its tests **skip** and
 `cargo test` still passes:
 
-- a C compiler (`cc`) and `musl-gcc`: build the resolver / lint / musl fixtures. The build of
-  scratchsmith itself needs `cc` too.
+- `musl-gcc`: builds the musl fixtures
 - Docker: the end-to-end pack/run tests
 - `strip` (binutils): the `--strip` test
 - `upx`: the compression tests
@@ -130,9 +129,8 @@ tests (below) fail without it when the strict gate is on.
 
 The strict gate is on if `CI` is set to anything except `0`, `false`, `no`, `off` or an empty value,
 in upper or lower case. If `CI` is set on your machine for another reason, set
-`SCRATCHSMITH_NO_CI_GATE=1` to turn the gate off. An empty value or one of those four words does not
-turn it off. The gate lives in `src/test_support.rs`, which the unit tests, `tests/common` and the
-golden tests share.
+`SCRATCHSMITH_NO_CI_GATE=1` to turn the gate off. The gate lives in `src/test_support.rs`, which the
+unit tests, `tests/common` and the golden tests share.
 
 The `--sbom` test is a special case. It runs with `syft` and without it. With `syft` present,
 the test asserts success. With `syft` absent, it asserts a clean "missing syft must fail"
@@ -204,7 +202,7 @@ A change that breaks one of these is wrong, even with every test green:
    ```sh
    cargo fmt --all --check
    cargo clippy --all-targets --all-features -- -D warnings
-   cargo test --all-features
+   cargo test
    ```
 
    CI also runs the checks below. Run them too, or wait for CI:
@@ -229,7 +227,7 @@ A change that breaks one of these is wrong, even with every test green:
 | You change | Do this in the same PR | What fails without it |
 |---|---|---|
 | A long flag, a `scratchsmith.toml` key, or an action input or output | Document it: a flag in `README.md` or on a page in `docs/`, a key in `docs/configuration.md`, an action input or output in `docs/github-action.md`. | `tests/docs_coverage.rs` |
-| The CLI surface | Check that you meant the change. Then run `BLESS=1 cargo test --test cli_surface --test usage_spec`, which writes the golden files again. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
+| A flag or a subcommand, its default or its choices (the CLI surface) | Check that you meant the change. Then run `BLESS=1 cargo test --test cli_surface --test usage_spec`, which writes the golden files again. A golden file is a stored copy of the expected output. An edit of help text needs no new golden files. A breaking change also needs [the contract section](#the-contract-with-the-last-release). | `tests/cli_surface.rs`, `tests/usage_spec.rs` |
 | A `--format json` report or `scratchsmith.toml` | Check that you meant the change. Then run `BLESS=1 cargo test --lib schema_golden`, which writes the JSON Schemas again, `tests/*.schema.json`. An edit of doc comments needs no new schemas. A breaking change needs the cycle in [COMPATIBILITY.md](COMPATIBILITY.md). | the schema golden tests |
 | A new `--format json` report (a new `emit` call) | Add a line to `json_reports!` in `src/report.rs`. | the build |
 | A new file under `src/` | Add a component to `codecov.yml`, unless the file's folder is listed there. | `scripts/check_codecov_components.py` |

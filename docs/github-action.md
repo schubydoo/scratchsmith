@@ -123,6 +123,7 @@ change what the job runs.
 This workflow packs, pushes and signs an image for each version tag:
 
 ```yaml
+# .github/workflows/release.yml
 name: release
 on:
   push:
@@ -157,7 +158,7 @@ jobs:
         run: jq -r .signed <<< "$REPORT"
 ```
 
-- Use `args` for the push, as above, and not the `push` input. The `push` input cannot sign.
+- Use `args` for the push, as above. The `push` input cannot sign.
 - The program keeps its path on the runner, such as `/home/runner/work/app/app/dist/app`, and that path is
   the entrypoint of the image. A healthcheck or an `entrypoint` must name it. In the workflow, write it as
   `${{ github.workspace }}/dist/app`.
@@ -178,8 +179,8 @@ jobs:
     Give this step the same inputs as the step that pushes, except the push and the signature in `args`.
     Otherwise it tests another image. If you pin the action to a commit SHA, set `version` here too.
 
-- To check the signature, see
-  [Verifying an image you signed with `pack`](verifying.md#verifying-an-image-you-signed-with-pack).
+- To check the signature, see [With `scratchsmith verify`](verifying.md#with-scratchsmith-verify). The
+  identity there holds the name of your workflow file, here `release.yml`.
 
 ### Push with no signature
 
@@ -224,11 +225,12 @@ with a `--config` file that sets `push`. With an empty `image`, the `push` input
 
 <a id="push"></a>
 
-The `push` input publishes with `docker tag`/`docker push`, **not** pack's daemonless,
-cosign-signable `--push`. So with `push` set, the action packs with `--runtime docker`, which
-overrides a `--config` file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args`
-fails the step before the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>`
-in `args`. On a runner where `docker` is the podman-docker shim, remove `--runtime` from `args`.
+The `push` input runs `docker tag` and `docker push`, and it cannot sign. To sign, see
+[Push to GHCR and sign](#push-to-ghcr-and-sign). With `push` set, the action packs with
+`--runtime docker`, also if a `--config` file sets another `runtime`. `--runtime podman` or
+`--runtime nerdctl` in `args` fails the step before the pack. For podman or nerdctl, leave `push` empty
+and put `--push <ref>` in `args`. On a runner where `docker` is the podman-docker shim, remove `--runtime`
+from `args`.
 
 `--config <file>` in `args` also runs that file's
 [hooks](ci.md#run-your-own-steps-before-and-after-a-pack) on the runner, and their output goes
@@ -237,10 +239,10 @@ forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks an
 need scratchsmith v2.5.0 or later.
 
 scratchsmith v2.6.0 or later rewrites the runner's workflow commands, such as `::error::`, in its
-output and in hook output. So such a line, which can hold a name from the packed binary, does nothing.
+output and in hook output, so they do nothing.
 An OCI archive [on a stream](ci.md#an-archive-on-a-stream-in-github-actions) is the exception from
-v2.6.5. With a `version` older than v2.6.0, nothing is rewritten. [In CI](ci.md#in-ci) has the rules,
-and what a hook can still do.
+v2.6.5. With a `version` older than v2.6.0, nothing is rewritten.
+[Workflow commands in GitHub Actions](ci.md#in-ci) has the rules, and what a hook can still do.
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set

@@ -145,7 +145,7 @@ Each RPATH or RUNPATH string is a `:` list, and its entries are searched in orde
 
 </summary>
 
-Scratchsmith searches these entries as it always did, though `ld.so` does not:
+Scratchsmith also searches these entries, though `ld.so` does not:
 
 - A wholly empty string, read as `$ORIGIN`.
 - A relative entry, read against the directory of the object. `ld.so` reads it against the working
@@ -154,8 +154,8 @@ Scratchsmith searches these entries as it always did, though `ld.so` does not:
   `ld.so` keeps the name literal.
 - An entry with `$LIB`, read again with [the old value](#the-value-of-lib).
 - An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. `ld.so` uses
-  only the last list. Up to 2.7.4, Scratchsmith searched the lists in order. Now it searches the earlier
-  ones only for a library that nothing else finds, the default directories included.
+  only the last list. Scratchsmith searches the earlier ones only for a library that nothing else finds, the
+  default directories included.
 - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read again with the `DIR` prefix. An
   added program [at the path with the prefix](configure-image.md#add-a-program-with-its-libraries) gets only
   this reading, which is that of `ld.so` there.
