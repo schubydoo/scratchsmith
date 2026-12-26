@@ -23,8 +23,8 @@
 //! also takes its pipe path: the blob spool, and a layer read back from it.
 //!
 //! `Extra` adds what the tar builder and the entries above do not make: hard links, devices, FIFOs,
-//! PAX global headers, modes, AUFS names, image names, and odd image configs. Its links aim at a
-//! folder beside the output, by a relative and an absolute path, and nothing there may change.
+//! PAX global headers, modes, AUFS names, image names, and odd image configs. Some links aim at
+//! a folder beside the output, by a relative or an absolute path, and nothing there may change.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -92,9 +92,9 @@ struct Extra {
     // The low 4 bits pick the kind and the next 2 the layer. The high bit puts the entry before the
     // layer's own, where a PAX global header counts as a leading one.
     what: u8,
-    // The path of the entry, as `path_of` reads it.
+    // The path of the entry, as `path_of` reads it, or the image that a name is for.
     at: u8,
-    // The path that a link names, or a device's number.
+    // The path that a link names, a device's number, the marker, or the names of an image.
     to: u8,
     // The low 4 bits pick a form of the kind, and the next 3 the mode. From form 8 on, an entry lies
     // in the last folder or link before it.
@@ -557,7 +557,7 @@ struct LayerSpec {
 // What one layer's tar holds, for the check after a run that succeeds.
 struct Built {
     tar: Vec<u8>,
-    // Entries the extraction writes: every one but a `.wh.` marker.
+    // Entries the extraction writes: every one but a `.wh.` marker and a PAX global header.
     extracted: usize,
     // A sparse entry, which unpack must refuse before it writes anything.
     sparse: bool,
@@ -1297,8 +1297,8 @@ fn unpack(
     }
 }
 
-// Each file and folder under `dir` but those at `skip`, as it is now: its inode, mode and links, and
-// the size and time of a file. A hard link to a file shows in its number of links.
+// Each file and folder under `dir` but those at `skip`, as it is now: its inode and mode, and the
+// links, size and time of a file. A hard link to a file shows in its number of links.
 type Outside = BTreeMap<PathBuf, [i128; 5]>;
 
 fn outside(dir: &Path, skip: &[&Path], found: &mut Outside) -> std::io::Result<()> {
@@ -1395,8 +1395,8 @@ fn run(spec: &Spec) -> Outcome {
 // header text) and `main` prints it to the terminal. None may carry a character that
 // breaks or reorders a line, or the archive could forge a line of scratchsmith's output.
 // `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
-// Entry paths here pass `rel`, so what this mainly reaches is a symlink target that
-// tar quotes in its own errors. A warning quotes such text too.
+// Entry paths here pass `rel` or come from fixed lists, so what this mainly reaches is an image
+// name, and a symlink target that tar quotes in its own errors. A warning quotes such text too.
 fn assert_one_line(shown: &str) {
     assert!(
         !shown.chars().any(breaks_a_line),
@@ -1434,8 +1434,8 @@ fn unpack_and_check(
             assert_eq!(
                 report.warnings.iter().all(|w| about_a_layer(w)),
                 spec.platform.is_none() && spec.images.is_empty() && !expect.unnamed,
-                "unpack warns exactly when the index lists a second manifest, or the config names \
-                 no layers"
+                "but for a layer's own warnings, unpack warns exactly when the index lists a second \
+                 manifest, or the config names no layers"
             );
             report.warnings.iter().for_each(|w| assert_one_line(w));
             Ok(report.files)
@@ -1531,7 +1531,7 @@ fn before_the_first_run() {
         what: extra.what | 0x80,
         ..extra
     };
-    // `a`, and the folder that holds the output.
+    // `a`, a link to the folder beside the output.
     let by_path = extra(What::Symlink, 0, 0, 5);
     let by_root = extra(What::Symlink, 0, 0, 4);
     let beneath = extra(What::File, 0o10, 0, 0);
