@@ -485,8 +485,12 @@ const NIX_DATABASE: &str = "nix/var/nix/db/db.sqlite";
 #[must_use]
 pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
     let rootfs = absolute(rootfs);
-    let stat = rustix::fs::statvfs(std::env::temp_dir().join(".")).ok()?;
-    let room = room(&stat, rustix::process::geteuid().is_root())?;
+    let temp = std::env::temp_dir().join(".");
+    let ext = rustix::fs::statfs(&temp).is_ok_and(|stat| stat.f_type == 0xEF53);
+    let is_root = rustix::process::geteuid().is_root();
+    let users = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+    let stat = rustix::fs::statvfs(&temp).ok()?;
+    let room = room(&stat, gets_reserved_blocks(is_root, &users, ext))?;
     // grype finds one at any depth, and the first also behind a link to a directory.
     let below = crate::walk(&rootfs).into_iter().filter_map(Result::ok);
     let below = below.map(walkdir::DirEntry::into_path);
@@ -501,10 +505,20 @@ pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
     sizes.into_iter().find(|(_, size)| *size > room)
 }
 
-// The free room of a file system, or `None` for one without a limit, which has 0 blocks. Root can also
-// use the blocks that are reserved for it.
-fn room(stat: &rustix::fs::StatVfs, root: bool) -> Option<u64> {
-    let free = if root { stat.f_bfree } else { stat.f_bavail };
+// Whether this process can use the blocks that a file system reserves for root. `users` is its
+// `/proc/self/uid_map`: root of another user namespace than the first one cannot. `ext` is ext2, ext3 or
+// ext4. On another file system, such as btrfs, `f_bfree` can count blocks that nobody gets.
+fn gets_reserved_blocks(root: bool, users: &str, ext: bool) -> bool {
+    root && ext && users.split_whitespace().eq(["0", "0", "4294967295"])
+}
+
+// The free room of a file system, or `None` for one without a limit, which has 0 blocks.
+fn room(stat: &rustix::fs::StatVfs, reserved: bool) -> Option<u64> {
+    let free = if reserved {
+        stat.f_bfree
+    } else {
+        stat.f_bavail
+    };
     (stat.f_blocks != 0).then(|| free.saturating_mul(stat.f_frsize))
 }
 
@@ -629,9 +643,10 @@ const WRITE_ERRORS: [(&str, &str); 7] = [
     ("file too large", ""),
     ("too many open files", ""),
     ("input/output error", ""),
-    // Of a copy, whose name is longer than that of the file in the image.
-    ("file name too long", ". Give the archive a shorter name"),
+    TOO_LONG,
 ];
+// Of a copy, whose name is longer than that of the file in the image.
+const TOO_LONG: (&str, &str) = ("file name too long", ". Give the archive a shorter name");
 // The errors that count only for `$TMPDIR` itself, the tool's folder in it, grype's database and an
 // operation in `WRITES`.
 const UNUSABLE: [(&str, &str); 3] = [
@@ -859,8 +874,6 @@ struct TraceLog<R> {
     recent: Vec<u8>,
     loss: Option<Loss>,
     unread_archive: bool,
-    /// Whether the entry so far has an `error=`.
-    in_error: bool,
     /// The start of a line, until it tells if the line passes.
     head: Vec<u8>,
     in_line: bool,
@@ -889,7 +902,6 @@ impl<R> TraceLog<R> {
             recent: Vec::new(),
             loss: None,
             unread_archive: false,
-            in_error: false,
             head: Vec::new(),
             in_line: false,
             quoted: None,
@@ -919,14 +931,11 @@ impl<R> TraceLog<R> {
                     break;
                 }
                 self.loss = self.loss.or(loss);
-            } else if let Some(line) = rest.strip_prefix(b"\n[") {
-                let start = String::from_utf8_lossy(&line[..line.len().min(16)]);
-                self.in_error &= entry(&format!("[{start}")).is_none();
-            } else if rest.starts_with(b" error=") {
-                self.in_error = true;
-            } else if self.in_error && rest.starts_with(b"unable to ") {
-                // A path in the error can hold the text too, but there it follows a `/` or a `(`.
-                let starts = before.ends_with(b"error=") || before.ends_with(b": ");
+            } else if rest.starts_with(b"unable to ") {
+                // At the start of an error, also in a log with colors, or after what it is about. A file
+                // name can hold that too. Then the warning is needless, but none is lost.
+                let starts = [&b"error="[..], b"\x1b[0m=", b": "];
+                let starts = starts.iter().any(|start| before.ends_with(start));
                 let unread = UNREAD.iter().any(|text| rest.starts_with(text.as_bytes()));
                 self.unread_archive |= starts && unread;
             }
@@ -1082,9 +1091,18 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
         return None;
     }
     // A name with a zero byte in it never reaches the system. Only an archive can hold one.
-    let at = path.find(": ").filter(|at| of_path(*at))?;
+    // A name in an archive can have 65535 bytes, so the reason can stand after `REST`. The system takes
+    // no name of that length.
+    let end = path.find(": ");
+    let cut = end.is_none() && rest.len() == TraceLog::<()>::REST;
+    let at = end
+        .or(cut.then_some(path.len()))
+        .filter(|at| of_path(*at))?;
     if path[..at].contains('\0') {
         return None;
+    }
+    if cut {
+        return Some(loss(what, &TOO_LONG));
     }
     let errors = UNUSABLE.iter().chain(&MORE_ERRORS);
     let told = errors.filter_map(|error| Some((path.find(&format!(": {}", error.0))?, error)));
@@ -1565,7 +1583,20 @@ mod tests {
     }
 
     #[test]
-    fn root_can_also_use_the_reserved_blocks() {
+    fn only_root_of_the_first_namespace_gets_the_reserved_blocks_of_ext4() {
+        let all = "         0          0 4294967295\n";
+        for (root, users, ext, want) in [
+            (true, all, true, true),
+            (false, all, true, false),
+            (true, "0 1000 1\n", true, false),
+            (true, "0 0 1000\n1000 1000 4294966295\n", true, false),
+            (true, "", true, false),
+            (true, all, false, false),
+        ] {
+            let got = gets_reserved_blocks(root, users, ext);
+            assert_eq!(got, want, "{root} {users} {ext}");
+        }
+
         let mut stat = rustix::fs::statvfs("/").unwrap();
         (stat.f_blocks, stat.f_bfree, stat.f_bavail, stat.f_frsize) = (9, 5, 3, 4096);
         assert_eq!(room(&stat, true), Some(5 * 4096));
@@ -1782,6 +1813,7 @@ mod tests {
             "mkdir /t/.tmpAb/syft-cataloger-1/archive-contents-2",
             "open /t/.tmpAb/syft-1/archive-contents-2/archive-a b.jar",
             "write /t/.tmpAb/syft-1/archive-contents-2/archive-a: b.jar",
+            "open /t/.tmpAb/syft-1/archive-contents-2/archive-a\n[0000] TRACE b.jar",
             "open /t/.tmpAb/syft-1/archive-contents-2/contents/a.jar-1038607288",
             "write /t/.tmpAb/syft-1/rpmdb-2",
             "write /t/.tmpAb/syft-1/syft-kmod-5.ko: copy_file_range",
@@ -1798,10 +1830,37 @@ mod tests {
                 ("errno 524", ANOTHER.0),
             ] {
                 let log = format!("{}error={copy}: {error} location=/a: b\n", "a".repeat(9000));
-                for step in [1, 61, 100_000] {
+                let colored = log.replace("error=", "\x1b[0;95merror\x1b[0m=");
+                let colored = colored.replace("location", "\x1b[0;95mlocation\x1b[0m");
+                for (log, step) in [(&log, 1), (&log, 61), (&log, 100_000), (&colored, 100_000)] {
                     let found = read_log(log.as_bytes(), step).0;
                     assert_eq!(found, Some((Unwritten::ImageFile, reason)), "{step}: {log}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_copy_with_a_very_long_name_is_a_loss() {
+        let copy = "/t/.tmpAb/syft-1/archive-contents-2/contents/";
+        for len in [255, 8100, 8192, 9000, 65535] {
+            let name = "n".repeat(len);
+            let error = format!("error=unable to create temp file: open {copy}{name}-3");
+            let log = format!(
+                "{error}: file name too long location=/a.jar\n{}",
+                "b\n".repeat(9000)
+            );
+            for step in [61, 100_000] {
+                let found = read_log(log.as_bytes(), step).0;
+                let want = Some((Unwritten::ImageFile, "file name too long"));
+                assert_eq!(found, want, "{len} {step}");
+            }
+            // A path without an error, and an operation that makes no copy.
+            for fine in [
+                format!("open {copy}x\n{}", "[0001] TRACE path=/a\n".repeat(900)),
+                format!("error=seek {copy}{name}: invalid argument"),
+            ] {
+                assert_eq!(read_log(fine.as_bytes(), 8192).0, None, "{len}");
             }
         }
     }
@@ -1822,6 +1881,11 @@ mod tests {
             "[0000]  WARN cataloger failed error=unable to extract files from zip: unable to open zip",
             "[0000] TRACE error=could not generate package from /x.jar: unable to extract java \
              manifests (/x.jar): flate: corrupt input before offset 5",
+            "\x1b[0;90m[0002]\x1b[0m \x1b[0;95mTRACE\x1b[0m cataloger returned errors \
+             \x1b[0;95merror\x1b[0m=unable to read files from java archive: zip: not a valid zip file",
+            // A name with a line break that looks like the next entry.
+            "[0000] DEBUG error=unable to process nested java archive (a\n[0000] TRACE x.jar): unable to \
+             read files from java archive: zip: not a valid zip file location=/outer.jar",
         ];
         for entry in damaged {
             let log = format!("{}\n{entry}\n{}", "a".repeat(9000), "b".repeat(20_000));
@@ -1846,10 +1910,8 @@ mod tests {
             "[0000] TRACE error attempting to find licenses error=unable to resolve pom a b 1",
             // The name of a healthy archive.
             "[0000] TRACE parsing file contents path=/unable to extract java manifests (x).jar",
-            "[0000] TRACE parsing file contents path=/a: unable to extract java manifests (x).jar",
             "[0000] TRACE error=/unable to extract java manifests (x).jar: no package identified in \
              archive location=/unable to extract java manifests (x).jar",
-            "[0000] TRACE error=x\n[0001] TRACE path=/a: unable to extract java manifests (x).jar",
         ] {
             for step in [1, 8192] {
                 assert_eq!(read_log(entry.as_bytes(), step).0, None, "{step}: {entry}");

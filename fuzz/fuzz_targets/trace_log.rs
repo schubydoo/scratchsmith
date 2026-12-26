@@ -50,11 +50,16 @@ fuzz_target!(|data: &[u8]| {
     let name: String = String::from_utf8_lossy(log).replace(['/', '\0'], "");
     let name: String = name.chars().take(1000).collect();
     let path = format!("{TEMP}/syft-1/archive-contents-2/archive-{name}-3");
+    let long = format!(
+        "{TEMP}/syft-1/archive-contents-2/contents/{}",
+        "n".repeat(9000)
+    );
     for full in [
         format!("[0001] TRACE error=write {path}: no space left on device location=/app/{name}"),
         format!("[0001] TRACE error=open {path}: file name too long location=/app/{name}"),
         format!("[0001] TRACE error=open {path}: stale NFS file handle location=/app/{name}"),
         format!("[0001] TRACE error=write {path}: errno 524 location=/app/{name}"),
+        format!("[0001] TRACE error=open {long}{name}-3: file name too long location=/app/x"),
         format!("[0001] TRACE {name}\nerror=mkdir {TEMP}/syft-1: permission denied"),
         format!("[0001] TRACE error=open {TEMP}/syft-1: too many open files location=/{name}/x"),
     ] {

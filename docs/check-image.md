@@ -220,8 +220,8 @@ report has a warning, and the gate does not fail.
 
 The log does not show a failed copy of a Nix database (`/nix/var/nix/db/db.sqlite`). So a pack with
 `--scan-fail-on` [exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
-grype starts if the database is larger than the room there. Without a gate, only the warning on standard
-error tells you.
+grype starts if the database is larger than the room in `$TMPDIR`. Without a gate, only the warning on
+standard error tells you.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
