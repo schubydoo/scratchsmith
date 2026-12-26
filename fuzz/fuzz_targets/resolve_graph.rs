@@ -17,6 +17,8 @@
 //! The loader can know itself by another name than `PT_INTERP`. A needed name that equals it (for
 //! glibc, a name without a `/`) must lead to the loader, and musl's search path file must lie where that
 //! name puts it.
+//! Each graph is also resolved in two more ways, which must give the same: with the names of the searched
+//! directories listed after the first lookup, and with each search path spelled in another way.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -212,6 +214,77 @@ struct Scenario {
     // The first is the name that the loader takes for itself. Last, and a `Vec`, so an input from
     // before this field still decodes to the same graph, and is not too short.
     loader_names: Vec<LoaderName>,
+    // Only for the second spelling of the search paths. Last, as `loader_names` was.
+    pads: Vec<Pad>,
+}
+
+// A second path of the one directory in a search path of the binary, so long that a file name in it can be
+// too long to open.
+#[derive(Arbitrary, Debug)]
+struct Pad {
+    // The low bit puts it after the plain path. The others pick the search path.
+    list: u8,
+    // More than `PADDED_MIN`.
+    len: u8,
+}
+
+// `PATH_MAX` is 4096. The path of the root and the name of a file come on top.
+const PADDED_MIN: usize = 3900;
+
+impl Pad {
+    fn apply(&self, info: &mut ElfInfo) {
+        let mut lists: Vec<_> = info.rpaths.iter_mut().chain(&mut info.runpaths).collect();
+        if lists.is_empty() {
+            return;
+        }
+        let i = usize::from(self.list / 2) % lists.len();
+        let dir = &mut *lists[i];
+        // A string with a `:` also counts as one directory, which a second entry would change. No string of
+        // an ELF file holds a NUL, and with one the two paths can differ.
+        let is_dir = dir.starts_with('/') || dir.starts_with("$ORIGIN");
+        if !is_dir || dir.contains([':', '\0']) || dir.len() > RESPELLED_MAX {
+            return;
+        }
+        let more = PADDED_MIN + usize::from(self.len) - dir.len();
+        let padded = format!("{dir}{}{}", "/.".repeat(more / 2), &"/"[..more % 2]);
+        *dir = if self.list.is_multiple_of(2) {
+            format!("{padded}:{dir}")
+        } else {
+            format!("{dir}:{padded}")
+        };
+    }
+}
+
+// The longest search path that `respell` changes: far from every limit, also with its tokens expanded.
+const RESPELLED_MAX: usize = 256;
+
+// The same directories by other paths, also where the resolver reads a whole string as one directory.
+fn respell(info: &mut ElfInfo) {
+    let lists = info.rpaths.iter_mut().chain(&mut info.runpaths);
+    for list in lists.filter(|list| list.len() <= RESPELLED_MAX) {
+        *list = list.replace('/', "/./");
+    }
+}
+
+// After how many lookups the resolver lists the names in the directories. `None`: never, in a fuzz build.
+fn list_after(lookups: Option<usize>) {
+    #[cfg(fuzzing)]
+    {
+        use scratchsmith::resolver::FUZZ_LOOKUPS_MAX;
+        let lookups = lookups.unwrap_or(usize::MAX);
+        FUZZ_LOOKUPS_MAX.store(lookups, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(fuzzing))]
+    let _ = lookups;
+}
+
+// What a walk found, less the texts, which name the search paths as they are spelled.
+fn found(walk: &anyhow::Result<Resolution>) -> Option<impl PartialEq + std::fmt::Debug + '_> {
+    let walk = walk.as_ref().ok()?;
+    let edges = walk.edges.iter();
+    let edges = edges.map(|edge| (&edge.from, &edge.soname, &edge.to, edge.declared));
+    let edges: Vec<_> = edges.collect();
+    Some((&walk.interpreter, &walk.libs, &walk.missing, edges))
 }
 
 // A name that is not PT_INTERP's.
@@ -376,7 +449,9 @@ fn check_own_name(resolution: &Resolution, own: Option<&OsStr>) {
 // The warnings of the walk, or none if it fails.
 #[allow(clippy::too_many_lines)] // one straight run: build the root, resolve, check
 fn check(scn: Scenario) -> Vec<String> {
-    let Ok(tmp) = tempfile::tempdir() else {
+    // The resolver lists no directory of an overlay, which is what `/tmp` is in most containers.
+    let tmp = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir());
+    let Ok(tmp) = tmp else {
         return Vec::new();
     };
     let root = tmp.path();
@@ -540,21 +615,60 @@ fn check(scn: Scenario) -> Vec<String> {
         }
         info.loader_name.clone().or(interp)
     });
-    let source = MapSource { infos, unreadable };
-    if scn.musl && !placed.is_empty() {
-        let library = &placed[usize::from(scn.added) % placed.len()];
-        if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
-            check_own_name(&added, own.as_deref());
-            let lines = added.hints.iter().chain(&added.notes);
-            for line in lines.chain(&added.arch_warnings) {
-                assert!(
-                    !line.chars().any(breaks_a_line),
-                    "an added library's hint, note or warning breaks a line: {line:?}"
-                );
-            }
+    let mut source = MapSource { infos, unreadable };
+    // The walk of the program, and with `musl` that of an added library.
+    let walk = |source: &MapSource| {
+        let library = placed.get(usize::from(scn.added) % placed.len().max(1));
+        let library = library.filter(|_| scn.musl);
+        let added = library.map(|at| resolve_musl_library_with(at, &exe, &sysroot, source));
+        (resolve_with(&exe, &sysroot, &includes, source), added)
+    };
+    list_after(None);
+    let (resolved, added) = walk(&source);
+    list_after(Some(1));
+    let (listed, listed_added) = walk(&source);
+    list_after(None);
+    for (each, listed) in [
+        (Some(&resolved), Some(&listed)),
+        (added.as_ref(), listed_added.as_ref()),
+    ] {
+        let texts = |walk: &anyhow::Result<Resolution>| {
+            let walk = walk.as_ref().map_err(|e| format!("{e:#}"));
+            walk.map(|walk| {
+                (
+                    walk.hints.clone(),
+                    walk.notes.clone(),
+                    walk.arch_warnings.clone(),
+                )
+            })
+        };
+        assert_eq!(each.map(found), listed.map(found), "listed names");
+        assert_eq!(each.map(texts), listed.map(texts), "listed names");
+    }
+    if let Some(Ok(added)) = &added {
+        check_own_name(added, own.as_deref());
+        let lines = added.hints.iter().chain(&added.notes);
+        for line in lines.chain(&added.arch_warnings) {
+            assert!(
+                !line.chars().any(breaks_a_line),
+                "an added library's hint, note or warning breaks a line: {line:?}"
+            );
         }
     }
-    let resolved = resolve_with(&exe, &sysroot, &includes, &source);
+    let has_token = source.infos.values().any(|info| {
+        let mut entries = info.rpaths.iter().chain(&info.runpaths);
+        entries.any(|entry| entry.contains('$'))
+    });
+    source.infos.values_mut().for_each(respell);
+    if let Some(info) = source.infos.get_mut(&canonical(&exe)) {
+        for pad in scn.pads.iter().take(2) {
+            pad.apply(info);
+        }
+    }
+    let (respelled, respelled_added) = walk(&source);
+    assert_eq!(found(&resolved), found(&respelled), "another spelling");
+    let [added, respelled] = [&added, &respelled_added].map(|walk| walk.as_ref().map(found));
+    assert_eq!(added, respelled, "another spelling");
     // A hint or error quotes strings that came out of the packed binary and is printed to
     // the user's terminal as it is. None may carry a character that breaks or reorders a line:
     // a raw newline or escape would let the input forge a line of scratchsmith's own output.
@@ -596,17 +710,13 @@ fn check(scn: Scenario) -> Vec<String> {
     );
     // The warnings name each library with its directory, and for musl a search entry as musl reads it.
     // Without an `$ORIGIN` in the search path of some object, musl reads none in another way.
-    let origin = |info: &ElfInfo| {
-        let mut entries = info.rpaths.iter().chain(&info.runpaths);
-        entries.any(|entry| entry.contains('$'))
-    };
     for warning in &resolution.arch_warnings {
         assert!(
             !warning.chars().any(breaks_a_line),
             "a warning carries a character that breaks a line: {warning:?}"
         );
         assert!(
-            !warning.contains("through `$ORIGIN`") || source.infos.values().any(origin),
+            !warning.contains("through `$ORIGIN`") || has_token,
             "no search path holds a token: {warning:?}"
         );
     }
@@ -622,8 +732,49 @@ fn check(scn: Scenario) -> Vec<String> {
     resolution.arch_warnings
 }
 
+// The binary needs a library from the second folder of its search path, and then one that both folders
+// hold. After the first one, the resolver has the names in both. `check` compares the walks.
+fn check_two_folders(musl: bool) {
+    let lib = |name: &str, dir| Lib {
+        name: name.into(),
+        dir,
+        facts: Facts {
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        unreadable: false,
+        non_elf: false,
+        no_facts: false,
+    };
+    let warnings = check(Scenario {
+        root: Facts {
+            needed: vec!["liba.so".into(), "libb.so".into()],
+            runpath_lists: vec![vec![
+                Entry::Dir(LibDir::AppLibs),
+                Entry::Dir(LibDir::OptSys),
+            ]],
+            is_64: true,
+            machine: 62,
+            ..Facts::default()
+        },
+        libs: vec![
+            lib("liba.so", LibDir::OptSys),
+            lib("libb.so", LibDir::AppLibs),
+            lib("libb.so", LibDir::OptSys),
+        ],
+        musl,
+        place_interp: true,
+        interp_core: Some(false),
+        ..Scenario::default()
+    });
+    assert_eq!(warnings, Vec::<String>::new());
+}
+
 // Random input rarely gets to these warnings, so check that a plain case does.
 fn before_the_first_run() {
+    check_two_folders(false);
+    check_two_folders(true);
     let case = |musl, dir, entry, machine| Scenario {
         musl,
         place_interp: true,

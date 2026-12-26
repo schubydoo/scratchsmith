@@ -1160,7 +1160,7 @@ fn the_names_of_many_directories_give_the_same_first_one() {
                 let found = |path: &OwnPath| path.find(root, name).map(|(_, at)| at);
                 assert_eq!(found(&looks), plain, "{how}: {name}");
                 found(&lists);
-                lists.dirs.get().unwrap().lookups.set(LOOKUPS_MAX);
+                lists.dirs.get().unwrap().lookups.set(lookups_max());
                 assert_eq!(found(&lists), plain, "{how}: {name}");
             }
             assert!(looks.dirs.get().unwrap().names.get().is_none());
@@ -1180,7 +1180,7 @@ fn a_directory_that_ignores_case_gives_the_same_file_after_many_lookups() {
     touch(&root.join("b/libcase.so"));
     let path = OwnPath::new("/a:/b", root, root, root);
     path.find(root, "libno.so");
-    path.dirs.get().unwrap().lookups.set(LOOKUPS_MAX);
+    path.dirs.get().unwrap().lookups.set(lookups_max());
     crate::resolver::tests::OTHER_CASE.set(true);
     let found = path.find(root, "libcase.so").map(|(_, at)| at);
     crate::resolver::tests::OTHER_CASE.set(false);

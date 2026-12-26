@@ -105,6 +105,10 @@ usage-lib = { version = "=7.6.1", default-features = false, features = ["clap"] 
 # goldens. Unit tests only: every derive is `cfg_attr(test)`, so the shipped build has none.
 schemars = "=1.2.3"
 
+# cargo-fuzz sets it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 # CI runs clippy with `-D warnings`, so each pedantic hit fails it. The priority lets a single lint
 # be set on its own. fuzz/ does not inherit this, so fuzz/Cargo.toml has the same table.
 [lints.clippy]
