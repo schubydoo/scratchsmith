@@ -25,9 +25,11 @@ use crate::display::{escape_for_display, printable, quoted};
 use crate::elf::Elf;
 use anyhow::{bail, Context, Result};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
+use std::hash::{BuildHasher, RandomState};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -2809,6 +2811,9 @@ fn keep_new<T: Clone + Eq + std::hash::Hash>(
 // The longest path that the kernel opens, with the NUL at its end.
 const PATH_MAX: usize = 4096;
 
+// The longest name of one file, with the `/` before it.
+const FILE_NAME_MAX: usize = 256;
+
 // The longest path that an entry or a whole list expands to. The kernel opens none past PATH_MAX. The
 // walk in a `--sysroot` root does, because it goes one part at a time, and a library found there can
 // load through the image's ld.so.cache. There the limit is only for memory: an ELF holds no list
@@ -2823,9 +2828,37 @@ fn expanded_max(root: &Path) -> usize {
 }
 
 // The entries of some RPATH or RUNPATH lists, joined with `:`, each text once: a repeat finds nothing
-// new. `None` holds no entry, because one entry can be empty.
+// new. `joined` is `None` for no entry, because one entry can be empty.
 #[derive(Clone, Default)]
-struct Entries(Option<String>);
+struct Entries {
+    joined: Option<String>,
+    // Those for `Reading::twice` second. Each made once, for the first name that needs it.
+    places: [OnceCell<Places>; 2],
+}
+
+// The readings of some entries that can lead to a file, in order. Most of a long list names nothing,
+// and each needed name goes over it several times.
+#[derive(Clone)]
+struct Places {
+    hasher: RandomState,
+    list: Vec<Place>,
+}
+
+// A `Reading` of the entry at `start..end` of `Entries::joined`. It holds no path, because the paths
+// of a list of 1 MiB can take gigabytes.
+#[derive(Clone)]
+struct Place {
+    start: usize,
+    end: usize,
+    // The index in `Expand::libs`.
+    lib: usize,
+    origin: Origin,
+    old: Option<GapKind>,
+    // The hash of the directory, as a `Path`.
+    dir: u64,
+    // Whether the directory exists and no earlier place finds the same files in it.
+    first: bool,
+}
 
 impl Entries {
     fn of(raw: &[String]) -> Self {
@@ -2833,11 +2866,14 @@ impl Entries {
         let entries: Vec<&str> = search_entries(raw)
             .filter(|entry| seen.insert(*entry))
             .collect();
-        Self((!entries.is_empty()).then(|| entries.join(":")))
+        Self {
+            joined: (!entries.is_empty()).then(|| entries.join(":")),
+            ..Self::default()
+        }
     }
 
     fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().flat_map(|joined| joined.split(':'))
+        self.joined.iter().flat_map(|joined| joined.split(':'))
     }
 }
 
@@ -2868,6 +2904,20 @@ struct Expand<'a> {
     root_info: &'a ElfInfo,
     // The `$LIB` values (see `lib_values`).
     libs: &'a [String],
+    which: Which<'a>,
+}
+
+// The directories of a search path to go over.
+#[derive(Clone, Copy)]
+enum Which<'a> {
+    // Also those that do not exist, for a message.
+    Every,
+    // Those that exist, or that exist with another `$PLATFORM` value.
+    Existing,
+    // Those that exist, without a second path of one directory.
+    Once,
+    // Those of `Existing` that can be this path. The caller compares.
+    At(&'a Path),
 }
 
 // A directory that one reading of an entry names.
@@ -2885,7 +2935,7 @@ struct SearchDir<'a> {
 impl SearchPath {
     fn is_empty(&self) -> bool {
         let whole = self.last_whole.is_empty() && self.earlier_whole.is_empty();
-        self.last.0.is_none() && self.earlier.0.is_none() && whole
+        self.last.joined.is_none() && self.earlier.joined.is_none() && whole
     }
 
     fn dirs<'a>(
@@ -2894,31 +2944,105 @@ impl SearchPath {
         by: Expand<'a>,
         twice: bool,
     ) -> impl Iterator<Item = SearchDir<'a>> {
-        readings(entries.iter(), by.libs, self.origins).filter_map(move |reading| {
-            let reading = Reading { twice, ..reading };
-            let dir = entry_dir_as(&reading, &self.origin_dir, by.root, by.root_info.platform())?;
-            let gap = if twice {
-                Some(GapKind::Twice)
-            } else if reading.entry.is_empty() {
-                // `search_entries` drops an empty entry of a list, so this is a whole string.
-                Some(GapKind::Empty)
-            } else if holds_unknown_token(reading.entry) {
-                Some(GapKind::Token)
-            } else if !dir.absolute {
-                Some(GapKind::Relative)
-            } else {
-                reading.old
+        let every = matches!(by.which, Which::Every);
+        let every = every.then(|| readings(entries.iter(), by.libs, self.origins));
+        let places = every.is_none().then(|| self.places(entries, by, twice));
+        let places = places.into_iter().flat_map(move |places| {
+            let at = match by.which {
+                Which::At(dir) => Some(places.hasher.hash_one(dir)),
+                _ => None,
             };
-            Some(SearchDir {
-                path: dir.path,
-                list: self,
-                reading,
-                gap,
-                // The image has an added file at its host path, prefix included, and `$ORIGIN` is
-                // then that directory.
-                in_image: dir.in_image
-                    && !(self.origins == [Origin::Host] && leads_with_origin(reading.entry)),
+            let once = matches!(by.which, Which::Once);
+            let list = places.list.iter();
+            list.filter(move |place| at.is_none_or(|at| place.dir == at) && (!once || place.first))
+        });
+        let read = places.filter_map(move |place| {
+            Some(Reading {
+                entry: &entries.joined.as_deref()?[place.start..place.end],
+                lib: by.libs.get(place.lib)?,
+                origin: place.origin,
+                old: place.old,
+                twice,
             })
+        });
+        let all = every.into_iter().flatten().chain(read);
+        all.filter_map(move |reading| self.dir(Reading { twice, ..reading }, by))
+    }
+
+    fn places<'a>(&self, entries: &'a Entries, by: Expand, twice: bool) -> &'a Places {
+        entries.places[usize::from(twice)].get_or_init(|| {
+            // The walk names each path of a file that `Outside` refuses.
+            let guarded = Outside::guards(by.root, &self.owner, &self.origin_dir);
+            let hasher = RandomState::new();
+            // The length of the shortest path of each directory so far.
+            let mut shortest = HashMap::new();
+            let mut is_first = |real: &Path, dir: &SearchDir| {
+                let len = dir.path.as_os_str().len();
+                // ld.so searches no gap, so one stands in for no other entry.
+                let key = hasher.hash_one((real, dir.gap.is_none()));
+                let before = shortest.get(&key).copied().unwrap_or(usize::MAX);
+                shortest.insert(key, len.min(before));
+                // Where the name of a file makes a path too long, a shorter one can open it.
+                guarded || len < before && before.saturating_add(FILE_NAME_MAX) >= PATH_MAX
+            };
+            let mut list = Vec::new();
+            let mut start = 0;
+            for entry in entries.iter() {
+                let end = start + entry.len();
+                for reading in readings(std::iter::once(entry), by.libs, self.origins) {
+                    let reading = Reading { twice, ..reading };
+                    let Some(dir) = self.dir(reading, by) else {
+                        continue;
+                    };
+                    let real = real_in(by.root, &dir.path);
+                    let real = real.and_then(|real| canonical_in(by.root, &real));
+                    let on_other_cpu = || {
+                        let entry = dir.cpu_entry(by);
+                        entry.is_some_and(|e| e.dirs.iter().any(|(_, at)| exists_in(by.root, at)))
+                    };
+                    if real.is_none() && !on_other_cpu() {
+                        continue;
+                    }
+                    let lib = by.libs.iter().position(|lib| lib == reading.lib);
+                    list.push(Place {
+                        start,
+                        end,
+                        lib: lib.unwrap_or_default(),
+                        origin: reading.origin,
+                        old: reading.old,
+                        dir: hasher.hash_one(&dir.path),
+                        first: real.is_some_and(|real| is_first(&real, &dir)),
+                    });
+                }
+                start = end + 1;
+            }
+            Places { hasher, list }
+        })
+    }
+
+    fn dir<'a>(&'a self, reading: Reading<'a>, by: Expand) -> Option<SearchDir<'a>> {
+        let dir = entry_dir_as(&reading, &self.origin_dir, by.root, by.root_info.platform())?;
+        let gap = if reading.twice {
+            Some(GapKind::Twice)
+        } else if reading.entry.is_empty() {
+            // `search_entries` drops an empty entry of a list, so this is a whole string.
+            Some(GapKind::Empty)
+        } else if holds_unknown_token(reading.entry) {
+            Some(GapKind::Token)
+        } else if !dir.absolute {
+            Some(GapKind::Relative)
+        } else {
+            reading.old
+        };
+        Some(SearchDir {
+            path: dir.path,
+            list: self,
+            reading,
+            gap,
+            // The image has an added file at its host path, prefix included, and `$ORIGIN` is
+            // then that directory.
+            in_image: dir.in_image
+                && !(self.origins == [Origin::Host] && leads_with_origin(reading.entry)),
         })
     }
 
@@ -3608,6 +3732,12 @@ impl GlibcObject {
         own.map(|dir| dir.path).chain(default_dirs.iter().cloned())
     }
 
+    // Whether a list that ld.so uses names `$PLATFORM`.
+    fn names_cpu(&self) -> bool {
+        let names_cpu = |list: &SearchPath| list.last.joined.as_deref().is_some_and(names_platform);
+        self.lists().any(names_cpu)
+    }
+
     fn log_search(&self, by: Expand) {
         // The most directories that the line shows.
         const SHOWN_DIRS: usize = 64;
@@ -3616,7 +3746,10 @@ impl GlibcObject {
         }
         crate::verbose::line(|| {
             let hidden = !self.obj.rpaths.is_empty()
-                || self.inherited.lists().any(|list| list.last.0.is_some());
+                || self
+                    .inherited
+                    .lists()
+                    .any(|list| list.last.joined.is_some());
             let skipped = if !self.searches_rpath && hidden {
                 ", and no RPATH, because it has RUNPATH"
             } else {
@@ -3681,12 +3814,27 @@ impl<'a> GlibcWalk<'a> {
         self.sysroot.root.path()
     }
 
-    fn expand(&self) -> Expand<'a> {
+    fn expand<'w>(&self, which: Which<'w>) -> Expand<'w>
+    where
+        'a: 'w,
+    {
         Expand {
             root: self.root(),
             root_info: self.root_info,
             libs: self.libs,
+            which,
         }
+    }
+
+    // For the entries in whose directory a search for the bare `soname` finds `found`.
+    fn expand_at<'w>(&self, soname: &str, found: &'w Path) -> Expand<'w>
+    where
+        'a: 'w,
+    {
+        // `found` itself for the name `.` or an empty one.
+        let mut dirs = found.ancestors().take(2);
+        let dir = dirs.find(|dir| dir.join(soname) == found);
+        self.expand(Which::At(dir.unwrap_or(found)))
     }
 
     fn log(&self, build: impl FnOnce() -> String) {
@@ -3808,7 +3956,7 @@ impl<'a> GlibcWalk<'a> {
             for_children,
         };
         if !self.quiet {
-            object.log_search(self.expand());
+            object.log_search(self.expand(Which::Every));
         }
         self.trust_folders(&object);
         Ok(object)
@@ -3817,7 +3965,7 @@ impl<'a> GlibcWalk<'a> {
     // Add the folders outside the root that `object` searches to `Outside::folders`, if its real file
     // is outside.
     fn trust_folders(&mut self, object: &GlibcObject) {
-        let (root, by) = (self.root(), self.expand());
+        let (root, by) = (self.root(), self.expand(Which::Once));
         if is_host(root) || object.obj_path.starts_with(root) {
             return;
         }
@@ -3838,8 +3986,12 @@ impl<'a> GlibcWalk<'a> {
 
     // The directories that ld.so searches for the names of `object` (see `searched_dirs`), without those
     // that `Outside` closes.
-    fn searched<'o>(&'o self, object: &'o GlibcObject) -> impl Iterator<Item = PathBuf> + 'o {
-        let own = object.dirs(self.expand()).filter(|dir| {
+    fn searched<'o>(
+        &'o self,
+        object: &'o GlibcObject,
+        which: Which<'o>,
+    ) -> impl Iterator<Item = PathBuf> + 'o {
+        let own = object.dirs(self.expand(which)).filter(|dir| {
             let list = dir.list;
             let opens = |root| {
                 self.outside
@@ -4063,7 +4215,7 @@ impl<'a> GlibcWalk<'a> {
         // warning says the image cannot load it: refusing would fail a pack that passes.
         let mut skipped = Vec::new();
         let fits = |path: &Path| arch_fits(source, root, path, root_info);
-        let (obj_dir, by) = (object.obj_dir(), self.expand());
+        let (obj_dir, by) = (object.obj_dir(), self.expand(Which::Once));
         let may = |owner: &Path, origin_dir: &Path, at: PathBuf| {
             let Some(folder) = self.outside.refuses(root, owner, origin_dir, &at) else {
                 return true;
@@ -4185,7 +4337,7 @@ impl<'a> GlibcWalk<'a> {
         if !is_bare(soname) {
             return None;
         }
-        let by = self.expand();
+        let by = self.expand_at(soname, found);
         let mut entries = object
             .dirs(by)
             .chain(object.earlier_dirs(by))
@@ -4284,7 +4436,7 @@ impl<'a> GlibcWalk<'a> {
     ) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let mut hints = not_cached;
-        let by = self.expand();
+        let by = self.expand(Which::Once);
         let refused = self.outside.refused.iter();
         let mut refused = refused.filter(|r| r.from == object.obj_path && r.soname == soname);
         hints.extend(
@@ -4292,9 +4444,18 @@ impl<'a> GlibcWalk<'a> {
                 .next()
                 .map(|refused| refused.hint(self.root_path, None)),
         );
-        hints.extend(cpu_copy_hints(soname, object, by, &self.outside));
-        let searched = self.searched(object);
-        hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
+        hints.extend(cpu_copy_hints(
+            soname,
+            object,
+            self.expand(Which::Existing),
+            &self.outside,
+        ));
+        let searched = |which| self.searched(object, which);
+        // A hint for each path of a directory, but only a first path tells whether there is one.
+        if !hwcaps_hints(soname, searched(Which::Once), source, root_info, root).is_empty() {
+            let searched = searched(Which::Existing);
+            hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
+        }
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
             let fix = if declared {
@@ -4371,7 +4532,6 @@ impl<'a> GlibcWalk<'a> {
         declared: bool,
     ) -> bool {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
-        let by = self.expand();
         let Hit { real, found } = hit;
         if object.loaded && declared {
             self.loaded
@@ -4384,7 +4544,7 @@ impl<'a> GlibcWalk<'a> {
                 soname,
                 found,
                 object,
-                (by, &self.outside),
+                (self.expand(Which::Existing), &self.outside),
                 default_dirs,
                 source,
             ) {
@@ -4395,7 +4555,7 @@ impl<'a> GlibcWalk<'a> {
                 root_info,
                 root,
             };
-            let searched = self.searched(object);
+            let searched = self.searched(object, Which::Once);
             if let Some(note) = hwcaps_note(soname, hit, searched, &at) {
                 push_unique(&mut self.hwcaps_notes, note);
             }
@@ -4424,7 +4584,7 @@ impl<'a> GlibcWalk<'a> {
         };
         // Each entry that names the place, by whether the loader in the image looks there.
         let mut entries = object
-            .dirs(by)
+            .dirs(self.expand_at(soname, found))
             .filter(|dir| is_bare(soname) && dir.gap.is_none() && dir.path.join(soname) == *found)
             .map(|dir| dir.in_image);
         let first = entries.next();
@@ -4833,7 +4993,7 @@ fn cpu_copy_hints(
     by: Expand,
     outside: &Outside,
 ) -> Vec<String> {
-    if !is_bare(soname) {
+    if !is_bare(soname) || !object.names_cpu() {
         return Vec::new();
     }
     let s = escape_for_display(soname);
@@ -4877,8 +5037,7 @@ fn cpu_copy_note(
     default_dirs: &[PathBuf],
     source: &dyn LinkInfoSource,
 ) -> Option<String> {
-    let names_cpu = |list: &SearchPath| list.last.0.as_deref().is_some_and(names_platform);
-    if !is_bare(soname) || !object.lists().any(names_cpu) {
+    if !is_bare(soname) || !object.names_cpu() {
         return None;
     }
     let real = canonical_in(by.root, found)?;
@@ -5324,6 +5483,8 @@ fn entry_dir_as(
     root: &Path,
     platform: &str,
 ) -> Option<EntryDir> {
+    #[cfg(test)]
+    tests::LOOKUPS.set(tests::LOOKUPS.get() + 1);
     let Reading { entry, lib, .. } = *reading;
     let expand = if reading.twice {
         expand_twice
@@ -5543,6 +5704,8 @@ fn names_platform(entry: &str) -> bool {
 // `None` when it names none. At `/` that is the host's own walk, and `path` is kept as given.
 // A caller that reads the file reads the returned path, so the file checked is the file read.
 fn real_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    tests::LOOKUPS.set(tests::LOOKUPS.get() + 1);
     if is_host(root) {
         return path.exists().then(|| path.to_path_buf());
     }
