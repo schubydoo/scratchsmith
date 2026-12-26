@@ -8,9 +8,10 @@
 //! to the copy that the resolver found. A needed path with the root's prefix, or a search entry over
 //! a link that the image lacks, is the usual way to miss one.
 //!
-//! No warning may hold a character that breaks a line. If one names an `--add-file`, the image has no
-//! file at that path, and a pack with that option does not give the warning again. If one says that a
-//! program loads another copy, the first path of the cache is that copy, and the image has both.
+//! No warning may hold a character that breaks a line. For the first two that give an `--add-file` to
+//! paste, the image has no file at that path, and a pack with that option does not give the warning
+//! again. If one says that a program loads another copy, the first path of the cache is that copy, and
+//! the image has both.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::display::breaks_a_line;
@@ -267,6 +268,10 @@ fn opens(image: &Path, at: &Path) -> bool {
 fn advised(warning: &str) -> Option<AddFile> {
     let (_, fix) = warning.rsplit_once("Put it where the loader looks: `--add-file ")?;
     let word = fix.strip_suffix('`')?;
+    // More text follows the option if the loader also needs a folder. No word to paste has a "`".
+    if word.contains('`') {
+        return None;
+    }
     let spec = word.strip_prefix('\'').and_then(|w| w.strip_suffix('\''));
     Some(AddFile::parse(spec.unwrap_or(word)).expect("the option parses"))
 }
@@ -358,6 +363,11 @@ fn check_plain_cases(dir: u8, name: u8) -> [String; 2] {
 }
 
 fn before_the_first_run() {
+    // An odd `$TMPDIR` is part of the paths, and gives other warnings.
+    let odd = |c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c));
+    if std::env::temp_dir().to_string_lossy().contains(odd) {
+        return;
+    }
     let [copy, missed] = check_plain_cases(2, 0);
     let (loaded, _, found) = other_copy(&copy).expect("a warning of another copy");
     assert_eq!((loaded, found), ("/opt/a/liba.so.1", "/opt/b/liba.so.1"));

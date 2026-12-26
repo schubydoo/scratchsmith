@@ -15,7 +15,7 @@ use libfuzzer_sys::fuzz_target;
 use scratchsmith::ldcache::{self, Entry, HostCache};
 use scratchsmith::resolver::canonical_in;
 use scratchsmith::stager::link_value_inside;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -192,10 +192,54 @@ fn check_reads_back(cache: &[u8], entries: &[Entry], before: &[u8]) {
     }
 }
 
+// Where a path of the image ends, as the kernel reads it, and the links on the way.
+struct Walked {
+    end: PathBuf,
+    links: Vec<PathBuf>,
+    // Something is there, and each part before the last leads to a directory. `canonical_in` also
+    // steps back with a `..` from a file.
+    opens: bool,
+}
+
+// `None` for a loop.
+fn walk(root: &Path, path: &Path) -> Option<Walked> {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let (mut end, mut links, mut opens) = (root.to_path_buf(), Vec::new(), true);
+    let mut todo = parts(path.strip_prefix(root).expect("a path in the root"));
+    while let Some(part) = todo.pop() {
+        opens &= end.is_dir();
+        if part == Path::new("/") {
+            end = root.to_path_buf();
+        } else if part == Path::new("..") {
+            if end != root {
+                end.pop();
+            }
+        } else if part != Path::new(".") {
+            let at = end.join(part);
+            let Ok(value) = std::fs::read_link(&at) else {
+                end = at;
+                continue;
+            };
+            links.push(at);
+            // The kernel's own limit.
+            if links.len() > 40 {
+                return None;
+            }
+            todo.extend(parts(&value));
+        }
+    }
+    opens &= end.exists();
+    Some(Walked { end, links, opens })
+}
+
 // The value leads the host to the place where the image's own link leads, and through no other link.
 fn check_link_value(root: &Path, link: &Path) {
     let image = Path::new("/").join(link.strip_prefix(root).expect("a link in the root"));
-    let there = canonical_in(root, link).filter(|end| end.exists());
+    let there = walk(root, link).filter(|walked| walked.opens);
+    let there = there.map(|walked| walked.end);
     let Some(value) = link_value_inside(root, &image) else {
         assert!(there.is_none(), "{} got no value", image.display());
         return;
@@ -222,10 +266,12 @@ fn check_link_value(root: &Path, link: &Path) {
 
 // The cache type of a file, as ldconfig on x86_64 records it.
 fn type_of(file: &[u8]) -> Option<i32> {
-    match (
-        file.get(4)?,
-        u16::from_le_bytes([*file.get(18)?, *file.get(19)?]),
-    ) {
+    let machine = [*file.get(18)?, *file.get(19)?];
+    let machine = match file.get(5)? {
+        2 => u16::from_be_bytes(machine),
+        _ => u16::from_le_bytes(machine),
+    };
+    match (file.get(4)?, machine) {
         (1, I386) => Some(0x0003),
         (2, X86_64) => Some(0x0303),
         (1, X86_64) => Some(0x0803),
@@ -238,7 +284,20 @@ fn dir_of(entry: &Entry) -> &Path {
     path.parent().expect("a path in a directory")
 }
 
-fn check_types(root: &Path, machine: u16, entries: &[Entry]) {
+// Each link in `DIRS`, with its value.
+fn links_of(root: &Path) -> BTreeMap<PathBuf, PathBuf> {
+    let entries = DIRS
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)));
+    let paths = entries.flatten().flatten().map(|entry| entry.path());
+    paths
+        .filter_map(|at| Some((at.clone(), std::fs::read_link(at).ok()?)))
+        .collect()
+}
+
+// `before` has the links from before the scan.
+fn check_types(root: &Path, machine: u16, entries: &[Entry], before: &BTreeMap<PathBuf, PathBuf>) {
+    let after = links_of(root);
     for entry in entries.iter().filter(|e| e.flags != 0) {
         let at = root.join(OsStr::from_bytes(&entry.path[1..]));
         // ldconfig too lists a name that a directory holds, or that is too long for a link.
@@ -246,9 +305,11 @@ fn check_types(root: &Path, machine: u16, entries: &[Entry]) {
             assert!(at.is_dir() || entry.soname.len() > 255, "{entry:?}");
             continue;
         };
-        // The scan reads the types before it makes the links, and one that it makes can take the place
-        // of a link that this path goes through.
-        if std::fs::read_link(&at).is_ok_and(|value| at.with_file_name(value) != end) {
+        // The scan reads the types before it makes the links. The link of the entry itself is right, but
+        // a later one on the way can be new, and lead to another file.
+        let links = walk(root, &at).map_or(Vec::new(), |walked| walked.links);
+        let mut later = links.iter().skip(1);
+        if later.any(|link| before.get(link) != after.get(link)) {
             continue;
         }
         let bytes = std::fs::read(end).expect("a file of the tree");
@@ -336,11 +397,12 @@ fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) {
         })
         .collect();
     let types = &tree.types[..tree.types.len().min(16)];
+    let before = links_of(root);
     let made = ldcache::host_cache(root, &dirs, machine, &wishes, types);
     let made = made.expect("nothing in the tree stops a link");
     let cached = ldcache::parse(&made.cache).expect("the cache reads back");
     check_reads_back(&made.cache, &cached, &tree.before);
-    check_types(root, machine, &made.entries);
+    check_types(root, machine, &made.entries, &before);
     check_order(&dirs, &wishes, machine, &made);
     check_first(machine, &made, &cached);
     // Every entry is still there, with the type of its file, if the scan knows it.
@@ -353,7 +415,35 @@ fn check_host_cache(root: &Path, conf: &[PathBuf], machine: u16, tree: &Tree) {
     }
 }
 
-fuzz_target!(|tree: Tree| {
+// A link that goes back out of a file: the kernel opens nothing there.
+fn before_the_first_run() {
+    let name = |name: &[u8]| Name::Raw(name.to_vec());
+    check(&Tree {
+        host: false,
+        aarch64: false,
+        files: vec![File {
+            dir: 0,
+            name: name(b"a"),
+            content: Content::Other(Vec::new()),
+        }],
+        links: vec![Link {
+            dir: 0,
+            name: name(b"b"),
+            value: Value::Raw("a/..".into()),
+        }],
+        conf: Vec::new(),
+        wishes: Vec::new(),
+        types: Vec::new(),
+        before: Vec::new(),
+        cache: Vec::new(),
+    });
+}
+
+fuzz_target!(init: before_the_first_run(), |tree: Tree| {
+    check(&tree);
+});
+
+fn check(tree: &Tree) {
     check_index(&tree.cache);
     check_index(&[&tree.before, MAGIC, &tree.cache].concat());
     let Ok(tmp) = tempfile::tempdir() else {
@@ -388,7 +478,7 @@ fuzz_target!(|tree: Tree| {
     let conf: Vec<PathBuf> = conf.map(|&i| Path::new("/").join(pick(&DIRS, i))).collect();
     let machine = if tree.aarch64 { AARCH64 } else { X86_64 };
     if tree.host {
-        check_host_cache(&root, &conf, machine, &tree);
+        check_host_cache(&root, &conf, machine, tree);
     } else if let Ok(cache) = ldcache::build(&root, &conf, machine) {
         let entries = ldcache::parse(&cache).expect("the cache reads back");
         check_reads_back(&cache, &entries, &tree.before);
@@ -401,4 +491,4 @@ fuzz_target!(|tree: Tree| {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(beside, ["root"], "a link was made outside the root");
-});
+}

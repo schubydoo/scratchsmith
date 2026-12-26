@@ -977,6 +977,7 @@ pub struct HostCache {
 /// For the `ld_cache` fuzz target, not a stable API: the cache steps of a pack for a loader of the
 /// host's architecture, with `machine` as that one. There the host's `ldconfig` writes the cache. Here
 /// `encode` does, and it records `types` in turn as the types of the entries.
+/// It always runs `set_types`, where a pack does so only for a tree with libraries of mixed types.
 ///
 /// # Errors
 ///
