@@ -747,24 +747,32 @@ fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath
     assert!(!dest.join("run/app.pid").exists());
 }
 
-// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing,
-// so the same layer may hold entries in its directory. `apply_whiteout` has its own test.
+// TASK-817: one runtime refuses a marker that names no file, and another deletes `d` for the first
+// two.
 #[test]
-fn a_marker_naming_no_file_conflicts_with_no_entry() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut entries = Entries::default();
-    entries.push(Path::new("d"), true, false).unwrap();
-    entries.push(Path::new("d/f"), false, false).unwrap();
-    entries.sort();
-    let scan = LayerScan {
-        markers: Vec::new(),
-        entries,
-        globals: BTreeSet::new(),
-        leading: BTreeSet::new(),
-    };
-    for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
-        read_paths_two_ways(tmp.path(), &scan, &[PathBuf::from(marker)])
-            .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
+fn a_marker_naming_no_file_refuses_the_layer_before_it_changes_anything() {
+    for marker in [
+        "d/.wh.",
+        "d/.wh..",
+        "d/.wh...",
+        ".wh.",
+        "/.wh..",
+        "./.wh...",
+        "d/x/../.wh.",
+        ".wh..wh.plnk/.wh.",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("d")).unwrap();
+        std::fs::write(tmp.path().join("d/keep"), b"x").unwrap();
+        let layer = tar_of_raw_names(&[("new", b""), ("d/.wh.keep", b""), (marker, b"")]);
+        let err =
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("it names no file"),
+            "{marker}: {err:#}"
+        );
+        assert!(tmp.path().join("d/keep").exists(), "{marker}");
+        assert!(!tmp.path().join("new").exists(), "{marker}");
     }
 }
 

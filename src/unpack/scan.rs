@@ -539,6 +539,8 @@ fn global_names_two_ways<'a>(
 
 // Refuse a layer whose whiteouts or entries a runtime places another way, before it changes
 // anything. Runtimes disagree here among themselves, so unpack shows no tree for it.
+// - A marker that names no file, `.wh.`, `.wh..` or `.wh...` (TASK-817): one runtime refuses it, and
+//   another deletes a whole directory.
 // - An opaque marker at the image root (TASK-321): unpack cleared every lower layer, which an
 //   overlay runtime keeps.
 // - A marker and an entry for the same path, or beneath it (TASK-330): one runtime deletes the
@@ -606,7 +608,14 @@ fn marker_two_ways<'a>(
         );
     }
     let stripped = &name[b".wh.".len().min(name.len())..];
-    if !stripped.is_empty() && stripped != b"." && stripped != b".." && name != b".wh..wh..opq" {
+    if matches!(stripped, b"" | b"." | b"..") {
+        bail!(
+            "refusing whiteout {}: it names no file, and some container runtimes delete a whole \
+             directory for it",
+            shown_marker()
+        );
+    }
+    if name != b".wh..wh..opq" {
         let target = parent.join(OsStr::from_bytes(stripped));
         let mut held = entries.all();
         held.enter(target.as_os_str().as_bytes());

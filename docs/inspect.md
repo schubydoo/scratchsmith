@@ -292,7 +292,9 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
 error for each one in the final image, with its path and type. It also warns about
 [a PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
-container runtimes make a directory that the unpacked tree lacks, and about
+container runtimes make a directory that the unpacked tree lacks, about
+[files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
+old image, such as `.wh..wh.plnk`, which some container runtimes leave out, and about
 [an image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
 that of an OCI artifact such as a Helm chart.
 
@@ -362,9 +364,13 @@ It also refuses an entry that a container runtime reads another way:
 - in a layer,
   [a hard link that differs from its AUFS file](security-changes.md#a-hard-link-that-differs-from-its-aufs-file)
   (found only as `unpack` writes the layer)
+- in a layer, an entry or hard link whose path
+  [leaves an AUFS directory through a link](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently)
+  (found only as `unpack` writes the layer)
 
 It refuses these whiteouts:
 
+- a whiteout that names no file (`.wh.`, `.wh..` or `.wh...`)
 - an opaque whiteout at the image root
 - a whiteout and an entry for the same path or beneath it
 - a whiteout beneath a file or symlink that the same layer adds, even when the layer also adds a
