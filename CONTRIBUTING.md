@@ -147,6 +147,10 @@ layouts with `cc`, packs each one, and runs the packed rootfs in a chroot. If `p
 program must start. Every PR that changes code and is ready for review runs 64 fixed cases, and the nightly
 `differential.yml` workflow runs thousands from a new seed. A failure prints the seed of each
 broken case. To repeat one, set `SCRATCHSMITH_DIFF_SEED=<seed>` and `SCRATCHSMITH_DIFF_CASES=1`.
+A second test there does the same for a plugin that a program opens with `dlopen`, added with `--include`
+or `--add-binary`. The program must print the same in the image as on the host. With
+`SCRATCHSMITH_DIFF_OLD` set to the absolute path of an older binary, the test also fails if `pack` now
+refuses a plugin with extra added copies that the older binary packs into a working image.
 
 `tests/differential_musl.rs` does the same for musl, with `musl-gcc` and musl's own loader as the
 reference. Its layouts reach the musl rules that real Alpine programs almost never use, such as
