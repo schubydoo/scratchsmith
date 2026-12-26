@@ -8,6 +8,7 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -123,11 +124,11 @@ fn manifest_for(
         .as_array()
         .context("index.json has no manifest descriptor")?
         .clone();
-    // Each platform seen, as archive text, for the message when none matches, with Docker's
-    // reading when that differs. The set keeps a hostile index of many labels linear; the Vec
-    // keeps the archive's order.
-    let mut seen: Vec<(String, Option<String>)> = Vec::new();
-    let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The first platforms seen, in the archive's order and as the message shows them when none
+    // matches, with Docker's reading when that differs. The set tells the different ones apart by
+    // digest, since each can take almost 4 MiB.
+    let mut seen = FirstFew::default();
+    let mut seen_set: HashSet<[u8; 32]> = HashSet::new();
     let mut found: Vec<Match> = Vec::new();
     let wanted = platform.wanted();
     let mut skipped = false;
@@ -174,7 +175,7 @@ fn manifest_for(
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join("/");
-            if !label.is_empty() && seen_set.insert(label.clone()) {
+            if !label.is_empty() && seen_set.insert(Sha256::digest(&label).into()) {
                 let read_as = image.as_ref().filter(|i| {
                     os.as_ref() != Some(&i.os)
                         || arch.as_ref() != Some(&i.architecture)
@@ -185,7 +186,14 @@ fn manifest_for(
                             None => wanted.names_variant() && i.variant.is_some(),
                         }
                 });
-                seen.push((label, read_as.map(ToString::to_string)));
+                seen.push(|| match read_as {
+                    Some(read_as) => format!(
+                        "{} (read as {})",
+                        shown(&label, SHOWN_MAX),
+                        shown(read_as, SHOWN_MAX)
+                    ),
+                    None => shown(&label, SHOWN_MAX),
+                });
             }
             if image.is_some_and(|image| wanted.matches(&image)) {
                 found.push((digest.to_owned(), manifest, parts));
@@ -198,13 +206,13 @@ fn manifest_for(
     }
     match found.len() {
         1 => Ok(found.remove(0)),
-        0 if seen.is_empty() && skipped => {
+        0 if seen_set.is_empty() && skipped => {
             bail!(
                 "the archive holds no image for {platform}: its index lists other platforms, whose \
                  images the archive does not hold"
             )
         }
-        0 if seen.is_empty() => {
+        0 if seen_set.is_empty() => {
             bail!("the archive holds no image for {platform}: none of its images names a platform")
         }
         0 => bail!(
@@ -213,14 +221,7 @@ fn manifest_for(
                 .read_as(platform)
                 .map(|ours| format!(" (read as {})", shown(ours, SHOWN_MAX)))
                 .unwrap_or_default(),
-            first_few(seen.iter().map(|(label, read_as)| match read_as {
-                Some(read_as) => format!(
-                    "{} (read as {})",
-                    shown(label, SHOWN_MAX),
-                    shown(read_as, SHOWN_MAX)
-                ),
-                None => shown(label, SHOWN_MAX),
-            }))
+            seen.text()
         ),
         _ => bail!(several_match(platform, &found)),
     }
@@ -539,21 +540,37 @@ fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
 // Up to the first 16 items joined by commas, then how many more. A hostile index can name
 // any number of platforms, and the message should stay readable.
 fn first_few(items: impl Iterator<Item = String>) -> String {
-    const FEW: usize = 16;
-    let mut shown: Vec<String> = Vec::new();
-    let mut more = 0usize;
+    let mut few = FirstFew::default();
     for item in items {
-        if shown.len() < FEW {
-            shown.push(item);
+        few.push(|| item);
+    }
+    few.text()
+}
+
+// The items of `first_few` as they come, of which it holds no more than it shows.
+#[derive(Default)]
+struct FirstFew {
+    shown: Vec<String>,
+    more: usize,
+}
+
+impl FirstFew {
+    fn push(&mut self, item: impl FnOnce() -> String) {
+        const FEW: usize = 16;
+        if self.shown.len() < FEW {
+            self.shown.push(item());
         } else {
-            more += 1;
+            self.more += 1;
         }
     }
-    let mut text = shown.join(", ");
-    if more > 0 {
-        let _ = write!(text, " and {more} more");
+
+    fn text(&self) -> String {
+        let mut text = self.shown.join(", ");
+        if self.more > 0 {
+            let _ = write!(text, " and {} more", self.more);
+        }
+        text
     }
-    text
 }
 
 // ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
