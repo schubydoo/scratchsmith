@@ -1204,8 +1204,9 @@ Since no toolchain is downloaded, a module that needs a newer Go than yours fail
 <p><strong>Settings it keeps.</strong> The rest of your environment applies, but a build with <code>--cgo-confine</code>
   gets only <a href="#the-environment-of-a-confined-build">a part of it</a> after the download. So <code>GOPROXY</code>, <code>GOPRIVATE</code>,
   <code>GONOSUMDB</code>, <code>GOSUMDB</code>, <code>GOMODCACHE</code> and your Git credentials work as they do for
-  <code>go install</code>. Go's own output goes to standard error, so <code>--format json</code> stays clean on
-  standard output.</p>
+  <code>go install</code>. The output of the build goes to standard error as it comes, so <code>--format json</code> stays
+  clean on standard output. Each line goes behind <code>|</code>, by
+  <a href="../reference/#how-an-error-quotes-the-messages-of-a-tool">the rules for cosign's messages</a>.</p>
 </li>
 <li><strong>Time limit.</strong> If a build runs longer than 30 minutes, it is killed with every process in its
   process group, and the pack exits <code>1</code>. With <code>--cgo-confine</code>, the download before the build has

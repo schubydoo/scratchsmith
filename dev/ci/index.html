@@ -1614,8 +1614,13 @@ Every other workflow command, such as <code>::group::</code> and <code>::notice:
 <code>::add-mask::</code> included. A mask hides its value inside any text. Without this rule, a name that
 printed <code>::add-mask::sha256:</code> blanks every job output that holds a digest.</p>
 <p>Each line goes out whole, so a hook's line and scratchsmith's never join into one line. A line
-longer than 64 KiB is ended there. The other programs that scratchsmith runs can share its standard
-error, so a message there over 4096 bytes can mix with their output.</p>
+longer than 64 KiB is ended there, but not in a JSON report. The other programs that scratchsmith runs
+can share its standard error, so a message there over 4096 bytes can mix with their output.</p>
+<p>The filter does not stop a <a href="https://github.com/actions/toolkit/blob/main/docs/problem-matchers.md">problem
+matcher</a>, which an earlier step
+such as <code>actions/setup-go</code> can register: it can turn any line of the output into an annotation, so
+check the log before you trust an annotation on a scratchsmith step.</p>
+<p>If the filter cannot start, scratchsmith prints a warning and goes on without it.</p>
 <p>File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
 <code>$GITHUB_STEP_SUMMARY</code>.</p>
 <p>A failed write to standard output fails the step, as <a href="../reference/#when-output-cannot-be-written">When output cannot be
@@ -1629,7 +1634,8 @@ image</a>, does not see the runner's variables, so pass
 from the runner.</p>
 <p>At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
 as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
-reads holds the run until the step's timeout.</p>
+reads holds the run until the step's timeout. When a signal to scratchsmith ends the run,
+<a href="../reference/#how-scratchsmith-passes-a-signal-on-to-a-running-tool">the wait is short</a>.</p>
 <details>
 <summary>
 <h3 id="the-wait-at-the-end-of-a-run-and-a-lost-last-line">The wait at the end of a run, and a lost last line<a class="headerlink" href="#the-wait-at-the-end-of-a-run-and-a-lost-last-line" title="Permanent link">&para;</a></h3>

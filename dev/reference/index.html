@@ -1791,7 +1791,7 @@ fails, so scratchsmith exits <code>0</code>.</p>
 </summary>
 <p>Under GitHub Actions, scratchsmith's output goes through <a href="../ci/#in-ci">its own output filter</a>. From 2.6.5,
 at the end of the run, scratchsmith waits until the filter has written everything, however slow the
-reader is.</p>
+reader is. When a signal ends the run, <a href="#how-scratchsmith-passes-a-signal-on-to-a-running-tool">the wait is short</a>.</p>
 <p>A process that scratchsmith started can still hold the stream open. The wait then ends after 5 seconds
 with no progress, or at once when the filter can tell that it gets text from that process. The filter
 can then still hold the start of a last line that has no line break. That text is lost:</p>
@@ -2020,7 +2020,8 @@ them, but scratchsmith passes none on.</p>
 <p>scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.</p>
+SIGKILL, and waits up to 2 seconds more until its reader has taken the last output. Then it ends by the
+signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.</p>
 <p><code>cosign sign</code> and <code>cosign attest</code> share the process group of scratchsmith, so a terminal's Ctrl-C
 or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
 or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
@@ -2085,6 +2086,7 @@ out. So text that a registry gave cosign cannot pass for a line of scratchsmith'
 <li>A line of more than about 21 KiB goes on in a new line behind <code>|</code>.</li>
 <li>In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.</li>
 </ul>
+<p>The output of <code>go install</code> in <code>pack go</code> follows the same rules.</p>
 <p>For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
 more lines than it quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in
 <code>…(+N bytes)</code>, and a tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that
