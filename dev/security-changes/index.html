@@ -2793,7 +2793,8 @@ more than one release is under each of them, with the part that changed.</p>
   a warning about a relative path in your own configuration</li>
 <li><a href="#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
 <li><a href="#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a>:
-  a whiteout that names no file, and a path through a link in an AUFS directory</li>
+  a whiteout that names no file, a path through a link in an AUFS directory, and an overlay
+  attribute</li>
 </ul>
 </li>
 </ul>
@@ -4138,6 +4139,27 @@ refuse such a marker, others delete a whole directory for it, and some leave out
 directories hold. Now <code>unpack</code> exits <code>1</code> for the marker, and for an entry or hard link whose path
 leaves such a directory through a link in it. It finds the second case only as it writes the layer.
 Old images with files in these directories still unpack, with a warning that names the directories.</p>
+<p>Through 2.7.4, <code>unpack</code> also ignored the extended attributes with which overlay storage hides, replaces
+or deletes files. Some runtimes set them from the layer, so the container showed other files than the
+unpacked tree. Now <code>unpack</code> exits <code>1</code> before it writes or deletes any file for a layer that sets one of
+these:</p>
+<ul>
+<li><code>trusted.overlay.opaque</code>, <code>user.overlay.opaque</code> or <code>user.fuseoverlayfs.opaque</code>, with a value that
+  starts with <code>y</code></li>
+<li><code>trusted.overlay.redirect</code> or <code>user.overlay.redirect</code></li>
+<li><code>trusted.overlay.whiteout</code> or <code>user.overlay.whiteout</code></li>
+<li><code>trusted.overlay.whiteouts</code> or <code>user.overlay.whiteouts</code></li>
+<li><code>trusted.overlay.metacopy</code> or <code>user.overlay.metacopy</code></li>
+</ul>
+<p>With <code>metacopy</code>, a container can show the content of the lower file at that path, or fail to read the
+file.</p>
+<p>GNU tar with <code>--xattrs</code> writes <code>user.overlay.opaque</code> if you run it over the upper directory of an overlay
+mount with <code>userxattr</code> in which a directory was removed and made again. In a layer, write a
+<code>.wh..wh..opq</code> marker in that directory in its place. As root, over the upper directory of a mount with
+<code>metacopy=on</code>, it writes <code>trusted.overlay.metacopy</code> for a file of which only the mode or owner was
+changed. In a layer, write the full file without the attribute. Podman 1.7 with fuse-overlayfs before
+0.7.5 may have written <code>user.fuseoverlayfs.opaque</code> into an image. Build such an image again with a
+current version. An image with <code>user.overlay.origin</code>, which Podman before 5.0 wrote, still unpacks.</p>
 </details>
 <details id="an-image-whose-layers-decompress-past-16-gib-in-all">
 <summary>

@@ -1631,6 +1631,9 @@ deletes any file:</p>
 <li>a name prefix or mode that Go reads another way</li>
 <li>in a layer, a PAX global header that is malformed, is over 1 MiB, or has
   <a href="../security-changes/#a-pax-global-header-whose-name-a-runtime-acts-on">a name that a runtime acts on</a></li>
+<li>in a layer, one of
+  <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">eleven overlay attributes</a>,
+  such as <code>trusted.overlay.redirect</code></li>
 <li>in a layer,
   <a href="../security-changes/#a-hard-link-that-differs-from-its-aufs-file">a hard link that differs from its AUFS file</a>
   (found only as <code>unpack</code> writes the layer)</li>
