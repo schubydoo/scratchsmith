@@ -1411,7 +1411,7 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <summary>
 <h4 id="entries-that-only-scratchsmith-searches">Entries that only Scratchsmith searches<a class="headerlink" href="#entries-that-only-scratchsmith-searches" title="Permanent link">&para;</a></h4>
 </summary>
-<p>Scratchsmith searches these entries as it always did, though <code>ld.so</code> does not:</p>
+<p>Scratchsmith also searches these entries, though <code>ld.so</code> does not:</p>
 <ul>
 <li>A wholly empty string, read as <code>$ORIGIN</code>.</li>
 <li>A relative entry, read against the directory of the object. <code>ld.so</code> reads it against the working
@@ -1420,8 +1420,8 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
   <code>ld.so</code> keeps the name literal.</li>
 <li>An entry with <code>$LIB</code>, read again with <a href="#the-value-of-lib">the old value</a>.</li>
 <li>An entry of an earlier list, in an object with more than one RPATH list or RUNPATH list. <code>ld.so</code> uses
-  only the last list. Up to 2.7.4, Scratchsmith searched the lists in order. Now it searches the earlier
-  ones only for a library that nothing else finds, the default directories included.</li>
+  only the last list. Scratchsmith searches the earlier ones only for a library that nothing else finds, the
+  default directories included.</li>
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
   added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>

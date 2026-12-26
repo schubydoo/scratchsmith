@@ -768,28 +768,6 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-not-just-static-link-from-scratch" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Why not just static-link + FROM scratch?
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#where-the-libraries-come-from" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Where the libraries come from
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#how-scratchsmith-compares" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -825,6 +803,28 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-the-libraries-come-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the libraries come from
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-not-just-static-link-from-scratch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why not just static-link + FROM scratch?
+      
+    </span>
+  </a>
   
 </li>
       
@@ -982,28 +982,6 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-not-just-static-link-from-scratch" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Why not just static-link + FROM scratch?
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#where-the-libraries-come-from" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Where the libraries come from
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#how-scratchsmith-compares" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1043,6 +1021,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#where-the-libraries-come-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the libraries come from
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-not-just-static-link-from-scratch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why not just static-link + FROM scratch?
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#limitations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1074,28 +1074,6 @@
 
 
 <h1 id="comparison-limitations">Comparison &amp; limitations<a class="headerlink" href="#comparison-limitations" title="Permanent link">&para;</a></h1>
-<h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
-<p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
-needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
-linking <em>cannot</em> help:</p>
-<ul>
-<li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
-<li><strong>glibc binaries</strong> that rely on <strong>NSS</strong> (glibc's modules for name and user lookups), <strong><code>dlopen</code></strong>
-  (plugins), or <strong>locales</strong>. Static glibc breaks these quietly, often only in production.</li>
-<li><strong>Go programs built with cgo</strong>, which link the host's libc (glibc on most hosts) for the
-  libc's DNS resolver, user lookups or other C code. <code>pack go --cgo</code> builds one from its module
-  and packs it with its libraries.</li>
-<li>Anything where "just rebuild it static" is not on the table.</li>
-</ul>
-<p>Scratchsmith packs a static binary too: it stages the single file, with no loader and no libraries. You
-get the same non-root image, SBOM and hardening report, with no Dockerfile. For a Go program, <code>pack go</code>
-also does the static build, with cgo off.</p>
-<h2 id="where-the-libraries-come-from">Where the libraries come from<a class="headerlink" href="#where-the-libraries-come-from" title="Permanent link">&para;</a></h2>
-<p><code>pack</code> copies the loader and the libraries from the host that runs it, or from the root that you name
-with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>. The image does not get updates on its own. To
-ship a fix for a library, update that host or root, pack again, and push the new image.
-<a href="../check-image/#scan-for-vulnerabilities"><code>--scan</code></a> reports the known vulnerabilities that grype finds in what
-you pack.</p>
 <h2 id="how-scratchsmith-compares">How Scratchsmith compares<a class="headerlink" href="#how-scratchsmith-compares" title="Permanent link">&para;</a></h2>
 <p>The tools differ mainly in <strong>what you feed them</strong>.</p>
 <table>
@@ -1189,6 +1167,28 @@ updates it. Its <code>base</code> image has glibc, libssl, CA certificates and t
   libc and adds its libraries: glibc and its NSS modules on most hosts, musl on x86_64 Alpine.</li>
 </ul>
 <p><sub><em>Snapshot as of 2026-12, from each project's own documentation. The other tools evolve, so read their docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
+<h2 id="where-the-libraries-come-from">Where the libraries come from<a class="headerlink" href="#where-the-libraries-come-from" title="Permanent link">&para;</a></h2>
+<p><code>pack</code> copies the loader and the libraries from the host that runs it, or from the root that you name
+with <a href="../platforms/#pack-against-a-sysroot"><code>--sysroot</code></a>. The image does not get updates on its own. To
+ship a fix for a library, update that host or root, pack again, and push the new image.
+<a href="../check-image/#scan-for-vulnerabilities"><code>--scan</code></a> reports the known vulnerabilities that grype finds in what
+you pack.</p>
+<h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
+<p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking <em>cannot</em> help:</p>
+<ul>
+<li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
+<li><strong>glibc binaries</strong> that rely on <strong>NSS</strong> (glibc's modules for name and user lookups), <strong><code>dlopen</code></strong>
+  (plugins), or <strong>locales</strong>. Static glibc breaks these quietly, often only in production.</li>
+<li><strong>Go programs built with cgo</strong>, which link the host's libc (glibc on most hosts) for the
+  libc's DNS resolver, user lookups or other C code. <code>pack go --cgo</code> builds one from its module
+  and packs it with its libraries.</li>
+<li>Anything where "just rebuild it static" is not on the table.</li>
+</ul>
+<p>Scratchsmith packs a static binary too: it stages the single file, with no loader and no libraries. You
+get the same non-root image, SBOM and hardening report, with no Dockerfile. For a Go program, <code>pack go</code>
+also does the static build, with cgo off.</p>
 <h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

@@ -1448,10 +1448,13 @@ command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> i
 <code>healthcheck = ["/opt/app/bin/app", "--health"]</code> in the <a href="../configuration/">configuration file</a>.
 The interval, the timeout and the retries are Docker's defaults, and you cannot change them. A
 runtime that reads only the OCI image config ignores the healthcheck.</p>
+<p>Write <code>--user</code> as two numbers, such as <code>1000:1000</code>. They need no entry in the image's <code>/etc/passwd</code>. With
+no group, Docker takes the group from that file, or uses <code>0</code> (root) if the uid is not in it, as with <code>1000</code>. A
+name works only if the file has it. By default, it has <code>root</code>, <code>nonroot</code> and <code>nobody</code>. With <code>--nss none</code> or
+<code>--nss dns</code>, the image has no such file.</p>
 <p><code>--user</code> warns when the image runs as root: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an
 empty uid such as <code>:1000</code>. An empty uid, or one of only whitespace, is deprecated, and 3.0
-refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
-<code>65532</code>, or leave <code>user</code> out. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
+refuses it. See <a href="../deprecations/#user-empty-uid">Deprecations</a>.</p>
 <p><code>--workdir</code> sets the directory in which the program starts. <code>pack</code> only writes the path into the
 image. It does not make the directory, so a <code>--no-build</code> tree does not have it. If the directory is
 missing, Docker makes it when the container starts. root then owns it, so the default user cannot
@@ -1632,19 +1635,19 @@ order:</p>
 </ul>
 <p>In a glibc image, <code>pack</code> does not count the added library itself as loaded. So if a library that it
 needs also needs it back, a search path must lead to it.</p>
-<p>In a glibc image, a program that you add with <code>--add-binary</code> can open the library too. If that program
-leads the library to another copy of one that it needs, the image gets both copies. A library that
-also names a loader, such as <code>libcap.so.2</code>, can start as a program. So the image has what it needs
-to start, and what it needs when a program opens it. A position-independent program without the flag
-<code>DF_1_PIE</code> counts as such a library too.</p>
-<p>If no program in the image leads a glibc library to copies that load and that <code>pack</code> accepts, <code>pack</code>
-stages what a search for the library alone finds, and warns. <code>pack</code> does not accept a copy that would
-fail <code>--deny</code> or <code>--require</code>, or one at whose path you add another file with <code>--add-file</code> or
-<code>--add-binary</code>. If another program leads the library to copies that <code>pack</code> accepts, it stages those,
-with no warning. If the search for the library alone fails too, <code>pack</code> fails, with one exception: if
-the library names no loader, and a program leads it to copies that only lack a needed symbol version,
-<code>pack</code> stages those and warns. A library that names a loader must also find all that it needs alone,
-or <code>pack</code> fails.</p>
+<p>In a glibc image, an <code>--add-binary</code> program can open the library too. There, <code>pack</code> takes the libraries that
+the added library needs from the first of these that works:</p>
+<ol>
+<li><strong>The copies that a program in the image leads it to</strong>, if they are complete, have the versions that the
+   library needs, and <code>pack</code> accepts them. If two programs lead it to different copies, the image gets both.</li>
+<li><strong>What a search for the library alone finds.</strong> <code>pack</code> then warns.</li>
+<li><strong>Copies that a program leads it to, but that lack a needed symbol version.</strong> <code>pack</code> then warns.</li>
+</ol>
+<p>If none of them finds every library, the pack fails. <code>pack</code> does not accept a copy that would fail <code>--deny</code> or
+<code>--require</code>, or one at whose path you add another file with <code>--add-file</code> or <code>--add-binary</code>.</p>
+<p>A library that also names a loader, such as <code>libcap.so.2</code>, can start as a program. So the image also has what
+it needs to start, and the pack fails if a search for the library alone does not find all of that. A
+position-independent program without the flag <code>DF_1_PIE</code> counts as such a library too.</p>
 <p><code>--smoke</code> starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
 it. To check the library, run the image on a path that loads it.</p>
@@ -1686,9 +1689,13 @@ not a library or an <code>--add-binary</code> program.</p>
 <a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">  </span>./app
 </code></pre></div>
 <ul>
-<li>Name each library on its own. <code>--include</code> does not take a directory. In <code>scratchsmith.toml</code>, the key
+<li>Name each plugin on its own. <code>--include</code> does not take a directory. In <code>scratchsmith.toml</code>, the key
   <code>include</code> holds the list.</li>
-<li>The image has the library at the same path as the host. The libraries that it needs come too.</li>
+<li>The image has the library at the same path as the host. The libraries that it needs come too, so do not name
+  a library that <code>graph</code> now shows. If <code>graph</code> marks one <code>(missing)</code>, see
+  <a href="../usage/#the-pack-fails">unresolved dependencies</a>.</li>
+<li>Write absolute paths. A relative path does not start at your current directory, and a value with no <code>/</code> is a
+  library name. See <a href="#include-paths">the rules</a>.</li>
 <li>If the program opens the library by a relative path, also set <code>--workdir</code> to the directory where that
   path starts.</li>
 <li>If the library must have another path in the image, use
@@ -1710,7 +1717,7 @@ not a library or an <code>--add-binary</code> program.</p>
 runs the program once, with its default arguments. If a library is missing, the error is like
 <code>libplugin.so.1: cannot open shared object file</code> (glibc) or
 <code>Error loading shared library libplugin.so.1</code> (musl).</p>
-<details>
+<details id="include-paths">
 <summary>
 <h3 id="names-relative-paths-and-origin-in-include">Names, relative paths and <code>$ORIGIN</code> in <code>--include</code><a class="headerlink" href="#names-relative-paths-and-origin-in-include" title="Permanent link">&para;</a></h3>
 </summary>
@@ -1920,15 +1927,15 @@ that module out with <code>--nss</code>. For the reason, see
 </li>
 <li>
 <p><strong><code>--upx</code></strong> compresses the program, but not its libraries. The program starts more slowly and can
-   break, so check the image with <code>--smoke</code>. A scan cannot see all that is in the compressed program, so
-   <a href="#compress-with-upx">some flags do not go with it</a>.</p>
+   break. <code>--smoke</code> shows only that it starts, so test its features too. A scan cannot see all that is in the
+   compressed program, so <a href="#compress-with-upx">some flags do not go with it</a>.</p>
 </li>
 </ol>
 <p>For a dynamic program that looks up host names, all steps together are:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--strip<span class="w"> </span>--upx<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
-<p>If it looks up no host names, add <code>--nss files</code>. If it looks up no users either, add <code>--nss none</code> instead. For
-a static program, leave out <code>--nss</code>.</p>
+<p>If it looks up no host names, add the <code>--nss</code> value of step 3. If you do not know, keep the default. For a
+static program, leave out <code>--nss</code>.</p>
 <p>Four small release builds, as the bytes that <code>pack</code> reports:</p>
 <table>
 <thead>
@@ -1966,10 +1973,9 @@ a static program, leave out <code>--nss</code>.</p>
 </tr>
 </tbody>
 </table>
-<p>In the two dynamic rows, <code>--nss files</code> saves 74,176 bytes more, or <code>--nss none</code> 88,512. Use them only for a
-program that looks up no host names. An HTTP client normally needs DNS.</p>
-<p>These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. A static program has no NSS
-modules, so <code>--nss</code> saves nothing there. In the small dynamic Rust program, most of what is left is glibc.</p>
+<p>In the two dynamic rows, <code>--nss files</code> saves 74,176 bytes more, or <code>--nss none</code> 88,512.</p>
+<p>These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
+dynamic Rust program, most of what is left is glibc.</p>
 <p>To stop an image from growing, <a href="#limit-the-size-of-the-image">limit its size</a>.</p>
 <h3 id="compress-with-upx">Compress with UPX<a class="headerlink" href="#compress-with-upx" title="Permanent link">&para;</a></h3>
 <p>Every pack with <code>--upx</code> adds a warning to the report. It says that UPX can break a program that

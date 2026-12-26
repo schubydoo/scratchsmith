@@ -1379,13 +1379,12 @@ the signature carries the OIDC identity of whoever ran <code>--sign</code>. Veri
 that provider's. Sigstore's <a href="https://docs.sigstore.dev/quickstart/verification-cheat-sheet/">verification cheat sheet</a>
 lists them.</p>
 <h3 id="with-scratchsmith-verify">With <code>scratchsmith verify</code><a class="headerlink" href="#with-scratchsmith-verify" title="Permanent link">&para;</a></h3>
-<p><code>scratchsmith verify</code> runs both checks below with cosign, which must be installed. Only cosign
+<p><code>scratchsmith verify</code> checks the signature with cosign, which must be installed. Only cosign
 <a href="#verifying-releases">2.6.3 or newer</a> finds a signature that cosign 3 made. The command takes cosign's
 names for the identity and issuer flags:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>verify<span class="w"> </span>ghcr.io/you/app@sha256:...<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/you/app/\.github/workflows/release\.yml@'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span>--sbom
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 <ul>
 <li><strong>Identity:</strong> give exactly one of <code>--certificate-identity</code> (an exact value) and
@@ -1399,9 +1398,9 @@ names for the identity and issuer flags:</p>
 <li><strong>A pattern with <code>|</code>:</strong> each alternative matches only
   <a href="../security-changes/#an-identity-pattern-with-an-alternative-that-is-not-anchored">at the start of the identity</a>.
   The <code>$</code> closes only the alternative where it stands. So write <code>^(a|b)$</code>.</li>
-<li><strong><code>--sbom</code>:</strong> also checks the SBOM attestation, of the type that <code>--sbom-format</code> names
-  (<code>cyclonedx-json</code> by default, the same values as <code>pack</code>). Leave it out for an image signed
-  with no SBOM, or for an index.</li>
+<li><strong><code>--sbom</code>:</strong> add it if you signed with <code>--sbom --sign</code>, with the same <code>--sbom-format</code> if you set one
+  (<code>cyclonedx-json</code> is the default). It also checks the SBOM attestation, so it fails for an image
+  signed with no SBOM. It is refused for an index.</li>
 <li><strong>A tag:</strong> verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.</li>
 <li><strong>An attestation alone</strong> <a href="../security-changes/#an-image-with-an-attestation-and-no-signature">does not pass</a>,

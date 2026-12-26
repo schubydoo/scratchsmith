@@ -2588,49 +2588,153 @@
 
 
 <h1 id="security-changes">Security changes<a class="headerlink" href="#security-changes" title="Permanent link">&para;</a></h1>
-<p>This page has the cases of
-<a href="../deprecations/#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>, which
-gives the rule for them.
-Some sections are closed at first. Select the title of a section to open it.</p>
-<p>To find a case by its version, open the list below.</p>
+<p>Each case on this page closed a security hole in a minor or patch release, without a deprecation first.
+<a href="../deprecations/#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a> gives the rule
+for them.</p>
+<p>To see what an upgrade can stop, read the table <a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a>
+first. It has the changes that are most likely to stop a job. For all cases of a version, open the list
+below.</p>
+<p>Some sections are closed at first. Select the title of a section to open it.</p>
 <details>
 <summary>
 <h2 id="the-cases-by-version">The cases by version<a class="headerlink" href="#the-cases-by-version" title="Permanent link">&para;</a></h2>
 </summary>
-<p>Each group names the release that brought the new behavior, as in "Changed in 2.6.0". Read each group
-that is newer than the version you use now, up to the version that you install. A case that changed in
-more than one release is under each of them, with the part that changed.</p>
-<p>The text of a case names the last version with the old behavior, as in "Through 2.5.0".</p>
+<p>The newest release is first. Read each group that is newer than the version that you use now, and stop at
+the first one that is not. A case that changed in more than one release is under each of them, with the
+part that changed.</p>
+<p>The text of a case names the last version with the old behavior, as in "Through 2.5.0", or the first with
+the new one, as in "since 2.6.0".</p>
 <ul>
-<li>Changed in 1.8.0:<ul>
-<li><a href="#a-library-or-an-nss-module-that-is-not-a-regular-file">A library or an NSS module that is not a regular file</a>:
-  a library</li>
-<li><a href="#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module</a>:
-  a file that the binary or a library names</li>
-<li><a href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module</a>:
-  a file that the binary or a library names</li>
-<li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
-  the limits for an entry and for a pipe</li>
-</ul>
-</li>
-<li>Changed in 2.0.1:<ul>
-<li><a href="#a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member</a></li>
-<li><a href="#a-layer-with-data-after-its-end-or-cut-short">A layer with data after its end, or cut short</a></li>
-<li><a href="#a-sparse-entry-in-a-layer">A sparse entry in a layer</a></li>
+<li>Changed in 2.7.5:<ul>
+<li><a href="#an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens</a>:
+  a search path entry of a musl program that <code>$ORIGIN</code> makes too long</li>
+<li><a href="#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a>:
+  a file whose header gives its program headers another size than the standard one</li>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  a relative <code>--include</code>, or a library beside a program outside the root</li>
+<li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a>:
+  a warning about a relative path in your own configuration</li>
+<li><a href="#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
+<li><a href="#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a>:
+  a whiteout that names no file, a path through a link in an AUFS directory, and an overlay
+  attribute</li>
 <li><a href="#a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer</a>:
-  a malformed record</li>
+  a layer with a newline in a value, which <code>unpack</code> now reads unless Docker reads it another way</li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  a layer that passes the limit of 4,000,000 with the directories above its entries, now normally
+  refused before it changes anything</li>
 </ul>
 </li>
-<li>Changed in 2.0.2:<ul>
-<li><a href="#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a>:
-  the 16 GiB limit</li>
+<li>Changed in 2.7.4:<ul>
+<li><a href="#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
+<li><a href="#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  a path through a link of your own</li>
+<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
+  a file whose path starts with <code>/gomodule-</code>, and an archive with a name of about 245
+  bytes or more</li>
+<li><a href="#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
 </ul>
 </li>
-<li>Changed in 2.0.3:<ul>
-<li><a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">An identity token sent to an <code>http</code> realm, or across a redirect</a></li>
+<li>Changed in 2.7.3:<ul>
+<li><a href="#sign-with-a-private-sbom"><code>--sbom --sign</code> with a cosign that cannot read the private folder</a></li>
+<li><a href="#login-after-a-second-redirect">A login at an address behind a second redirect</a></li>
+<li><a href="#sign-with-another-digest-in-the-header"><code>--sign</code> when the registry's header names another digest</a></li>
+<li><a href="#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
+<li><a href="#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
+</ul>
+</li>
+<li>Changed in 2.7.2:<ul>
+<li><a href="#setuid-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs</a></li>
+<li><a href="#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a>:
+  an applied image whose config names another platform than <code>index.json</code> does, and one name for
+  two images in <code>index.json</code></li>
+<li><a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a>:
+  the <code>annotations</code> key, and an image config, which <code>unpack</code> read only for <code>--platform</code> or beside
+  a <code>manifest.json</code></li>
+<li><a href="#an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB</a>:
+  an image config, in the same way</li>
+<li><a href="#an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data</a></li>
+<li><a href="#a-layer-that-the-image-config-does-not-name">A layer that the image config does not name</a></li>
+<li><a href="#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a>:
+  a soname that only <code>ldconfig</code> of glibc 2.31 or later reads</li>
+<li><a href="#library-directory-with-a-line-break">A library directory whose name holds a line break</a></li>
+<li><a href="#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
+<li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
+<li><a href="#link-at-the-default-sbom-path">A link at the default SBOM path</a></li>
+<li><a href="#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on</a></li>
+<li><a href="#a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file</a></li>
+<li><a href="#a-character-device-with-the-number-00">A character device with the number 0:0</a></li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
+  the 64 MiB of records</li>
+<li><a href="#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
+<li><a href="#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
+</ul>
+</li>
+<li>Changed in 2.7.1:<ul>
 <li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
-  two entries named <code>index.json</code>, or <code>index.json</code> and <code>./index.json</code></li>
-<li><a href="#a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root</a></li>
+  an entry beneath a link, links that take more than 64 MiB of memory, and a <code>repositories</code> file
+  without a <code>manifest.json</code></li>
+<li><a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
+<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
+  a zero byte in a name or in a link's target</li>
+<li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
+  the 1 MiB limit inside a layer</li>
+<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
+  a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer</li>
+<li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
+  a Bearer challenge that the first answer of <code>/v2/</code> does not name</li>
+<li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
+  a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
+  than 4 GiB, and a copy for which no private place is usable</li>
+</ul>
+</li>
+<li>Changed in 2.7.0:<ul>
+<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
+  the check of the NSS modules</li>
+<li><a href="#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
+<li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
+<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
+<li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
+<li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
+<li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
+</ul>
+</li>
+<li>Changed in 2.6.5:<ul>
+<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
+  the binary and each <code>--add-binary</code> file</li>
+<li><a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions</a>:
+  the old behavior started in 2.6.0</li>
+</ul>
+</li>
+<li>Changed in 2.6.4:<ul>
+<li><a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check</a></li>
+</ul>
+</li>
+<li>Changed in 2.6.3:<ul>
+<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
+  a file written in place</li>
+<li><a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm</a></li>
+<li><a href="#an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB</a></li>
+<li><a href="#an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs</a></li>
+</ul>
+</li>
+<li>Changed in 2.6.2:<ul>
+<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
+  the checks that read each library again</li>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  the walk without <code>openat2</code>, and a kept link</li>
+<li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
+  the blobs that <code>unpack</code> held in memory</li>
+</ul>
+</li>
+<li>Changed in 2.6.1:<ul>
+<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
+  a link swapped in after the walk</li>
+<li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
+  a Bearer challenge on one header line with a Basic one</li>
+<li><a href="#an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names</a></li>
 </ul>
 </li>
 <li>Changed in 2.6.0:<ul>
@@ -2670,131 +2774,35 @@ more than one release is under each of them, with the part that changed.</p>
   the limits in its list</li>
 </ul>
 </li>
-<li>Changed in 2.6.1:<ul>
-<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
-  a link swapped in after the walk</li>
-<li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
-  a Bearer challenge on one header line with a Basic one</li>
-<li><a href="#an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names</a></li>
-</ul>
-</li>
-<li>Changed in 2.6.2:<ul>
-<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
-  the checks that read each library again</li>
-<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
-  the walk without <code>openat2</code>, and a kept link</li>
-<li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
-  the blobs that <code>unpack</code> held in memory</li>
-</ul>
-</li>
-<li>Changed in 2.6.3:<ul>
-<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
-  a file written in place</li>
-<li><a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm</a></li>
-<li><a href="#an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB</a></li>
-<li><a href="#an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs</a></li>
-</ul>
-</li>
-<li>Changed in 2.6.4:<ul>
-<li><a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check</a></li>
-</ul>
-</li>
-<li>Changed in 2.6.5:<ul>
-<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
-  the binary and each <code>--add-binary</code> file</li>
-<li><a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions</a>:
-  the old behavior started in 2.6.0</li>
-</ul>
-</li>
-<li>Changed in 2.7.0:<ul>
-<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
-  the check of the NSS modules</li>
-<li><a href="#library-through-the-directory-of-a-go-build">A library found through the temporary directory of a Go build</a></li>
-<li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
-<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a></li>
-<li><a href="#output-directory-that-changes-while-pack-runs">An <code>--output</code> directory that something else changes while <code>pack</code> runs</a></li>
-<li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
-<li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
-</ul>
-</li>
-<li>Changed in 2.7.1:<ul>
+<li>Changed in 2.0.3:<ul>
+<li><a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect">An identity token sent to an <code>http</code> realm, or across a redirect</a></li>
 <li><a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way</a>:
-  an entry beneath a link, links that take more than 64 MiB of memory, and a <code>repositories</code> file
-  without a <code>manifest.json</code></li>
-<li><a href="#an-oci-archive-whose-tar-headers-docker-load-reads-another-way">An OCI archive whose tar headers <code>docker load</code> reads another way</a></li>
-<li><a href="#a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way</a>:
-  a zero byte in a name or in a link's target</li>
+  two entries named <code>index.json</code>, or <code>index.json</code> and <code>./index.json</code></li>
+<li><a href="#a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root</a></li>
+</ul>
+</li>
+<li>Changed in 2.0.2:<ul>
+<li><a href="#an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers</a>:
+  the 16 GiB limit</li>
+</ul>
+</li>
+<li>Changed in 2.0.1:<ul>
+<li><a href="#a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member</a></li>
+<li><a href="#a-layer-with-data-after-its-end-or-cut-short">A layer with data after its end, or cut short</a></li>
+<li><a href="#a-sparse-entry-in-a-layer">A sparse entry in a layer</a></li>
+<li><a href="#a-malformed-repeated-or-empty-pax-record-in-a-layer">A malformed, repeated or empty PAX record in a layer</a>:
+  a malformed record</li>
+</ul>
+</li>
+<li>Changed in 1.8.0:<ul>
+<li><a href="#a-library-or-an-nss-module-that-is-not-a-regular-file">A library or an NSS module that is not a regular file</a>:
+  a library</li>
+<li><a href="#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module</a>:
+  a file that the binary or a library names</li>
+<li><a href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module</a>:
+  a file that the binary or a library names</li>
 <li><a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit</a>:
-  the 1 MiB limit inside a layer</li>
-<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
-  a path that names more than 1,024 parent directories, and more than 256 MiB of paths in a layer</li>
-<li><a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect</a>:
-  a Bearer challenge that the first answer of <code>/v2/</code> does not name</li>
-<li><a href="#sysroot-package-database">A <code>--sysroot</code> package database that links out of the root or cannot be listed</a>:
-  a FIFO, a socket or a device in place of a database file that the tool reads, a database of more
-  than 4 GiB, and a copy for which no private place is usable</li>
-</ul>
-</li>
-<li>Changed in 2.7.2:<ul>
-<li><a href="#setuid-file-in-a-no-build-rootfs">A setuid, setgid or sticky file in a <code>--no-build</code> rootfs</a></li>
-<li><a href="#an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image</a>:
-  an applied image whose config names another platform than <code>index.json</code> does, and one name for
-  two images in <code>index.json</code></li>
-<li><a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice</a>:
-  the <code>annotations</code> key, and an image config, which <code>unpack</code> read only for <code>--platform</code> or beside
-  a <code>manifest.json</code></li>
-<li><a href="#an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB</a>:
-  an image config, in the same way</li>
-<li><a href="#an-archive-whose-first-bytes-are-compressed-data">An archive whose first bytes are compressed data</a></li>
-<li><a href="#a-layer-that-the-image-config-does-not-name">A layer that the image config does not name</a></li>
-<li><a href="#soname-with-a-dot-dot-part">A library whose soname has a <code>..</code> part</a>:
-  a soname that only <code>ldconfig</code> of glibc 2.31 or later reads</li>
-<li><a href="#library-directory-with-a-line-break">A library directory whose name holds a line break</a></li>
-<li><a href="#a-binary-that-loads-by-another-layout-than-it-declares">A binary that loads by another layout than it declares</a></li>
-<li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a></li>
-<li><a href="#link-at-the-default-sbom-path">A link at the default SBOM path</a></li>
-<li><a href="#a-pax-global-header-whose-name-a-runtime-acts-on">A PAX global header whose name a runtime acts on</a></li>
-<li><a href="#a-hard-link-that-differs-from-its-aufs-file">A hard link that differs from its AUFS file</a></li>
-<li><a href="#a-character-device-with-the-number-00">A character device with the number 0:0</a></li>
-<li><a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds</a>:
-  the names of PAX global headers, in each limit on paths, and device, FIFO and AUFS file paths, in
-  the 64 MiB of records</li>
-<li><a href="#scan-file-without-owner-read"><code>--sbom</code> or <code>--scan</code> with a file that its owner cannot read</a></li>
-<li><a href="#scan-with-a-dot-dot-link"><code>--scan-fail-on</code> with a kept link that has a <code>..</code> in its value</a></li>
-</ul>
-</li>
-<li>Changed in 2.7.3:<ul>
-<li><a href="#sign-with-a-private-sbom"><code>--sbom --sign</code> with a cosign that cannot read the private folder</a></li>
-<li><a href="#login-after-a-second-redirect">A login at an address behind a second redirect</a></li>
-<li><a href="#sign-with-another-digest-in-the-header"><code>--sign</code> when the registry's header names another digest</a></li>
-<li><a href="#an-image-with-an-attestation-and-no-signature">An image with an attestation and no signature</a></li>
-<li><a href="#an-identity-pattern-with-an-alternative-that-is-not-anchored">An identity pattern with an alternative that is not anchored</a></li>
-</ul>
-</li>
-<li>Changed in 2.7.4:<ul>
-<li><a href="#a-binary-whose-relro-entry-protects-no-page">A binary whose RELRO entry protects no page</a></li>
-<li><a href="#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a></li>
-<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
-  a path through a link of your own</li>
-<li><a href="#scan-fail-on-file-not-checked"><code>--scan-fail-on</code> with a file that grype could not unpack or copy</a>:
-  a file whose path starts with <code>/gomodule-</code>, and an archive with a name of about 245
-  bytes or more</li>
-<li><a href="#cosign-variable-in-verify">A cosign variable that replaces what <code>verify</code> checks</a></li>
-</ul>
-</li>
-<li>Changed in 2.7.5:<ul>
-<li><a href="#an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens</a>:
-  a search path entry of a musl program that <code>$ORIGIN</code> makes too long</li>
-<li><a href="#an-elf-that-the-loader-can-read-in-another-way">An ELF that the loader can read in another way</a>:
-  a file whose header gives its program headers another size than the standard one</li>
-<li><a href="#sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root</a>:
-  a relative <code>--include</code>, or a library beside a program outside the root</li>
-<li><a href="#scanner-configuration-in-the-working-directory">A configuration of syft or grype in the directory where <code>pack</code> runs</a>:
-  a warning about a relative path in your own configuration</li>
-<li><a href="#a-project-entry-that-grype-reads-in-place-of-the-image">A project entry that grype reads in place of the image</a></li>
-<li><a href="#a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently</a>:
-  a whiteout that names no file, a path through a link in an AUFS directory, and an overlay
-  attribute</li>
+  the limits for an entry and for a pipe</li>
 </ul>
 </li>
 </ul>
@@ -2946,40 +2954,35 @@ one <code>DT_SONAME</code> entry, so no working library is refused.</p>
 <summary>
 <h3 id="a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the
-binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
-that path between the two reads shipped the file it named.</p>
-<p>Held open: now <code>pack</code> holds each library, each <code>--include</code>d file and the loader open from the
-first read and copies that open file, so a swap at the path changes nothing. An NSS module that
-is also one of those libraries, such as <code>libresolv.so.2</code>, is copied from the same open file.</p>
-<p>The binary: through 2.6.4, <code>pack</code> read the binary and each <code>--add-binary</code> file again by its path
-for each check and for the copy. A file swapped in after the first read could ship without the
-libraries it needs, and <code>pack</code> exited <code>0</code>. Now one read serves the checks and the copy, and <code>pack</code>
-holds the file open, as it does a library. A file that the command names twice, such as the binary
-also given as <code>--add-binary</code>, can get a read for each. <code>pack</code> also refuses a file that was written
-in place after its read, by the same check as below.</p>
-<p>Past 256 files: past 256 files held open at once, or fewer under a low <code>ulimit -n</code>, <code>pack</code> keeps
-the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit <code>1</code>.
-Any other NSS module is copied from the file that its check read. Its copy must match the hash of
-that read, so a change in place is refused the same way.</p>
-<p>Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
-a held file that was rewritten or truncated in place after the first read shipped as it was at
-the copy. Now, when the number of bytes it copied or the file's modification time differs
-from the first read, <code>pack</code> refuses the copy, names the file and exits <code>1</code>. This check misses
-three writes: a rewrite to the same length within the granularity of the modification time, a
-writer that sets the modification time back, and a write through a shared memory map whose time
-update has not landed yet.</p>
-<p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
-the library version check (glibc only) read each library again by its path. A swap after the walk
-made them judge a file that did not ship. Now they use what the resolver read of each library, and the
-library version check also its read of the loader. So a pack whose check passed on a swapped file
-now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
-again too. With libc and the modules all swapped for files of another architecture, <code>pack</code> staged
-modules that the shipped libc cannot load, and exited <code>0</code>. Now it refuses them with exit <code>1</code>.</p>
-<p>A refused copy: a swap needs write access to the directory while <code>pack</code> runs, and a write in
-place needs write access to the file. That can be someone else, or a build that is still writing
-the file. No working pack depends on either. After a build that was still writing, pack again
-once the write is done. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
+<p><code>pack</code> read some files more than once: to find the libraries, for its checks, and for the copy into the
+image. So a file that changed in between could ship, or pass a check, in place of the one that <code>pack</code> had
+read, and the pack exited <code>0</code>. Such a change needs write access to the file or its directory while <code>pack</code>
+runs. That can be someone else, or a build that is still writing the file. No working pack depends on it.</p>
+<p>Now <code>pack</code> holds the binary, each <code>--add-binary</code> file, each library, the loader and each <code>--include</code> file
+open, and one read serves the checks and the copy. So a swap at the path of a held file changes nothing.
+A file that the command names twice can get a read for each. <code>pack</code> exits <code>1</code> in these cases:</p>
+<ul>
+<li>The file was written in place: the number of bytes copied, or the modification time, differs from the
+  first read.</li>
+<li>The SHA-256 of the copy differs from the read. <code>pack</code> compares it for a file that it could not hold open
+  (past the first 256, or fewer under a low <code>ulimit -n</code>), and for an NSS module that is not also a library
+  of the program.</li>
+<li>The NSS modules are ones that the shipped libc cannot load.</li>
+</ul>
+<p>After a build that was still writing, pack again once the write is done. The refused copy is removed, so
+an <code>--output</code> tree keeps no part of it.</p>
+<p>The check for a write in place misses three writes: a rewrite to the same length within the granularity of
+the modification time, a writer that sets the modification time back, and a write through a shared memory
+map whose time update has not landed yet.</p>
+<p>What could change unseen, by the last version that allowed it:</p>
+<ul>
+<li>Through 2.5.0: a library, the loader or an <code>--include</code> file, by a link swapped in at its path.</li>
+<li>Through 2.6.1: a library, for the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the
+  library version check (glibc only).</li>
+<li>Through 2.6.2: a file that was rewritten or truncated in place.</li>
+<li>Through 2.6.4: the binary and each <code>--add-binary</code> file, which could then ship without its libraries.</li>
+<li>Through 2.6.5: libc, for the check of the NSS modules.</li>
+</ul>
 </details>
 <details id="library-through-the-directory-of-a-go-build">
 <summary>
@@ -3068,96 +3071,68 @@ glibc refuse such a file, and linkers do not write one.</p>
 <summary>
 <h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
-2.5.0, a few paths still took the host's walk:</p>
+<p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them: an absolute link starts
+again at the root, and <code>..</code> stops there. Some paths still went through the host, so <code>pack</code> could ship a
+host file and exit <code>0</code>. Now each one stays in the root. If the root does not have the file, the command
+exits <code>1</code>. A search through <code>$ORIGIN</code> first goes on to the next directory.</p>
+<p>A root is a tree of the target system, where a link to a host file is broken anyway. But these paths
+worked before, and now give the root's own file or exit <code>1</code>:</p>
 <ul>
-<li>The binary, an <code>--add-binary</code> and an <code>--add-file</code> named under the root followed a link there
-  through the host, so an absolute link or a <code>..</code> link in the root shipped a host file in the
-  image.</li>
-<li>A <code>PT_INTERP</code> that was not an absolute path was read from the working directory.</li>
-<li>A <code>$ORIGIN</code> entry in a file at the top of the root, such as <code>$ORIGIN-x</code>, named a directory
-  beside the root.</li>
+<li>A link in the root that names a file by its host path, such as <code>/srv/root/app -&gt; /srv/root/bin/app</code>.
+  Make the link relative, or name the real file.</li>
+<li>A path that goes through a link outside the root to a link in the root that leads out of it. If you want
+  the host's file, give its own path.</li>
+<li>Beside a program outside the root, a path through a link in the root and then out of the root with <code>..</code>,
+  such as <code>../root/link/../../host/libfoo.so</code>, where <code>link</code> leads to <code>usr</code>. If you want the host's file,
+  use a path that goes through no link in the root.</li>
 </ul>
-<p>Now each one stays in the root, as <code>--include</code> already did:</p>
+<p>What changed, by the last version with the old behavior:</p>
 <ul>
-<li>A link is followed as a chroot into the root follows it: an absolute link starts again at the
-  root, and <code>..</code> stops there, so the root's own file ships. A binary or added file whose link
-  names a file that the root does not have fails the pack with exit <code>1</code>, and so does such a
-  binary in <code>graph</code>.</li>
-<li>A relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>).</li>
-<li>For a glibc program, <code>$ORIGIN</code> reads the root's own directory.</li>
+<li>Through 2.5.0: a link in the root at the path of the binary, an <code>--add-binary</code> or an <code>--add-file</code> was
+  followed through the host. A <code>PT_INTERP</code> that is not an absolute path was read from the working
+  directory. Now it is an unresolved dependency, and the command exits <code>1</code> (see
+  <a href="../deprecations/#relative-loader-path">A relative loader path</a>). In a file at the top of the root,
+  <code>$ORIGIN-x</code> named a directory beside the root. Now, for a glibc program, it names one in the root.</li>
+<li>Through 2.6.0: <code>pack</code> and <code>graph</code> could read a host file if someone swapped a directory in the root for
+  a link to a host directory while they ran. That needs write access to the root, so no working pack
+  depends on it.</li>
+<li>Through 2.6.1: a link that <code>--symlinks</code> keeps was read through the host, if it was under a directory in
+  the root that links to a place the root lacks. Also, on a kernel without <code>openat2</code>, or with a seccomp
+  filter that blocks it, a <code>.</code> part and a trailing <code>/</code> in a link value were dropped. Now a link such as
+  <code>lib -&gt; libc.so.6/</code> fails there too.</li>
+<li>Through 2.7.3: the path of the binary, an <code>--add-binary</code> or an <code>--add-file</code> could go through a link
+  outside the root to a link in the root, and from there to a host file.</li>
+<li>Through 2.7.4: a relative <code>--include</code>, or a library that a program outside the root finds through
+  <code>$ORIGIN</code> or needs by a relative path, could go through a link in the root to a host file. This was so
+  for <code>pack go</code> too.</li>
 </ul>
-<p>A root is a tree of the target system, where a link that names a host file is broken anyway. But a link
-that you made by its host path, such as <code>/srv/root/app -&gt; /srv/root/bin/app</code>, did pack before. Make it
-relative, or name the real file. For a relative <code>PT_INTERP</code>, see
-<a href="../deprecations/#relative-loader-path">A relative loader path</a>.</p>
-<p>A link swapped in after the walk: through 2.6.0, <code>pack</code> and <code>graph</code> found the loader and each
-library by that walk, and then the resolver opened the path through the host. A directory in the
-root swapped for a link to a host directory between the two steps made that read take a host
-file. Now the resolver's read stays inside the root. When the path is not there, the read fails
-with exit <code>1</code>.</p>
-<p>Without <code>openat2</code>: the resolver's read uses the kernel's <code>openat2</code> call. Where the kernel lacks
-<code>openat2</code>, or a seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1,
-that walk dropped a <code>.</code> part and a trailing <code>/</code> in a link value. Since 2.6.2, it reads them as
-the kernel does, so a link such as <code>lib -&gt; libc.so.6/</code> now fails, as with <code>openat2</code>.</p>
-<p>The stager: as in 2.6.0, the stager copies the file that the resolver's read held open. Past 256
-held files, or fewer under a low <code>ulimit -n</code>, it opens the path again inside the root, and it
-refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
-inside it too: the NSS modules, the locale files and each <code>--add-file</code> source. Since 2.6.2, so does
-the read of an <code>--add-file</code> link that <code>--symlinks</code> keeps.</p>
-<p>Who can do this: a swap in the root before one of these reads needs someone else who can write the
-root while <code>pack</code> runs, so no working pack depends on it.</p>
-<p>A kept link with no swap: through 2.6.1, scratchsmith also read a kept link through the host
-with no swap. This was the case for a kept link under a directory in the root that links to a
-place the root lacks. Since 2.6.2, such a source fails the pack with exit <code>1</code>. A root is a tree
-of the target system, where such a link is broken anyway.</p>
-<p>A link of your own: through 2.7.3, the path of the binary, an <code>--add-binary</code> or an <code>--add-file</code> could
-go through a link outside the root to a link in the root. If that link led out of the root, <code>pack</code>
-took the host's file, and so did <code>graph</code> for the binary. Since 2.7.4, the root's own file is taken,
-or the command fails with exit <code>1</code> if the root does not have it. If you want the host's file, give
-its own path.</p>
-<p>Beside a program outside the root: through 2.7.4, a relative <code>--include</code>, or a library that a program
-finds through <code>$ORIGIN</code> or needs by a relative path, could go through a link in the root to a host file.
-Then <code>pack</code> (also <code>pack go</code>) and <code>graph</code> took that file. Since 2.7.5, such a path is followed from that
-link on as in a chroot of the root. If the root has no file there, a relative <code>--include</code> or a needed
-relative path fails the command with exit <code>1</code>. A search through <code>$ORIGIN</code> goes on to the next directory,
-and fails with exit <code>1</code> if it finds the library nowhere. This also changes a rare valid path: one where
-the link stays in the root and a later <code>..</code> leads out, such as <code>../root/link/../../host/libfoo.so</code> with
-a <code>link</code> that leads to <code>usr</code>. If you want the host's file, use a path that goes through no link in the
-root.</p>
 </details>
 <details id="sysroot-package-database">
 <summary>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
-the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
-that led out of the root, or an absolute one, read the host's database or another host file,
-and the host's packages could land in the report, the SBOM and the image.</p>
-<p>Now scratchsmith refuses such a database before the tool runs. An explicit <code>sbom</code> or <code>image</code> in
-<code>--packages</code> (or the <code>packages</code> key) fails the pack with exit <code>1</code>, as any failed lookup does, and
-otherwise the pack warns and its report names no packages. A relative link that stays in the root,
-such as Fedora's <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading
-named the host's packages and not the root's, so no working image depends on it. Replace the link
-with the file it names in the root, or pack with <code>--packages none</code>.</p>
-<p>A database directory that scratchsmith cannot list, or a directory one level down in it, is
-refused the same way, because the check cannot see a link there. dpkg and rpm install their
-databases readable, so no working image depends on one that cannot be listed. Make the directory
-readable, or pack with <code>--packages none</code>.</p>
-<p>Through 2.7.0, the tool opened the database under the root in place. So a root could make the
-host's rpm create files outside the root, and a FIFO at the name of a database file could hold the
-pack forever. Now the tool reads <a href="../platforms/#packages-from-the-database-of-the-root">a private copy</a> of
-the files that it needs. A FIFO, a socket or a device in place of a database file that the tool
-reads is refused, also one that may be missing, such as an rpm index or dpkg's <code>triggers/File</code>. The
-exit codes are the same. Files of more than 4 GiB in all are refused too. The <code>info/&lt;package&gt;.list</code>
-file of a dpkg package is refused only when <code>dpkg-query</code> fails on it. dpkg and rpm write only
-regular files there, and the database of a distro image takes tens of megabytes, so no working image
-depends on such a database. Replace the file, or pack with <code>--packages none</code>. A FIFO, a socket or a
-device at the name of another database format beside a real database, or at <code>rpmdb.sqlite-wal</code>, is
-left out of the copy and not refused.</p>
-<p>The lookup also fails if neither <code>$TMPDIR</code> nor
-<a href="../platforms/#packages-from-the-database-of-the-root">another private place</a> can take the copy. Set
-<code>TMPDIR</code> to a writable directory with room for it.</p>
+<p><code>--packages</code> with <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under the root.
+Through 2.5.0, a link there that led out of the root, or an absolute one, read the host's database, so the
+host's packages could land in the report, the SBOM and the image. Through 2.7.0, the tool opened the
+database in place. So a root could make the host's rpm create files outside the root, and a FIFO at the
+name of a database file could hold the pack forever.</p>
+<p>Now the tool reads a private copy, and scratchsmith refuses a database that has:</p>
+<ul>
+<li>a link that leads out of the root, or an absolute one (since 2.6.0). Replace it with the file that it
+  names in the root. A relative link that stays in the root, such as Fedora's
+  <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before.</li>
+<li>a directory that scratchsmith cannot list, at the top or one level down (since 2.6.0). Make it readable.</li>
+<li>a FIFO, a socket or a device in place of a file that the tool reads (since 2.7.1). Replace it.</li>
+<li>more than 4 GiB of files to copy (since 2.7.1)</li>
+</ul>
+<p>The lookup also fails if no private place can take the copy. Set <code>TMPDIR</code> to a writable directory with
+room for it.</p>
+<p>An explicit <code>sbom</code> or <code>image</code> in <code>--packages</code> (or the <code>packages</code> key) then fails the pack with exit <code>1</code>,
+as any failed lookup does. Otherwise the pack warns, and its report names no packages. To go around a
+refusal, pack with <code>--packages none</code>. dpkg and rpm write readable, regular files, and the database of a
+distro image takes tens of megabytes, so no working image depends on a refused one.
+<a href="../platforms/#packages-from-the-database-of-the-root">Packages from the database of the root</a> has the
+details.</p>
 </details>
 <h2 id="other-flags-of-pack">Other flags of <code>pack</code><a class="headerlink" href="#other-flags-of-pack" title="Permanent link">&para;</a></h2>
 <p>These cases are about <code>--smoke</code>, about <code>--deny</code> and <code>--require</code>, about <code>--scan-fail-on</code> with <code>--upx</code> or
@@ -3198,23 +3173,16 @@ library. If you accept the library, take its name off <code>--deny</code> or the
 <summary>
 <h3 id="-upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program<a class="headerlink" href="#-upx-with-scan-fail-on-on-a-go-program" title="Permanent link">&para;</a></h3>
 </summary>
-<p><code>--scan-fail-on</code> fails the pack on a vulnerability that grype finds in the image. <code>--upx</code>
-compresses only the packed program: the loader, the libraries and the NSS modules stay as they
-were, and grype still reads them. A Go program keeps its module list inside the program, and
-syft and grype cannot read it once <code>upx --best</code> has compressed it. The gate then passes a Go
-program whose modules it never counted, and says nothing.</p>
-<p>Through 2.5.0, the pack ran both. Now the pair is a usage error for a Go program and exits <code>2</code>,
-from the flags or the <code>upx</code> and <code>scan-fail-on</code> keys. scratchsmith tells a Go program by the
-build info that the Go linker writes into it, which syft reads too, and finds it in a stripped
-program. <code>pack go</code> is refused before the build.</p>
-<p>A gate on such a program never counted its modules, so no working gate depends on the pair.
-scratchsmith refuses the pair only for a Go program: every Go program carries its module list,
-and scratchsmith tells one by its build info. Most other programs carry no such list, so their
-gate counts everything it can see, the uncompressed libraries included, and refusing the pair
-in 2.x would break gates that work. They warn, as the table in
-<a href="../deprecations/#deprecated-input-shapes">Deprecated input shapes</a> says, and 3.0 refuses the pair. A Rust
-program built with <code>cargo auditable</code> does carry its crate list, and the compression may hide it
-from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> for such a program now.</p>
+<p>A Go program keeps its module list inside the program, and syft and grype cannot read it once <code>--upx</code> has
+compressed it. Through 2.5.0, <code>--scan-fail-on</code> then passed a Go program whose modules it never counted,
+and said nothing.</p>
+<p>Now the pair is a usage error for a Go program, also a stripped one, and exits <code>2</code>, from the flags or the
+<code>upx</code> and <code>scan-fail-on</code> keys. <code>pack go</code> is refused before the build. No working gate depends on the pair,
+because it never counted the modules. Drop <code>--upx</code>, or scan a second pack without it.</p>
+<p>For other programs, the pair <a href="../deprecations/#deprecated-input-shapes">only warns</a>, and 3.0 refuses it.
+Most of them carry no such list, so their gate counts everything that it can see. A Rust program built
+with <code>cargo auditable</code> does carry its crate list, and the compression may hide it from syft. So until 3.0,
+its gate may miss crates. Drop <code>--upx</code> for such a program now.</p>
 </details>
 <details id="scan-fail-on-file-not-checked">
 <summary>
@@ -3268,33 +3236,30 @@ a link with no <code>..</code> in its value.</p>
 </summary>
 <p>Through 2.7.1, syft and grype read a configuration file, such as <code>.grype.yaml</code> or <code>.syft/config.yaml</code>,
 from the directory where you run <code>pack</code>, so a project could change what <code>--scan-fail-on</code> and <code>--sbom</code>
-report on it, and where the tools write their files. Now the tools do not read such a file. Only a
-<code>.grype.yaml</code> or <code>.syft.yaml</code> in your home directory still applies. The gate can then fail on a finding
-that the file left out. A warning names the file.</p>
-<p>One value still counts: in a pack with a scan, <code>pack</code> applies the <code>fail-on-severity</code> of a grype file as if
-you passed it to <code>--scan-fail-on</code>, and the stricter of the two wins. So the pack also exits <code>1</code> on a file
-of the image that grype could not read, where 2.7.1 only warned or said nothing. If <code>pack</code> finds the key
-in a form that it does not read, or cannot read the configuration file, it exits <code>1</code> too. It does not see
-a key written with escapes.</p>
+report on it, and where the tools write their files. Now the tools do not read such a file, and a warning
+names it. The gate can then fail on a finding that the file left out. A <code>.grype.yaml</code> or <code>.syft.yaml</code> in
+your home directory still applies.</p>
 <p>To use the file of a project that you trust, name it in <code>GRYPE_CONFIG</code> or <code>SYFT_CONFIG</code>. The tool then
-starts in the directory where you run <code>pack</code>, as before. A relative path inside that file starts there
-too, in the project, also when you set the variable for every project.</p>
-<p>The tools start in the directory where you run <code>pack</code>, as before, if it has no entry whose name starts
-with <code>.syft</code> or <code>.grype</code>, in upper or lower case, and none named <code>dir:</code>. With such an entry, or if
-<code>pack</code> cannot list the directory, they start in a private folder. That includes a pack that you run in
-your home directory, if it holds a <code>.grype.yaml</code> or <code>.syft.yaml</code>. Then these can make the pack exit <code>1</code>:</p>
+starts in the directory where you run <code>pack</code>, so a relative path inside that file leads into the project.</p>
+<p>One value of the project's grype file still counts: in a pack with a scan, <code>pack</code> applies its
+<code>fail-on-severity</code> as if you passed it to <code>--scan-fail-on</code>, and the stricter of the two wins. So the pack
+also exits <code>1</code> on a file of the image that grype could not read, where 2.7.1 only warned or said nothing.
+It exits <code>1</code> too if <code>pack</code> cannot read the configuration file, or finds the key in a form that it does not
+read. It does not see a key written with escapes.</p>
+<p>The tools start in a private folder if the directory where you run <code>pack</code> has an entry named <code>dir:</code>, or
+one whose name starts with <code>.syft</code> or <code>.grype</code>, in upper or lower case, or if <code>pack</code> cannot list it. Your
+home directory can be such a directory. Then these can make the pack exit <code>1</code>, where it exited <code>0</code> before:</p>
 <ul>
-<li>A relative path inside a configuration file in your home directory or an XDG directory starts at the
-  private folder. If the tool can still write there, the pack exits <code>0</code>, but a file such as a log is
-  gone after the run. From 2.7.5, a warning says so if no other warning names a file that the tool does
-  not read. Write an absolute path there, or name that file in the variable.</li>
-<li>A shim of a version manager, such as mise or asdf, does not find the version that your project sets. Set
-  the variable, or put the real program first in <code>PATH</code>.</li>
-<li>Another script in place of syft or grype starts there too, so it
+<li>A shim of a version manager, such as mise or asdf, in place of syft or grype. It does not find the
+  version that your project sets. Set the variable, or put the real program first in <code>PATH</code>.</li>
+<li>A relative path inside a configuration file in your home directory or an XDG directory. It now starts at
+  the private folder, so the tool can fail. Or the pack exits <code>0</code>, but a file such as a log is gone after
+  the run. Write an absolute path there, or name that file in the variable. From 2.7.5, a warning says so
+  if no other warning names a file that the tool does not read.</li>
+<li>Another script in place of syft or grype. It
   <a href="../usage/#stage-a-rootfs-directory-and-build-no-image">must not pass on <code>$PWD</code></a>.</li>
 </ul>
-<p><a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a> says what still
-applies.</p>
+<p><a href="../check-image/#the-configuration-of-syft-and-grype">The configuration of syft and grype</a> has the details.</p>
 </details>
 <details>
 <summary>
@@ -3350,28 +3315,20 @@ for. To fix it, do one of these:</p>
 <summary>
 <h3 id="an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions<a class="headerlink" href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" title="Permanent link">&para;</a></h3>
 </summary>
-<p>In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
-From 2.6.0 to 2.6.4, <code>pack --oci-archive /dev/stdout</code> (or <code>/dev/stderr</code>) sent the archive through
-that filter too. When the archive held <code>##[</code>, or a line that starts with <code>::</code> after any leading
-whitespace, the filter changed those bytes. The compressed layer can hold such bytes by chance,
-about once in each 5 to 6 MiB of archive. So any image was at risk, and a big one more often. A
-label that holds <code>##[</code> is one more example. The archive was then broken, and the pack still exited
-<code>0</code>.</p>
-<p>Now an archive at a path that opens the filter's pipe does not go through the filter. A stream that
-the step sends to a file or to <code>/dev/null</code> gets the exact archive. Any other stream, such as a pipe,
-can be the runner's log, where a workflow command in the archive acts on the job. So scratchsmith
-checks the archive as it writes it. The write stops before the part that holds the first text that
-the filter changes, and the pack fails with exit <code>1</code>. No working image depends on this case: from
-2.6.0 to 2.6.4, the filter changed that text, so such an archive was always broken. Releases before
-2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
-So in GitHub Actions, an archive on a pipe suits only a very small image.</p>
-<p>Before an archive at a path that opens the filter's pipe, the filter writes out the text that came
-before it, unless the stream goes to <code>/dev/null</code>. A process that scratchsmith started can still hold
-the stream open. The filter can then get text from that process, or get no text and write none for 5
-seconds. Then the pack warns and writes the archive. If that process writes to the stream while the
-archive goes out, the pack fails with exit <code>1</code>. Otherwise it exits <code>0</code>. From 2.6.0 to 2.6.4, such
-text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
-the dependable choice is a file path for <code>--oci-archive</code>.</p>
+<p>In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands. From
+2.6.0 to 2.6.4, <code>pack --oci-archive /dev/stdout</code> (or <code>/dev/stderr</code>) sent the archive through it too. The
+filter changes <code>##[</code> and a line that starts with <code>::</code>, and a compressed layer can hold either by chance.
+The archive was then broken, and the pack still exited <code>0</code>.</p>
+<p>Now the archive does not go through the filter. A stream that the step sends to a file or to <code>/dev/null</code>
+gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
+command in the archive acts on the job. There, the pack stops before the first text that the filter
+would change, and exits <code>1</code>. Such text comes about once in each 5 to 6 MiB of archive, so a pipe suits
+only a very small image. Releases before 2.6.0 had no filter: they wrote the exact archive, and a workflow
+command in it acted on the job.</p>
+<p>The pack also exits <code>1</code> if a process that scratchsmith started writes to the stream while the archive goes
+out. From 2.6.0 to 2.6.4, that text went into the archive and broke it.</p>
+<p>In GitHub Actions, give <code>--oci-archive</code> a file path.
+<a href="../ci/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a> has the details.</p>
 </details>
 <details id="output-directory-that-changes-while-pack-runs">
 <summary>
@@ -3477,43 +3434,26 @@ challenge, these fail the command with exit <code>1</code>:</p>
 <summary>
 <h3 id="a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm<a class="headerlink" href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" title="Permanent link">&para;</a></h3>
 </summary>
-<p>With a login from the Docker config, at a registry that asks for a token, <code>--push</code>, <code>index</code> and
-<code>verify</code> read the realm from the registry's Bearer challenges. The two versions read it in
-different ways:</p>
+<p>With a login from the Docker config, at a registry that asks for a token, <code>--push</code>, <code>index</code> and <code>verify</code>
+read the realm from the registry's Bearer challenge. Through 2.6.2, they took the first text <code>realm="</code>
+there, also inside another key or value. Now they read the <code>realm</code> parameter by RFC 7235, as the registry
+client oci-client does: the key in any case, spaces around <code>=</code>, an unquoted value (which cannot hold <code>/</code>
+or <code>:</code>, so a realm URL still needs quotes), backslash escapes undone, and the last value of a repeated key.</p>
+<p>When the two reads differ, the login goes to another realm, finds one where 2.6.2 found none, or fails.
+The realm check of the two cases above still applies, as it did in 2.6.2, so 2.6.2 leaked nothing. If
+there is no realm, or it is not a URL or fails that check, the command exits <code>1</code>, also where 2.6.2 logged
+in. For example:</p>
 <ul>
-<li>Through 2.6.2, they took the first Bearer challenge that held the text <code>realm="</code> with a quote
-  after it, and read from the first such text up to the next quote, with any backslash kept.</li>
-<li>Now they take the first Bearer challenge that has a <code>realm</code> parameter by RFC 7235. They match the
-  key in any case, allow spaces around <code>=</code>, read an unquoted value, undo backslash escapes, and use
-  the last value of a repeated key, as oci-client does. An unquoted value cannot hold <code>/</code> or <code>:</code>,
-  so a realm URL still needs quotes. In a challenge that is not well-formed, they skip a parameter
-  that does not parse. The skip runs from the start of that parameter to the next comma, space or
-  tab outside quotes. They read the others, also one that no comma separates from the one before
-  it.</li>
-</ul>
-<p>When the two reads differ, the login now uses another realm, finds one where 2.6.2 found none, or
-finds none. The realm check of the two cases above still applies: a realm that is <code>https</code>, or
-<code>http</code> on a loopback address for a local registry, gets the login. So <code>Bearer realm="https://a",
-realm="https://b"</code> now sends the login to <code>https://b</code>, where 2.6.2 sent it to <code>https://a</code>. If the
-login finds no realm, or the realm is not a URL or fails that check, the command fails with exit
-<code>1</code>. For example:</p>
-<ul>
-<li><code>Bearer a=b/realm="https://r"</code>, <code>Bearer xrealm="https://r"</code> and <code>Bearer error="x
-  realm="https://r""</code> have no <code>realm</code> parameter. The error says that the challenge has no realm.</li>
-<li><code>Bearer xrealm="https://a", realm="http://b"</code> and <code>Bearer realm="https://a", REALM="http://b"</code>
-  now give <code>http://b</code>, which fails, where 2.6.2 used <code>https://a</code>. The same holds for the first
-  example when its <code>realm</code> parameter is in a later Bearer challenge. It holds for both examples
-  when the last parameter is written <code>realm = "http://b"</code>.</li>
+<li><code>Bearer realm="https://a", realm="https://b"</code> now sends the login to <code>https://b</code>. 2.6.2 used
+  <code>https://a</code>.</li>
+<li><code>Bearer realm="https://a", REALM="http://b"</code> now gives <code>http://b</code>, which fails.</li>
+<li><code>Bearer xrealm="https://r"</code>, <code>Bearer a=b/realm="https://r"</code> and <code>Bearer error="x realm="https://r""</code>
+  have no <code>realm</code> parameter. The error says that the challenge has no realm.</li>
 <li><code>Bearer realm="https://a\ b"</code> now gives <code>https://a b</code>, which is not a URL.</li>
 </ul>
-<p>Two readers that find different realms in one challenge can send one login to two places, so
-scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235 allows
-each parameter once in a challenge. So a challenge with a repeated <code>realm</code> is not well-formed, and RFC
-7235 does not say which value a client uses. A client that reads a well-formed challenge by RFC 7235
-finds the realm that scratchsmith now uses, and a text search can find another. So where the challenge
-is well-formed, the new realm read fails the login only if such a client finds no realm, or finds one
-that fails the realm check or is not a URL. 2.6.2 leaked nothing, because it checked the realm it used.
-If the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
+<p>RFC 7235 allows each parameter once, so a challenge with a repeated <code>realm</code> is not well-formed. A
+well-formed challenge fails only if a client that follows RFC 7235 finds no usable realm in it either. If
+the login fails at your own registry, configure it to send one well-formed Bearer challenge with one
 <code>realm</code>.</p>
 </details>
 <details id="login-after-a-second-redirect">
@@ -3627,42 +3567,33 @@ writes any file.</p>
 <summary>
 <h3 id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way<a class="headerlink" href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" title="Permanent link">&para;</a></h3>
 </summary>
-<p>An OCI archive holds one <code>index.json</code>, which names the image. A tar file can still hold two
-entries with that name, or <code>index.json</code> and <code>./index.json</code>. Through 2.0.2, <code>unpack</code> kept the
-last one and said nothing. Another tool that keeps the first would show a different image from
-the same archive.</p>
-<p>Now <code>unpack</code> refuses the archive and exits <code>1</code>. The error names the second entry as it is
-stored. It refuses before it reads that entry. No OCI layout writer puts two <code>index.json</code>
-files in one archive, so no working image has one.</p>
-<p>Through 2.5.0, the check missed other names for the same file. A tool that extracts the archive
-writes <code>/index.json</code>, <code>a/../index.json</code> and <code>index.json</code> to one place, so the last one names the
-image there. <code>unpack</code> now reads each name as such a tool cleans it, so any two of them refuse the
-archive, and so do two <code>manifest.json</code> files. It also refuses these entries:</p>
+<p>An OCI archive holds one <code>index.json</code>, which names the image. From a crafted archive, <code>unpack</code> could read
+one image and another tool another one, and <code>unpack</code> exited <code>0</code>. Now it exits <code>1</code> for an archive with any
+of these.</p>
+<p>Accepted through 2.0.2:</p>
 <ul>
-<li>a name that climbs above the archive's root, which those tools refuse too</li>
-<li>a link, a directory or a sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name</li>
-<li>a link or file at <code>blobs/</code> or <code>blobs/sha256/</code></li>
+<li>Two entries named <code>index.json</code>, or <code>index.json</code> and <code>./index.json</code>. <code>unpack</code> kept the last one.</li>
 </ul>
-<p>A tool that follows one of the last two reads other bytes than the entry <code>unpack</code> verified. No
-OCI layout writer stores any of these. But <code>tar --sparse</code> over a layout directory can store a sparse
-entry for a blob. Write that archive again without <code>--sparse</code>.</p>
-<p>Through 2.7.0, <code>unpack</code> skipped an entry beneath a link, such as <code>d/manifest.json</code> after a symlink
-<code>d</code> to <code>.</code>. With the classic image store, <code>docker load</code> extracts the whole archive before it reads
-<code>manifest.json</code>. It follows the link, so it could load another image than <code>unpack</code> showed. Now
-<code>unpack</code> refuses an entry beneath a name that an earlier entry stores as a symlink or a hard link,
-and exits <code>1</code> before it writes any file. An entry that replaces the link first, such as a directory
-<code>d/</code>, ends that. A link with nothing beneath it still passes. No Docker version that we checked
-(20.10, 25, 28 and 29) saves an entry beneath a link. <code>unpack</code> also refuses an archive whose links
-take more than 64 MiB of memory, counted as the length of each name and 80 bytes more. No image
-archive that we know of comes near that.</p>
-<p>Through 2.7.0, <code>unpack</code> also ignored a <code>repositories</code> file in an archive with no <code>manifest.json</code>. For
-such an archive, <code>docker load</code> of Docker 28 and older, with the classic image store, reads the image
-format from before Docker 1.10 and ignores <code>index.json</code>. So it could load another image than <code>unpack</code>
-showed. Now <code>unpack</code> refuses the archive and exits <code>1</code> before it writes any file. Without the
-<code>repositories</code> file that load ends with an error, though it can leave an image without a tag in the
-store. So an archive with neither file still unpacks. The OCI archives that we checked, from skopeo,
-buildah, podman and BuildKit, have neither. <code>docker save</code> of Docker 25, 28 and 29 writes
-<code>manifest.json</code> too.</p>
+<p>Accepted through 2.5.0:</p>
+<ul>
+<li>Other names that lead to the same file once a tool extracts the archive, such as <code>/index.json</code> and
+  <code>a/../index.json</code>. The same holds for two <code>manifest.json</code> files.</li>
+<li>A name that climbs above the archive's root.</li>
+<li>A link, a directory or a sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name.</li>
+<li>A link or file at <code>blobs/</code> or <code>blobs/sha256/</code>.</li>
+</ul>
+<p>Accepted through 2.7.0, and now refused before <code>unpack</code> writes any file:</p>
+<ul>
+<li>An entry beneath a name that an earlier entry stores as a symlink or a hard link, such as
+  <code>d/manifest.json</code> after a symlink <code>d</code> to <code>.</code>. With the classic image store, <code>docker load</code> follows the
+  link. A link with nothing beneath it still passes, and so does an entry beneath a directory that
+  replaced the link.</li>
+<li>Links that take more than 64 MiB of memory, counted as the length of each name and 80 bytes more.</li>
+<li>A <code>repositories</code> file with no <code>manifest.json</code>. <code>docker load</code> of Docker 28 and older, with the classic
+  image store, then ignores <code>index.json</code>. An archive with neither file still unpacks.</li>
+</ul>
+<p>No image tool that we checked writes any of these. But <code>tar --sparse</code> over a layout directory can store a
+sparse entry for a blob. Write that archive again without <code>--sparse</code>.</p>
 </details>
 <details>
 <summary>
@@ -3745,33 +3676,21 @@ still unpacks.</p>
 <summary>
 <h3 id="an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names<a class="headerlink" href="#an-oci-archive-with-two-images-for-one-platform-under-two-names" title="Permanent link">&para;</a></h3>
 </summary>
-<p>Docker reads <code>x86_64</code> as <code>amd64</code>, <code>aarch64</code> as <code>arm64</code>, and other arch and OS aliases the same
-way. Through 2.6.0, <code>unpack --platform</code> compared the names as written. So an archive with an
-<code>amd64</code> image and an <code>x86_64</code> image gave <code>unpack</code> one image for <code>linux/amd64</code>, and Docker
-two.</p>
-<p>Now <code>unpack</code> reads the aliases as Docker does. It refuses such an archive for that platform and exits
-<code>1</code>. The error names the images' digests. A build tool writes one image per platform, but an archive of
-several images can hold two that Docker reads as one platform. Save the one that you want to its own
-archive.</p>
-<p>The same holds for variants and the OS. Through 2.6.0, <code>unpack --platform</code> compared variants
-as written, filled in only the <code>arm64/v8</code> default, and found no image with no OS. Now it exits
-<code>1</code> on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
-of them silently. Docker's reading follows the alias rules in
-<a href="../inspect/#platform-names-aliases-variants-and-the-errors">Inspect and compare</a>.
-The rules cover the variant defaults <code>amd64/v1</code>, <code>arm64/v8</code> and <code>arm/v7</code>. They also cover
-numeric variants, variant case, <code>armhf</code> and <code>armel</code>, and no OS as <code>linux</code>. For example,
-<code>unpack</code> refuses these archives:</p>
+<p>Docker reads <code>x86_64</code> as <code>amd64</code>, <code>aarch64</code> as <code>arm64</code>, and other names of an OS, arch or variant the same
+way. Through 2.6.0, <code>unpack --platform</code> compared most names as written. So for an archive with an <code>amd64</code>
+image and an <code>x86_64</code> image, it unpacked one of them silently, and Docker saw two.</p>
+<p>Now <code>unpack</code> <a href="../inspect/#platform-names-aliases-variants-and-the-errors">reads the names as Docker does</a>,
+and exits <code>1</code> if two images match. The error names their digests. For example, it refuses:</p>
 <ul>
 <li>a plain <code>arm</code> image beside an <code>arm/v7</code> image, for <code>--platform linux/arm/v7</code></li>
 <li>an <code>amd64</code> image beside an <code>amd64/v1</code> image, for <code>--platform linux/amd64/v1</code></li>
 <li>an image with no OS beside a <code>linux</code> image of the same arch</li>
 </ul>
-<p>The flag reads the same way. <code>--platform linux/armhf/v6</code> now reads as <code>arm/v7</code>, so it also
-matches <code>arm/v7</code> images. Through 2.6.0 it matched only an image labeled <code>armhf/v6</code>. In the same
-way, <code>--platform linux/armel/v7</code> now reads as <code>arm/v6</code>.</p>
-<p>An image that <code>unpack</code> now reads by its alias can also make a <code>--platform</code> with no variant
-match two images. An example is an <code>armhf</code> image beside an <code>arm/v6</code> image, for
-<code>--platform linux/arm</code>. Give the variant, such as <code>linux/arm/v7</code>, to pick one.</p>
+<p>A build tool writes one image per platform, but an archive of several images can hold two such. Save the
+one that you want to its own archive.</p>
+<p>The value of <code>--platform</code> is read the same way: <code>linux/armhf/v6</code> now means <code>arm/v7</code>, and <code>linux/armel/v7</code>
+means <code>arm/v6</code>. A value with no variant can now match two images, such as <code>linux/arm</code> for an <code>armhf</code> image
+beside an <code>arm/v6</code> image. Give the variant, such as <code>linux/arm/v7</code>, to pick one.</p>
 </details>
 <details>
 <summary>
@@ -4102,64 +4021,59 @@ working image has one.</p>
 <summary>
 <h3 id="a-whiteout-or-entry-that-runtimes-place-differently">A whiteout or entry that runtimes place differently<a class="headerlink" href="#a-whiteout-or-entry-that-runtimes-place-differently" title="Permanent link">&para;</a></h3>
 </summary>
-<p>Through 2.5.0, <code>unpack</code> also placed some whiteouts and entries where a runtime does not:</p>
+<p>Container runtimes place some whiteouts and entries differently, so no single tree is the image that runs.
+<code>unpack</code> accepted the ones below and exited <code>0</code>. Now it refuses the layer and exits <code>1</code>, before it writes
+or deletes any file for it. Where a point says "found late", the whiteouts and earlier entries of the
+layer are already applied.</p>
+<p>Accepted through 2.5.0:</p>
 <ul>
-<li>A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
-  <code>unpack</code> honors it, as Docker does.</li>
-<li>An opaque marker at the image root (<code>.wh..wh..opq</code>) cleared every lower layer, which an overlay
-  runtime keeps. An overlay runtime stacks each layer as its own directory.</li>
-<li>A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
-  whether the lower files stay.</li>
-<li>A marker beneath a file or symlink that the same layer adds, even when the layer also adds a
-  directory at that path, was applied before the layer's own entries existed.</li>
-<li>An entry or marker beneath a symlink from a lower layer, such as Debian's <code>var/run -&gt; /run</code>,
-  followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
-  overlay storage do, makes a directory over the link instead. That includes an entry that
-  reaches the lower link by way of a symlink the same layer adds, such as <code>y -&gt; var/run</code> and
-  then <code>y/app.pid</code>, or a hard link to the lower link.</li>
+<li>An opaque marker at the image root (<code>.wh..wh..opq</code>). <code>unpack</code> cleared every lower layer, which an
+  overlay runtime keeps.</li>
+<li>A marker and an entry for the same path, or beneath it, in one layer.</li>
+<li>A marker beneath a file or symlink that the same layer adds, even when the layer also adds a directory
+  at that path.</li>
+<li>An entry or marker beneath a symlink from a lower layer, such as Debian's <code>var/run -&gt; /run</code>. <code>unpack</code>
+  followed the link, where overlay storage makes a directory over it. An entry that reaches the lower
+  link through a symlink of its own layer, or through a hard link to the lower link, is found late.</li>
 </ul>
-<p>Now <code>unpack</code> refuses a layer with any of the last four, and exits <code>1</code> before it writes or
-deletes any file for it. Runtimes disagree on each, so no tree is the image that runs.</p>
-<p>The one exception to that order is an entry that reaches a lower link through the layer's own
-symlink, or through a hard link to the lower link. <code>unpack</code> finds that only as it writes the
-layer. So the whiteouts and earlier entries of the layer are already applied to the target when
-it exits <code>1</code>.</p>
-<p>Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a symlink
-and never both deleted and present, so no image they build holds one of these cases. A tool that builds
-a layer without the layers below can write an entry beneath a lower symlink. Put the file at the target
-of the link, such as <code>run/app.pid</code> for <code>var/run/app.pid</code>. <code>unpack</code> has no way around the other cases.</p>
-<p>A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
-a directory over the link of a lower layer, or a symlink of its own, outside the AUFS directories
-below, that leads through no link of a lower layer. Every runtime places these the same way. A
-directory that the layer adds over a lower directory does not count. It merges with the lower one and
-keeps a link that lies beneath it.</p>
-<p>Through 2.7.4, <code>unpack</code> skipped a marker that names no file (<code>.wh.</code>, <code>.wh..</code> or <code>.wh...</code>), and
-followed a link in a directory of Docker's old AUFS storage, such as <code>.wh..wh.plnk</code>. Some runtimes
-refuse such a marker, others delete a whole directory for it, and some leave out what these
-directories hold. Now <code>unpack</code> exits <code>1</code> for the marker, and for an entry or hard link whose path
-leaves such a directory through a link in it. It finds the second case only as it writes the layer.
-Old images with files in these directories still unpack, with a warning that names the directories.</p>
-<p>Through 2.7.4, <code>unpack</code> also ignored the extended attributes with which overlay storage hides, replaces
-or deletes files. Some runtimes set them from the layer, so the container showed other files than the
-unpacked tree. Now <code>unpack</code> exits <code>1</code> before it writes or deletes any file for a layer that sets one of
-these:</p>
+<p>Docker and BuildKit write none of these. A tool that builds a layer without the layers below can write an
+entry beneath a lower symlink. Put the file at the target of the link, such as <code>run/app.pid</code> for
+<code>var/run/app.pid</code>. <code>unpack</code> has no way around the other cases.</p>
+<p>A path beneath a link that the same layer replaces first with a directory still unpacks. A directory over
+a lower directory does not count: it merges with the lower one and keeps a link beneath it. A path through
+a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS directory (below).</p>
+<p>Through 2.5.0, <code>unpack</code> also extracted a marker whose name is not UTF-8 as a file. Now it honors the
+marker, as Docker does.</p>
+<p>Accepted through 2.7.4:</p>
 <ul>
+<li>A marker that names no file (<code>.wh.</code>, <code>.wh..</code> or <code>.wh...</code>). Some runtimes refuse it, and others delete a
+  whole directory for it.</li>
+<li>An entry or hard link whose path leaves a directory of Docker's old AUFS storage, such as
+  <code>.wh..wh.plnk</code>, through a link in it. It is found late. Old images with files in these directories still
+  unpack, with a warning that names the directories, because some runtimes leave the files out.</li>
+<li>An extended attribute with which overlay storage hides, replaces or deletes files:<ul>
 <li><code>trusted.overlay.opaque</code>, <code>user.overlay.opaque</code> or <code>user.fuseoverlayfs.opaque</code>, with a value that
   starts with <code>y</code></li>
 <li><code>trusted.overlay.redirect</code> or <code>user.overlay.redirect</code></li>
 <li><code>trusted.overlay.whiteout</code> or <code>user.overlay.whiteout</code></li>
 <li><code>trusted.overlay.whiteouts</code> or <code>user.overlay.whiteouts</code></li>
-<li><code>trusted.overlay.metacopy</code> or <code>user.overlay.metacopy</code></li>
+<li><code>trusted.overlay.metacopy</code> or <code>user.overlay.metacopy</code>. With it, a container can show the content of
+  the lower file, or fail to read the file.</li>
 </ul>
-<p>With <code>metacopy</code>, a container can show the content of the lower file at that path, or fail to read the
-file.</p>
-<p>GNU tar with <code>--xattrs</code> writes <code>user.overlay.opaque</code> if you run it over the upper directory of an overlay
-mount with <code>userxattr</code> in which a directory was removed and made again. In a layer, write a
-<code>.wh..wh..opq</code> marker in that directory in its place. As root, over the upper directory of a mount with
-<code>metacopy=on</code>, it writes <code>trusted.overlay.metacopy</code> for a file of which only the mode or owner was
-changed. In a layer, write the full file without the attribute. Podman 1.7 with fuse-overlayfs before
-0.7.5 may have written <code>user.fuseoverlayfs.opaque</code> into an image. Build such an image again with a
-current version. An image with <code>user.overlay.origin</code>, which Podman before 5.0 wrote, still unpacks.</p>
+</li>
+</ul>
+<p>Two tools can write such an attribute with no harm meant, in three ways:</p>
+<ul>
+<li>GNU tar with <code>--xattrs</code> over the upper directory of an overlay mount with <code>userxattr</code> writes
+  <code>user.overlay.opaque</code> for a directory that was removed and made again. In the layer, write a
+  <code>.wh..wh..opq</code> marker in that directory in its place.</li>
+<li>GNU tar with <code>--xattrs</code>, as root, over the upper directory of a mount with <code>metacopy=on</code> writes
+  <code>trusted.overlay.metacopy</code> for a file of which only the mode or owner changed. In the layer, write the
+  full file without the attribute.</li>
+<li>Podman 1.7 with fuse-overlayfs before 0.7.5 may have written <code>user.fuseoverlayfs.opaque</code>. Build the
+  image again with a current version.</li>
+</ul>
+<p>An image with <code>user.overlay.origin</code>, which Podman before 5.0 wrote, still unpacks.</p>
 </details>
 <details id="an-image-whose-layers-decompress-past-16-gib-in-all">
 <summary>

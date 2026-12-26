@@ -1582,16 +1582,15 @@ names what it refused. Some can hit honest input, such as:</p>
   the latter with <code>--pax-option</code>, if a layer below has a file, directory or link of its name, or if
   <code>/tmp</code> (or the <code>$TMPDIR</code> of the tar run, or a directory above it) is a symlink in a layer below.</li>
 <li><a href="../security-changes/#the-layers-that-unpack-applies">rare valid content</a> in a layer from an unusual tool.</li>
-<li>a layer that Docker wrote with a path or a link target that holds a newline and is over 100
-  characters or not ASCII, or with a rare set of file capabilities on a path of that length or kind.
-  <a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">That section</a> says how to
-  get the files.</li>
+<li>in rare cases, a layer that Docker wrote with a newline in a long or non-ASCII path or link target, or
+  with a rare set of file capabilities on such a path.
+  <a href="../security-changes/#a-malformed-repeated-or-empty-pax-record-in-a-layer">Security changes</a> has the
+  exact cases, and says how to get the files.</li>
 <li>in rare cases, <a href="../security-changes/#the-archive-that-unpack-reads">a valid archive</a>, such as one that
   <code>docker save</code> wrote from two images for one platform.</li>
 </ul>
-<p>Apart from such rare cases, Docker, BuildKit, skopeo and <code>pack --oci-archive</code> do not normally write
-such content. So do not run a refused image until you know who built it, or that the cause of the
-refusal is harmless.</p>
+<p>Docker, BuildKit, skopeo and <code>pack --oci-archive</code> do not normally write such content. So do not
+run a refused image until you know who built it, or that the cause of the refusal is harmless.</p>
 <p><code>unpack</code> also refuses these, with exit <code>1</code>:</p>
 <ul>
 <li>an entry or a hard link that leaves the target, or that lies beneath a symlink from a lower layer
@@ -1754,11 +1753,10 @@ the host's path limit (4096 bytes) unpacks. It reaches that directory through <c
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
 <p>Unpack into a directory that other local users cannot enter. A user who can write in the tree while
 <code>unpack</code> runs, for example in an image directory that is open to all, can change what it holds.</p>
-<p><code>unpack</code> applies the mode of each directory after the last layer, so a directory without owner
-write permission, such as <code>/root</code> in a Fedora image, unpacks for a user who is not root. Until
-then such a directory stays open to its owner, so a failed unpack leaves a tree that its owner
-can remove. A finished tree keeps the image's modes, so it may need <code>chmod -R u+w</code> before
-<code>rm -rf</code>.</p>
+<p>If the mode of a directory lacks read, write or execute permission for the owner, such as <code>/root</code> in a
+Fedora image, <code>unpack</code> sets it only after the last layer. So a user who is not root can unpack the image,
+and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may
+need <code>chmod -R u+w</code> before <code>rm -rf</code>.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. <a href="#diff-two-builds">Diff two builds</a> also shows how to compare setuid
 bits and owners. To pack against the root of a distro image, see
