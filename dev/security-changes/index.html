@@ -3245,7 +3245,7 @@ details.</p>
 <summary>
 <h3 id="a-sysroot-package-lookup-or-os-release-past-its-limit">A <code>--sysroot</code> package lookup or <code>os-release</code> past its limit<a class="headerlink" href="#a-sysroot-package-lookup-or-os-release-past-its-limit" title="Permanent link">&para;</a></h3>
 </summary>
-<p>Through 2.7.5, <code>--packages</code> with <code>--sysroot</code> had no limit. So a crafted package database under the root
+<p>Through 2.7.5, this lookup had no limit on its time, memory or output. So a crafted package database under the root
 could hold the pack forever, and an <code>os-release</code> of any size was read into memory and copied to the image.</p>
 <p>Now the lookup has these limits:</p>
 <ul>
@@ -3257,7 +3257,8 @@ could hold the pack forever, and an <code>os-release</code> of any size was read
 </ul>
 <p>Past a limit, an explicit <code>sbom</code> or <code>image</code> in <code>--packages</code> (or the <code>packages</code> key) fails the pack with
 exit <code>1</code>. Before, the pack did not end, or it exited <code>0</code>. The default and <code>report</code> warn, and the exit
-code stays <code>0</code>. To go around a limit, pack with <code>--packages none</code>.</p>
+code stays <code>0</code>. To go around a limit, pack with <code>--packages none</code>.
+<code>report</code> does not read <code>os-release</code>, so it goes around that limit too.</p>
 <p>A valid root reaches a limit only with a far larger database than usual, or with an <code>os-release</code> far over
 the usual 1 KiB: a lookup among 9,000 rpm packages or 20,000 dpkg packages takes a few seconds. A lookup
 in the host's own database has no limit.</p>
@@ -3415,7 +3416,9 @@ So <code>--scan-fail-on</code> could pass without a check of them. Now such a pa
 exits <code>1</code> before grype starts if the directory where you run <code>pack</code> holds an entry of any type at <code>dir:</code>
 plus the path of the output directory. For the output directory <code>/work/out</code>, that is <code>dir:/work/out</code>: a
 folder named <code>dir:</code>, with <code>work/out</code> in it. The message names the entry. Through 2.7.5, an entry added
-after that check still counted. Now it does not, with grype 0.104 or later.</p>
+after that check still counted. Now <code>pack</code> names the tree to grype 0.104 or later in a form that such an
+entry does not change. Only after a failed run does it
+<a href="../usage/#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself">try the older form</a>.</p>
 <p>No tool is known to make such an entry. If it is yours, rename the folder <code>dir:</code>, set <code>TMPDIR</code> to a
 writable directory with enough room, or run <code>pack</code> in another directory.</p>
 </details>

@@ -1606,7 +1606,8 @@ pack with <code>--scan-fail-on</code> fails with exit code 1. Without that gate,
 For syft it is always a warning, because only grype decides the gate.</p>
 <p>Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
 report has a warning, and the gate does not fail.</p>
-<p>The log does not show a failed copy of a Nix database (<code>/nix/var/nix/db/db.sqlite</code>). So a pack with
+<p>The log does not show a failed copy of a Nix database (<code>nix/var/nix/db/db.sqlite</code>, in any directory of
+the image). So a pack with
 <code>--scan-fail-on</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">exits <code>1</code></a> before
 grype starts if the database is larger than the room in <code>$TMPDIR</code>. Without a gate, only the warning on
 standard error tells you.</p>

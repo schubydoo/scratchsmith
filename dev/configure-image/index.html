@@ -1597,8 +1597,9 @@ rules of its own loader (glibc's or musl's).</p>
 musl, its search path file and links), <code>--deny</code> and <code>--require</code>, <code>--strip</code>, the SBOM and
 <code>--packages</code> all cover the added libraries. The added program itself is copied like an
 <code>--add-file</code> entry, so the same destination rules apply to it, with one exception: a library that the
-image already has at <code>DST</code> because a program or another library needs it does not fail the pack. It is always copied as
-a file, whatever <code>--symlinks</code> says, so a symlinked <code>SRC</code> brings its target's content.</p>
+image already has at <code>DST</code> because a program or another library needs it does not fail the pack, and stays as the
+image has it, which can be a link. Any other added file is copied as a file, whatever <code>--symlinks</code> says, so a
+symlinked <code>SRC</code> brings its target's content.</p>
 <p>One image has one loader. The pack fails when the added file:</p>
 <ul>
 <li>is an ELF built for another architecture than the packed binary</li>

@@ -1373,6 +1373,7 @@ or after the subcommand:</p>
 <p>The command then prints one line on standard error for each decision, each starting
 <code>verbose:</code>. Each line says one of these:</p>
 <ul>
+<li>the loader that the program names, and the default directories that it searches</li>
 <li>the directories that an object searches, at most the first 64, and only the start of a path of
   more than 4,096 bytes</li>
 <li>the file that a <code>DT_NEEDED</code> name (a library that the ELF lists as needed) resolves to, or that
@@ -1385,7 +1386,7 @@ or after the subcommand:</p>
   image does not always get what such a search finds.</li>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
-  it writes)</li>
+  it writes), or that a static program needs no cache</li>
 <li>for <code>pack --push</code>: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded</li>
 <li>for <code>pack --push</code>, <code>index</code> and <code>verify</code>: that the stored username and password are not used,
@@ -1797,7 +1798,7 @@ bits and owners. To pack against the root of a distro image, see
 </tr>
 <tr>
 <td><code>files</code></td>
-<td>How many files and symlinks were written</td>
+<td>How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too</td>
 </tr>
 <tr>
 <td><code>stripped_setid</code></td>
