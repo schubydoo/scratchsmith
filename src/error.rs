@@ -34,8 +34,9 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
 pub(crate) struct ToolFailed {
     err: anyhow::Error,
     /// The tool, if it could pass on a tree in another place. It can see only some directories, or
-    /// have no room, and gives the reason only in words. Only `--no-build` reads this, for a tool
-    /// that worked on the private tree: it then runs the whole pack again in the output directory.
+    /// have no room, and gives the reason only in words. `--no-build` reads this for a tool that
+    /// worked on the private tree: it then runs the whole pack again in the output directory. `run_grype`
+    /// reads it to run grype again in the form for an old version.
     /// Never set it for the refusal of a gate, or for a time limit.
     pub(crate) retry: Option<String>,
 }
