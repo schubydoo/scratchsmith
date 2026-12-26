@@ -526,9 +526,85 @@ fn printed(command: &[String], until: Instant) -> bool {
     out.is_some_and(|out| rustix::io::ioctl_fionread(out).is_ok_and(|n| n > 0))
 }
 
+// The directories of the `DirAtSignal`s that are held.
+static DIRS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+fn dirs() -> MutexGuard<'static, Vec<std::path::PathBuf>> {
+    DIRS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A temporary directory that a signal which ends scratchsmith removes too, after the children
+/// ended. For a tool's working directory that can be large: the copy of a root's package database,
+/// and a new rpm database.
+#[derive(Debug)]
+pub(crate) struct DirAtSignal(tempfile::TempDir);
+
+impl DirAtSignal {
+    /// `make` runs under the lock, so no signal can miss the directory.
+    pub(crate) fn new(
+        make: impl FnOnce() -> std::io::Result<tempfile::TempDir>,
+    ) -> std::io::Result<Self> {
+        install_handler();
+        let mut dirs = dirs();
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            drop(dirs);
+            park();
+        }
+        let dir = make()?;
+        dirs.push(dir.path().to_path_buf());
+        Ok(Self(dir))
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+}
+
+impl Drop for DirAtSignal {
+    fn drop(&mut self) {
+        let mut dirs = dirs();
+        // Under the lock, so a signal finds it listed or gone.
+        let _ = std::fs::remove_dir_all(self.path());
+        dirs.retain(|dir| dir != self.path());
+        drop(dirs);
+        // As in `AtSignal`.
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            park();
+        }
+    }
+}
+
+// Again for a while on a failure: a thread of scratchsmith, or a child that is still ending, can
+// make a file in it meanwhile.
+fn remove_at_signal(dir: &std::path::Path) {
+    let until = Instant::now() + GRACE;
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() == std::io::ErrorKind::NotFound || Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Remove what is in `DIRS`. On a thread, lock included, so a file system that hangs cannot hold up
+// the signal for more than `GRACE`.
+fn remove_dirs() {
+    let (done, removed) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new().spawn(move || {
+        let left = dirs().clone();
+        for dir in &left {
+            remove_at_signal(dir);
+        }
+        drop(done);
+    });
+    if started.is_ok() {
+        let _ = removed.recv_timeout(GRACE);
+    }
+}
+
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, copy the rest of what a `Relay` holds, run the `AtSignal` commands, then end
-// scratchsmith by `signal`, so the exit status is the one it had with no handler.
+// left, remove the `DirAtSignal`s, copy the rest of what a `Relay` holds, run the `AtSignal`
+// commands, then end scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
         let watched = watched();
@@ -553,6 +629,7 @@ fn end_by(signal: i32) -> ! {
     for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
     }
+    remove_dirs();
     drain_relays();
     let commands = at_signal().clone();
     for command in &commands {
@@ -604,8 +681,8 @@ fn park() -> ! {
 }
 
 /// Kill the process group that `child` leads, by `own_group` or by `process_group(0)`
-/// (`rpm.rs`'s rpmdb, which has no parent-death SIGKILL). The group's id is the child's pid.
-/// Call it only while `child` is unreaped, a zombie included: after the reap that pid is free,
+/// (`rpm.rs`'s rpmdb on the host's own database, which has no parent-death SIGKILL). The group's
+/// id is the child's pid. Call it only while `child` is unreaped, a zombie included: after the reap that pid is free,
 /// and the kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {
     let pid = rustix::process::Pid::from_child(child);
@@ -1634,6 +1711,33 @@ pub(crate) mod tests {
         );
         assert!(status.unwrap().success());
         drop(routed);
+    }
+
+    const DIRS_AT_SIGNAL: &str = "SCRATCHSMITH_TEST_DIRS_AT_SIGNAL";
+
+    // The child half of the test below: `DIRS` belongs to the whole process.
+    #[test]
+    fn removes_its_dirs() {
+        if std::env::var_os(DIRS_AT_SIGNAL).is_none() {
+            return;
+        }
+        let dir = DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp")).unwrap();
+        std::fs::write(dir.path().join("file"), "x").unwrap();
+        remove_dirs();
+        assert!(!dir.path().exists());
+        // As when `Drop` is stuck in a removal.
+        let stuck = dirs();
+        let started = Instant::now();
+        remove_dirs();
+        assert!(started.elapsed() < GRACE * 3);
+        drop(stuck);
+    }
+
+    // A removal that hangs holds up the end by a signal only for the grace.
+    #[test]
+    fn a_stuck_removal_does_not_hold_up_a_signal() {
+        crate::test_support::rerun("proc::tests::removes_its_dirs", [(DIRS_AT_SIGNAL, "1")])
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     }
 
     #[test]

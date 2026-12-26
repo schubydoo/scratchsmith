@@ -139,6 +139,8 @@ pub(super) fn lookup_owners(
     warnings.extend(database.warning.clone());
     let owners = |records| packages::owners_in(&database, root, files, conventions, records);
     let found = owners(selection.needs_records());
+    let missed = without_records(readers);
+    let wanted_records = selection.sbom;
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
     // the records, also when the text report has no `report`. When only the rpm records failed,
     // the owners are kept. Any other failure, dpkg's failed `-s` included, retries once without
@@ -161,13 +163,6 @@ pub(super) fn lookup_owners(
                 Err(_) => owners(false),
             };
             if found.is_ok() && !old_rpm {
-                let missed = match readers {
-                    (true, true) => {
-                        "the SBOM has no package records, and the scan did not see the packages"
-                    }
-                    (false, true) => "the scan did not see the packages",
-                    _ => "the SBOM has no package records",
-                };
                 // One line: the text report escapes a whole warning that holds a break.
                 warnings.push(format!(
                     "--packages: the package records failed, so {missed}: {cause}"
@@ -178,7 +173,8 @@ pub(super) fn lookup_owners(
         found => (selection, found),
     };
     let owners = match found {
-        Ok(owners) => {
+        Ok(mut owners) => {
+            warnings.append(&mut owners.missed);
             // Not asked is not the same as not owned, and the two look alike in the list.
             if !owners.unasked.is_empty() {
                 warnings.push(format!(
@@ -203,15 +199,26 @@ pub(super) fn lookup_owners(
             );
         }
         Err(err) => {
-            // One line: the text report escapes a whole warning that holds a line break.
-            warnings.push(format!(
-                "package lookup failed: {}",
-                lookup_cause(&err, " | ")
-            ));
+            warnings.push(failed_lookup(&err, wanted_records.then_some(missed)));
             None
         }
     };
     Ok((selection, owners))
+}
+
+// What a pack misses without the package records. `readers` is as in `lookup_owners`.
+fn without_records(readers: (bool, bool)) -> &'static str {
+    match readers {
+        (true, true) => "the SBOM has no package records, and the scan did not see the packages",
+        (false, true) => "the scan did not see the packages",
+        _ => "the SBOM has no package records",
+    }
+}
+
+// One line: the text report escapes a whole warning that holds a line break.
+fn failed_lookup(err: &anyhow::Error, missed: Option<&str>) -> String {
+    let so = missed.map_or_else(String::new, |missed| format!(", so {missed}"));
+    format!("package lookup failed{so}: {}", lookup_cause(err, " | "))
 }
 
 /// A failed package lookup's cause, with `sep` in place of the `\n  | ` that starts each
@@ -269,6 +276,8 @@ pub(super) fn report_packages(
 }
 
 #[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir.
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 
@@ -288,6 +297,133 @@ mod tests {
             "{many}"
         );
         assert_eq!(many.lines().count(), 3, "{many}");
+    }
+
+    #[test]
+    fn a_failed_lookup_says_what_the_scan_and_the_sbom_miss() {
+        let err = anyhow::anyhow!("no answer");
+        for (readers, so) in [
+            (
+                (true, true),
+                ", so the SBOM has no package records, and the scan did not see the packages",
+            ),
+            ((false, true), ", so the scan did not see the packages"),
+            ((true, false), ", so the SBOM has no package records"),
+        ] {
+            let said = failed_lookup(&err, Some(without_records(readers)));
+            assert_eq!(said, format!("package lookup failed{so}: no answer"));
+        }
+        // An explicit `report` asks for no records.
+        assert_eq!(
+            failed_lookup(&err, None),
+            "package lookup failed: no answer"
+        );
+    }
+
+    const SLOW_TOOL: &str = "SCRATCHSMITH_TEST_SLOW_TOOL";
+
+    // The child half of the test below, which sets PATH, TMPDIR and the time limit.
+    #[test]
+    fn asks_a_slow_tool() {
+        use crate::packages::PackagesOutput::{Image, Sbom};
+        let Some(dir) = std::env::var_os(SLOW_TOOL).map(PathBuf::from) else {
+            return;
+        };
+        let root = dir.join("root");
+        let files = [(root.join("usr/lib/libc.so.6"), PathBuf::from("/x"))];
+        let ask = |selection, warnings: &mut Vec<String>| {
+            let database = || packages::database_in(&root, &[]);
+            let readers = (true, true);
+            lookup_owners(&files, &[], selection, &root, database, readers, warnings)
+        };
+        let mut warnings = Vec::new();
+        let default = PackagesSelection::default();
+        let (selection, owners) = ask(default, &mut warnings).unwrap();
+        // Only the records come from rpmdb, so the owners are kept.
+        let slow_records = dir.join("tools/rpmdb").exists();
+        assert_eq!(owners.is_some(), slow_records);
+        assert!(!selection.sbom);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let failed = if slow_records {
+            "--packages: the package records failed"
+        } else {
+            "package lookup failed"
+        };
+        let said = format!(
+            "{failed}, so the SBOM has no package records, and the scan did not see the packages: "
+        );
+        assert!(warnings[0].starts_with(&said), "{warnings:?}");
+        assert!(
+            warnings[0].contains("did not finish within"),
+            "{warnings:?}"
+        );
+        let way_out = ". To pack without the lookup, use --packages none";
+        assert_eq!(warnings[0].matches(way_out).count(), 1, "{warnings:?}");
+        for output in [Sbom, Image] {
+            let explicit = PackagesSelection::from_outputs(&[output]).unwrap();
+            let err = ask(explicit, &mut Vec::new()).unwrap_err().to_string();
+            assert!(err.contains("did not finish within"), "{err}");
+            assert_eq!(err.matches(way_out).count(), 1, "{err}");
+        }
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+
+        // The same tool on the host's own database takes its time.
+        let host = std::time::Instant::now();
+        if dir.join("tools/rpm").exists() && !slow_records {
+            let owners = packages::owners(packages::Manager::Rpm, &files, &[], false).unwrap();
+            assert_eq!(owners.packages[0].name, "a");
+            assert!(host.elapsed() > std::time::Duration::from_secs(2));
+        }
+    }
+
+    // A tool that takes longer than the limit on the private copy of a root's database, for rpm,
+    // rpmdb and dpkg-query.
+    #[test]
+    fn a_lookup_in_a_root_ends_at_its_time_limit() {
+        let rpm = r#"case "$*" in
+  "--eval "*) echo /var/lib/rpm ;;
+  *"--whatprovides rpm") echo rpm ;;
+  *) SLOW; printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+esac"#;
+        let dpkg = r#"case "$*" in --version) ;; *) /bin/sleep 3 ;; esac"#;
+        let slow = rpm.replace("SLOW", "/bin/sleep 3");
+        let fast = rpm.replace("SLOW", ":");
+        let sqlite = "var/lib/rpm/rpmdb.sqlite";
+        for (tools, database) in [
+            (&[("rpm", &*slow)][..], sqlite),
+            (&[("rpm", &*fast), ("rpmdb", "/bin/sleep 3")], sqlite),
+            (&[("dpkg-query", dpkg)], "var/lib/dpkg/status"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = std::fs::canonicalize(tmp.path()).unwrap();
+            let database = dir.join("root").join(database);
+            for made in [dir.join("tools"), dir.join("tmp")] {
+                std::fs::create_dir(made).unwrap();
+            }
+            std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+            std::fs::write(&database, "x").unwrap();
+            for (tool, script) in tools {
+                // A child writes the script: a fork in another test thread could hold our write
+                // fd open, and the exec would then fail (ETXTBSY).
+                let script_to = r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#;
+                let wrote = std::process::Command::new("/bin/sh")
+                    .args(["-c", script_to])
+                    .arg(dir.join("tools").join(tool))
+                    .arg(script)
+                    .status();
+                assert!(wrote.unwrap().success());
+            }
+            let envs = [
+                (SLOW_TOOL, dir.clone()),
+                ("PATH", dir.join("tools")),
+                ("TMPDIR", dir.join("tmp")),
+                ("SCRATCHSMITH_TEST_LOOKUP_MS", PathBuf::from("1000")),
+            ];
+            let test = "pack::package_lookup::tests::asks_a_slow_tool";
+            crate::test_support::rerun(test, envs).unwrap_or_else(|out| {
+                panic!("{tools:?}: {}", String::from_utf8_lossy(&out.stderr))
+            });
+        }
     }
 
     // Under `--sysroot` the database is the root's: a root with none is named as the one
