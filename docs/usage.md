@@ -511,8 +511,9 @@ For a glibc program, `pack` reads the versions that the program, each `--add-bin
 library need. It reads four kinds: `GLIBC_`, `GLIBCXX_` and `CXXABI_` (both of libstdc++), and `GCC_`
 (of libgcc_s). When the library in the image does not define a needed version, `pack` prints one
 warning for each object and each kind, with the highest missing version. If the image holds two copies
-of a library, `pack` checks each object against the copy that the loader gives it. A version that is
-needed only weakly does not count, because the program starts without it.
+of a library, `pack` checks each object against the copy that it found for that object. The loader in the
+image can take another one, and `pack` then warns if it can tell. A version that is needed only weakly
+does not count, because the program starts without it.
 
 </details>
 

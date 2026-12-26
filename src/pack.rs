@@ -12,7 +12,9 @@ mod target;
 mod unfound;
 mod view;
 
-use self::add_binary::{add_binary_libs, link_ways_back, loadable_dsts, ways_back, AddedLibs};
+use self::add_binary::{
+    add_binary_libs, link_ways_back, loadable_dsts, ways_back, AddedLibs, WayBack,
+};
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
@@ -160,8 +162,8 @@ impl<'a> LibPolicy<'a> {
 // modules (which are copied in outside the dependency graph), and the shared libraries added
 // with `--add-binary`. A library counts by every name it has in the image (TASK-336): each
 // DT_NEEDED name that reached it, and the last part of one that holds a slash, its own
-// DT_SONAME, and its real file name. The soname links that staging makes carry those names. A
-// denied library present, or a required one absent, fails the pack.
+// DT_SONAME, and its real file name. The image can lack a link by one of them. A denied library
+// present, or a required one absent, fails the pack.
 fn check_lib_policy(
     resolution: &resolver::Resolution,
     staged_includes: &[PathBuf],
@@ -226,8 +228,9 @@ fn library_names(resolution: &resolver::Resolution) -> HashSet<String> {
         if let Some(file) = lib.path.file_name() {
             name(&file.to_string_lossy());
         }
-        // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
-        // that name, and a library named by another link or path is still that library.
+        // A library named by another link or path is still that library. The image has no link by the
+        // DT_SONAME if ldconfig does not take the file name, such as `e f.so`. The name counts then too:
+        // `--deny` must see the library, and a stricter `--require` could fail a pack that passes.
         if let Some(own) = object_of(resolution, &lib.path).and_then(|o| o.info.soname.as_deref()) {
             name(own);
         }
@@ -274,7 +277,7 @@ struct Added {
     /// For each of `binaries`, its place in the image if that also holds it as a library.
     as_libs: Vec<Option<PathBuf>>,
     /// See `ways_back`.
-    ways_back: Vec<Vec<PathBuf>>,
+    ways_back: Vec<Vec<WayBack>>,
     /// See `loadable_dsts`.
     loadable: HashSet<PathBuf>,
 }

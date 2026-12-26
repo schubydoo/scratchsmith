@@ -2345,12 +2345,19 @@ impl Opener {
         })
     }
 
-    /// Resolve `library`, which the program opens by its path.
+    /// Resolve `library`, which the program opens by its path after others, so that each name of `loaded`
+    /// needs no search. The result does not have the files of `staged` as libraries.
     ///
     /// # Errors
     ///
     /// Fails as [`resolve_with`] does.
-    pub(crate) fn resolve(&self, library: &StartFile, sysroot: &Sysroot) -> Result<Resolution> {
+    pub(crate) fn resolve(
+        &self,
+        library: &StartFile,
+        sysroot: &Sysroot,
+        loaded: &HashMap<String, PathBuf>,
+        staged: &HashSet<PathBuf>,
+    ) -> Result<Resolution> {
         let once = started(library);
         crate::verbose::line(|| {
             let (library, program) = (library.path.display(), self.program.display());
@@ -2363,10 +2370,15 @@ impl Opener {
         };
         let how = (library.keeps_host_dir, false, Order::AsLoaded);
         let root = (library.path.as_path(), &info, info.needed.len());
-        let start = LoadedAtStart {
+        let mut start = LoadedAtStart {
             own_name: OwnName::First,
+            staged: staged.clone(),
             ..self.at_start.clone()
         };
+        for (name, file) in loaded {
+            let known = start.loaded.entry(name.clone());
+            known.or_insert_with(|| file.clone());
+        }
         let walked = walk_glibc(root, how, sysroot, &[], start, &once)?;
         Ok(with_start(walked.0, library, &once))
     }
@@ -3791,6 +3803,8 @@ struct LoadedAtStart {
     // As in `Outside`.
     folders: HashSet<PathBuf>,
     own_name: OwnName,
+    // Files that the image gets in another way, so the walk does not take them.
+    staged: HashSet<PathBuf>,
 }
 
 // Whether the DT_SONAME of the root answers a need. glibc has loaded the root before what it needs, so
@@ -3953,6 +3967,7 @@ fn walk_glibc_once(
         inherited,
         folders,
         own_name,
+        staged,
     }: LoadedAtStart,
     source: &dyn LinkInfoSource,
 ) -> Result<Round> {
@@ -4006,7 +4021,7 @@ fn walk_glibc_once(
         root_info,
         libs: &libs,
         resolution,
-        visited: HashSet::from([root_path.to_path_buf()]),
+        visited: staged.into_iter().chain([root_path.into()]).collect(),
         taken: HashSet::new(),
         loaded,
         own_name,
@@ -4049,6 +4064,7 @@ fn walk_glibc_once(
             inherited,
             folders: outside.folders.clone(),
             own_name: OwnName::Unused,
+            staged: HashSet::new(),
         };
         (walk.finish(), at_start)
     });

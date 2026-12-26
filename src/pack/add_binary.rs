@@ -30,8 +30,18 @@ pub(super) struct AddedLibs {
 /// Each need of a walk, with the file that meets it.
 pub(super) type Finds = HashSet<(PathBuf, String, Option<PathBuf>)>;
 
-/// The programs that open one added file, each with what it finds.
-pub(super) type OpenedBy = Vec<(usize, Finds)>;
+/// The programs that open one added file.
+pub(super) type OpenedBy = Vec<Opening>;
+
+/// How a program opens an added file.
+#[derive(Debug)]
+pub(super) struct Opening {
+    /// As in `AddedLibs::openers`.
+    pub(super) program: usize,
+    /// The indexes of the added files that it must open before, in this order.
+    pub(super) after: Vec<usize>,
+    pub(super) finds: Finds,
+}
 
 // `--add-binary`: each added ELF has its own walk, a program by its own loader's rules and a library
 // by the `dlopen` rules of the packed binary's libc, with `$ORIGIN` naming the added file's own
@@ -338,13 +348,22 @@ fn without_placed(
     Ok(walk)
 }
 
-// For each added file, the paths in the image at which the loader looks for it when a library that it
-// loads needs it back. The stager links no such path, because it has no copy of the file yet. Empty for
-// a file that the image also holds as a library.
+/// A path in the image at which the loader looks for an added file when a library that it loads needs it
+/// back.
+pub(super) struct WayBack {
+    at: PathBuf,
+    // Whether `Loads` warns if the loader does not find it there.
+    checked: bool,
+}
+
+// The ways back to each added file. The stager links no such path, because it has no copy of the file
+// yet. Empty for a file that the image also holds as a library: `Loads` warns of two copies.
 pub(super) fn ways_back(
     files: &[StartFile],
     resolution: &resolver::Resolution,
-) -> Vec<Vec<PathBuf>> {
+) -> Vec<Vec<WayBack>> {
+    let (is_host, is_musl) = (resolution.sysroot.is_host(), resolution.musl.is_some());
+    let checked = |bare: bool| !is_host || bare && !is_musl;
     let ways = |file: &StartFile| {
         let real = file.path.as_path();
         if resolution.libs.iter().any(|lib| lib.path == real) {
@@ -357,30 +376,44 @@ pub(super) fn ways_back(
         };
         let opened = resolution.opened_paths().filter(|(.., to)| *to == real);
         let opened = opened.filter(|(edge, ..)| !is_named(edge));
-        let opened = opened.map(|(edge, at, _)| edge.searched.clone().unwrap_or(at));
+        let opened = opened.map(|(edge, at, _)| {
+            let at = edge.searched.clone().unwrap_or(at);
+            (at, checked(is_bare(&edge.soname)))
+        });
         let links = resolution.musl.iter().flat_map(|search| &search.links);
-        let links = links.filter(|(_, to)| to == real).map(|(at, _)| at.clone());
-        let mut ways: Vec<_> = opened
-            .chain(links)
-            .map(|at| resolution.image_path(&at))
+        let links = links.filter(|(_, to)| to == real);
+        let links = links.map(|(at, _)| (at.clone(), checked(true)));
+        let ways = opened.chain(links);
+        let mut ways: Vec<_> = ways
+            .map(|(at, checked)| (resolution.image_path(&at), checked))
             .collect();
         ways.sort();
-        ways.dedup();
-        ways
+        ways.dedup_by(|a, b| a.0 == b.0);
+        let ways = ways.into_iter();
+        ways.map(|(at, checked)| WayBack { at, checked }).collect()
     };
     files.iter().map(ways).collect()
 }
 
 // Link each of `ways` to the added file at `dst`, so the loader finds the file that it has loaded.
-// Returns a warning for each one that holds another file.
-pub(super) fn link_ways_back(root: &Path, dst: &Path, ways: &[PathBuf]) -> Result<Vec<String>> {
+// Returns a warning for each one that holds another file, or that cannot be made.
+pub(super) fn link_ways_back(root: &Path, dst: &Path, ways: &[WayBack]) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     let Some(file) = stager::opened_file(root, dst) else {
         return Ok(warnings);
     };
-    for way in ways {
+    for WayBack { at: way, checked } in ways {
         // Another added file can be where a directory must be.
         let Ok(link) = stager::staged_path(root, way, true) else {
+            if !checked {
+                warnings.push(format!(
+                    "a library that {} loads needs it back from {}. Another file or link is in the \
+                     way of that path, so the loader cannot open it there. Leave that one out, or give \
+                     it another DST",
+                    display::printable(dst),
+                    display::printable(way)
+                ));
+            }
             continue;
         };
         if link.symlink_metadata().is_err() {
@@ -446,8 +479,27 @@ struct Openers<'a> {
     programs: Vec<Program<'a>>,
     sysroot: &'a Sysroot,
     // The index of an added glibc library, the `Program::added` of a program that finds all that the
-    // library needs, and what it finds. Not of a program that is a library too.
-    complete: RefCell<Vec<(usize, Option<usize>, Finds)>>,
+    // library needs, and how it opens it. Not of a program that is a library too.
+    complete: RefCell<Vec<(usize, Opening)>>,
+    added: &'a [AddFile],
+    files: &'a [(StartFile, Kind)],
+}
+
+// An added library that a glibc program can open only after other added ones.
+struct After {
+    // The library and the others, by their indexes. The others in the order in which it opens them.
+    library: usize,
+    others: Vec<usize>,
+    // The names that the others bring.
+    names: Vec<String>,
+    walk: resolver::Resolution,
+}
+
+// What a program has loaded once it has opened an added library.
+struct Brought {
+    file: PathBuf,
+    // The added libraries that it has opened for that, in order.
+    after: Vec<usize>,
 }
 
 struct Program<'a> {
@@ -460,10 +512,23 @@ struct Program<'a> {
     // Walked for the first library that needs it: `opener` for a glibc program, else `musl`.
     opener: OnceCell<Result<Opener>>,
     musl: OnceCell<Result<MuslOpener>>,
+    // See `Openers::after_others`.
+    after: OnceCell<Vec<After>>,
 }
 
 impl Program<'_> {
     fn open(&self, library: &StartFile, sysroot: &Sysroot) -> Result<resolver::Resolution> {
+        self.open_after(library, sysroot, &HashMap::new(), &HashSet::new())
+    }
+
+    // `loaded` and `staged` as in `Opener::resolve`. A musl program does not use them.
+    fn open_after(
+        &self,
+        library: &StartFile,
+        sysroot: &Sysroot,
+        loaded: &HashMap<String, PathBuf>,
+        staged: &HashSet<PathBuf>,
+    ) -> Result<resolver::Resolution> {
         if self.start.object.info.is_musl() {
             let opener = self
                 .musl
@@ -473,7 +538,7 @@ impl Program<'_> {
         }
         let opener = self.opener.get_or_init(|| Opener::new(self.start, sysroot));
         let opener = opener.as_ref().map_err(|e| anyhow!("{e:#}"))?;
-        let mut walk = opener.resolve(library, sysroot)?;
+        let mut walk = opener.resolve(library, sysroot, loaded, staged)?;
         if self.keeps_place {
             for at in walk.edges.iter_mut().filter_map(|e| e.searched.as_mut()) {
                 *at = without_climb(at, &self.start.path, sysroot.root().path());
@@ -486,7 +551,7 @@ impl Program<'_> {
 impl<'a> Openers<'a> {
     fn new(
         packed: &'a StartFile,
-        added: &[AddFile],
+        added: &'a [AddFile],
         files: &'a [(StartFile, Kind)],
         sysroot: &'a Sysroot,
     ) -> Self {
@@ -499,9 +564,10 @@ impl<'a> Openers<'a> {
             keeps_place: false,
             opener: OnceCell::new(),
             musl: OnceCell::new(),
+            after: OnceCell::new(),
         };
-        let files = added.iter().zip(files).enumerate();
-        let programs = files.filter(|(_, (_, (_, kind)))| *kind != Kind::Library);
+        let programs = added.iter().zip(files).enumerate();
+        let programs = programs.filter(|(_, (_, (_, kind)))| *kind != Kind::Library);
         let programs = programs.map(|(i, (add, (start, kind)))| {
             let place = start.path.strip_prefix(root).unwrap_or(&start.path);
             Program {
@@ -511,27 +577,139 @@ impl<'a> Openers<'a> {
                 keeps_place: add.dst.parent() == Path::new("/").join(place).parent(),
                 opener: OnceCell::new(),
                 musl: OnceCell::new(),
+                after: OnceCell::new(),
             }
         });
         Self {
             programs: std::iter::once(packed).chain(programs).collect(),
             sysroot,
             complete: RefCell::default(),
+            added,
+            files,
         }
     }
 
     // See `AddedLibs::openers`. `shipped` has what the image's walk of each added file finds.
     fn of_each(&self, shipped: &[HashSet<(&Path, &str, Option<&Path>)>]) -> Vec<OpenedBy> {
-        let mut openers = vec![Vec::new(); shipped.len()];
-        for (i, program, finds) in self.complete.take() {
-            if finds
-                .iter()
-                .all(|(from, name, to)| shipped[i].contains(&(from, name, to.as_deref())))
-            {
-                openers[i].push((program.map_or(0, |added| added + 1), finds));
+        let mut openers = shipped.iter().map(|_| Vec::new()).collect::<Vec<_>>();
+        for (i, opening) in self.complete.take() {
+            let mut finds = opening.finds.iter();
+            if finds.all(|(from, name, to)| shipped[i].contains(&(from, name, to.as_deref()))) {
+                openers[i].push(opening);
             }
         }
         openers
+    }
+
+    // Keep that the program `p` leads the added file `i` to all that it needs.
+    fn note_complete(&self, i: usize, p: &Program, after: Vec<usize>, walk: &resolver::Resolution) {
+        let finds = finds(walk).into_iter();
+        let finds =
+            finds.map(|(from, name, to)| (from.into(), name.into(), to.map(Path::to_path_buf)));
+        let opening = Opening {
+            program: p.added.map_or(0, |added| added + 1),
+            after,
+            finds: finds.collect(),
+        };
+        self.complete.borrow_mut().push((i, opening));
+    }
+
+    // The added libraries that `program` can open only after other added ones. glibc does not search for
+    // a name that something loaded has, such as its DT_SONAME.
+    fn after_others(&self, program: &Program) -> Vec<After> {
+        let mut brought = HashMap::new();
+        let (mut waiting, mut found) = (Vec::new(), Vec::new());
+        for (i, (file, kind)) in self.files.iter().enumerate() {
+            if *kind == Kind::Program {
+                continue;
+            }
+            match program.open(file, self.sysroot) {
+                Ok(walk) if found_all(&walk) => bring(&mut brought, (i, file), &[], &walk),
+                Ok(walk) => waiting.push((i, file, walk)),
+                Err(_) => {}
+            }
+        }
+        // Each round opens one more, so two that need each other stay out.
+        loop {
+            let known = found.len();
+            waiting.retain(|(i, file, walk)| {
+                let Some(after) = self.after_brought(program, (*i, file), walk, &brought) else {
+                    return true;
+                };
+                bring(&mut brought, (*i, file), &after.others, &after.walk);
+                found.push(after);
+                false
+            });
+            if found.len() == known {
+                return found;
+            }
+        }
+    }
+
+    // `walk` lacks libraries. `None` if they are not all in `brought`.
+    fn after_brought(
+        &self,
+        program: &Program,
+        (library, file): (usize, &StartFile),
+        walk: &resolver::Resolution,
+        brought: &HashMap<String, Brought>,
+    ) -> Option<After> {
+        let mut after = After {
+            library,
+            others: Vec::new(),
+            names: Vec::new(),
+            walk: walk.clone(),
+        };
+        let (mut loaded, mut staged) = (HashMap::new(), HashSet::new());
+        while !found_all(&after.walk) {
+            for name in &after.walk.missing {
+                // Each name helps once.
+                let Brought { file, after: first } =
+                    brought.get(name).filter(|_| !loaded.contains_key(name))?;
+                after.names.push(name.clone());
+                loaded.insert(name.clone(), file.clone());
+                let is_added = self.files.iter().any(|(added, _)| added.path == *file);
+                staged.extend(is_added.then(|| file.clone()));
+                for i in first {
+                    if !after.others.contains(i) {
+                        after.others.push(*i);
+                    }
+                }
+            }
+            let walk = program.open_after(file, self.sysroot, &loaded, &staged);
+            after.walk = walk.ok()?;
+        }
+        Some(after)
+    }
+
+    // The libraries of the added file `i`, which no program can open first, if one can open it after
+    // other added ones.
+    fn resolve_after(
+        &self,
+        i: usize,
+        shown: &str,
+        accept: impl Fn(resolver::Resolution) -> Result<resolver::Resolution>,
+    ) -> Option<resolver::Resolution> {
+        let programs = self.programs.iter().filter(|p| p.kind == Kind::Program);
+        let mut walks = programs.filter_map(|p| {
+            let after = p.after.get_or_init(|| self.after_others(p));
+            let after = after.iter().find(|after| after.library == i)?;
+            let mut walk = accept(after.walk.clone()).ok()?;
+            self.note_complete(i, p, after.others.clone(), &after.walk);
+            let names = after.names.iter();
+            let names = names.map(|name| format!("`{}`", display::escape_for_display(name)));
+            let others = after.others.iter();
+            let others = others.map(|other| display::printable(&self.added[*other].src));
+            walk.arch_warnings.push(format!(
+                "{shown} needs {}, which no search finds. A program can open it only after {}, which \
+                 brings that",
+                names.collect::<Vec<_>>().join(", "),
+                others.collect::<Vec<_>>().join(" and "),
+            ));
+            Some(walk)
+        });
+        let first = walks.next()?;
+        Some(join(first, walks))
     }
 
     // The libraries of the added file `i`. If each program leads it to what a search for the file alone
@@ -554,12 +732,7 @@ impl<'a> Openers<'a> {
             let walk = p.open(file, self.sysroot)?;
             if found_all(&walk) {
                 if p.kind == Kind::Program {
-                    let found = finds(&walk).into_iter();
-                    let found = found.map(|(from, name, to)| {
-                        (from.into(), name.into(), to.map(Path::to_path_buf))
-                    });
-                    let mut complete = self.complete.borrow_mut();
-                    complete.push((i, p.added, found.collect()));
+                    self.note_complete(i, p, Vec::new(), &walk);
                 }
                 accept(walk)
             } else {
@@ -579,7 +752,12 @@ impl<'a> Openers<'a> {
         let alone = match alone {
             Ok(alone) if found_all(&alone) => alone,
             alone if kind == Kind::Both => return Ok((alone?, None)),
-            alone => return Ok((opened.or(alone)?, None)),
+            alone => {
+                let found = opened.as_ref().is_ok_and(found_all);
+                let after = || self.resolve_after(i, shown, accept);
+                let after = (!found).then(after).flatten();
+                return Ok((after.map_or_else(|| opened.or(alone), Ok)?, None));
+            }
         };
         // If no program can load it: a file that packed before must pack until 3.0
         // (COMPATIBILITY.md).
@@ -649,6 +827,28 @@ impl<'a> Openers<'a> {
                 None => others.into_iter().next().map_or(first, Ok),
             },
         }
+    }
+}
+
+// Keep each name that is loaded once a program has opened the added file `i` after `others`.
+fn bring(
+    brought: &mut HashMap<String, Brought>,
+    (i, file): (usize, &StartFile),
+    others: &[usize],
+    walk: &resolver::Resolution,
+) {
+    let named = walk.edges.iter().filter(|e| is_bare(&e.soname));
+    let named = named.filter_map(|e| Some((e.soname.clone(), e.to.clone()?)));
+    let files = walk.libs.iter().map(|lib| &lib.path).chain([&file.path]);
+    let own = files.filter_map(|at| {
+        let soname = walk.objects.get(at)?.info.soname.clone();
+        Some((soname.filter(|name| is_bare(name))?, at.clone()))
+    });
+    for (name, file) in own.chain(named) {
+        brought.entry(name).or_insert_with(|| Brought {
+            file,
+            after: others.iter().copied().chain([i]).collect(),
+        });
     }
 }
 
@@ -1044,7 +1244,7 @@ fn origin_fits(
         };
         bail!(
             "--add-binary {} finds libraries through `$ORIGIN`, which ld.so reads from \
-             the program's own directory in the image. This check takes {takes}",
+             the directory of that file in the image. This check takes {takes}",
             prose(&add.src)
         );
     }

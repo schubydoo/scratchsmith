@@ -275,6 +275,14 @@ link in the image, `pack` makes it. `pack` warns if another file is at the path 
 knows the added library by its soname. For any other name, and always for musl, a search path must lead
 back to it.
 
+An added library can need another one that no search finds. In a glibc image, the pack still works if another
+`--add-binary` library has that soname, or loads such a library. `pack` then warns that a program can open the
+first one only after the other. In a musl image the pack fails, because musl does not look at the soname.
+
+A `DST` through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, can give the
+image a second copy of a library that it already has. `pack` warns if a program can load both. Set `DST` to
+the path that the warning names, and open the library there.
+
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:
 
@@ -283,8 +291,9 @@ the added library needs from the first of these that works:
 2. **What a search for the library alone finds.** `pack` then warns.
 3. **Copies that a program leads it to, but that lack a needed symbol version.** `pack` then warns.
 
-If none of them finds every library, the pack fails. `pack` does not accept a copy that would fail `--deny` or
-`--require`, or one at whose path you add another file with `--add-file` or `--add-binary`.
+If none of them finds every library, and no other added library brings what is missing, the pack fails.
+`pack` does not accept a copy that would fail `--deny` or `--require`, or one at whose path you add another
+file with `--add-file` or `--add-binary`.
 
 In a musl image, `pack` takes the libraries that the packed program leads the added library to, and also
 those that an `--add-binary` program leads it to. It leaves out copies of an `--add-binary` program that are not
