@@ -962,7 +962,8 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // was opened, never through a link.
 //
 // A user who can write in the parent can put another directory there before the open. A new directory
-// holds nothing, so where this finds something in one, unpack stops.
+// holds nothing, so where this finds something in one, unpack stops. It looks only if the mode is not the
+// wanted one yet.
 //
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
@@ -981,8 +982,8 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     tests::step();
     if dir_mode(&fd, image)? != open {
         let empty = || match is_empty(&fd) {
-            // Under some umasks, a new directory cannot be listed yet.
-            Err(rustix::io::Errno::ACCESS) if umask_closes_dirs() => Ok(true),
+            // Under some umasks and default ACLs, a new directory cannot be listed yet.
+            Err(rustix::io::Errno::ACCESS) if closes_new_dirs(at.parent) => Ok(true),
             read => read.with_context(|| format!("reading {}", shown_image())),
         };
         if new == 1 && !empty()? {
@@ -1005,16 +1006,30 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     Ok(())
 }
 
-// Whether the umask keeps the owner from listing a new directory. The umask call can only read it by
-// changing it, for every thread, so this reads /proc. `false` if that fails.
-fn umask_closes_dirs() -> bool {
-    static CLOSES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CLOSES.get_or_init(|| {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"));
-        let umask = umask.and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok());
-        umask.is_some_and(|mask| mask & 0o500 != 0)
-    })
+// Whether the owner cannot list a new directory in `parent` until it has its mode. As in the kernel, a
+// default ACL of `parent` decides, and only without one the umask. `false` if this cannot tell.
+fn closes_new_dirs(parent: &OwnedFd) -> bool {
+    use rustix::io::Errno;
+    static UMASK: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    // The umask call can only read it by changing it, for every thread.
+    let umask = || {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
+        u32::from_str_radix(umask.trim(), 8).ok()
+    };
+    // As large as an attribute can be. `parent` is an O_PATH handle, which fgetxattr refuses.
+    let mut acl = vec![0; 1 << 16];
+    let path = format!("/proc/self/fd/{}", parent.as_raw_fd());
+    let owner = match rustix::fs::getxattr(path, c"system.posix_acl_default", &mut acl[..]) {
+        // After a header of 4 bytes, each entry has a tag, 1 for the owner, the permissions and an ID.
+        Ok(len) => acl[..len].get(4..).and_then(|entries| {
+            let owner = entries.as_chunks::<8>().0.iter().find(|e| e[0] == 1)?;
+            Some(u32::from(owner[2]))
+        }),
+        Err(Errno::NODATA | Errno::NOTSUP) => UMASK.get_or_init(umask).map(|mask| !mask >> 6),
+        Err(_) => None,
+    };
+    owner.is_some_and(|may| may & 0o5 != 0o5)
 }
 
 // The mode of the directory behind `fd`.

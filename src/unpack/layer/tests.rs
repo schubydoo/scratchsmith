@@ -292,47 +292,75 @@ fn a_link_swapped_in_for_a_directory_does_not_move_its_mode_change() {
 // layer fails. After the open, the mode goes to the directory that was opened.
 #[test]
 fn a_directory_swapped_in_for_a_new_one_keeps_its_mode() {
-    use std::os::unix::fs::PermissionsExt;
-    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o777)]);
     // The last one cannot be listed, except by root.
     for (swap_at, mode) in [(0, 0o700), (1, 0o700), (0, 0o300)] {
-        let tmp = tempfile::tempdir().unwrap();
-        let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
-        std::fs::create_dir_all(other.join("sub")).unwrap();
-        std::fs::set_permissions(&other, PermissionsExt::from_mode(mode)).unwrap();
-        std::fs::create_dir(&dest).unwrap();
-        let (dir, moved) = (dest.join("d"), dest.join("moved"));
-        STEP.set(Some((
-            0,
-            Box::new(move |step| {
-                if step == swap_at {
-                    std::fs::rename(&dir, &moved).unwrap();
-                    std::fs::rename(&other, &dir).unwrap();
-                }
-            }),
-        )));
-        let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
-        STEP.set(None);
+        swap_in_a_directory(swap_at, mode, |_| {});
+    }
+}
 
-        assert!(dest.join("d/sub").is_dir(), "the swap did not run");
-        assert_eq!(mode_of(&dest.join("d")), mode, "{swap_at}");
-        // So that the temporary directory can be removed.
-        std::fs::set_permissions(dest.join("d"), PermissionsExt::from_mode(0o700)).unwrap();
-        if swap_at == 0 {
-            let want = if mode == 0o300 && !rustix::process::geteuid().is_root() {
-                r#"reading "/d""#
-            } else {
-                r#"another directory took the place of "/d" while unpacking, so unpack stopped"#
-            };
-            assert_eq!(result.unwrap_err().to_string(), want);
+// Unpack a layer with one directory, and at the step `swap_at` put another one of the mode `mode` in its
+// place. `prepare` gets the target before that.
+fn swap_in_a_directory(swap_at: usize, mode: u32, prepare: impl Fn(&Path)) {
+    use std::os::unix::fs::PermissionsExt;
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o777)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let (other, dest) = (tmp.path().join("other"), tmp.path().join("out"));
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    std::fs::set_permissions(&other, PermissionsExt::from_mode(mode)).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    prepare(&dest);
+    let (dir, moved) = (dest.join("d"), dest.join("moved"));
+    STEP.set(Some((
+        0,
+        Box::new(move |step| {
+            if step == swap_at {
+                std::fs::rename(&dir, &moved).unwrap();
+                std::fs::rename(&other, &dir).unwrap();
+            }
+        }),
+    )));
+    let result = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default());
+    STEP.set(None);
+
+    assert!(dest.join("d/sub").is_dir(), "the swap did not run");
+    assert_eq!(mode_of(&dest.join("d")), mode, "{swap_at}");
+    // So that the temporary directory can be removed.
+    for dir in ["d", "moved"] {
+        let open = PermissionsExt::from_mode(mode_of(&dest.join(dir)) | 0o700);
+        std::fs::set_permissions(dest.join(dir), open).unwrap();
+    }
+    if swap_at == 0 {
+        let want = if mode == 0o300 && !rustix::process::geteuid().is_root() {
+            r#"reading "/d""#
         } else {
-            result.unwrap();
-            assert_eq!(mode_of(&dest.join("moved")), 0o777);
+            r#"another directory took the place of "/d" while unpacking, so unpack stopped"#
+        };
+        assert_eq!(result.unwrap_err().to_string(), want);
+    } else {
+        result.unwrap();
+        assert_eq!(mode_of(&dest.join("moved")), 0o777);
+    }
+}
+
+// Give `dir` a default ACL with these permissions for the owner, and r-x for its group and others.
+// `false` if the file system has none.
+fn set_default_acl(dir: &Path, owner: u8) -> bool {
+    let mut acl = vec![2, 0, 0, 0];
+    for (tag, may) in [(1, owner), (4, 5), (0x20, 5)] {
+        acl.extend([tag, 0, may, 0, 0xff, 0xff, 0xff, 0xff]);
+    }
+    let flags = rustix::fs::XattrFlags::empty();
+    match rustix::fs::setxattr(dir, "system.posix_acl_default", &acl, flags) {
+        Err(rustix::io::Errno::NOTSUP) => false,
+        set => {
+            set.unwrap();
+            true
         }
     }
 }
 
-// TASK-996: under such a umask, a new directory cannot be listed until it has its mode.
+// TASK-996: under such a umask, a new directory cannot be listed until it has its mode. A default ACL
+// comes before the umask.
 #[test]
 fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
     const CHILD: &str = "SCRATCHSMITH_TEST_CLOSED_UMASK";
@@ -342,11 +370,54 @@ fn a_directory_that_the_umask_closes_to_its_owner_gets_its_mode() {
         crate::test_support::rerun(test, [(CHILD, "1")]).unwrap();
         return;
     }
+    let closed = rustix::fs::Mode::from_raw_mode(0o477);
     let tmp = tempfile::tempdir().unwrap();
-    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o477));
+    let usual = rustix::process::umask(closed);
     let layer = tar_with_modes(&[("a/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
     assert_eq!(mode_of(&tmp.path().join("a")), 0o755);
+
+    rustix::process::umask(usual);
+    if !set_default_acl(tmp.path(), 7) {
+        return crate::test_support::skip_optional("the file system has no ACLs");
+    }
+    swap_in_a_directory(0, 0o300, |dest| {
+        assert!(set_default_acl(dest, 7));
+        rustix::process::umask(closed);
+    });
+}
+
+// TASK-996: a default ACL that closes new directories to their owner stops no unpack, and one that does
+// not close them opens no other directory.
+#[test]
+fn a_directory_that_a_default_acl_closes_to_its_owner_gets_its_mode() {
+    let dir = tar::EntryType::Directory;
+    for owner in [0, 4, 6, 3] {
+        let tmp = tempfile::tempdir().unwrap();
+        if !set_default_acl(tmp.path(), owner) {
+            return crate::test_support::skip_optional("the file system has no ACLs");
+        }
+        let mut layer = vec![("a/", dir, 0o755), ("a/b/", dir, 0o711), ("c/", dir, 0o500)];
+        // The owner can work in a directory that has no entry of its own only with these permissions.
+        if owner == 3 {
+            layer.push(("p/d/", dir, 0o750));
+        }
+        let mut applied = Applied::default();
+        let layer_tar = tar_with_modes(&layer);
+        apply_layer(Cursor::new(&layer_tar), tmp.path(), &mut applied)
+            .unwrap_or_else(|err| panic!("{owner}: {err:#}"));
+        let dest = std::fs::canonicalize(tmp.path()).unwrap();
+        restore_dir_modes(&dest, &applied.dir_modes).unwrap();
+        for (name, _, mode) in layer {
+            assert_eq!(mode_of(&dest.join(name)), mode, "{owner} {name}");
+        }
+        if owner == 3 {
+            // So that the temporary directory can be removed.
+            let open = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(dest.join("p"), open).unwrap();
+        }
+    }
+    swap_in_a_directory(0, 0o300, |dest| assert!(set_default_acl(dest, 7)));
 }
 
 // TASK-996: another file that takes the name of a new hard link keeps its mode.
