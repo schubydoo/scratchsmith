@@ -1955,7 +1955,8 @@ or deletes files. Some runtimes set them from the layer, so the container showed
 unpacked tree. Now `unpack` exits `1` before it writes or deletes any file for a layer that sets one of
 these:
 
-- `trusted.overlay.opaque` or `user.overlay.opaque`, with a value that starts with `y`
+- `trusted.overlay.opaque`, `user.overlay.opaque` or `user.fuseoverlayfs.opaque`, with a value that
+  starts with `y`
 - `trusted.overlay.redirect` or `user.overlay.redirect`
 - `trusted.overlay.whiteout` or `user.overlay.whiteout`
 - `trusted.overlay.whiteouts` or `user.overlay.whiteouts`
@@ -1968,8 +1969,9 @@ GNU tar with `--xattrs` writes `user.overlay.opaque` if you run it over the uppe
 mount with `userxattr` in which a directory was removed and made again. In a layer, write a
 `.wh..wh..opq` marker in that directory in its place. As root, over the upper directory of a mount with
 `metacopy=on`, it writes `trusted.overlay.metacopy` for a file of which only the mode or owner was
-changed. In a layer, write the full file without the attribute. An image with `user.overlay.origin`,
-which Podman before 5.0 wrote, still unpacks.
+changed. In a layer, write the full file without the attribute. Podman 1.7 with fuse-overlayfs before
+0.7.5 may have written `user.fuseoverlayfs.opaque` into an image. Build such an image again with a
+current version. An image with `user.overlay.origin`, which Podman before 5.0 wrote, still unpacks.
 
 </details>
 

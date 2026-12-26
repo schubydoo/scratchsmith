@@ -485,7 +485,9 @@ fn an_overlay_attribute_that_changes_the_files_shown_refuses_the_layer() {
         ("user.overlay.whiteouts", "y"),
         ("trusted.overlay.metacopy", "y"),
         ("user.overlay.metacopy", "y"),
-        // fuse-overlayfs hides lower files for these two.
+        // fuse-overlayfs hides lower files for these four.
+        ("user.fuseoverlayfs.opaque", "y"),
+        ("user.fuseoverlayfs.opaque", "yes"),
         ("trusted.overlay.opaque", "yy"),
         ("user.overlay.opaque", "yes"),
         // Go keeps an empty value, and overlayfs acts on it.
@@ -537,6 +539,7 @@ fn an_overlay_attribute_that_is_not_refused_unpacks() {
         &[("SCHILY.xattr.user.overlay.origin", "\0\u{1}")][..],
         &[("SCHILY.xattr.user.overlay.impure", "y")],
         &[("SCHILY.xattr.user.overlay.nlink", "U+1")],
+        &[("SCHILY.xattr.user.fuseoverlayfs.opaque", "x")],
         &[(opaque, "x")],
         &[(opaque, "Y")],
         &[(opaque, "")],

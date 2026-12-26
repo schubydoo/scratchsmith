@@ -161,7 +161,7 @@ const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
 // One extended attribute, or one given twice, and whether unpack must refuse it on a file.
 type Attribute = (&'static [(&'static str, &'static str)], bool);
-const ATTRIBUTES: [Attribute; 20] = [
+const ATTRIBUTES: [Attribute; 22] = [
     (&[("trusted.overlay.opaque", "y")], true),
     (&[("user.overlay.opaque", "yy")], true),
     (&[("trusted.overlay.redirect", "/b")], true),
@@ -175,6 +175,7 @@ const ATTRIBUTES: [Attribute; 20] = [
         &[("user.overlay.opaque", "x"), ("user.overlay.opaque", "y")],
         true,
     ),
+    (&[("user.fuseoverlayfs.opaque", "y")], true),
     (&[("user.overlay.origin", "a")], false),
     (&[("trusted.overlay.origin", "\n\n")], false),
     (&[("trusted.overlay.opaque", "x")], false),
@@ -191,6 +192,7 @@ const ATTRIBUTES: [Attribute; 20] = [
     (&[("trusted.overlay.overlay.opaque", "y")], false),
     (&[("trusted.overlay.overlay.metacopy", "")], false),
     (&[("user.a", "trusted.overlay.opaque=y")], false),
+    (&[("user.fuseoverlayfs.opaque", "x")], false),
 ];
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
 const HOST: &str = "host";
@@ -1701,15 +1703,16 @@ fn before_the_first_run() {
             vec![
                 with(extra(What::File, 0o20, 0, 0)),
                 with(extra(What::HardLink, 1, 0o20, 1)),
-                with(extra(What::Dir, 2, 0o10, 0)),
+                with(extra(What::Dir, 2, 0o11, 0)),
                 with(extra(What::Marker, 0, 0o54, 0)),
             ],
             Ok(3),
         ),
         (vec![with(extra(What::File, 0, 0, 0))], Err(attribute)),
-        // The two `metacopy` forms.
+        // The two `metacopy` forms, and the name of fuse-overlayfs.
         (vec![with(extra(What::File, 0, 7, 0))], Err(attribute)),
         (vec![with(extra(What::File, 0, 8, 0))], Err(attribute)),
+        (vec![with(extra(What::Dir, 0, 10, 0))], Err(attribute)),
         (vec![with(extra(What::Dir, 0, 0, 0))], Err(attribute)),
         (
             vec![beneath, with(extra(What::HardLink, 1, 0, 0))],
