@@ -880,6 +880,12 @@ pub enum ImageLooks {
 }
 
 impl DepEdge {
+    /// [`DepEdge::searched`], if the loader in the image looks there.
+    pub(crate) fn searched_in_image(&self) -> Option<&Path> {
+        let there = self.image_looks == ImageLooks::There;
+        self.searched.as_deref().filter(|_| there)
+    }
+
     // The paths on the host that the loader can open an `$ORIGIN/` name as. The image's loader
     // can find the object at its real path, not at the link it was found through here, and
     // `$ORIGIN` is then that directory.

@@ -2462,7 +2462,7 @@ fn cache_needs<'a>(dest: &Path, resolution: &'a Resolution) -> Vec<(&'a DepEdge,
         let to =
             e.to.as_deref()
                 .filter(|_| crate::resolver::is_bare(&e.soname))?;
-        let entry = e.searched.as_deref().and_then(staged);
+        let entry = e.searched_in_image().and_then(staged);
         if entry.is_some() && entry == staged(to) {
             return None;
         }
@@ -2485,7 +2485,7 @@ fn other_copies(
         let info = &resolution.objects.get(&e.from)?.info;
         (path.parent() != Some(dir)).then(|| OtherCopy {
             need: (e.program.clone(), e.soname.clone()),
-            searched: e.searched.as_deref().map(|at| resolution.image_path(at)),
+            searched: e.searched_in_image().map(|at| resolution.image_path(at)),
             info: info.clone(),
             warning: format!(
                 "in the image, {} loads {} for `{}`, not {}, which `pack` found for it, because \
