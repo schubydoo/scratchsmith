@@ -2342,6 +2342,17 @@ fn a_sysroot_pack_warns_of_each_program_that_cannot_open_an_added_library() {
             "{packed} {added}"
         );
     }
+    // One line for all.
+    let mut args = vec!["--add-binary".into(), format!("{z}:/plug/z.so")];
+    for i in 1..=4 {
+        let copy = format!("{r}/bin/prefix{i}");
+        std::fs::copy(format!("{r}/bin/prefix"), &copy).unwrap();
+        args.extend(["--add-binary".into(), format!("{copy}:/bin/prefix{i}")]);
+    }
+    args.push(format!("{r}/bin/prefix"));
+    let programs = "/bin/prefix, /bin/prefix1, /bin/prefix2 and 2 more cannot";
+    let want = warning.replace("/bin/prefix cannot", programs);
+    assert_eq!(unfound(&base, &args, "/bin/prefix").0, [want]);
 }
 
 // The names and paths that the check reads as the loader does: one text that names two files, a

@@ -318,7 +318,8 @@ fn without_placed(
     let clash = |file: &&Placed| {
         // `Added::copies` leaves out an `--add-binary` file that the image holds there as a library.
         let is_file = |(at, real): &&(PathBuf, Option<&Path>)| {
-            file.is_binary && *at == file.dst && *real == file.real.as_deref()
+            let there = *at == file.dst || *at == file.dst_real;
+            file.is_binary && there && *real == file.real.as_deref()
         };
         let meets = |dst: &Path| {
             let mut taken = taken.iter().filter(|taken| !is_file(taken));
@@ -389,11 +390,8 @@ pub(super) fn link_ways_back(root: &Path, dst: &Path, ways: &[PathBuf]) -> Resul
             crate::verbose::line(|| format!("linked {} to {}", way.display(), dst.display()));
             continue;
         }
-        let same = |other: PathBuf| {
-            Ok::<_, std::io::Error>(std::fs::read(other)? == std::fs::read(&file)?)
-        };
-        let other = stager::opened_file(root, way).filter(|other| *other != file);
-        if other.is_some_and(|other| !same(other).unwrap_or(true)) {
+        // The loader maps a copy of the same content too.
+        if stager::opened_file(root, way).is_some_and(|other| other != file) {
             warnings.push(format!(
                 "a library that {} loads needs it back from {}, where the image holds another file, so \
                  the loader can load both. Leave the other file out, or give it another DST",

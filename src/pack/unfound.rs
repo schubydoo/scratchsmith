@@ -250,6 +250,7 @@ impl Loads {
             missing: RefCell::default(),
             staged: self.staged(image.dest),
             warnings: Vec::new(),
+            joined: Vec::new(),
         };
         let (main, rpath) = search.program(packed);
         let mut programs = HashMap::from([(0, (main.clone(), rpath.clone()))]);
@@ -272,7 +273,7 @@ impl Loads {
             !is_program && self.openers.get(*i).is_none_or(Vec::is_empty)
         });
         for (real, at) in includes.chain(unopened.map(|(_, file)| file.clone())) {
-            let effect = format!("a program cannot open {}", prose(&at));
+            let effect = Effect::of(format!("a program cannot open {}", prose(&at)));
             let rpath = rpath.clone();
             search.walk(Opened { real, at, rpath }, &mut main.clone(), &effect);
         }
@@ -282,7 +283,10 @@ impl Loads {
                     continue;
                 };
                 let program = &self.files[*opener].1;
-                let effect = format!("{} cannot open {}", prose(program), prose(at));
+                let effect = Effect {
+                    program: Some(prose(program)),
+                    what: format!(" cannot open {}", prose(at)),
+                };
                 let mut process = Process {
                     program: at.clone(),
                     opener: Some((program, finds)),
@@ -296,7 +300,9 @@ impl Loads {
                 search.walk(library, &mut process, &effect);
             }
         }
-        search.warnings
+        let joined = search.joined.into_iter();
+        let joined = joined.map(|(head, programs, tail)| head + &some_of(&programs) + &tail);
+        search.warnings.into_iter().chain(joined).collect()
     }
 
     // The real path of the library that the resolver found, by its file in the staged image.
@@ -343,6 +349,32 @@ struct Search<'a> {
     // See `Loads::staged`.
     staged: HashMap<PathBuf, PathBuf>,
     warnings: Vec<String>,
+    // The warnings that can hold for many programs: the text before them, they, and the text after.
+    joined: Vec<(String, Vec<String>, String)>,
+}
+
+// What a missing library does. With a `program`, the warnings of all such programs are one.
+struct Effect {
+    program: Option<String>,
+    what: String,
+}
+
+impl Effect {
+    fn of(what: String) -> Self {
+        let program = None;
+        Self { program, what }
+    }
+}
+
+// The first of `programs`, and how many more there are.
+fn some_of(programs: &[String]) -> String {
+    const NAMED: usize = 3;
+    let more = programs.len().saturating_sub(NAMED);
+    let named = programs[..programs.len() - more].join(", ");
+    if more == 0 {
+        return named;
+    }
+    format!("{named} and {more} more")
 }
 
 // The file that the loader opens for a name.
@@ -369,7 +401,7 @@ impl<'a> Search<'a> {
             library_path: library_path.into(),
         };
         let at = self.image.program_at(at);
-        let effect = format!("{} cannot start", prose(&at));
+        let effect = Effect::of(format!("{} cannot start", prose(&at)));
         let rpath = info.map_or(Rc::default(), |info| rpath_below(info, &at, &Rc::default()));
         let program = Opened {
             real: real.clone(),
@@ -385,7 +417,7 @@ impl<'a> Search<'a> {
     }
 
     // Load `first` and all that it needs, breadth first as the loader does.
-    fn walk(&mut self, first: Opened<'a>, process: &mut Process, effect: &str) {
+    fn walk(&mut self, first: Opened<'a>, process: &mut Process, effect: &Effect) {
         let file = stager::opened_file(self.image.dest, &first.at);
         if !process.files.insert(file.unwrap_or(first.at.clone())) {
             return;
@@ -435,7 +467,7 @@ impl<'a> Search<'a> {
         names: &[PathBuf],
         lists: Lists,
         process: &Process,
-        effect: &str,
+        effect: &Effect,
     ) -> Option<(PathBuf, PathBuf, PathBuf)> {
         let edges = self.loads.edges.get(&object.real)?;
         let edges = edges.iter().filter(|(e, _)| e.soname == name && e.declared);
@@ -478,6 +510,16 @@ impl<'a> Search<'a> {
         if edge.as_written || Path::new(name).is_relative() && !bare && edge.opened.is_none() {
             return None;
         }
+        let needs = format!("{} needs `{}`", prose(&object.at), prose(Path::new(name)));
+        if self.is_blocked(staged) {
+            let place = prose(staged);
+            self.warn_of(
+                format!("{needs}. Another file or link is in the way at {place}, so "),
+                effect,
+                ". Leave that one out, or give it another DST".to_owned(),
+            );
+            return Some((to.clone(), staged.clone(), to));
+        }
         // --add-file takes no `..` in DST.
         let tried = || tried().chain(self.defaults(if bare { names } else { &[] }));
         let first = tried().next()?;
@@ -503,14 +545,14 @@ impl<'a> Search<'a> {
                 prose(&dst),
             ),
         };
-        let warning = format!(
-            "{} needs `{}`. The image has it at {}, where the loader does not look for it, so \
-             {effect}. Put it where the loader looks: {fix}",
-            prose(&object.at),
-            prose(Path::new(name)),
-            prose(staged),
+        self.warn_of(
+            format!(
+                "{needs}. The image has it at {}, where the loader does not look for it, so ",
+                prose(staged)
+            ),
+            effect,
+            format!(". Put it where the loader looks: {fix}"),
         );
-        self.warn(Some(warning));
         Some((to.clone(), at, to))
     }
 
@@ -518,6 +560,29 @@ impl<'a> Search<'a> {
     fn warn(&mut self, warning: Option<String>) {
         let warning = warning.filter(|warning| !self.warnings.contains(warning));
         self.warnings.extend(warning);
+    }
+
+    fn warn_of(&mut self, head: String, effect: &Effect, tail: String) {
+        let Some(program) = &effect.program else {
+            return self.warn(Some(head + &effect.what + &tail));
+        };
+        let tail = effect.what.clone() + &tail;
+        let mut known = self.joined.iter_mut();
+        match known.find(|(h, _, t)| *h == head && *t == tail) {
+            Some((_, programs, _)) if programs.contains(program) => {}
+            Some((_, programs, _)) => programs.push(program.clone()),
+            None => self.joined.push((head, vec![program.clone()], tail)),
+        }
+    }
+
+    // Whether a dangling link is at `at`, or a file where a directory of `at` must be.
+    fn is_blocked(&self, at: &Path) -> bool {
+        let dest = self.image.dest;
+        let is_link =
+            |at: &Path| stager::staged_path(dest, at, false).is_ok_and(|p| p.is_symlink());
+        let mut dirs = at.ancestors().skip(1);
+        !stager::opens_file(dest, at)
+            && (is_link(at) || dirs.any(|dir| stager::opens_file(dest, dir)))
     }
 
     // Whether the image has nothing at `at`, found with one call where it can.

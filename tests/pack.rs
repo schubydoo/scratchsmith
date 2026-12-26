@@ -821,6 +821,28 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
          another file, so the loader can load both."
     );
     assert!(said.contains(&warning), "{said}");
+    // A file of the same content too.
+    std::fs::copy(&real, tree.at("copy.so")).unwrap();
+    let copy = format!("{}:{real}", tree.at("copy.so"));
+    let (_, _, said) = tree.pack_with(&[], &["--add-binary", &linked, "--add-file", &copy]);
+    assert!(said.contains(&warning), "{said}");
+    // The link cannot be made.
+    std::os::unix::fs::symlink("/nowhere", tree.at("dangling")).unwrap();
+    let dangling = format!("{}:{real}", tree.at("dangling"));
+    let no_dir = format!("{}:{}", tree.at("other.so"), tree.at("plugins"));
+    for file in [&dangling, &no_dir] {
+        let mode = ["--symlinks", "preserve"];
+        let args = [&mode[..], &["--add-binary", &linked, "--add-file", file]].concat();
+        let (_, _, said) = tree.pack_with(&[], &args);
+        let warning = format!(
+            "warning: {} needs `plugin.so`. Another file or link is in the way at {real}, so {} \
+             cannot open {linked}. Leave that one out, or give it another DST",
+            tree.at("deps/libssx.so"),
+            tree.at("app")
+        );
+        assert!(said.contains(&warning), "{said}");
+        assert!(!said.contains("does not look for it"), "{said}");
+    }
     // With a DT_SONAME the loader does not look there.
     tree.build_cycle("plugins/plugin.so", "", &["-Wl,-soname,plugin.so"], &back);
     let (_, _, said) = tree.pack_with(&[], &args);
@@ -833,6 +855,29 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
     std::os::unix::fs::symlink("plugin-1.so", &real).unwrap();
     tree.build_opener("plugins/plugin-1.so", &[]);
     assert_eq!(tree.opens_as_on_the_host(&["--add-binary", &versioned]), "");
+}
+
+// The search finds the added library in `own`, and the DST names it through a link, as `/lib` can be one.
+#[test]
+fn an_added_library_named_through_a_directory_link_is_the_one_that_another_needs() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC"];
+    let code = "int ssy(void) { return 5; }";
+    let soname = [&shared[..], &["-Wl,-soname,libssy.so"]].concat();
+    tree.build("own/libssy.so", code, &soname);
+    std::os::unix::fs::symlink("own", tree.at("link")).unwrap();
+    let (lib, rpath) = (tree.at("own/libssy.so"), tree.rpath("own"));
+    let args = [&shared[..], &[&lib, &rpath]].concat();
+    let code = "int ssy(void); int plugin(void) { return ssy(); }";
+    tree.build("plugin.so", code, &args);
+    tree.build_opener("plugin.so", &[]);
+    let (needed, plugin) = (tree.at("link/libssy.so"), tree.at("plugin.so"));
+    let args = ["--add-binary", &needed, "--add-binary", &plugin];
+    assert_eq!(tree.opens_as_on_the_host(&args), "");
 }
 
 // Alone it finds glibc's libm, and the program leads it to one without the symbol versions.

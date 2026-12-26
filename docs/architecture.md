@@ -236,8 +236,9 @@ only. With no such `libc.so.6`, the old value is the only one.
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
   an `--add-binary` library that brings libraries of its own.
 - **Soname links.** For a glibc image, Scratchsmith makes a link named for each library's soname
-  next to the library, but not for a file that `--add-file` or `--add-binary` names.
-  An `--add-binary` library gets a link only at a path where a library that it loads needs it back.
+  next to the library, but not for a file that only `--add-file` or `--add-binary` brings.
+  An `--add-binary` library that no other file in the image needs gets a link only where a library that
+  it loads needs it back.
   For a binary of the host's architecture, the host's `ldconfig` runs with `-X`,
   so it makes no link itself. The links follow the rules of `ldconfig`, but they are not always the
   same: a soname that holds a `/`, or that is not UTF-8, gets none. A host other than x86_64 can get
