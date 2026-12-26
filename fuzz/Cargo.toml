@@ -192,3 +192,10 @@ path = "fuzz_targets/grype_config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pack_sysroot"
+path = "fuzz_targets/pack_sysroot.rs"
+test = false
+doc = false
+bench = false

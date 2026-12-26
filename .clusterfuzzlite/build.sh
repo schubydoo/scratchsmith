@@ -48,8 +48,8 @@ done
 
 # Seed corpora, one per format. Only a target whose entry point parses a concrete format gains
 # from a seed; the Arbitrary-driven targets (resolve_graph, unpack_structured, ld_cache,
-# walk_in_root, stage_files, github_archive) synthesise their own structure, so a raw seed is
-# noise — leave them unseeded.
+# pack_sysroot, walk_in_root, stage_files, github_archive) synthesise their own structure, so a
+# raw seed is noise — leave them unseeded.
 # Generated here from the image, never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
 
 # ELF seeds for the ELF parsers: a real dynamic exec plus link-variant ELFs, so mutation
