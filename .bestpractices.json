@@ -114,7 +114,7 @@
   "crypto_random_status": "Met",
   "crypto_random_justification": "Scratchsmith uses no insecure PRNG for any security purpose: it generates no security-sensitive random values itself (no tokens, sessions, or keys), and where randomness matters — signing — it is delegated to cosign/Sigstore, which uses a cryptographically secure source.",
   "delivery_mitm_status": "Met",
-  "delivery_mitm_justification": "Releases are distributed over HTTPS with SHA-256 checksums, cosign/Sigstore signatures, and SLSA build-provenance attestations; the GHCR image is a signed multi-arch image. Verification steps are documented. https://github.com/schubydoo/scratchsmith#verifying-releases",
+  "delivery_mitm_justification": "Releases are distributed over HTTPS with SHA-256 checksums, cosign/Sigstore signatures, and SLSA build-provenance attestations; the images on GHCR and Docker Hub are signed multi-arch images. Verification steps are documented. https://github.com/schubydoo/scratchsmith#verifying-releases",
   "delivery_unsigned_status": "Met",
   "delivery_unsigned_justification": "All documented install methods use HTTPS, and release artifacts are cryptographically signed (cosign) with a verifiable SHA-256 checksum and SLSA provenance.",
   "vulnerabilities_fixed_60_days_status": "Met",

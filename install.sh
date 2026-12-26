@@ -184,6 +184,10 @@ elif ( cd "$tmp" && for v in "${!COSIGN_@}" "${!SIGSTORE_@}"; do
         --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1 ); then
   ok "cosign signature verified"
 else
+  # cosign gets Sigstore's trust roots through these. They stay: an offline host can need them.
+  for v in TUF_MIRROR TUF_ROOT; do
+    [ -z "${!v:-}" ] || warn "${v} is set, and cosign gets Sigstore's trust roots through it. If it does not work, or serves another Sigstore, a good release fails this check too. Then unset it for this install."
+  done
   die "cosign signature verification FAILED for checksums.txt — refusing to install a possibly-tampered binary. Re-download, or (at your own risk) uninstall cosign to fall back to checksum-only."
 fi
 
