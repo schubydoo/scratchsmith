@@ -794,6 +794,13 @@ pub(super) fn loadable_dsts(
             by_cpu.entry(name).or_default().push(dst);
         }
     }
+    // The other directories of a search path lead to none of `dsts`, and a long one can expand to
+    // gigabytes.
+    let places = by_cpu
+        .keys()
+        .map(PathBuf::as_path)
+        .chain(dsts.iter().copied());
+    let wanted: HashSet<PathBuf> = places.filter_map(|p| Some(p.parent()?.into())).collect();
     // Each object at a place, with the RPATH directories of all the objects that load it there. A set
     // only grows, so a cycle of libraries ends.
     let mut seen: HashMap<(PathBuf, PathBuf), BTreeSet<PathBuf>> = HashMap::new();
@@ -810,12 +817,15 @@ pub(super) fn loadable_dsts(
             continue;
         };
         let expand = |text| resolver::loader_paths(text, &at, info, lib);
+        let dirs = |raw| {
+            let dirs = search_entries(last_list(raw)).flat_map(expand);
+            let dirs = dirs.map(|dir| lexical_image_path(Path::new("/"), &dir));
+            dirs.filter(|dir| wanted.contains(dir))
+        };
         // The loader ignores each RPATH for an object with a RUNPATH, and that object's own too.
-        let runpath: BTreeSet<_> = search_entries(last_list(&info.runpaths))
-            .flat_map(expand)
-            .collect();
+        let runpath: BTreeSet<_> = dirs(&info.runpaths).collect();
         if info.runpaths.is_empty() {
-            rpath.extend(search_entries(last_list(&info.rpaths)).flat_map(expand));
+            rpath.extend(dirs(&info.rpaths));
         }
         let search = if info.runpaths.is_empty() {
             &rpath
