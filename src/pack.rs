@@ -29,7 +29,7 @@ use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
-use crate::supplychain::{self, Loss, SbomRequest, ScanRequest, ScanSummary, Unwritten};
+use crate::supplychain::{self, Late, Loss, SbomRequest, ScanRequest, ScanSummary, Unwritten};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -78,17 +78,22 @@ fn maybe_scan(
         return Ok((None, None));
     };
     // TASK-790: low room alone never fails, but here grype would miss each Nix package unseen.
-    let without_room = req
+    let without_copy = req
         .gate()
-        .and_then(|_| supplychain::nix_database_without_room(rootfs));
-    if let Some((path, size)) = without_room {
+        .and_then(|_| supplychain::nix_database_without_copy(rootfs));
+    if let Some(database) = without_copy {
+        let (dir, path) = (output::shown_temp_dir(), display::printable(&database.path));
+        let size = crate::report::human_size(database.size);
+        let Some((reason, hint)) = database.unwritable else {
+            bail!(
+                "--scan-fail-on cannot pass this pack: {dir} has too little room for grype's copy of \
+                 the Nix database {path} ({size}), so the scan would miss its packages. Set TMPDIR to \
+                 a writable directory with more room"
+            );
+        };
         bail!(
-            "--scan-fail-on cannot pass this pack: {} has too little room for grype's copy of the Nix \
-             database {} ({}), so the scan would miss its packages. Set TMPDIR to a writable directory \
-             with more room",
-            output::shown_temp_dir(),
-            display::printable(&path),
-            crate::report::human_size(size)
+            "--scan-fail-on cannot pass this pack: grype cannot write its copy of the Nix database \
+             {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
         );
     }
     let (summary, loss) = supplychain::run_grype(rootfs)?;
@@ -106,7 +111,8 @@ fn maybe_scan(
             );
         }
     }
-    let gated = req.gate().is_some() && loss.is_some_and(|loss| loss.what == Unwritten::ImageFile);
+    let unchecked = |loss: Loss| loss.what == Unwritten::ImageFile || loss.late == Late::OldGrype;
+    let gated = req.gate().is_some() && loss.is_some_and(unchecked);
     let warning = loss.map(|loss| loss_warning("grype", "scan", loss));
     if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
@@ -115,28 +121,47 @@ fn maybe_scan(
 }
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
-    let unread = format!(
-        "{tool} could not read all of an archive of the image, which can be damaged, so the {output} \
-         does not cover all files in it"
-    );
-    let (failed, so) = match loss.what {
-        Unwritten::ImageFile => (
-            "unpack an archive or copy a file of the image",
-            format!(", so the {output} does not cover all files"),
-        ),
-        Unwritten::Database => (
-            "write the update of its vulnerability database",
-            ", so it can have used an older one".to_string(),
-        ),
-        Unwritten::Other => ("write a temporary file", String::new()),
-        Unwritten::Nothing => return unread,
-    };
     let (dir, Loss { reason, hint, .. }) = (output::shown_temp_dir(), loss);
-    let mut warning = format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}");
-    if loss.unread_archive {
-        warning = format!("{warning}. {unread}");
+    let unwritten =
+        |failed: &str, so: &str| format!("{tool} could not {failed} in {dir} ({reason}){so}{hint}");
+    let mut said = Vec::new();
+    match loss.what {
+        Unwritten::ImageFile => said.push(unwritten(
+            "unpack an archive or copy a file of the image",
+            &format!(", so the {output} does not cover all files"),
+        )),
+        Unwritten::Database => said.push(unwritten(
+            "write the update of its vulnerability database",
+            ", so it can have used an older one",
+        )),
+        Unwritten::Other => said.push(unwritten("write a temporary file", "")),
+        Unwritten::Nothing => {}
     }
-    warning
+    let unread = supplychain::DAMAGED.iter().zip(loss.unread);
+    let unread: Vec<_> = unread
+        .filter(|(_, unread)| *unread)
+        .map(|(f, _)| *f)
+        .collect();
+    if !unread.is_empty() {
+        said.push(format!(
+            "{tool} could not read all of {} of the image, which can be damaged, so the {output} does \
+             not cover all files in it",
+            unread.join(" and ")
+        ));
+    }
+    if loss.no_nix {
+        said.push(format!(
+            "{tool} found no package in a Nix database of the image, which can be damaged"
+        ));
+    }
+    if loss.late != Late::No {
+        said.push(format!(
+            "while {tool} ran, an entry came into the directory of the pack that {tool} can read as its \
+             configuration or in place of the image, so the {output} can be wrong. Remove the entry and \
+             pack again"
+        ));
+    }
+    said.join(". ")
 }
 
 // The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
@@ -2272,38 +2297,39 @@ mod tests {
             what: Unwritten::Other,
             reason: "file too large",
             hint: ". Do it",
-            unread_archive: false,
+            unread: [false; 4],
+            no_nix: false,
+            late: Late::No,
         };
         let text = loss_warning("syft", "SBOM", loss);
         let start = "syft could not write a temporary file in ";
         assert!(text.starts_with(start), "{text}");
         assert!(text.ends_with(" (file too large). Do it"), "{text}");
         // An archive that it could not read is named beside it, not in its place.
-        let unread_archive = true;
-        let both = loss_warning(
-            "syft",
-            "SBOM",
-            Loss {
-                unread_archive,
-                ..loss
-            },
-        );
+        let unread = [true, false, false, false];
+        let both = loss_warning("syft", "SBOM", Loss { unread, ..loss });
         let rest = both.strip_prefix(&text).unwrap();
-        let unread =
+        let archive =
             "syft could not read all of an archive of the image, which can be damaged, so \
                       the SBOM does not cover all files in it";
-        assert_eq!(rest, format!(". {unread}"));
+        assert_eq!(rest, format!(". {archive}"));
         let what = Unwritten::Nothing;
         let alone = loss_warning(
             "syft",
             "SBOM",
             Loss {
                 what,
-                unread_archive,
+                unread,
                 ..loss
             },
         );
-        assert_eq!(alone, unread);
+        assert_eq!(alone, archive);
+        let unread = [false, true, true, false];
+        let more = loss_warning("syft", "SBOM", Loss { unread, ..loss });
+        assert!(
+            more.contains("all of an RPM database and a kernel module of the image"),
+            "{more}"
+        );
     }
 
     #[test]

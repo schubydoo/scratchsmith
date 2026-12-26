@@ -59,6 +59,7 @@ fuzz_target!(|data: &[u8]| {
         format!("[0001] TRACE error=open {path}: file name too long location=/app/{name}"),
         format!("[0001] TRACE error=open {path}: stale NFS file handle location=/app/{name}"),
         format!("[0001] TRACE error=write {path}: errno 524 location=/app/{name}"),
+        format!("[0001] TRACE error=read {path}: stale file handle location=/app/{name}"),
         format!("[0001] TRACE error=open {long}{name}-3: file name too long location=/app/x"),
         format!("[0001] TRACE {name}\nerror=mkdir {TEMP}/syft-1: permission denied"),
         format!("[0001] TRACE error=open {TEMP}/syft-1: too many open files location=/{name}/x"),
@@ -77,5 +78,5 @@ fuzz_target!(|data: &[u8]| {
         .0
         .expect("an archive that was not read");
     assert_eq!(found.what, Unwritten::Nothing, "{fine:?}");
-    assert!(found.unread_archive);
+    assert!(found.unread[0]);
 });

@@ -210,19 +210,21 @@ image there, such as the package database of an RPM system. They leave out a fil
 and still exit 0. So `pack` warns before they run if there is less room than four more copies of the
 tree and 16 MiB.
 
-It also looks in their log for a file that they could not unpack or copy there, because of the room
-or for any other reason, such as a missing or read-only `$TMPDIR`. If grype left out such a file, a
+It also looks in their log for a file that they could not unpack or copy there, or read back, because of
+the room or a quota, or for any other reason, such as a missing or read-only `$TMPDIR`. If grype left out such a file, a
 pack with `--scan-fail-on` fails with exit code 1. Without that gate, the report has a warning instead.
 For syft it is always a warning, because only grype decides the gate.
 
-Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
-report has a warning, and the gate does not fail.
+Both tools also leave out packages in a damaged archive, RPM database, kernel module or GGUF file. If
+they log that they cannot read it, the report has a warning, and the gate does not fail.
 
 The log does not show a failed copy of a Nix database (`nix/var/nix/db/db.sqlite`, in any directory of
 the image). So a pack with
 `--scan-fail-on` [exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
-grype starts if the database is larger than the room in `$TMPDIR`. Without a gate, only the warning on
-standard error tells you.
+grype starts if the database is larger than the room in `$TMPDIR`, or if nothing can be written there.
+If a tool then finds no Nix package, `pack` lets it read the databases once more, alone. If it finds
+packages there, or the copy fails, the gate fails too, or the report has a warning without a gate and for
+syft. If it finds none again, the report warns that a database can be damaged.
 
 grype writes the update of its vulnerability database to `$TMPDIR` too. If it cannot, it uses the
 database it has, which can be older. The report then has a warning, and the gate does not fail for
@@ -235,7 +237,6 @@ module that syft downloads for its license.
 The pack cannot see a loss in these cases:
 
 - Your syft or grype is a script that changes `TMPDIR`, or runs in a container without it.
-- The copy of a Nix database fails for another reason than the free room.
 - A damaged archive still reads as a valid one, as some jars that are cut short do.
 
 ### Files without owner read access
@@ -297,6 +298,10 @@ With `--scan` or `--scan-fail-on`, these limits can fail the pack:
 - In YAML, write the key once, on a line of its own at the top level, such as `fail-on-severity: high`. If
   `pack` finds the key in another form, or cannot read the file, it exits `1`. It does not see a key
   written with escapes.
+- If such a file is new in the directory when a tool that started there ends, the report has a warning,
+  because the tool can have read it. With a grype before 0.104, or a script in its place that does not
+  know `--from`, `--scan-fail-on` then
+  [exits `1`](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image).
 - The last column also holds for a file that grype could miss
   [behind a kept link](#links-in-the-sbom-and-the-scan). To fail on such a file too, pass `--scan-fail-on`.
 
