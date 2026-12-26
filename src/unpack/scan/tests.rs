@@ -1223,6 +1223,90 @@ fn whiteouts_in_too_many_absent_directories_make_none() {
     }
 }
 
+// A directory that the file system cannot hold is left out, and all else stays as it was, a lower file
+// with its record too. 2.7.6 unpacked such an image.
+#[test]
+fn a_marker_directory_that_the_file_system_refuses_is_left_out() {
+    let long = "x".repeat(300);
+    let lower = [
+        ("d", Some(tar::EntryType::Directory), 0o755, ""),
+        ("d/f", None, 0o644, ""),
+        ("low", None, 0o4755, ""),
+    ];
+    let all = &["d/", "d/f", "low"][..];
+    for (markers, want) in [
+        (vec![format!("n/{long}/.wh.q")], all),
+        (vec![format!("n/a/{long}/b/.wh.q")], all),
+        (vec![format!("low/{long}/.wh.q")], all),
+        (vec![format!("low/a/{long}/.wh..wh..opq")], all),
+        (
+            vec!["d/.wh..wh..opq".into(), format!("d/n/{long}/.wh.q")],
+            &["d/", "low"],
+        ),
+        // What the layer needs otherwise is made.
+        (
+            vec![format!("n/{long}/.wh.q"), "n/a/.wh.q".into()],
+            &["d/", "d/f", "low", "n/", "n/a/"],
+        ),
+        (
+            vec!["n/a/.wh.q".into(), format!("n/a/{long}/.wh.q")],
+            &["d/", "d/f", "low", "n/", "n/a/"],
+        ),
+        (
+            vec![format!("low/{long}/.wh.q"), "low/y/.wh.q".into()],
+            &["d/", "d/f", "low/", "low/y/"],
+        ),
+        (
+            vec![format!("n/a/{long}/.wh.q"), "n/f".into()],
+            &["d/", "d/f", "low", "n/", "n/f"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applied = Applied::default();
+        apply_layer(Cursor::new(&tar_entries(&lower)), tmp.path(), &mut applied).unwrap();
+        apply_layer(Cursor::new(&layer_of(&markers)), tmp.path(), &mut applied)
+            .unwrap_or_else(|e| panic!("{want:?}: {e:#}"));
+        assert_eq!(tree_of(tmp.path()), want);
+        let low = want.contains(&"low");
+        assert_eq!(
+            applied.setid.contains_key(Path::new("/low")),
+            low,
+            "{want:?}"
+        );
+        let warnings: Vec<_> = applied.warnings(tmp.path()).unwrap().collect();
+        let left_out = "unpack left out directories of whiteouts that the file system cannot hold";
+        assert!(
+            warnings.iter().any(|w| w.starts_with(left_out)),
+            "{warnings:?}"
+        );
+    }
+}
+
+// A missing permission says nothing about the directory itself, so it stays an error.
+#[test]
+fn a_marker_directory_without_permission_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::getuid().is_root() {
+        return crate::test_support::skip_required("root writes into a read-only directory");
+    }
+    for marker in ["d/n/.wh.q", "d/f/n/.wh.q"] {
+        let (tmp, _) = over_a_lower_tree(&tar_raw(vec![]));
+        let mode = |mode| {
+            std::fs::set_permissions(tmp.path().join("d"), std::fs::Permissions::from_mode(mode))
+        };
+        mode(0o555).unwrap();
+        let done = apply_layer(
+            Cursor::new(&layer_of(&[marker.to_owned()])),
+            tmp.path(),
+            &mut Applied::default(),
+        );
+        mode(0o755).unwrap();
+        let err = format!("{:#}", done.unwrap_err());
+        assert!(err.contains("Permission denied"), "{marker}: {err}");
+        assert_eq!(tree_of(tmp.path()), ["d/", "d/f", "low"], "{marker}");
+    }
+}
+
 // TASK-817: one runtime refuses a marker that names no file, and another deletes `d` for the first
 // two.
 #[test]

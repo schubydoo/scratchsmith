@@ -312,6 +312,8 @@ error for each one in the final image, with its path and type. It also warns abo
       has no entry
 - Whiteouts in more absent directories than [the limit](#the-limits-of-unpack). `unpack` then makes none of
   these directories for that layer, and container runtimes do.
+- A whiteout whose directory the file system cannot hold, such as a name of over 255 bytes. `unpack` leaves
+  only that directory out, and keeps a lower file in its place.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
 

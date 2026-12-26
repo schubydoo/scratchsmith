@@ -136,8 +136,7 @@ fn manifest_for(
     // A hostile index can list one large manifest many times. Take each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nested = VecDeque::new();
-    let mut level = Cow::Borrowed(index);
-    let mut depth = 0;
+    let (mut level, mut depth) = (Cow::Borrowed(index), 0);
     loop {
         let descriptors = level["manifests"].as_array().map_or(&[][..], Vec::as_slice);
         for descriptor in descriptors {
@@ -207,6 +206,7 @@ fn manifest_for(
         let Some(digest) = nested.pop_front() else {
             break;
         };
+        drop(std::mem::take(&mut level));
         (level, depth) = (Cow::Owned(nested_index(blobs, &digest)?), 1);
     }
     match found.len() {
@@ -514,8 +514,7 @@ fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
     let mut images = Vec::new();
     let mut handled = std::collections::HashSet::new();
     let mut nested = VecDeque::new();
-    let mut level = Cow::Borrowed(index);
-    let mut depth = 0;
+    let (mut level, mut depth) = (Cow::Borrowed(index), 0);
     loop {
         for descriptor in level["manifests"].as_array().into_iter().flatten() {
             let Some(digest) = descriptor["digest"].as_str() else {
@@ -544,6 +543,7 @@ fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
         let Some(digest) = nested.pop_front() else {
             return Ok(images);
         };
+        drop(std::mem::take(&mut level));
         (level, depth) = (Cow::Owned(nested_index(blobs, &digest)?), 1);
     }
 }

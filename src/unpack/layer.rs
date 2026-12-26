@@ -11,9 +11,9 @@ use super::scan::{
 };
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, open_dir_handle,
-    open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root,
-    Walk, Walked, AUFS_DIRS,
+    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, make_marker_dir,
+    open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
+    stat_nofollow, DirId, Root, Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -137,6 +137,8 @@ pub(super) struct Applied {
     // The directories made for whiteouts alone, against MAX_MARKER_DIRS, and whether a layer passed it.
     marker_dirs: u64,
     marker_dirs_lost: bool,
+    // The first such directory that the file system cannot hold, as a message shows it.
+    marker_dir_refused: Option<String>,
     // Why runtimes can show different files for a layer (`LayerPlan::differs`), for the first such one.
     differs: Option<String>,
 }
@@ -361,12 +363,18 @@ impl Applied {
                  image's layers lie in more than {MAX_MARKER_DIRS} directories that nothing else makes"
             )
         });
+        let refused = self.marker_dir_refused.as_deref().map(|dir| {
+            format!(
+                "unpack left out directories of whiteouts that the file system cannot hold, such as {dir}"
+            )
+        });
         Ok(nodes
             .chain(headers)
             .chain(aufs)
             .chain(origin)
             .chain(differs)
-            .chain(lost))
+            .chain(lost)
+            .chain(refused))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -536,35 +544,73 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> 
     Ok(())
 }
 
-// Make the directory of each marker that `read_paths_two_ways` gives.
+// Make the directory of each marker that `read_paths_two_ways` gives. One that the file system cannot hold
+// is left out with a warning, and a lower file in its place stays, as unpack made none before TASK-1016.
 fn make_marker_dirs(
     dest: Dest<'_>,
     marker_dirs: &[MarkerDir<'_>],
     applied: &mut Applied,
 ) -> Result<()> {
     let mut held = None;
-    let mut fast = true;
     for new in marker_dirs {
         let making = || format!("making {}", shown(new.dir.display(), SHOWN_MAX));
         let root = held_root(&mut held, dest.canon, new.dir)?;
+        let mut aside = None;
         if let Some(file) = new.over() {
             let parent = file.parent().unwrap_or(Path::new(""));
             let found = open_dir_in_root_at(root, parent, Walk::Strict).with_context(making)?;
             if let (Some(Walked { dir, image, .. }), Some(name)) = (found, file.file_name()) {
-                let image = image.join(name);
-                let at = Place {
-                    parent: &dir,
-                    name,
-                    image: &image,
-                };
-                replace_existing(at, &dest.given.join(parent), true, applied)?;
-                forget_under(applied, &image, false);
+                aside = set_aside(dir, name, &dest.given.join(parent))
+                    .with_context(making)?
+                    .map(|aside| (aside, image.join(name)));
             }
         }
         // No link is in the way, as a path through a lower one was refused.
-        make_dir_in_root(root, new.dir, &HashSet::new(), &mut fast).with_context(making)?;
+        let made = make_marker_dir(root, new.dir, new.from).with_context(making);
+        if let Some((aside, image)) = aside {
+            if new.keeps_file() && !matches!(made, Ok(true)) {
+                aside.put_back().with_context(making)?;
+            } else {
+                remove_at(&aside.parent, &aside.kept, &dest.given.join(new.dir))?;
+                forget_under(applied, &image, false);
+            }
+        }
+        if !made? {
+            applied
+                .marker_dir_refused
+                .get_or_insert_with(|| shown(new.dir.display(), SHOWN_MAX));
+        }
     }
     Ok(())
+}
+
+// A lower file that has another name while the directory in its place is made.
+struct Aside<'a> {
+    parent: OwnedFd,
+    name: &'a OsStr,
+    kept: OsString,
+}
+
+impl Aside<'_> {
+    fn put_back(&self) -> rustix::io::Result<()> {
+        rustix::fs::renameat(&self.parent, &self.kept, &self.parent, self.name)
+    }
+}
+
+// Give the file `name` in `parent` another name, unless a directory is there already. The name is random,
+// so that no image can hold it.
+fn set_aside<'a>(parent: OwnedFd, name: &'a OsStr, shown_dir: &Path) -> Result<Option<Aside<'a>>> {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let Some(stat) = stat_nofollow(&parent, name, shown_dir)? else {
+        return Ok(None);
+    };
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Directory {
+        return Ok(None);
+    }
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    let kept = OsString::from(format!(".unpack-{random:x}"));
+    rustix::fs::renameat(&parent, name, &parent, &kept)?;
+    Ok(Some(Aside { parent, name, kept }))
 }
 
 // The identity of what is at `at`, a symlink itself and not its target.

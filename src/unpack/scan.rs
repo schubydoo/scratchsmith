@@ -727,7 +727,7 @@ pub(super) struct LayerPlan<'a> {
 pub(super) struct MarkerDir<'a> {
     pub(super) dir: &'a Path,
     // Where its first part ends that nothing else makes.
-    from: usize,
+    pub(super) from: usize,
     // Where the part ends that is a file in the layers below, if one is. A directory replaces it, as in
     // overlay storage.
     file: Option<usize>,
@@ -740,6 +740,11 @@ pub(super) struct MarkerDir<'a> {
 }
 
 impl MarkerDir<'_> {
+    // Whether that file stays if this directory cannot be made: no entry of the layer is there.
+    pub(super) fn keeps_file(&self) -> bool {
+        self.file == Some(self.from)
+    }
+
     // The path of that file.
     pub(super) fn over(&self) -> Option<&Path> {
         self.file
