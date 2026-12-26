@@ -426,9 +426,9 @@ names and that configuration, which can include a secret, such as a database URL
 </summary>
 
 If scratchsmith ends early, the running tool ends too. syft, grype, ldconfig, the cosign checks of
-`verify`, `rpmdb --exportdb` (for the rpm package records), `rpm` and `dpkg-query` on the copy of a
-`--sysroot` root's database, the `go install` of `pack go` and each
-hook run in a process group of their own. So a terminal's Ctrl-C does not reach them directly.
+`verify`, `rpmdb` (for the rpm package records), `rpm` and `dpkg-query` on the copy of a `--sysroot`
+root's database, the `go install` of `pack go` and each hook run in a process group of their own. So a
+terminal's Ctrl-C does not reach them directly.
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
@@ -457,8 +457,8 @@ Cancelling a GitHub Actions run stops the step's shell, not scratchsmith. scratc
 go on until they finish, unless the runner's end-of-job cleanup stops them first.
 
 If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
-that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb`, by
-design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
+that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb` on the
+host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
 write to the closed pipe, or runs on until it finishes. The kernel does not kill the engine's
 command of a `--smoke` run, and nothing removes the container. Its name starts with
 `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
@@ -648,9 +648,10 @@ remove it, which is a warning. You can remove it.
 so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
-If a signal ends scratchsmith, it removes the two directories of the `--packages` lookup: the copy of
-the package database, `scratchsmith-db-*`, and the rpm database of the records. Only SIGKILL or a crash
-leaves them. The other directories can stay behind, and so can an `--output` directory
+If SIGINT, SIGTERM, SIGHUP or SIGQUIT ends scratchsmith, it first removes the two directories of the
+`--packages` lookup: the copy of the package database, `scratchsmith-db-*`, and the rpm database of the
+records. They stay if that takes more than 2 seconds, or after another signal. The other directories can
+stay behind after any signal, and so can an `--output` directory
 that is empty, partly filled, or complete but not yet scanned, or a `.tmp*` file or directory beside the
 default `sbom.json`. Remove the output directory before you pack again. The directory of the program
 is `scratchsmith-go-*` or `scratchsmith-github-*`. The second holds up to 2 GB. A copy of a package

@@ -999,7 +999,13 @@ fn an_unusable_answer_from_rpm_is_a_warning() {
     let odd = "rpm gave an unusable answer for ";
     let cases = [
         ("good", format!("printf 'a{row}'"), None),
+        ("two owners", format!("printf 'a{row}b{row}'"), None),
         ("tab", format!("printf 'a\\tb{row}'"), Some(odd)),
+        (
+            "rpm's words",
+            format!("printf 'is not owned by any package\\tglibc{row}'"),
+            Some(odd),
+        ),
         ("break", format!("printf 'a\\nb{row}'"), Some(odd)),
         (
             "silent",

@@ -639,9 +639,10 @@ could hold the pack forever, and an `os-release` of any size was read into memor
 
 Now the lookup has these limits:
 
-- 5 minutes for the whole lookup
+- 5 minutes for the whole lookup, and 5 minutes for the `rpmdb --importdb` that then writes the records
 - 256 MiB of memory for the data of `rpm` or `rpmdb`, and 2 GiB for `dpkg-query`
-- 32 MiB of output from one run of a tool, and 256 MiB of rpm package headers to keep
+- 32 MiB of output from one run of `rpm` or `dpkg-query`, and 256 MiB of package headers that
+  scratchsmith keeps from `rpmdb`
 - 1 MiB for the root's `os-release`
 
 Past a limit, an explicit `sbom` or `image` in `--packages` (or the `packages` key) fails the pack with

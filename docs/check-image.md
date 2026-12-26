@@ -530,7 +530,7 @@ An rpm database can be damaged, or in a format that this host's `rpm` does not k
 - `rpm` reads some damaged databases as empty, with no error. An empty database counts as none.
 - The pack also warns, with the same exit code, if `rpm` gives no usable answer for a file, gives no
   name for a package, or finds no owner for any file although it was asked about the C library.
-  Packages can then be missing from the report, the SBOM and the scan.
+  Packages can then be missing from the report, the SBOM or the scan.
 
 If scratchsmith needs the records for one of those outputs and cannot write them, the pack
 also fails.

@@ -1,8 +1,10 @@
-//! Runs of dpkg-query, rpm and rpmdb with limits. The database of a `--sysroot` root can come from
-//! anywhere, so a tool that reads its private copy gets a time limit and a memory limit, and ends
-//! with scratchsmith. The host's own database is read with neither: a SIGKILL there can leave
-//! stale Berkeley DB locks (see `crate::rpm`), and in a private copy those harm nobody.
+//! Runs of dpkg-query, rpm and rpmdb for a lookup. The database of a `--sysroot` root can come
+//! from anywhere, so a tool that reads its private copy, or imports its headers, gets a time limit
+//! and a memory limit, and ends with scratchsmith. The host's own database has no such limit, and
+//! its `rpm` and `dpkg-query` get no SIGKILL: one can leave stale Berkeley DB locks (see
+//! `crate::rpm`). In a private directory those harm nobody.
 
+use crate::rpm::{until_sent, Unsent};
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -80,9 +82,13 @@ impl Source<'static> {
 
 /// Put `command` in a group of its own that ends with scratchsmith, and cap its memory.
 pub(crate) fn confine(command: &mut Command) {
+    crate::proc::own_group(command);
+    cap_memory(command);
+}
+
+fn cap_memory(command: &mut Command) {
     use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
     use std::os::unix::process::CommandExt;
-    crate::proc::own_group(command);
     let memory = if command.get_program() == "dpkg-query" {
         DPKG_MEMORY
     } else {
@@ -118,17 +124,18 @@ pub(crate) fn output(command: &mut Command, deadline: Option<Deadline>) -> Resul
     let tool = command.get_program().to_string_lossy().into_owned();
     match deadline {
         None => command.output().with_context(|| format!("running {tool}")),
-        Some(deadline) => run(command, &tool, None, deadline).map(|(out, _)| out),
+        Some(_) => run(command, &tool, None, deadline).map(|(out, _)| out),
     }
 }
 
-/// [`output`] with a deadline for a command that reads `input`. The inner `Result` is that of the
+/// Run a command that reads `input` and works in a private directory: it ends with scratchsmith,
+/// and only a `deadline` gives it the limits of [`output`]. The inner `Result` is that of the
 /// write to it.
 pub(crate) fn feed(
     command: &mut Command,
     tool: &str,
     input: &[u8],
-    deadline: Deadline,
+    deadline: Option<Deadline>,
 ) -> Result<(Output, std::io::Result<()>)> {
     run(command, tool, Some(input.to_vec()), deadline)
 }
@@ -137,13 +144,16 @@ fn run(
     command: &mut Command,
     tool: &str,
     input: Option<Vec<u8>>,
-    deadline: Deadline,
+    deadline: Option<Deadline>,
 ) -> Result<(Output, std::io::Result<()>)> {
-    let late = || anyhow!("{tool} was stopped, because {}", deadline.error());
-    if deadline.passed() {
-        return Err(late());
+    let late = |deadline: Deadline| anyhow!("{tool} was stopped, because {}", deadline.error());
+    if let Some(deadline) = deadline.filter(|d| d.passed()) {
+        return Err(late(deadline));
     }
-    confine(command);
+    crate::proc::own_group(command);
+    if deadline.is_some() {
+        cap_memory(command);
+    }
     command.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -152,40 +162,41 @@ fn run(
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child =
         crate::proc::spawn_watched(command).with_context(|| format!("running {tool}"))?;
-    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    // Closing the pipe at the cap ends a tool that is still writing.
-    let printed = on_thread(move || {
-        let mut text = Vec::new();
-        let read = stdout.map(|pipe| pipe.take(MAX_OUTPUT + 1).read_to_end(&mut text));
-        read.transpose().map(|_| text)
-    });
-    let said = on_thread(move || {
-        stderr.map_or_else(Vec::new, |pipe| {
-            crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT)
-        })
-    });
-    let fed = on_thread(move || match (stdin, input) {
-        (Some(mut stdin), Some(input)) => stdin.write_all(&input),
-        _ => Ok(()),
-    });
-    let left = deadline.at.saturating_duration_since(Instant::now());
-    let Some(status) = crate::proc::wait_within(&mut child, tool, left)? else {
-        return Err(late());
+    let read = pipes(&mut child, input, deadline);
+    // The child is not reaped yet, so its pid is still the id of its group.
+    let in_time = match &read {
+        Ok(Ok((stdout, ..))) if deadline.is_none() || stdout.len() as u64 <= MAX_OUTPUT => deadline
+            .map_or(Duration::MAX, |d| {
+                d.at.saturating_duration_since(Instant::now())
+            }),
+        // The pid may no longer be held, so no kill by it.
+        Ok(Err(Unsent::Unchecked)) => Duration::ZERO,
+        _ => {
+            crate::proc::kill_group(&child);
+            Duration::ZERO
+        }
     };
-    // The pipes close as the tool exits, unless a process that it left behind holds them.
-    let held = |_| anyhow!("{tool} exited, but a process it left behind still held its pipes open");
-    let stdout = printed
-        .recv_timeout(crate::proc::GRACE)
-        .map_err(held)?
-        .with_context(|| format!("reading the output of {tool}"))?;
-    if stdout.len() as u64 > MAX_OUTPUT {
+    let status = crate::proc::wait_within(&mut child, tool, in_time)?;
+    let (stdout, stderr, fed) = match read? {
+        Ok(read) => read,
+        Err(Unsent::Late(deadline)) => return Err(late(deadline)),
+        Err(Unsent::Open) => {
+            bail!("{tool} exited, but a process it left behind still held its pipes open")
+        }
+        Err(Unsent::Unchecked) => bail!("scratchsmith could not check whether {tool} still runs"),
+        Err(Unsent::ReaderFailed) => bail!("the reader of the output of {tool} failed"),
+    };
+    if deadline.is_some() && stdout.len() as u64 > MAX_OUTPUT {
         bail!(
             "{tool} printed more than {} MiB, so it was stopped",
             MAX_OUTPUT >> 20
         );
     }
-    let stderr = said.recv_timeout(crate::proc::GRACE).map_err(held)?;
-    let fed = fed.recv_timeout(crate::proc::GRACE).map_err(held)?;
+    let status = match (status, deadline) {
+        (Some(status), _) => status,
+        (None, Some(deadline)) => return Err(late(deadline)),
+        (None, None) => bail!("waiting for {tool} failed"),
+    };
     let out = Output {
         status,
         stdout,
@@ -194,15 +205,59 @@ fn run(
     Ok((out, fed))
 }
 
-// `work`'s result, from a thread that the caller can stop waiting for.
+// The output, the messages, and the result of the write of `input`.
+type Pipes = (Vec<u8>, Vec<u8>, std::io::Result<()>);
+
+// Serve the child's pipes until they close. A process that the child left in its group and that
+// holds one is killed (`until_sent`).
+fn pipes(
+    child: &mut std::process::Child,
+    input: Option<Vec<u8>>,
+    deadline: Option<Deadline>,
+) -> Result<Result<Pipes, Unsent>> {
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let most = deadline.map_or(u64::MAX, |_| MAX_OUTPUT + 1);
+    let printed = on_thread(move || {
+        let mut text = Vec::new();
+        let read = stdout.map(|pipe| pipe.take(most).read_to_end(&mut text));
+        read.transpose().map(|_| text)
+    })?;
+    let said = on_thread(move || {
+        stderr.map_or_else(Vec::new, |pipe| {
+            crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT)
+        })
+    })?;
+    let fed = on_thread(move || match (stdin, input) {
+        (Some(mut stdin), Some(input)) => stdin.write_all(&input),
+        _ => Ok(()),
+    })?;
+    let mut grace_spent = false;
+    let stdout = match until_sent(&printed, child, &mut grace_spent, deadline) {
+        Ok(text) => text.context("reading the output of a package tool")?,
+        Err(why) => return Ok(Err(why)),
+    };
+    if deadline.is_some() && stdout.len() as u64 > MAX_OUTPUT {
+        return Ok(Ok((stdout, Vec::new(), Ok(()))));
+    }
+    let rest = until_sent(&said, child, &mut grace_spent, deadline).and_then(|stderr| {
+        let fed = until_sent(&fed, child, &mut grace_spent, deadline)?;
+        Ok((stdout, stderr, fed))
+    });
+    Ok(rest)
+}
+
+// `work`'s result, from a thread that the caller can stop waiting for. An error if the system
+// gives no thread, where `std::thread::spawn` would panic.
 fn on_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
-) -> std::sync::mpsc::Receiver<T> {
+) -> Result<std::sync::mpsc::Receiver<T>> {
     let (done, result) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = done.send(work());
-    });
-    result
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = done.send(work());
+        })
+        .context("starting a thread for a package tool")?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -245,7 +300,7 @@ mod tests {
         assert!(!pids.exists(), "a tool started after the deadline");
         // A tool that does not read its input cannot hold the pack either.
         let input = vec![0; 1 << 20];
-        let err = feed(&mut sh("exec /bin/sleep 60"), "it", &input, soon()).unwrap_err();
+        let err = feed(&mut sh("exec /bin/sleep 60"), "it", &input, Some(soon())).unwrap_err();
         assert!(err.to_string().starts_with("it was stopped"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(40));
     }
@@ -259,7 +314,7 @@ mod tests {
             (&b"row\n"[..], &b"why\n"[..])
         );
         assert_eq!(out.status.code(), Some(3));
-        let (out, fed) = feed(&mut sh("/bin/cat"), "cat", b"headers", limit).unwrap();
+        let (out, fed) = feed(&mut sh("/bin/cat"), "cat", b"headers", Some(limit)).unwrap();
         assert_eq!(out.stdout, b"headers");
         fed.unwrap();
         let err = output(&mut sh("exec /usr/bin/yes"), Some(limit)).unwrap_err();
@@ -288,6 +343,26 @@ mod tests {
             plain.ends_with("\nshared\n") && plain != confined,
             "{plain}"
         );
+    }
+
+    // The import of the host's own headers: it ends with scratchsmith, and has no limit.
+    #[test]
+    fn a_fed_run_without_a_deadline_has_no_limits() {
+        let script = "/bin/cat; ulimit -d; ulimit -c; /usr/bin/yes | /usr/bin/head -c 40000000";
+        let (out, fed) = feed(&mut sh(script), "it", b"in\n", None).unwrap();
+        fed.unwrap();
+        assert!(out.status.success() && out.stdout.len() > 40_000_000);
+        let plain = sh("echo in; ulimit -d; ulimit -c").output().unwrap();
+        assert!(out.stdout.starts_with(&plain.stdout));
+    }
+
+    // It holds the pipes, so without the kill the run would fail, and the process would run on.
+    #[test]
+    fn a_process_that_a_tool_left_in_its_group_is_killed() {
+        let limit = Some(Deadline::after(Duration::from_mins(1)));
+        let out = output(&mut sh("/bin/sleep 60 & echo $!"), limit).unwrap();
+        let pid = String::from_utf8(out.stdout).unwrap();
+        assert!(ended(pid.trim().parse().unwrap()), "{pid} runs on");
     }
 
     #[test]

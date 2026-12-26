@@ -185,11 +185,11 @@ pub(crate) fn owners(
     // Keyed by package, with the source rpm beside the image paths it owns.
     let mut found: BTreeMap<Nevra, (String, Vec<String>)> = BTreeMap::new();
     let mut odd = OddAnswers::default();
-    for ((_, subject, no, image), answer) in asks.iter().zip(answers) {
+    for ((_, subject, _, image), answer) in asks.iter().zip(answers) {
         let Some(answer) = answer else {
             continue;
         };
-        odd.look(subject, &answer, no);
+        odd.look(subject, &answer);
         for (nevra, source) in answer.rows.lines().filter_map(parse_row) {
             let entry = found.entry(nevra).or_insert_with(|| (source, Vec::new()));
             entry.1.push(image.to_string_lossy().into_owned());
@@ -251,11 +251,9 @@ struct OddAnswers {
 }
 
 impl OddAnswers {
-    fn look(&mut self, subject: &std::ffi::OsStr, answer: &Answer, no: &str) {
-        let odd = answer
-            .rows
-            .lines()
-            .find(|line| parse_row(line).is_none() && !line.contains(no));
+    fn look(&mut self, subject: &std::ffi::OsStr, answer: &Answer) {
+        // rpm's own "no" is no exception: it comes with exit 1, and a name can hold its words.
+        let odd = answer.rows.lines().find(|line| parse_row(line).is_none());
         if odd.is_none() && !answer.rows.is_empty() {
             return;
         }
@@ -525,7 +523,7 @@ const PIPES_AFTER_EXIT: Duration = crate::proc::GRACE;
 
 // Why a pipe's reader thread sent nothing.
 #[derive(Debug, Clone, Copy)]
-enum Unsent {
+pub(crate) enum Unsent {
     // rpmdb has exited, and the pipe is still open past the grace: a process it left behind
     // holds it, one outside its group once the group has been killed.
     Open,
@@ -537,10 +535,11 @@ enum Unsent {
     Late(Deadline),
 }
 
-// What a pipe's reader thread sends on `sent`. While rpmdb runs, only `deadline` limits the wait. Once rpmdb has exited, the pipe gets `PIPES_AFTER_EXIT` to close; then
-// rpmdb's group is killed, once (`grace_spent`), and the pipe gets `PIPES_AFTER_EXIT` more.
-// rpmdb must not be reaped yet.
-fn until_sent<T>(
+// What a pipe's reader thread sends on `sent`. While rpmdb runs, only `deadline` limits the wait.
+// Once rpmdb has exited, the pipe gets `PIPES_AFTER_EXIT` to close; then rpmdb's group is killed,
+// once (`grace_spent`), and the pipe gets `PIPES_AFTER_EXIT` more. rpmdb must not be reaped yet.
+// `packages::tool` waits for its tools in the same way.
+pub(crate) fn until_sent<T>(
     sent: &std::sync::mpsc::Receiver<T>,
     child: &std::process::Child,
     grace_spent: &mut bool,
@@ -725,8 +724,8 @@ struct Answer {
 // Ctrl-C reaches the host's queries through the process group.
 // `rpmdb --exportdb` runs in a group of its own (TASK-617), watched, so a signal to
 // scratchsmith is passed on to that group, then SIGKILL after proc's grace, as `stop` does.
-// Nor is rpmdb spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL comes with
-// no SIGTERM first, the lock risk. Once scratchsmith is gone, the next write to the closed pipe
+// On the host's own database it is not spawned with `proc::dies_with_scratchsmith` (TASK-580):
+// that SIGKILL comes with no SIGTERM first, the lock risk. Once scratchsmith is gone, the next write to the closed pipe
 // ends an rpmdb that is still writing.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
@@ -1065,9 +1064,12 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 ///
 /// # Errors
 ///
-/// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails or
-/// writes no database.
-pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
+/// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails,
+/// writes no database or runs past `deadline`.
+pub(crate) fn build_database(
+    headers: &[u8],
+    deadline: Option<Deadline>,
+) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
     let tmp = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp"))
         .context("creating a directory to build the rpm database in")?;
     // rpm ignores a `--root` that is not absolute and would then write to the HOST database
@@ -1083,13 +1085,11 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
     }
     let db_dir = db_dir_in(&root).context("asking rpm where its database lives")?;
     // Not `rpm_in`: that drops `--root` for `/`, and this one must always name the private root.
-    // The headers can come from any `--sysroot` root, so the import has limits too. It opens no
-    // database of the host.
     let mut command = rpm_command("rpmdb");
     command.arg("--importdb").arg("--root").arg(&root);
     // If rpmdb exits early the write fails with a broken pipe, which is held in `fed` so that
     // rpm's own words are reported first.
-    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, Deadline::start())?;
+    let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, deadline)?;
     if !out.status.success() {
         bail!(
             "rpmdb --importdb failed ({}):{}",
@@ -1518,6 +1518,22 @@ mod tests {
         assert_eq!((kept, matched.len()), (list.clone(), 1));
         let err = keep(list.len() - 1).unwrap_err();
         assert!(err.to_string().contains("take more than"), "{err}");
+    }
+
+    // Without a C library among the files, "no owner" can be the plain truth.
+    #[test]
+    fn no_owner_at_all_is_a_warning_only_with_the_c_library() {
+        let warns = |hosts: &[&str]| {
+            let files: Vec<_> = hosts
+                .iter()
+                .map(|host| (PathBuf::from(host), PathBuf::from(host)))
+                .collect();
+            no_owner_warning(&files).is_some()
+        };
+        assert!(warns(&["/opt/app", "/usr/lib64/libc.so.6"]));
+        assert!(!warns(&["/opt/app", "/usr/lib64/libm.so.6"]));
+        assert!(!warns(&["/opt/app/lib/libc.so.6"]));
+        assert!(!warns(&[]));
     }
 
     // TASK-453: a header past rpm's own limits is refused from its 16-byte lead, before its

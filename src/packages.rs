@@ -1128,7 +1128,10 @@ pub fn stage_records_in(
             // rpm builds the database in a directory of its own, and only its bytes come
             // here. They are placed like any other record, at the host's database path, and
             // no write goes through a link or over a file already there.
-            let files = crate::rpm::build_database(headers).map_err(skipped)?;
+            // Headers from a `--sysroot` root can be anything, so their import has the limits of a
+            // lookup, with a time of its own: other work of the pack comes between the two.
+            let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
+            let files = crate::rpm::build_database(headers, deadline).map_err(skipped)?;
             let db_dir = crate::rpm::db_dir_in(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
@@ -1325,6 +1328,58 @@ mod tests {
             let err = format!("{:#}", result.expect_err("the root has no os-release left"));
             assert!(err.contains("os-release"), "walk: {walk}: {err}");
         }
+    }
+
+    const SLOW_IMPORT: &str = "SCRATCHSMITH_TEST_SLOW_IMPORT";
+
+    // The child half of the test below, which sets PATH and the time limit.
+    #[test]
+    fn imports_with_a_slow_rpmdb() {
+        let Some(dir) = std::env::var_os(SLOW_IMPORT).map(PathBuf::from) else {
+            return;
+        };
+        let owners = Owners {
+            records: Records::Rpm(b"headers".to_vec()),
+            ..Owners::default()
+        };
+        let err = stage_records_in(&dir.join("a"), &owners, &[], &dir.join("root")).unwrap_err();
+        assert!(err.is::<RecordsSkipped>(), "{err:#}");
+        assert!(err.to_string().contains("did not finish within"), "{err:#}");
+        let rootfs = dir.join("b");
+        let files = crate::rpm::build_database(b"headers", None).unwrap();
+        assert_eq!(files[0].1, b"headers");
+        // A host with no os-release fails after the import.
+        if let Err(err) = stage_records(&rootfs, &owners, &[]) {
+            assert!(format!("{err:#}").contains("os-release"), "{err:#}");
+        }
+    }
+
+    // Only the import of headers from a `--sysroot` root has a time limit.
+    #[test]
+    fn a_slow_import_is_stopped_only_for_a_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        for made in ["tools", "a", "b", "root/etc"] {
+            std::fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        std::fs::write(dir.join("root/etc/os-release"), "ID=root\n").unwrap();
+        // A child writes the scripts: a fork in another test thread could hold our write fd open,
+        // and the exec would then fail (ETXTBSY).
+        let scripts = r#"cd "$0" && printf '#!/bin/sh\necho /db\n' > rpm &&
+            printf '#!/bin/sh\n/bin/sleep 2; /bin/mkdir "$3/db"; /bin/cat > "$3/db/x"\n' > rpmdb &&
+            chmod 755 rpm rpmdb"#;
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", scripts])
+            .arg(dir.join("tools"))
+            .status();
+        assert!(wrote.unwrap().success());
+        let envs = [
+            (SLOW_IMPORT, dir.clone()),
+            ("PATH", dir.join("tools")),
+            ("SCRATCHSMITH_TEST_LOOKUP_MS", PathBuf::from("500")),
+        ];
+        crate::test_support::rerun("packages::tests::imports_with_a_slow_rpmdb", envs)
+            .unwrap_or_else(|out| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     }
 
     // An os-release of a root is read through its link, up to 1 MiB. A larger file, sparse or not,

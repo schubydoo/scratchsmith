@@ -145,9 +145,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
   can send the tool to another file. A link that leads nowhere is left out. The copy protects only
   this: the tool still runs as your user, and reads the data of the database.
-- The lookup on the copy may take 5 minutes in all. `rpm` and `rpmdb` may use 256 MiB of memory for
-  their data, `dpkg-query` 2 GiB, and one run may print 32 MiB. The root's `os-release` may have
-  1 MiB. Past a limit, scratchsmith stops the tool, and the lookup or the records fail.
+- The lookup on the copy may take 5 minutes in all, and so may the `rpmdb --importdb` that then writes
+  the records. `rpm` and `rpmdb` may use 256 MiB of memory for their data, and `dpkg-query` 2 GiB. One
+  run of `rpm` or `dpkg-query` may print 32 MiB, and scratchsmith keeps at most 256 MiB of package
+  headers from `rpmdb`. The root's `os-release` may have 1 MiB. Past a limit, the lookup or the records
+  fail. Scratchsmith stops a tool that is past the time or the output limit.
 - If `$TMPDIR` is not usable or has too little room for the copy, scratchsmith makes the private
   directory in the first of these that works: the `--no-build` output directory, `/var/tmp`, `/tmp`
   and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
