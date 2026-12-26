@@ -100,6 +100,19 @@ struct Dirs<'a> {
 }
 
 impl<'a> Dirs<'a> {
+    // One path, the RUNPATH if there is one, which musl ignores if it holds a token but `$ORIGIN`.
+    fn for_musl(info: &'a ElfInfo, at: &Path) -> Self {
+        let raw = last_list(resolver::musl_lists(info)).iter();
+        let raw = raw.filter(|list| resolver::other_token(list).is_none());
+        let entries = raw.flat_map(|list| list.split([':', '\n']));
+        Self {
+            entries: entries.filter(|entry| !entry.is_empty()).collect(),
+            present: OnceCell::new(),
+            at: at.to_path_buf(),
+            info,
+        }
+    }
+
     // The loader uses only the last list of a file, and ignores a wholly empty string.
     fn new(raw: &'a [String], at: &Path, info: &'a ElfInfo) -> Self {
         let mut seen = HashSet::new();
@@ -131,10 +144,11 @@ enum Which {
     Present,
 }
 
-// The RPATHs, the LD_LIBRARY_PATH and the RUNPATH that the loader searches for an object.
+// The RPATHs, the LD_LIBRARY_PATH and the RUNPATH that the loader searches for an object. For musl, the
+// first has the RUNPATHs too.
 type Lists<'b> = (&'b [Rc<Dirs<'b>>], &'b [PathBuf], &'b Dirs<'b>);
 
-// One process: what it has loaded, and its LD_LIBRARY_PATH.
+// One process: what it has loaded, and where its loader searches for every object.
 #[derive(Clone)]
 struct Process<'a> {
     // The `program` of its edges.
@@ -148,6 +162,7 @@ struct Process<'a> {
     files: HashSet<PathBuf>,
     // The loader expands it once, with the `$ORIGIN` of the program.
     library_path: Rc<[PathBuf]>,
+    default_dirs: Rc<[PathBuf]>,
     // Whether something that it loads at its start can open a library by its path.
     opens: bool,
 }
@@ -171,6 +186,12 @@ impl Image<'_> {
         // The image keeps the last one. An empty entry is the working directory, but the loader
         // ignores an empty list.
         let env = env.next_back().filter(|list| !list.is_empty());
+        if info.is_musl() {
+            // musl skips an empty entry, and expands no token.
+            let entries = env.into_iter().flat_map(|list| list.split([':', '\n']));
+            let entries = entries.filter(|entry| !entry.is_empty());
+            return entries.map(|entry| workdir.join(entry)).collect();
+        }
         let entries = env.into_iter().flat_map(|list| list.split([':', ';']));
         entries
             .flat_map(|entry| resolver::loader_paths(entry, &at, info, lib))
@@ -440,6 +461,8 @@ impl<'a> Search<'a> {
         let library_path = info.map_or(Vec::new(), |info| {
             self.image.library_path(at, info, &self.loads.lib)
         });
+        let musl = info.filter(|_| self.loads.is_musl);
+        let default_dirs = musl.map(|info| resolver::musl_image_dirs(self.image.dest, info).into());
         let own = info.and_then(|info| info.loader_name.as_ref());
         let names = self.loads.loader.iter().cloned();
         let mut process = Process {
@@ -448,11 +471,14 @@ impl<'a> Search<'a> {
             names: names.chain(own.map(PathBuf::from)).collect(),
             files: HashSet::new(),
             library_path: library_path.into(),
+            default_dirs: default_dirs.unwrap_or_else(|| self.default_dirs.clone()),
             opens: false,
         };
         let at = self.image.program_at(at);
         let effect = Effect::of(format!("{} cannot start", prose(&at)));
-        let rpath = info.map_or(Rc::default(), |info| rpath_below(info, &at, &Rc::default()));
+        let rpath = info.map_or(Rc::default(), |info| {
+            self.rpath_below(info, &at, &Rc::default())
+        });
         let program = Opened {
             real: real.clone(),
             at,
@@ -505,7 +531,38 @@ impl<'a> Search<'a> {
     }
 
     fn expand(&self, text: &str, at: &Path, info: &ElfInfo) -> Vec<PathBuf> {
+        if self.loads.is_musl {
+            return vec![text.into()];
+        }
         resolver::loader_paths(text, at, info, &self.loads.lib)
+    }
+
+    // The name by which glibc knows a library, however it was found. musl does not.
+    fn own_name(&self, info: &ElfInfo) -> Option<PathBuf> {
+        let soname = info.soname.as_ref().filter(|_| !self.loads.is_musl);
+        soname.map(PathBuf::from)
+    }
+
+    // The lists that an object at `at` searches and hands on: its own one before those of `above`. For
+    // glibc, those are the RPATHs, and the loader ignores its own one if it has a RUNPATH.
+    fn rpath_below(
+        &self,
+        info: &'a ElfInfo,
+        at: &Path,
+        above: &Rc<[Rc<Dirs<'a>>]>,
+    ) -> Rc<[Rc<Dirs<'a>>]> {
+        let is_musl = self.loads.is_musl;
+        let own = if is_musl {
+            Dirs::for_musl(info, at)
+        } else {
+            Dirs::new(&info.rpaths, at, info)
+        };
+        if own.entries.is_empty() || !is_musl && !info.runpaths.is_empty() {
+            return above.clone();
+        }
+        let above = above.iter().filter(|list| !own.repeats(list)).cloned();
+        let above: Vec<_> = above.collect();
+        std::iter::once(Rc::new(own)).chain(above).collect()
     }
 
     // Load `first` and all that it needs, breadth first as the loader does.
@@ -519,8 +576,8 @@ impl<'a> Search<'a> {
             let Some(info) = self.loads.objects.get(&object.real) else {
                 continue;
             };
-            process.names.extend(info.soname.iter().map(PathBuf::from));
-            let rpath = rpath_below(info, &object.at, &object.rpath);
+            process.names.extend(self.own_name(info));
+            let rpath = self.rpath_below(info, &object.at, &object.rpath);
             let runpath = Dirs::new(&info.runpaths, &object.at, info);
             let library_path = process.library_path.clone();
             for name in &info.needed {
@@ -539,8 +596,9 @@ impl<'a> Search<'a> {
                 };
                 // Known before the next name, as the loader opens the libraries in this order.
                 let child = self.loads.objects.get(&real);
-                let soname = child.and_then(|child| child.soname.as_ref());
-                process.names.extend(soname.map(PathBuf::from));
+                process
+                    .names
+                    .extend(child.and_then(|child| self.own_name(child)));
                 if process.files.insert(file) {
                     let rpath = rpath.clone();
                     queue.push_back(Opened { real, at, rpath });
@@ -570,7 +628,7 @@ impl<'a> Search<'a> {
             .iter()
             .all(|name| resolver::is_bare(&name.to_string_lossy()));
         let tried = |which| self.paths(object, lists, names, bare, which);
-        if let Some(hit) = self.open(tried(Which::Present), names, bare) {
+        if let Some(hit) = self.open(tried(Which::Present), names, bare, process) {
             // Two programs can lead an added library to two files.
             let finds = |e: &DepEdge| {
                 let find = || (e.from.clone(), e.soname.clone(), e.to.clone());
@@ -613,7 +671,10 @@ impl<'a> Search<'a> {
             return Some((to.clone(), staged.clone(), to));
         }
         // --add-file takes no `..` in DST.
-        let tried = || tried(Which::Every).chain(self.defaults(if bare { names } else { &[] }));
+        let tried = || {
+            let defaults = self.defaults(process, if bare { names } else { &[] });
+            tried(Which::Every).chain(defaults)
+        };
         let first = tried().next()?;
         let found = tried().find_map(|at| Some((self.image.plain(&at)?, at)));
         let (dst, at, folders) = match found {
@@ -725,8 +786,12 @@ impl<'a> Search<'a> {
     }
 
     // Where the loader looks for a bare name last.
-    fn defaults<'b>(&'b self, names: &'b [PathBuf]) -> impl Iterator<Item = PathBuf> + 'b {
-        self.join(self.default_dirs.iter().cloned(), names)
+    fn defaults<'b>(
+        &'b self,
+        process: &'b Process,
+        names: &'b [PathBuf],
+    ) -> impl Iterator<Item = PathBuf> + 'b {
+        self.join(process.default_dirs.iter().cloned(), names)
     }
 
     // What the loader opens for one of `names`: at one of `tried`, or for a bare one also through the
@@ -736,6 +801,7 @@ impl<'a> Search<'a> {
         mut tried: impl Iterator<Item = PathBuf>,
         names: &[PathBuf],
         bare: bool,
+        process: &Process,
     ) -> Option<Hit> {
         // A real cache lists a few paths for a name. A crafted one can list any number.
         const MAX: usize = 100;
@@ -762,7 +828,7 @@ impl<'a> Search<'a> {
             .flat_map(|paths| paths.iter().take(MAX))
             .map(|path| PathBuf::from(OsStr::from_bytes(path)))
             .find_map(open(true));
-        hit.or_else(|| self.defaults(names).find_map(open(false)))
+        hit.or_else(|| self.defaults(process, names).find_map(open(false)))
     }
 
     // The packed program opens an `--include` library by its name, after its start.
@@ -788,7 +854,7 @@ impl<'a> Search<'a> {
         let runpath = Dirs::new(&info.runpaths, &program.at, info);
         let lists = (rpath, &*main.library_path, &runpath);
         let tried = || self.paths(&program, lists, &names, true, Which::Present);
-        let hit = self.open(tried(), &names, true);
+        let hit = self.open(tried(), &names, true, main);
         let warning = hit.and_then(|hit| self.other_library(edge, staged, &hit, tried(), main));
         self.warn_of_other(warning, main);
     }
@@ -798,12 +864,12 @@ impl<'a> Search<'a> {
         let Some((of, tail)) = warning else { return };
         match &process.opener {
             None => self.warn(Some(format!("in the image, {of} loads {tail}"))),
-            Some((program, _)) if !self.quiet => self.join_warning(
+            // Never of a quiet walk: that is for musl, or has no `opener`.
+            Some((program, _)) => self.join_warning(
                 format!("in the image, {of}, opened by "),
                 printable(program),
                 format!(", loads {tail}"),
             ),
-            Some(_) => {}
         }
     }
 
@@ -888,7 +954,7 @@ impl<'a> Search<'a> {
     }
 
     // Where the loader searches for a bare name of `object` before the cache: its RPATHs, the
-    // LD_LIBRARY_PATH and its RUNPATH, all in `lists`.
+    // LD_LIBRARY_PATH and its RUNPATH, all in `lists`. For musl, LD_LIBRARY_PATH and then its lists.
     fn search_dirs<'b>(
         &'b self,
         object: &Opened,
@@ -896,13 +962,15 @@ impl<'a> Search<'a> {
         which: Which,
     ) -> impl Iterator<Item = PathBuf> + use<'a, 'b> {
         let info = self.loads.objects.get(&object.real);
-        let has_runpath = info.is_some_and(|info| !info.runpaths.is_empty());
+        let is_musl = self.loads.is_musl;
+        let has_runpath = !is_musl && info.is_some_and(|info| !info.runpaths.is_empty());
+        let env = move |at_first| library_path.iter().filter(move |_| at_first == is_musl);
         let dirs = move |list| self.dirs(list, which);
         let rpath = rpath.iter().filter(move |_| !has_runpath);
-        rpath
-            .flat_map(move |list| dirs(list))
-            .chain(library_path.iter().cloned())
-            .chain(dirs(runpath))
+        let rpath = rpath.flat_map(move |list| dirs(list));
+        let runpath = (!is_musl).then(|| dirs(runpath)).into_iter().flatten();
+        let first = env(true).cloned().chain(rpath);
+        first.chain(env(false).cloned()).chain(runpath)
     }
 
     fn dirs<'b>(&'b self, list: &'b Dirs, which: Which) -> impl Iterator<Item = PathBuf> + 'b {
@@ -927,6 +995,10 @@ impl<'a> Search<'a> {
     // `None` if a file is there that this cannot read. A warning could then be wrong.
     fn cache(&self) -> Option<&Paths<'a>> {
         let index = self.cache.get_or_init(|| {
+            // musl reads none.
+            if self.loads.is_musl {
+                return Some(HashMap::new());
+            }
             let index = read_cache(self.image.dest).and_then(|bytes| match bytes {
                 Some(bytes) => ldcache::index(self.cache_file.get_or_init(|| bytes)),
                 None => Ok(HashMap::new()),
@@ -957,18 +1029,6 @@ fn read_cache(dest: &Path) -> Result<Option<Vec<u8>>> {
         bail!("it is larger than {MAX} bytes");
     }
     Ok(Some(bytes))
-}
-
-// The RPATHs that an object at `at` searches and hands on: its own one before those of `above`. The
-// loader ignores its own one if it has a RUNPATH.
-fn rpath_below<'a>(info: &'a ElfInfo, at: &Path, above: &Rc<[Rc<Dirs<'a>>]>) -> Rc<[Rc<Dirs<'a>>]> {
-    let own = Dirs::new(&info.rpaths, at, info);
-    if own.entries.is_empty() || !info.runpaths.is_empty() {
-        return above.clone();
-    }
-    let above = above.iter().filter(|list| !own.repeats(list)).cloned();
-    let above: Vec<_> = above.collect();
-    std::iter::once(Rc::new(own)).chain(above).collect()
 }
 
 #[cfg(test)]

@@ -4,11 +4,11 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
-    names_of, names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
-    refuse_unless_regular, reroot, started, with_start, DepEdge, ElfInfo, GoblinSource, Hit, Libc,
-    LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot,
-    WalkItem, LOOKUPS_MAX,
+    find_lib, from_build, is_bare, is_host, keep_new, last_list, load_interpreter, loaded_at_start,
+    locate, names_of, names_token, open_dir, open_flags_in, open_in, push_unique,
+    refuse_unless_library, refuse_unless_regular, reroot, started, with_start, DepEdge, ElfInfo,
+    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView,
+    StartFile, Sysroot, WalkItem, LOOKUPS_MAX,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -101,26 +101,38 @@ fn musl_path_file(interp: &OsStr, arch: &str) -> PathBuf {
     path.into()
 }
 
-// The system search path, as image dirs. A missing path file gives musl's defaults. A file that
-// exists and cannot be read as a regular file gives nothing, as musl then searches nothing. A
-// relative entry names a directory under the program's working directory, which cannot be known
-// here, so it is left out.
+// The system search path, as image dirs.
 fn musl_system_dirs(root: &Path, path_file: &Path) -> Vec<PathBuf> {
+    let listed = listed_dirs(root, path_file);
+    crate::verbose::line(|| match &listed {
+        None => format!(
+            "{} does not exist, so musl searches {}",
+            path_file.display(),
+            MUSL_DEFAULT_DIRS.join(", ")
+        ),
+        Some(dirs) => format!(
+            "{} lists the system dirs {}",
+            path_file.display(),
+            dirs_for_display(dirs)
+        ),
+    });
+    or_defaults(listed)
+}
+
+fn or_defaults(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
+    listed.unwrap_or_else(|| MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect())
+}
+
+// The dirs of a path file. `None` if it is missing. A file that exists and cannot be read as a regular
+// file gives nothing, as musl then searches nothing. A relative entry names a directory under the
+// program's working directory, which cannot be known here, so it is left out.
+fn listed_dirs(root: &Path, path_file: &Path) -> Option<Vec<PathBuf>> {
     let host = reroot(root, path_file);
     // Opened inside the root, without waiting on a FIFO, and checked on the open file
     // (TASK-562).
     let opened = open_in(root, &host, true).and_then(|file| Ok((file.metadata()?, file)));
     let entries = match opened {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            crate::verbose::line(|| {
-                format!(
-                    "{} does not exist, so musl searches {}",
-                    path_file.display(),
-                    MUSL_DEFAULT_DIRS.join(", ")
-                )
-            });
-            return MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Ok((meta, mut file)) if meta.is_file() => {
             let mut bytes = Vec::new();
             match std::io::Read::read_to_end(&mut file, &mut bytes) {
@@ -130,15 +142,15 @@ fn musl_system_dirs(root: &Path, path_file: &Path) -> Vec<PathBuf> {
         }
         _ => Vec::new(),
     };
-    let dirs: Vec<PathBuf> = entries.into_iter().filter(|d| d.is_absolute()).collect();
-    crate::verbose::line(|| {
-        format!(
-            "{} lists the system dirs {}",
-            path_file.display(),
-            dirs_for_display(&dirs)
-        )
-    });
-    dirs
+    Some(entries.into_iter().filter(|d| d.is_absolute()).collect())
+}
+
+/// The system search path that musl's loader has for the program `info` in the image at `dest`. Prints
+/// no `--verbose` line.
+pub(crate) fn musl_image_dirs(dest: &Path, info: &ElfInfo) -> Vec<PathBuf> {
+    let arch = info.interpreter.as_deref().and_then(musl_arch);
+    let file = arch.and_then(|arch| Some(musl_path_file(info.loader_calls_itself()?, arch)));
+    or_defaults(file.and_then(|file| listed_dirs(dest, &file)))
 }
 
 // A `DT_NEEDED` name that musl's loader answers itself, with no search: `lib` and then `c.`,
@@ -148,6 +160,15 @@ fn musl_reserved(name: &str) -> bool {
     const RESERVED: [&str; 7] = ["c.", "pthread.", "rt.", "m.", "dl.", "util.", "xnet."];
     name.strip_prefix("lib")
         .is_some_and(|rest| RESERVED.iter().any(|r| rest.starts_with(r)))
+}
+
+/// The lists of which musl reads the last one: every RUNPATH, or every RPATH if the object has none.
+pub(crate) fn musl_lists(obj: &ElfInfo) -> &[String] {
+    if obj.runpaths.is_empty() {
+        &obj.rpaths
+    } else {
+        &obj.runpaths
+    }
 }
 
 // One object's search path, as musl builds it (`fixup_rpath`): RUNPATH when the object has one,
@@ -166,7 +187,7 @@ fn musl_object_dirs(
     root: &Path,
     notes: &mut Vec<String>,
 ) -> OwnPath {
-    let Some(raw) = obj.runpaths.last().or(obj.rpaths.last()) else {
+    let Some(raw) = last_list(musl_lists(obj)).first() else {
         return OwnPath::default();
     };
     if let Some(token) = other_token(raw) {
@@ -677,8 +698,8 @@ fn follows_origin(text: &str) -> bool {
     text.ends_with("$ORIGIN") || text.ends_with("${ORIGIN}")
 }
 
-// The first `$` token of a search path other than `$ORIGIN`.
-fn other_token(raw: &str) -> Option<&str> {
+/// The first `$` token of a search path other than `$ORIGIN`.
+pub(crate) fn other_token(raw: &str) -> Option<&str> {
     let mut tokens = raw.match_indices('$');
     let other = tokens.find(|(at, _)| after_origin(&raw[at + 1..]).is_none());
     other.map(|(at, _)| dollar_token(&raw[at..]))

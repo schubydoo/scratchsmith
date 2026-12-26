@@ -489,7 +489,7 @@ struct Openers<'a> {
     // The packed binary first.
     programs: Vec<Program<'a>>,
     sysroot: &'a Sysroot,
-    // The index of an added glibc library, and how a program that finds all that the library needs opens
+    // The index of an added library, and how a program that finds all that the library needs opens
     // it. Not a program that is a library too.
     complete: RefCell<Vec<(usize, Opening)>>,
     added: &'a [AddFile],
@@ -845,11 +845,11 @@ impl<'a> Openers<'a> {
         kind: Kind,
         accept: impl Fn(resolver::Resolution) -> Result<resolver::Resolution>,
     ) -> Result<resolver::Resolution> {
-        let (packed, added) = self.programs.split_at(1);
+        let (start, added) = self.programs.split_at(1);
         let (first, packed) = if kind == Kind::Library {
-            (packed[0].open(file, self.sysroot), &[][..])
+            (start[0].open(file, self.sysroot), &[][..])
         } else {
-            (resolver::resolve_start(file, self.sysroot, &[]), packed)
+            (resolver::resolve_start(file, self.sysroot, &[]), start)
         };
         let is_complete = first.as_ref().is_ok_and(found_all);
         // A file that starts must start, as before.
@@ -857,9 +857,19 @@ impl<'a> Openers<'a> {
         if kind == Kind::Program || must_start || file.object.info.needed.is_empty() {
             return first;
         }
+        // A `Library` has the packed program's walk.
+        if let (Kind::Library, true, Ok(walk)) = (kind, is_complete, &first) {
+            self.note_complete(i, &start[0], Vec::new(), walk);
+        }
         let others = packed.iter().chain(added).filter(|p| p.added != Some(i));
-        let others = others.filter_map(|p| p.open(file, self.sysroot).ok());
-        let others: Vec<_> = others.filter(found_all).collect();
+        let others = others.filter_map(|p| {
+            let walk = p.open(file, self.sysroot).ok().filter(found_all)?;
+            if p.kind == Kind::Program {
+                self.note_complete(i, p, Vec::new(), &walk);
+            }
+            Some(walk)
+        });
+        let others: Vec<_> = others.collect();
         // A walk with a warning is one that the program can fail to load.
         let usable = others.iter().filter(|walk| walk.arch_warnings.is_empty());
         let mut usable = usable.filter_map(|walk| accept(walk.clone()).ok());

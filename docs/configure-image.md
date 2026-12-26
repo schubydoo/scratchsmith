@@ -283,9 +283,8 @@ program or a library linked with `-z nodlopen`, does not count. In a musl image 
 because musl does not look at the soname.
 
 A `DST` through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, can give the
-image a second copy of a library that it already has. `pack` warns if a program can load both. For musl, it
-does not see this if one copy comes only through a library that another added program opens. Set `DST` to the
-path that the warning gives for it, and open the library there.
+image a second copy of a library that it already has. `pack` warns if a program can load both. Set `DST` to
+the path that the warning gives for it, and open the library there.
 
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:
