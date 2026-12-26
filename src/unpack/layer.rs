@@ -10,7 +10,8 @@ use super::scan::{
 use super::tar_guard::Described;
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir, make_dir_in_root, open_dir_handle, open_dir_in_root,
-    remove_at, stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked, AUFS_DIRS,
+    open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root, Walk, Walked,
+    AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -624,10 +625,10 @@ impl Extraction<'_> {
 }
 
 // Honor one whiteout marker. `stripped` is the marker name minus the `.wh.` prefix, so an
-// opaque marker (`.wh..wh..opq`) arrives as `.wh..opq`. The parent is opened one directory at
-// a time with `dest` as the root, and the deletion runs relative to that open directory. A
-// path is never resolved twice, so a symlink swapped in after the walk (a local user with
-// write access inside `dest`) cannot carry the deletion outside.
+// opaque marker (`.wh..wh..opq`) arrives as `.wh..opq`. The parent is opened with
+// `dest` as the root, and the deletion runs relative to that open directory. A path is never
+// resolved twice, so a symlink swapped in after that (a local user with write access inside
+// `dest`) cannot carry the deletion outside.
 // The setuid/setgid record is updated only where something is deleted, after every early
 // return, so a marker that deletes nothing (one in an absent directory) cannot erase it.
 fn apply_whiteout(
@@ -712,7 +713,7 @@ fn hard_link_in_root<R: Read>(
         dir: src_dir,
         image: src_image,
         ..
-    }) = walk_in_root_at(root, &src_parent, Walk::Strict, None)?
+    }) = open_dir_in_root_at(root, &src_parent, Walk::Strict)?
     else {
         bail!("hard link target {} does not exist", shown_src());
     };
@@ -787,7 +788,7 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
             dir,
             image: resolved,
             ..
-        }) = open_dir_in_root(dest_canon, parent)?
+        }) = open_image_dir(dest_canon, parent)?
         else {
             continue;
         };
@@ -873,7 +874,7 @@ pub(super) fn restore_dir_modes(
             continue;
         };
         let Some(Walked { dir: parent, .. }) =
-            open_dir_in_root(dest_canon, image.parent().unwrap_or(Path::new("/")))?
+            open_image_dir(dest_canon, image.parent().unwrap_or(Path::new("/")))?
         else {
             continue;
         };
