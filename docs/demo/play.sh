@@ -4,13 +4,13 @@
 # that every Linux host has, then shows the size of the image next to Debian's slim
 # image, which has the same program. The sizes come second, so that they show early and
 # are still on the screen in the final frame. `| cat` drops the legend that Docker 29
-# draws on a terminal, which is wider than the window.
+# draws above the table on a terminal.
 #
 # Pacing knobs (seconds): CHAR = per step of STEP characters (each step is a frame of
 # the SVG, so a smaller STEP makes a larger file), PRE = pause after typing before
 # running, POST = pause after the command's output so it can be read. Bump these
-# to slow the cast down; keep record.sh's --idle-time-limit >= POST or the pause
-# is clipped.
+# to slow the cast down; keep record.sh's --idle-time-limit >= POST plus the
+# final 2.5, or the last pause is clipped.
 set -euo pipefail
 
 PROMPT='\033[1;32m$\033[0m '

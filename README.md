@@ -23,7 +23,7 @@ Scratchsmith can also write an SBOM, scan the image for known vulnerabilities, a
   <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packs /usr/bin/id into a FROM scratch image and writes an SBOM. Docker lists 4.77 MB of disk usage for it, and 120 MB for debian:trixie-slim. The image runs as the non-root user 65532, and scratchsmith lint shows the hardening of the program." width="720">
 </p>
 
-The same `id` program, in two images: `debian:trixie-slim` takes 120 MB of disk in Docker, and the packed image 4.77 MB. `--sbom` needs syft.
+The same `id` program, in two images: `debian:trixie-slim` takes 120 MB of disk in Docker 29, and the packed image 4.77 MB. `--sbom` needs syft.
 
 ## Install
 
