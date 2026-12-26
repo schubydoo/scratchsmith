@@ -433,13 +433,13 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .into_iter()
         .map(|p| clean_marker_path(&p))
         .collect::<Result<Vec<_>>>()?;
-    let (headers, sure_to_make) = read_paths_two_ways(dest.canon, &scan, &markers)?;
+    let (headers, sure_to_make, honored) = read_paths_two_ways(dest.canon, &scan, &markers)?;
     for header in headers {
         applied.mark_header(&header)?;
     }
     // The directories above the entries too: 20,000 paths can name 20,000,000 (TASK-844).
     applied.check_room(sure_to_make)?;
-    apply_whiteouts(dest, &markers, applied)?;
+    apply_whiteouts(dest, &honored, applied)?;
 
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
@@ -478,8 +478,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
     Ok(count)
 }
 
-// Honor each whiteout marker of a layer, its paths cleaned.
-fn apply_whiteouts(dest: Dest<'_>, markers: &[PathBuf], applied: &mut Applied) -> Result<()> {
+// Honor the whiteout markers that `read_paths_two_ways` gives.
+fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> Result<()> {
     for path in markers {
         let Some(name) = path.file_name() else {
             continue;
