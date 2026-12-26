@@ -146,8 +146,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   can send the tool to another file. A link that leads nowhere is left out. The copy protects only
   this: the tool still runs as your user, and reads the data of the database.
 - The lookup and the root's `os-release` have
-  [limits](security-changes.md#sysroot-package-lookup-past-its-limit), such as 5 minutes. Past a limit,
-  the lookup or the records fail.
+  [limits](security-changes.md#sysroot-package-lookup-past-its-limit), such as 5 minutes for the lookup. Past a
+  limit, the lookup or the records fail.
 - If `$TMPDIR` is not usable or has too little room for the copy, scratchsmith makes the private
   directory in the first of these that works: the `--no-build` output directory, `/var/tmp`, `/tmp`
   and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
