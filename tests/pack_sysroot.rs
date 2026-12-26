@@ -2040,6 +2040,8 @@ fn a_long_search_path_packs_in_little_memory() {
             .arg(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(args)
             .args([&prog, Path::new("--sysroot"), &root])
+            // The filter for GitHub Actions splits a line this long.
+            .env_remove("GITHUB_ACTIONS")
             .output()
             .unwrap();
         assert_eq!(run.status.code(), Some(0), "{}", text(&run));
