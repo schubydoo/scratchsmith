@@ -66,6 +66,8 @@ pub(super) fn clean_marker_path(path: &Path) -> Result<PathBuf> {
 // comes in the tar and what it is there, since extraction goes in tar order.
 pub(super) struct LayerScan {
     pub(super) markers: Vec<PathBuf>,
+    // How many entries come before each marker in the tar.
+    entries_before: Vec<u32>,
     pub(super) entries: Entries,
     // The names of its PAX global headers after an entry or whiteout, as `global_name` cleans them.
     pub(super) globals: BTreeSet<PathBuf>,
@@ -246,6 +248,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     let mut tar = super::bound_tar_meta(tar, "a layer");
     let described = tar.entry();
     let mut whiteouts = Vec::new();
+    let mut entries_before = Vec::new();
     let mut path_bytes = 0;
     let mut entries = Entries::default();
     let mut globals = BTreeSet::new();
@@ -272,6 +275,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
         }
         if is_marker(&path) {
             whiteouts.push(path);
+            entries_before.push(u32::try_from(entries.len())?);
         } else {
             let rel = entry_rel(&path)?;
             // TASK-863: overlay storage takes this device for the deletion of the file below it.
@@ -318,6 +322,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
     entries.sort();
     Ok(LayerScan {
         markers: whiteouts,
+        entries_before,
         entries,
         globals,
         leading,
@@ -554,18 +559,20 @@ fn global_names_two_ways<'a>(
 //   lower files and another merges them back.
 // - A marker beneath a symlink or file that this layer adds (TASK-347): unpack applied the
 //   marker before the layer's own entries existed.
-// - A marker or entry beneath a symlink that an earlier layer made (TASK-315): unpack followed
-//   it, where a runtime that extracts each layer on its own does not. This reads the path's text
-//   only, so an entry that reaches that link through the layer's own link is refused later, by
-//   the walk that makes its parent (TASK-430).
+// - A marker or entry beneath a symlink that an earlier layer made (TASK-315), unless this layer
+//   replaces the link before it: unpack followed it, where a runtime that extracts each layer on its
+//   own does not. This reads the path's text only, so an entry that reaches that link through the
+//   layer's own link is refused later, by the walk that makes its parent (TASK-430).
 // - A PAX global header whose name a runtime acts on (`global_names_two_ways`). Returned are those
 //   that only get a warning.
-// Also returned is the count of `entries_two_ways`.
+// Also returned are the count of `entries_two_ways` and the markers to honor. The others lie beneath a
+// link or file that this layer replaces before them. They delete nothing, and the link is still there
+// when the markers are honored, so to honor one would delete what the link leads to.
 pub(super) fn read_paths_two_ways<'a>(
     dest: &'a Path,
     scan: &'a LayerScan,
     markers: &'a [PathBuf],
-) -> Result<(Vec<HeaderDir<'a>>, u64)> {
+) -> Result<(Vec<HeaderDir<'a>>, u64, Vec<&'a Path>)> {
     let marker_bytes = |marker: &'a PathBuf| marker.as_os_str().as_bytes();
     // The markers by path, so that each shares the most with the one before it.
     let mut by_path: Vec<usize> = (0..markers.len()).collect();
@@ -584,10 +591,13 @@ pub(super) fn read_paths_two_ways<'a>(
     };
     // The error names the marker that comes first in the tar.
     let mut refused: Option<(usize, anyhow::Error)> = None;
+    let mut honored = vec![true; markers.len()];
     for at in by_path {
         if refused.as_ref().is_none_or(|(first, _)| at < *first) {
-            if let Err(err) = marker_two_ways(&markers[at], &scan.entries, &mut lower) {
-                refused = Some((at, err));
+            let before = scan.entries_before[at];
+            match marker_two_ways(&markers[at], before, &scan.entries, &mut lower) {
+                Ok(deletes) => honored[at] = deletes,
+                Err(err) => refused = Some((at, err)),
             }
         }
     }
@@ -595,15 +605,19 @@ pub(super) fn read_paths_two_ways<'a>(
         return Err(err);
     }
     let dirs = entries_two_ways(&scan.entries, &mut lower)?;
-    Ok((made, dirs))
+    let honored = markers.iter().zip(honored);
+    let honored = honored.filter_map(|(path, honor)| honor.then_some(path.as_path()));
+    Ok((made, dirs, honored.collect()))
 }
 
-// The part of `read_paths_two_ways` for one marker.
+// The part of `read_paths_two_ways` for one marker, with `before` entries before it in the tar. It
+// returns whether the marker can delete anything.
 fn marker_two_ways<'a>(
     marker: &'a Path,
+    before: u32,
     entries: &'a Entries,
     lower: &mut LowerAbove<'a>,
-) -> Result<()> {
+) -> Result<bool> {
     let shown_marker = || shown(marker.display(), SHOWN_MAX);
     let parent = marker.parent().unwrap_or(Path::new(""));
     let name = marker.file_name().map_or(&b""[..], |n| n.as_bytes());
@@ -637,6 +651,7 @@ fn marker_two_ways<'a>(
     let bytes = marker.as_os_str().as_bytes();
     lower.follow(bytes);
     let mut held = entries.all();
+    let mut replaced = false;
     for (depth, end) in ends_above(bytes).enumerate() {
         let part = as_path(&bytes[..end]);
         held.enter(&bytes[..end]);
@@ -648,7 +663,15 @@ fn marker_two_ways<'a>(
                 shown(part.display(), SHOWN_MAX)
             );
         }
-        if lower.at(depth, end) == Lower::Link {
+        if replaced {
+            continue;
+        }
+        // The layer put a directory there, since any other entry was refused above. So nothing of the
+        // layers below lies beneath it.
+        let below = lower.at(depth, end);
+        replaced = matches!(below, Lower::Link | Lower::Other)
+            && held.here().is_some_and(|e| e.first < before);
+        if below == Lower::Link && !replaced {
             bail!(
                 "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
                  which runtimes do not all follow",
@@ -657,7 +680,7 @@ fn marker_two_ways<'a>(
             );
         }
     }
-    Ok(())
+    Ok(!replaced)
 }
 
 // The part of `read_paths_two_ways` for the entries. It returns a number of files and directories

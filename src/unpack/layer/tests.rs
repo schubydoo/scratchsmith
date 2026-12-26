@@ -1525,7 +1525,7 @@ fn the_directories_a_layer_is_sure_to_make_count_before_it_changes_anything() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("low")).unwrap();
         let scan = scan_layer(Cursor::new(&tar)).unwrap();
-        let (_, counted) = read_paths_two_ways(tmp.path(), &scan, &[]).unwrap();
+        let (_, counted, _) = read_paths_two_ways(tmp.path(), &scan, &[]).unwrap();
         assert_eq!(counted, sure, "{first}");
         let near = |left| Applied {
             made: MAX_IMAGE_ENTRIES - left,

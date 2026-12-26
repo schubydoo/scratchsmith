@@ -572,8 +572,8 @@ over the link. Other runtimes follow the link. For example:
 
 These cases are fine or need care:
 
-- An entry is fine there when the same layer replaces that path itself earlier in the tar, such
-  as a directory over the link.
+- An entry or whiteout is fine there when the same layer replaces the link itself earlier in the
+  tar with a directory, as podman writes it. A whiteout there deletes nothing.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a

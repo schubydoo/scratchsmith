@@ -747,6 +747,146 @@ fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath
     assert!(!dest.join("run/app.pid").exists());
 }
 
+// Every path beneath `dir`, sorted, a directory with a `/` at its end and a link with its target.
+fn tree_of(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(next) = open.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let (path, kind) = entry.map(|e| (e.path(), e.file_type().unwrap())).unwrap();
+            let rel = path.strip_prefix(dir).unwrap().display().to_string();
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                found.push(format!("{rel} -> {}", target.display()));
+            } else if kind.is_dir() {
+                found.push(format!("{rel}/"));
+                open.push(path);
+            } else {
+                found.push(rel);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+// TASK-1014: podman writes such a marker for a directory that a build made in place of a link.
+#[test]
+fn a_marker_beneath_a_link_that_the_layer_replaced_before_it_deletes_nothing() {
+    use tar::EntryType::Directory;
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    for (lower_link, layer, want) in [
+        (
+            ("var/run", "/run"),
+            vec![
+                dir("var/run/"),
+                file("var/run/.wh..wh..opq"),
+                file("var/run/f"),
+            ],
+            &["var/", "var/run/", "var/run/f"][..],
+        ),
+        (
+            ("var/run", "../run"),
+            vec![
+                dir("var/"),
+                dir("var/run/"),
+                file("var/run/f"),
+                file("var/run/.wh.old.pid"),
+                file("var/run/.wh.d"),
+            ],
+            &["var/", "var/run/", "var/run/f"],
+        ),
+        // The replaced link is higher up, and the marker names what it led to.
+        (
+            ("var", "/"),
+            vec![
+                dir("var/"),
+                dir("var/run/"),
+                dir("var/run/d/"),
+                file("var/run/d/.wh..wh..opq"),
+                file("var/run/.wh.old.pid"),
+            ],
+            &["var/", "var/run/", "var/run/d/"],
+        ),
+        (
+            ("var/run", "/none"),
+            vec![dir("var/run/"), file("var/run/.wh..wh..opq")],
+            &["var/", "var/run/"],
+        ),
+        // Another marker clears the directory of the link.
+        (
+            ("var/run", "/run"),
+            vec![
+                file("var/.wh..wh..opq"),
+                dir("var/run/"),
+                file("var/run/.wh.old.pid"),
+            ],
+            &["var/", "var/run/"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        let first = tar_entries(&[
+            ("run/old.pid", None, 0o644, ""),
+            ("run/d/x", None, 0o644, ""),
+            (
+                lower_link.0,
+                Some(tar::EntryType::Symlink),
+                0o777,
+                lower_link.1,
+            ),
+        ]);
+        apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
+        let layer = tar_entries(&layer);
+        apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap();
+        let kept = ["run/", "run/d/", "run/d/x", "run/old.pid"];
+        assert_eq!(tree_of(dest), [&kept[..], want].concat(), "{lower_link:?}");
+    }
+}
+
+// A runtime that applies a layer file by file deletes through the link that is still there.
+#[test]
+fn a_marker_before_the_directory_that_replaces_a_lower_symlink_refuses_the_layer() {
+    use tar::EntryType::Directory;
+    for marker in ["var/run/.wh..wh..opq", "var/run/.wh.old.pid"] {
+        assert_refused_beneath_the_link(&tar_entries(&[
+            ("var/", Some(Directory), 0o755, ""),
+            (marker, None, 0o644, ""),
+            ("var/run/", Some(Directory), 0o755, ""),
+        ]));
+    }
+    // One marker after the directory does not let the one before it pass.
+    assert_refused_beneath_the_link(&tar_entries(&[
+        ("var/run/.wh.old.pid", None, 0o644, ""),
+        ("var/run/", Some(Directory), 0o755, ""),
+        ("var/run/.wh..wh..opq", None, 0o644, ""),
+    ]));
+}
+
+// A directory above the link merges, so the marker still goes through the link.
+#[test]
+fn a_marker_beneath_a_lower_symlink_in_a_merged_directory_refuses_the_layer() {
+    assert_refused_beneath_the_link(&tar_entries(&[
+        ("var/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("var/run/.wh..wh..opq", None, 0o644, ""),
+    ]));
+}
+
+// A lower file has nothing beneath it, so a marker there deletes nothing.
+#[test]
+fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
+    let layer = tar_entries(&[
+        ("low/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("low/.wh..wh..opq", None, 0o644, ""),
+        ("low/.wh.g", None, 0o644, ""),
+        ("low/f", None, 0o644, ""),
+    ]);
+    let (tmp, applied) = over_a_lower_tree(&layer);
+    assert_eq!(applied.unwrap(), 2);
+    assert_eq!(tree_of(tmp.path()), ["d/", "d/f", "low/", "low/f"]);
+}
+
 // TASK-817: one runtime refuses a marker that names no file, and another deletes `d` for the first
 // two.
 #[test]

@@ -1909,9 +1909,11 @@ Docker and BuildKit write none of these. A tool that builds a layer without the 
 entry beneath a lower symlink. Put the file at the target of the link, such as `run/app.pid` for
 `var/run/app.pid`. `unpack` has no way around the other cases.
 
-A path beneath a link that the same layer replaces first with a directory still unpacks. A directory over
-a lower directory does not count: it merges with the lower one and keeps a link beneath it. A path through
-a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS directory (below).
+An entry or marker beneath a link that the same layer replaces first with a directory unpacks. podman
+writes such a marker, `.wh..wh..opq`, when a build puts a directory in place of a link or file, and Docker
+can with its `overlay2` storage. From 2.6.0 through 2.7.5, `unpack` refused it. A directory over a lower
+directory does not count: it merges with the lower one and keeps a link beneath it. A path through a
+symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS directory (below).
 
 Through 2.5.0, `unpack` also extracted a marker whose name is not UTF-8 as a file. Now it honors the
 marker, as Docker does.
