@@ -1980,7 +1980,7 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
-    let left = smoke_containers(&tag);
+    let left = smoke_leftovers(std::process::id());
     assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
     assert_eq!(outcome.code, None, "{outcome:?}");
     assert!(!outcome.loader_failed(), "{outcome:?}");
@@ -2006,30 +2006,45 @@ fn a_smoke_run_that_exits_125_asks_docker_whether_the_container_started() {
     cc(&[src.as_os_str(), "-o".as_ref(), built.as_os_str()]);
     let (_own, bin) = own_name(&built);
     let tag = derived_tag(&bin);
+    // TASK-801: a file that is no program, which the kernel refuses to execute.
+    let text = tmp.path().join("text");
+    std::fs::write(&text, "echo hi\n").unwrap();
+    std::fs::set_permissions(&text, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let add = format!("{}:/text", text.display());
     // Docker finds no user of that name in the image, so it makes the container and stops there.
     for (extra, code, warns) in [
         (&[][..], 0, false),
         (&["--user", "nosuchuser"][..], 0, true),
         (&["--entrypoint", "/missing"][..], 1, false),
+        (&["--add-file", &add, "--entrypoint", "/text"][..], 1, false),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--smoke"])
             .args(extra)
             .arg(&bin)
-            .output()
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let pid = out.id();
+        let out = out.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(code), "{extra:?}: {stderr}");
         assert_eq!(stderr.contains("exited 125"), warns, "{extra:?}: {stderr}");
-        let left = smoke_containers(&tag);
-        assert!(left.is_empty(), "{extra:?} left a container: {left:?}");
+        let left = smoke_leftovers(pid);
+        assert!(left.is_empty(), "{extra:?} left {left:?}");
+        // The image that the user asked for stays.
+        assert!(
+            docker_lines(&["images", "-q", &tag]).len() == 1,
+            "{extra:?}"
+        );
     }
 }
 
 // TASK-415. `sleep` as PID 1 ignores the SIGTERM that the CLI forwards, so only the removal ends
 // the container.
 #[test]
-fn a_sigterm_during_a_smoke_run_leaves_no_container() {
+fn a_sigterm_during_a_smoke_run_leaves_no_container_and_no_second_image_name() {
     use std::os::unix::process::ExitStatusExt;
     if !docker_available() {
         skip_required("no Docker daemon");
@@ -2053,7 +2068,8 @@ fn a_sigterm_during_a_smoke_run_leaves_no_container() {
     // The pack ends at its 15 s limit by itself, so this ends too.
     let mut seen = false;
     while !seen && pack.try_wait().unwrap().is_none() {
-        seen = !smoke_containers(&tag).is_empty();
+        // The container and the name of its image.
+        seen = smoke_leftovers(pack.id()).len() == 2;
     }
     let _ = Command::new("kill")
         .args(["-TERM", &pack.id().to_string()])
@@ -2061,23 +2077,147 @@ fn a_sigterm_during_a_smoke_run_leaves_no_container() {
     let status = pack.wait().unwrap();
     assert!(seen, "no smoke container was seen");
     assert_eq!(status.signal(), Some(15), "{status}");
-    let left = smoke_containers(&tag);
-    assert!(left.is_empty(), "a container was left: {left:?}");
+    let left = smoke_leftovers(pack.id());
+    assert!(left.is_empty(), "left {left:?}");
+    assert_eq!(docker_lines(&["images", "-q", &tag]).len(), 1);
 }
 
-// The containers made from the image `tag`. Not by an ancestor filter: the image is reproducible, so
-// that also matches the containers of a parallel run of this test (TASK-568).
-fn smoke_containers(tag: &str) -> Vec<String> {
-    let out = Command::new("docker")
-        .args(["ps", "-a", "--format", "{{.Image}} {{.Names}}"])
-        .output()
+fn docker_lines(args: &[&str]) -> Vec<String> {
+    let out = Command::new("docker").args(args).output().unwrap();
+    assert!(out.status.success(), "docker {args:?} failed: {out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().map(String::from).collect()
+}
+
+// The smoke containers and image names of the scratchsmith process `pid`. The pid is in both names,
+// so a parallel run of this test does not count.
+fn smoke_leftovers(pid: u32) -> Vec<String> {
+    let mut all = docker_lines(&["ps", "-a", "--format", "{{.Names}}"]);
+    all.extend(docker_lines(&[
+        "images",
+        "--format",
+        "{{.Repository}}:{{.Tag}}",
+    ]));
+    let container = format!("scratchsmith-smoke-{pid}-");
+    let image = format!("localhost/scratchsmith-smoke:{pid}-");
+    all.retain(|name| name.starts_with(&container) || name.starts_with(&image));
+    all
+}
+
+// nerdctl does not remove the name of an image that a container uses, so the container goes first.
+#[test]
+fn a_signal_removes_the_smoke_container_before_its_image_name() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let docker = r#"echo "$*" >> "$LOG"
+case "$1" in run) exec sleep 30 ;; rm | rmi) echo removed ;; esac"#;
+    let tools = fake_tools_dir(tmp.path(), &[("docker", docker)]);
+    let log = tmp.path().join("log");
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--smoke"])
+        .arg(bin)
+        .env(
+            "PATH",
+            format!("{}:{}", tools.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("LOG", &log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .unwrap();
-    assert!(out.status.success(), "docker ps failed: {out:?}");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| line.split_once(' ').is_some_and(|(image, _)| image == tag))
-        .map(String::from)
-        .collect()
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+    while !calls().contains("\nrun ") && pack.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = Command::new("kill")
+        .args(["-TERM", &pack.id().to_string()])
+        .status();
+    pack.wait().unwrap();
+    let calls = calls();
+    let after: Vec<&str> = calls.lines().skip(2).collect();
+    assert_eq!(after.len(), 2, "{calls}");
+    assert!(after[0].starts_with("rm -f scratchsmith-smoke-"), "{calls}");
+    assert!(
+        after[1].starts_with("rmi localhost/scratchsmith-smoke:"),
+        "{calls}"
+    );
+}
+
+// A stand-in docker that logs its calls and plays one case, so this test needs no daemon.
+#[test]
+fn a_smoke_run_tells_a_program_that_ran_from_one_that_did_not() {
+    const DOCKER: &str = r#"echo "$*" >> "$LOG"
+started=2026-12-22T09:13:10.379108087Z
+never=0001-01-01T00:00:00Z
+refused="/app: /l.so: version \`F_2' not found (required by /app)"
+case "$1 $CASE" in
+"load load-fails") echo "no space left" >&2; exit 1 ;;
+load*) tar -xOf "$3" manifest.json | tr '[],' '\n\n\n' | grep : | grep packed >> "$LOG"
+       tar -xOf "$3" manifest.json | grep -o 'localhost/[^"]*' >> "$LOG" ;;
+"rmi load-fails") echo "Error response from daemon: No such image: $2" >&2; exit 1 ;;
+"run daemon-gone" | "inspect daemon-gone") echo "failed to connect to the docker API" >&2; exit 1 ;;
+"run never-started") echo "the engine stopped" >&2; exit 1 ;;
+"inspect never-started") echo $never ;;
+"run old-engine") echo "unknown flag: --pull" >&2; exit 125 ;;
+"inspect old-engine") echo "No such container" >&2; exit 1 ;;
+"run no-program") echo "exec /app: exec format error" >&2; exit 255 ;;
+"run other-file") echo "exec /helper: exec format error" >&2; exit 1 ;;
+"run refused") echo "$refused" >&2; head -c 200000 /dev/zero | tr '\0' a >&2; exit 1 ;;
+inspect*) echo $started ;;
+esac"#;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools_dir(tmp.path(), &[("docker", DOCKER)]);
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let log = tmp.path().join("log");
+    for (case, code, says) in [
+        ("ran", 0, None),
+        ("other-file", 0, None),
+        ("daemon-gone", 0, Some("may not have run")),
+        ("old-engine", 0, Some("unknown flag: --pull")),
+        ("never-started", 1, Some("did not start the container")),
+        ("no-program", 1, Some("could not start the binary")),
+        ("refused", 1, Some("the loader refused a library version")),
+        ("load-fails", 1, Some("no space left")),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--smoke", "--entrypoint", "/app"])
+            .arg(bin)
+            .env("PATH", &path)
+            .env("LOG", &log)
+            .env("CASE", case)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
+        if let Some(says) = says {
+            assert!(stderr.contains(says), "{case}: {stderr}");
+        } else {
+            assert!(!stderr.contains("smoke-run"), "{case}: {stderr}");
+        }
+        let calls = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        let last = calls.lines().last().unwrap();
+        let name = last.strip_prefix("rmi ").unwrap();
+        assert!(name.starts_with("localhost/scratchsmith-smoke:"), "{calls}");
+        if case == "load-fails" {
+            assert!(!stderr.contains("did not remove"), "{stderr}");
+            continue;
+        }
+        // One load gave both names. The run and the removal took the second one.
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(lines[0].starts_with("load "), "{calls}");
+        assert!(lines[1].contains(&derived_tag(bin)), "{calls}");
+        assert_eq!(lines[2], name, "{calls}");
+        assert!(lines[3].starts_with("run --pull=never "), "{calls}");
+        assert!(lines[3].ends_with(name), "{calls}");
+    }
 }
 
 // A fake docker logs what it is asked to do, so this test needs no daemon.

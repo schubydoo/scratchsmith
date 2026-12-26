@@ -345,6 +345,38 @@ pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::proce
     Ok(child)
 }
 
+/// `command.output()` for a watched child.
+pub(crate) fn output_watched(command: &mut Command) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn_watched(command)?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let status = loop {
+        if let Some(status) = try_reap(&mut child)? {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 /// `child.try_wait()` for a watched child. The reap runs under the lock, so `send` never
 /// signals the child alone by a pid the kernel has handed on. A group id stays taken while any
 /// member lives, so the group path needs no such guard, but for one short window: a group that
@@ -632,7 +664,8 @@ fn end_by(signal: i32) -> ! {
     remove_dirs();
     drain_relays();
     let commands = at_signal().clone();
-    for command in &commands {
+    // The newest first, as drops run: a smoke run's container goes before its image.
+    for command in commands.iter().rev() {
         run_at_signal(command);
     }
     // SAFETY: plain system calls on a local signal set: restore the default action, unblock the

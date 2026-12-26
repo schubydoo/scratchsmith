@@ -1888,25 +1888,33 @@ pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
 
 fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let mut s = stage_for_image(binary, opts)?;
-    let ((), ms) = timed(|| image::load_into_engine(&s.tree, &s.tag, &s.cfg, opts.runtime))?;
+    let smoke_image = opts.smoke.then(|| smoke::SmokeImage::new(opts.runtime));
+    let smoke_name = smoke_image.as_ref().map(smoke::SmokeImage::name);
+    let ((), ms) =
+        timed(|| image::load_into_engine(&s.tree, &s.tag, smoke_name, &s.cfg, opts.runtime))?;
     s.clock.timings.deliver_ms = Some(ms);
 
     let mut smoked = false;
-    if opts.smoke {
+    if let Some(name) = smoke_name {
         let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
             smoke::smoke_run(
                 opts.runtime,
-                &s.tag,
+                name,
                 platform.as_deref(),
                 &[],
                 SMOKE_TIMEOUT_SECS,
             )
         })?;
         s.clock.timings.smoke_ms = Some(ms);
+        let entrypoint = match s.cfg.entrypoint.first() {
+            Some(first) => first.clone(),
+            None => s.tree.entrypoint.to_string_lossy().into_owned(),
+        };
         let warnings = smoke_verdict(
             &outcome,
             platform.as_deref(),
+            &entrypoint,
             &s.will_not_start,
             opts.runtime,
         )?;
@@ -1920,8 +1928,8 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
-// pass may come with warnings for standard error. One is for an exit code 1 that nerdctl gave no
-// clear answer about. The others are deprecations: an exit code 125 from a container that the
+// pass may come with warnings for standard error. One is for a run that the engine gave no clear
+// answer about, or had not started at the time limit. The others are deprecations: an exit code 125 from a container that the
 // engine does not say has started, or a gap the pack already warned of (`will_not_start`), fails
 // the pack only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an
 // --add-binary file the program never runs leaves a working image, so failing either in a minor
@@ -1929,6 +1937,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
+    entrypoint: &str,
     will_not_start: &[String],
     runtime: image::Runtime,
 ) -> Result<Vec<String>> {
@@ -1943,9 +1952,15 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    if outcome.loader_failed() {
+    if outcome.loader_failed() || outcome.exec_refused(entrypoint) {
+        // Only the end of the messages is quoted, so say what an earlier one was.
+        let why = if outcome.version_refused() {
+            "the image could not start the binary, because the loader refused a library version"
+        } else {
+            "the image could not start the binary"
+        };
         bail!(
-            "smoke-run failed: the image could not start the binary. Its messages:{}",
+            "smoke-run failed: {why}. Its messages:{}",
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
@@ -1969,6 +1984,14 @@ fn smoke_verdict(
         warnings.push(format!(
             "{} does not say whether the smoke-run's container started, so the program may not \
              have run. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    }
+    if outcome.code.is_none() && outcome.engine_says_started == Some(smoke::Started::Never) {
+        warnings.push(format!(
+            "{} had not started the smoke-run's container at the time limit, so the program did \
+             not run. Its messages:{}",
             runtime.binary(),
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
@@ -2457,15 +2480,10 @@ mod tests {
     #[test]
     fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
         // TASK-346 (F27): 125 and a known gap warn until 3.0.
-        let ran = |code, stderr: &str| smoke::SmokeOutcome {
-            code,
-            stdout: String::new(),
-            stderr: stderr.into(),
-            engine_says_started: None,
-        };
+        let ran = smoke::SmokeOutcome::of;
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
-            smoke_verdict(&outcome, None, gaps, runtime).map_err(|e| format!("{e:#}"))
+            smoke_verdict(&outcome, None, "/app", gaps, runtime).map_err(|e| format!("{e:#}"))
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
@@ -2480,6 +2498,21 @@ mod tests {
         assert!(lines[0].contains("exited 125"), "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         assert!(lines[0].contains("Error response from daemon"), "{lines:?}");
+        // The kernel refused the entrypoint.
+        let err = verdict(ran(Some(255), "exec /app: exec format error"), &[]).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        // At the time limit, nothing fails, and only a running container gives no warning.
+        for (says, warning) in [
+            (smoke::Started::Yes, None),
+            (smoke::Started::Never, Some("at the time limit")),
+            (smoke::Started::Unclear, Some("may not have run")),
+        ] {
+            let mut slow = ran(None, "");
+            slow.engine_says_started = Some(says);
+            let lines = verdict(slow, &[]).unwrap();
+            assert_eq!(lines.len(), usize::from(warning.is_some()), "{lines:?}");
+            assert!(warning.is_none_or(|w| lines[0].contains(w)), "{lines:?}");
+        }
         // TASK-746: nerdctl exits 1 for its own failure. A clear answer fails, an unclear one warns.
         let mut never = ran(Some(1), "no users found");
         never.engine_says_started = Some(smoke::Started::Never);

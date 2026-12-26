@@ -220,10 +220,12 @@ that the contract promises.
 [How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
 says what the running tool gets.
 
-### A smoke run that nerdctl ends with exit code 1
+### A smoke run whose container never started
 
-From 2.7.0, a `pack --smoke --runtime nerdctl` run that nerdctl ends with exit code `1` exits `1` if
-nerdctl's messages show that the container never started.
+<a id="a-smoke-run-that-nerdctl-ends-with-exit-code-1"></a>
+`pack --smoke` exits `1` if the engine says that the container never started. nerdctl has this rule from
+2.7.0, docker and podman from 2.7.7. A run that ends with exit code `125`
+[only warns until 3.0](deprecations.md#smoke-exit-125).
 [Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
 
 ## History of the exit codes
@@ -313,7 +315,7 @@ its report. From 2.6.5, such a run exits `1`. This shipped as a fix under the wr
 Up to 2.6.5, `pack --smoke --runtime nerdctl` could print `smoke-run ok` and exit `0` although
 nerdctl never started the container, as with `--user` and a name that the image does not have.
 nerdctl exits `1` for its own failure, and scratchsmith read that as the program's exit code. From
-2.7.0, [the rule above](#a-smoke-run-that-nerdctl-ends-with-exit-code-1) holds, and such a run exits `1`.
+2.7.0, [the rule above](#a-smoke-run-whose-container-never-started) holds, and such a run exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
@@ -327,6 +329,24 @@ This shipped as a fix under the wrong-exit-`0` rule.
 
 In 2.7.1 to 2.7.3, `graph` warned and exited `0` when a FIFO named with `--include` gave more than
 256 MiB or a damaged ELF. From 2.7.4 it exits `1`, as in 2.0.0 to 2.7.0.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.7.6: a smoke run whose program never started
+
+</summary>
+
+Up to 2.7.6, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the program
+never started. From 2.7.7, they exit `1`:
+
+- docker or podman says that the container never started, and its command ended with a code other than `125`
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
+- glibc's loader refused a library version, and more than 64 KiB of other messages followed
+
+This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
@@ -447,8 +467,9 @@ that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGK
 2 seconds.
 
 The container engine's command of a `--smoke` run shares the process group too, and gets the same
-signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
-it with `rm -f` before it ends.
+signals and the same 2 seconds. So does the engine's `load` before such a run. The container belongs to
+the engine, so scratchsmith then removes it with `rm -f`, and the image's second name with `rmi`,
+before it ends.
 
 Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
 `cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
@@ -468,7 +489,8 @@ host's own database, by design: a SIGKILL with no SIGTERM first can leave stale 
 It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
 kill the engine's command of a `--smoke` run, and nothing removes the container. Its name starts
 with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
-`docker rm -f` with that name removes it.
+`docker rm -f` with that name removes it. The image can keep its second name too:
+`docker images localhost/scratchsmith-smoke` finds it, and `docker rmi` with that name and tag removes it.
 
 scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without
 `--init`. There the kernel does not let it end by its own signal. Once a tool or hook has started,

@@ -44,10 +44,8 @@ fn named_pair(kind: &str, s: &str) -> Result<String, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Started {
     Yes,
-    /// Only nerdctl is read this closely.
     Never,
-    /// No clear answer. For docker and podman, also a container that never started: they are
-    /// asked only after a 125, which warns in both cases.
+    /// No clear answer.
     Unclear,
 }
 
@@ -58,11 +56,27 @@ pub struct SmokeOutcome {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// `None`: not asked. Only a 125 is asked about, and with nerdctl also a 1.
+    /// What the whole of the standard error said about library versions. `stderr` is its end.
+    pub(crate) versions: VersionWords,
+    /// `None`: not asked, because the exit code settles it (0, 126 or 127).
     pub engine_says_started: Option<Started>,
 }
 
 impl SmokeOutcome {
+    // A run with this code and all of its standard error, for the tests.
+    #[cfg(test)]
+    pub(crate) fn of(code: Option<i32>, stderr: &str) -> Self {
+        let mut versions = VersionWords::default();
+        versions.look(stderr.as_bytes());
+        Self {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+            versions,
+            engine_says_started: None,
+        }
+    }
+
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
     /// host with no emulator registered for that arch (`binfmt_misc`).
     #[must_use]
@@ -70,6 +84,18 @@ impl SmokeOutcome {
         self.stderr
             .to_ascii_lowercase()
             .contains("exec format error")
+    }
+
+    /// True when the runtime says that the kernel refused to execute `entrypoint`, such as a file
+    /// that is no program. The started program can print the phrase too, about a file of its own,
+    /// so only the runtime's own line counts, and only after a non-zero exit code.
+    #[must_use]
+    pub fn exec_refused(&self, entrypoint: &str) -> bool {
+        self.code.is_some_and(|code| code != 0)
+            && self
+                .stderr
+                .lines()
+                .any(|line| exec_format_line(line.trim_end(), entrypoint))
     }
 
     /// True when the dynamic loader failed to start the binary — a missing library,
@@ -82,7 +108,7 @@ impl SmokeOutcome {
             // musl's loader: a missing library, and a symbol no loaded library defines.
             || self.stderr.contains("Error loading shared library")
             || self.stderr.contains("Error relocating")
-            || version_refused(&self.stderr)
+            || self.version_refused()
             || self.stderr.contains("version lookup error")
             || self.stderr.lines().any(exec_not_found)
     }
@@ -96,24 +122,88 @@ impl SmokeOutcome {
     }
 
     /// The engine says that the container never started, after an exit code that reads as the
-    /// program's own. A 125 is not one: it has its own deprecation (`runtime_failed`).
+    /// program's own. A 125 is not one: it has its own deprecation (`runtime_failed`). Nor is a run
+    /// with no exit code: a slow engine may not have started it yet at the time limit.
     #[must_use]
     pub fn never_started(&self) -> bool {
-        self.code != Some(125) && self.engine_says_started == Some(Started::Never)
+        !matches!(self.code, None | Some(125)) && self.engine_says_started == Some(Started::Never)
+    }
+
+    // glibc's ld.so refusing a binary that needs a newer library version, such as "version
+    // `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary
+    // needs only weakly, it prints "weak version `...' not found (required by ...)" and starts the
+    // program. The names in both are the ELF's own text: one can hold the weak form, or a line
+    // break before it. So the strong form wins, wherever it was. ld.so can print any number of
+    // other lines after a refusal, so with its exit code 1 the message counts wherever it was.
+    // With another code only the kept end counts: a program that started can print the message
+    // about a file of its own, and then much more.
+    pub(crate) fn version_refused(&self) -> bool {
+        let seen = self.versions;
+        (self.code == Some(1) || self.stderr.contains(NOT_FOUND))
+            && seen.not_found
+            && (seen.strong || !seen.weak)
     }
 }
 
-// glibc's ld.so refusing a binary that needs a newer library version, such as "version
-// `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary needs
-// only weakly, it prints "weak version `...' not found (required by ...)" and starts the program.
-// The names in both are the ELF's own text: one can hold the weak form, or a line break before it.
-// So in the kept output the strong form wins. Only the last 64 KiB are kept, and one long name can push
-// the strong form out, so in a full buffer the weak form proves nothing. A refusal with over 64 KiB
-// of other loader lines after it still passes (TASK-776).
-fn version_refused(stderr: &str) -> bool {
-    let cut = stderr.len() >= crate::proc::STDERR_KEPT;
-    stderr.contains("not found (required by")
-        && (cut || stderr.contains(": version `") || !stderr.contains(": weak version `"))
+const NOT_FOUND: &str = "not found (required by";
+const STRONG: &str = ": version `";
+const WEAK: &str = ": weak version `";
+
+/// Which parts of ld.so's version messages a stream held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VersionWords {
+    not_found: bool,
+    strong: bool,
+    weak: bool,
+}
+
+impl VersionWords {
+    pub(crate) fn look(&mut self, bytes: &[u8]) {
+        let has = |word: &str| bytes.windows(word.len()).any(|w| w == word.as_bytes());
+        self.not_found = self.not_found || has(NOT_FOUND);
+        self.strong = self.strong || has(STRONG);
+        self.weak = self.weak || has(WEAK);
+    }
+}
+
+// Passes `pipe` through and looks for the `VersionWords` in all of it.
+struct Watching<R> {
+    pipe: R,
+    seen: VersionWords,
+    // The end of what was read, for a word across two reads.
+    end: Vec<u8>,
+}
+
+impl<R: std::io::Read> std::io::Read for Watching<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.pipe.read(buf)?;
+        self.end.extend_from_slice(&buf[..n]);
+        self.seen.look(&self.end);
+        let done = self.end.len().saturating_sub(NOT_FOUND.len() - 1);
+        self.end.drain(..done);
+        Ok(n)
+    }
+}
+
+// The line of a runtime whose exec of the entrypoint failed with ENOEXEC. runc: `exec /app: exec
+// format error`, which a program can print about another file, so the path must be the entrypoint's.
+// Older runc: `standard_init_linux.go:228: exec user process caused: exec format error`, or with the
+// error in quotes. crun: "exec container process `/app`: Exec format error", inside a line of its own.
+fn exec_format_line(line: &str, entrypoint: &str) -> bool {
+    let runc = line
+        .strip_prefix("exec ")
+        .and_then(|rest| rest.strip_suffix(": exec format error"))
+        // For a bare name, runc prints the file that it found in `$PATH`.
+        .is_some_and(|path| {
+            path == entrypoint
+                || (!entrypoint.contains('/') && path.rsplit('/').next() == Some(entrypoint))
+        });
+    let after = |word: &str| {
+        line.split_once(word)
+            .is_some_and(|(_, rest)| rest.to_ascii_lowercase().contains("exec format error"))
+    };
+    runc || (line.starts_with("standard_init_linux.go:") && after("exec user process caused"))
+        || after(&format!("exec container process `{entrypoint}`: "))
 }
 
 // The runtime's own line for an entrypoint it could not exec, such as runc's
@@ -132,10 +222,11 @@ fn exec_not_found(line: &str) -> bool {
     })
 }
 
-/// Run the packed image once (`<runtime> run <tag> <args>`) under a timeout, so a
+/// Run the packed image once (`<runtime> run <image> <args>`) under a timeout, so a
 /// missing-library or missing-loader failure is caught before the image is trusted.
 /// A timeout is treated as "started" — a long-running entrypoint is not a failure.
 /// The container is removed afterwards, also on an error and when a signal ends scratchsmith.
+/// `image` must be in the engine: it is never pulled.
 ///
 /// # Errors
 ///
@@ -143,14 +234,16 @@ fn exec_not_found(line: &str) -> bool {
 /// the outcome tells.
 pub fn smoke_run(
     runtime: Runtime,
-    tag: &str,
+    image: &str,
     platform: Option<&str>,
     args: &[&str],
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
     let container = Container::new(runtime);
     // Not `--rm`: `started` needs the container.
-    let mut cmd = container.engine(&["run", "--name", &container.name]);
+    // Without `--pull=never`, podman can ask a registry about the image. An engine too old for the
+    // value exits 125, or 1 with nerdctl, which `nerdctl_started` tells apart: both only warn.
+    let mut cmd = container.engine(&["run", "--pull=never", "--name", &container.name]);
     if runtime != Runtime::Nerdctl {
         // `podman rm -f` sends SIGTERM and waits 10 s before SIGKILL, where docker and nerdctl
         // send SIGKILL at once. `docker` can be podman too, by the podman-docker package.
@@ -159,19 +252,25 @@ pub fn smoke_run(
     if let Some(platform) = platform {
         cmd.args(["--platform", platform]);
     }
-    cmd.arg(tag).args(args);
+    cmd.arg(image).args(args);
     let limit = std::time::Duration::from_secs(timeout_secs.into());
     // Signalling the CLI at the limit is not enough: it forwards SIGTERM to the container, and
     // a PID 1 with no handler ignores it, so the CLI waits for good.
-    let stop = || container.stop();
+    // Ask first: after the removal there is no answer.
+    let mut at_limit = None;
+    let stop = || {
+        at_limit = Some(container.started(""));
+        container.stop();
+    };
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
-    // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127
-    // (TASK-746). `loader_failed` takes the last two.
-    // Docker also exits 1 when its daemon does not answer (TASK-762).
-    if outcome.code == Some(125) || (runtime == Runtime::Nerdctl && outcome.code == Some(1)) {
-        outcome.engine_says_started = Some(container.started(&outcome.stderr));
-    }
+    // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127.
+    // `loader_failed` takes the last two. Docker also exits 1 when its daemon does not answer.
+    outcome.engine_says_started = match outcome.code {
+        _ if at_limit.is_some() => at_limit,
+        Some(0 | 126 | 127) => None,
+        _ => Some(container.started(&outcome.stderr)),
+    };
     Ok(outcome)
 }
 
@@ -222,7 +321,7 @@ impl Container {
         ]);
         match run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {}) {
             Ok(got) if nerdctl => nerdctl_started(&got, run_stderr),
-            Ok(got) if got.code == Some(0) && is_start_time(&got.stdout) => Started::Yes,
+            Ok(got) if got.code == Some(0) => start_time(&got.stdout),
             _ => Started::Unclear,
         }
     }
@@ -270,20 +369,80 @@ impl Drop for Container {
     }
 }
 
-// Random, not only the pid: packs in two containers can share an engine and a pid, and `rm -f`
-// must never reach another pack's container.
-fn container_name() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let random = std::hash::RandomState::new().build_hasher().finish();
-    format!("scratchsmith-smoke-{}-{random:016x}", std::process::id())
+/// A second name for the image of one smoke run. Two packs of programs with one name load their
+/// images under one tag, so a run by the tag could test the other pack's image. Made before the
+/// load. The drop removes the name, and so does `AtSignal` when a signal ends scratchsmith. The
+/// engine keeps the image while it has another name, such as the tag.
+pub(crate) struct SmokeImage {
+    runtime: Runtime,
+    name: String,
+    _at_signal: crate::proc::AtSignal,
 }
 
-// Whether `State.StartedAt` is a real time. A container that never started has Go's zero time,
+impl SmokeImage {
+    pub(crate) fn new(runtime: Runtime) -> Self {
+        // `localhost/`, so no engine reads it as a name on Docker Hub.
+        let name = format!("localhost/scratchsmith-smoke:{}", unique());
+        // Never `-f`: podman then also removes containers that use the image.
+        let rmi = [runtime.binary(), "rmi", &name].map(String::from);
+        Self {
+            runtime,
+            _at_signal: crate::proc::AtSignal::new(rmi.into()),
+            name,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for SmokeImage {
+    fn drop(&mut self) {
+        let engine = self.runtime.binary();
+        let mut cmd = Command::new(engine);
+        cmd.args(["rmi", &self.name]);
+        let why = match run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {}) {
+            Ok(got) if got.code == Some(0) => return,
+            Ok(got) => got.stderr,
+            Err(e) => format!("{e:#}"),
+        };
+        // docker and nerdctl, then podman, after a load that failed.
+        let said = why.to_ascii_lowercase();
+        if said.contains("no such image") || said.contains("image not known") {
+            return;
+        }
+        crate::stderr::line(format_args!(
+            "warning: {engine} did not remove the smoke-run's second name for the image. Remove it \
+             with `{engine} rmi {}`. Its messages:{}",
+            self.name,
+            crate::proc::quote_output(why.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    }
+}
+
+fn container_name() -> String {
+    format!("scratchsmith-smoke-{}", unique())
+}
+
+// Random, not only the pid: packs in two containers can share an engine and a pid, and a removal
+// must never reach another pack's container or image.
+fn unique() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    format!("{}-{random:016x}", std::process::id())
+}
+
+// Read docker's or podman's `State.StartedAt`. A container that never started has Go's zero time,
 // `0001-01-01T00:00:00Z` from docker and `0001-01-01 00:00:00 +0000 UTC` from podman.
-fn is_start_time(answer: &str) -> bool {
-    answer.trim().split_once('-').is_some_and(|(year, _)| {
-        year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && year != "0001"
-    })
+fn start_time(answer: &str) -> Started {
+    match answer.trim().split_once('-') {
+        Some(("0001", rest)) if rest.starts_with("01-01") => Started::Never,
+        Some((year, _)) if year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) => {
+            Started::Yes
+        }
+        _ => Started::Unclear,
+    }
 }
 
 // Read nerdctl's answer, `State.Status` and `State.Error`. `Never` fails the pack, so anything
@@ -292,8 +451,11 @@ fn nerdctl_started(got: &SmokeOutcome, run_stderr: &str) -> Started {
     if got.code != Some(0) {
         // `run` made no container, or something else removed it since. nerdctl logs its own
         // failures as fatal, which tells the two apart. That is an inference: a program can print
-        // `level=fatal` too, as one with logrus does (TASK-762).
-        let never = got.stderr.contains("no such object") && run_stderr.contains("level=fatal");
+        // `level=fatal` too, as one with logrus does. An nerdctl too old for `--pull=never` says
+        // nothing about the image.
+        let never = got.stderr.contains("no such object")
+            && run_stderr.contains("level=fatal")
+            && !run_stderr.contains("unknown flag");
         return if never {
             Started::Never
         } else {
@@ -301,7 +463,7 @@ fn nerdctl_started(got: &SmokeOutcome, run_stderr: &str) -> Started {
         };
     }
     match got.stdout.trim().split_once('|') {
-        Some(("exited", _)) => Started::Yes,
+        Some(("exited" | "running", _)) => Started::Yes,
         // `run` records an error only when it fails before the program starts. An empty status
         // alone is no proof: nerdctl also gives it when it fails to read the task.
         Some(("", error)) if !error.is_empty() => Started::Never,
@@ -334,10 +496,13 @@ fn run_bounded(
     // The packed binary writes them, so only their tails are held (TASK-333).
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
-            let bytes = pipe.map_or_else(Vec::new, |pipe| {
-                crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT)
-            });
-            String::from_utf8_lossy(&bytes).into_owned()
+            let mut pipe = Watching {
+                pipe: pipe.unwrap_or_else(|| Box::new(std::io::empty())),
+                seen: VersionWords::default(),
+                end: Vec::new(),
+            };
+            let bytes = crate::proc::read_tail(&mut pipe, crate::proc::STDERR_KEPT);
+            (String::from_utf8_lossy(&bytes).into_owned(), pipe.seen)
         })
     };
     let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
@@ -361,10 +526,13 @@ fn run_bounded(
         }
         None
     };
+    let (stdout, _) = stdout.join().unwrap_or_default();
+    let (stderr, versions) = stderr.join().unwrap_or_default();
     Ok(SmokeOutcome {
         code: status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout,
+        stderr,
+        versions,
         engine_says_started: None,
     })
 }
@@ -374,12 +542,7 @@ mod tests {
     use super::*;
 
     fn outcome(code: Option<i32>, stderr: &str) -> SmokeOutcome {
-        SmokeOutcome {
-            code,
-            stdout: String::new(),
-            stderr: stderr.into(),
-            engine_says_started: None,
-        }
+        SmokeOutcome::of(code, stderr)
     }
 
     #[test]
@@ -448,6 +611,13 @@ mod tests {
         assert!(failed.runtime_failed());
         failed.engine_says_started = Some(Started::Yes);
         assert!(!failed.runtime_failed());
+        failed.engine_says_started = Some(Started::Never);
+        assert!(!failed.never_started(), "a 125 only warns until 3.0");
+        // At the time limit, a slow engine may not have started it yet.
+        failed.code = None;
+        assert!(!failed.never_started());
+        failed.code = Some(1);
+        assert!(failed.never_started());
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
     }
@@ -469,19 +639,89 @@ mod tests {
             let crafted = strong.replace("FOO_3", name);
             assert!(outcome(Some(1), &crafted).loader_failed(), "{crafted}");
         }
-        // A name so long that the kept end of the output starts behind the strong form.
-        let long = strong.replace("FOO_3", &format!("{}: weak version `B", "A".repeat(70_000)));
-        let kept = &long[long.len() - crate::proc::STDERR_KEPT..];
-        assert!(!kept.contains(": version `"));
-        assert!(outcome(Some(1), kept).loader_failed());
-        // One byte less is no full buffer, and a full one with no such message proves nothing.
-        let room = crate::proc::STDERR_KEPT - weak.len();
-        for (fill, failed) in [(room - 1, false), (room, true)] {
-            let stderr = format!("{weak}{}", "x".repeat(fill));
-            assert_eq!(outcome(Some(0), &stderr).loader_failed(), failed, "{fill}");
+    }
+
+    #[test]
+    fn a_refused_version_counts_however_much_output_follows() {
+        // TASK-776. `sh` prints as ld.so does, then more than the kept end holds.
+        let run = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let limit = std::time::Duration::from_secs(30);
+            run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap()
+        };
+        let line = |kind: &str| {
+            format!("echo '/app: /l.so: {kind} `F_3'\\'' not found (required by /app)' >&2; ")
+        };
+        let (strong, weak) = (line("version"), line("weak version"));
+        let much = "head -c 200000 /dev/zero | tr '\\0' a >&2; ";
+        let latin1 = "head -c 25000 /dev/zero | tr '\\0' '\\351' >&2; ";
+        for (script, failed) in [
+            (format!("{strong}{much}exit 1"), true),
+            (format!("{much}{strong}{much}exit 1"), true),
+            // The program started, so the message was about a file of its own.
+            (format!("{strong}{much}exit 0"), false),
+            (format!("{weak}{much}exit 1"), false),
+            (format!("{much}{weak}exit 0"), false),
+            (format!("{weak}{latin1}exit 0"), false),
+        ] {
+            let got = run(&script);
+            assert_eq!(got.loader_failed(), failed, "{script}: {:?}", got.versions);
         }
-        let chatty = "x".repeat(crate::proc::STDERR_KEPT);
-        assert!(!outcome(Some(0), &chatty).loader_failed());
+        // A name so long that the kept end of the output starts behind the strong form.
+        let name = "head -c 70000 /dev/zero | tr '\\0' A >&2; ";
+        let long = format!(
+            "printf '/app: /l.so: version `' >&2; {name}\
+             echo ': weak version `B'\\'' not found (required by /app)' >&2; exit 1"
+        );
+        assert!(run(&long).loader_failed());
+    }
+
+    #[test]
+    fn a_word_across_two_reads_is_seen() {
+        let text = format!("x{STRONG}F' {NOT_FOUND} /app)");
+        for at in 1..text.len() {
+            let (a, b) = text.as_bytes().split_at(at);
+            let mut pipe = Watching {
+                pipe: std::io::Read::chain(a, b),
+                seen: VersionWords::default(),
+                end: Vec::new(),
+            };
+            std::io::copy(&mut pipe, &mut std::io::sink()).unwrap();
+            assert!(pipe.seen.strong && pipe.seen.not_found, "{at}");
+            assert!(!pipe.seen.weak, "{at}");
+        }
+    }
+
+    #[test]
+    fn only_the_runtimes_line_about_the_entrypoint_says_that_the_kernel_refused_it() {
+        // TASK-801. runc (docker, podman and nerdctl), older runc, and crun.
+        for line in [
+            "exec /app: exec format error",
+            "standard_init_linux.go:228: exec user process caused: exec format error",
+            "standard_init_linux.go:211: exec user process caused \"exec format error\"",
+            "Error: crun: exec container process `/app`: Exec format error: OCI runtime error",
+            "{\"msg\":\"exec container process `/app`: Exec format error\",\"level\":\"error\"}",
+        ] {
+            assert!(outcome(Some(255), line).exec_refused("/app"), "{line}");
+            // Such a run has an exit code, and not 0.
+            assert!(!outcome(Some(0), line).exec_refused("/app"), "{line}");
+            assert!(!outcome(None, line).exec_refused("/app"), "{line}");
+        }
+        let found = outcome(Some(255), "exec /usr/bin/app: exec format error");
+        assert!(found.exec_refused("app"));
+        assert!(!found.exec_refused("/app"));
+        // What a program that started prints about another file.
+        for line in [
+            "exec format error",
+            "exec /helper: exec format error",
+            "fork/exec /app: exec format error",
+            "app: exec /app: exec format error",
+            "/app: 1: /helper: Exec format error",
+            "OSError: [Errno 8] Exec format error: '/helper'",
+        ] {
+            assert!(!outcome(Some(1), line).exec_refused("/app"), "{line}");
+        }
     }
 
     #[test]
@@ -490,25 +730,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_start_time_says_that_the_container_started() {
+    fn only_the_zero_time_says_that_the_container_never_started() {
         // TASK-415. What docker 29.10 and podman 5.4 print for a program that ran.
         for ran in [
             "2026-12-22T09:13:10.379108087Z\n",
             "2026-12-22 01:13:17.789920954 -0800 PST\n",
         ] {
-            assert!(is_start_time(ran), "{ran:?}");
+            assert_eq!(start_time(ran), Started::Yes, "{ran:?}");
         }
-        // And for a container that never started, then answers of another shape.
-        for not in [
-            "0001-01-01T00:00:00Z\n",
-            "0001-01-01 00:00:00 +0000 UTC\n",
-            "\n",
-            "",
-            "<no value>\n",
-            "not-a-time\n",
-            "2026\n",
-        ] {
-            assert!(!is_start_time(not), "{not:?}");
+        // And for a container that never started.
+        for never in ["0001-01-01T00:00:00Z\n", "0001-01-01 00:00:00 +0000 UTC\n"] {
+            assert_eq!(start_time(never), Started::Never, "{never:?}");
+        }
+        // Answers of another shape prove nothing.
+        for not in ["\n", "", "<no value>\n", "not-a-time\n", "2026\n"] {
+            assert_eq!(start_time(not), Started::Unclear, "{not:?}");
         }
     }
 
@@ -519,6 +755,15 @@ mod tests {
         let gone = "level=fatal msg=\"1 errors: [no such object scratchsmith-smoke-1-2]\"";
         for (code, stdout, stderr, run_stderr, expected) in [
             (0, "exited|\n", "", "", Started::Yes),
+            (0, "running|\n", "", "", Started::Yes),
+            // An nerdctl too old for `--pull`.
+            (
+                1,
+                "",
+                gone,
+                "level=fatal msg=\"unknown flag: --pull\"",
+                Started::Unclear,
+            ),
             (
                 0,
                 "|failed to create shim task\n",
@@ -647,7 +892,7 @@ mod tests {
             let envs = [("PATH", path), ("FAKE_LOG", log.display().to_string())];
             crate::test_support::rerun("smoke::tests::stops_a_run_at_its_limit", envs).unwrap();
             let calls = std::fs::read_to_string(&log).unwrap();
-            let expected = format!("run\n{}", "rm\n".repeat(removals));
+            let expected = format!("run\ninspect\n{}", "rm\n".repeat(removals));
             assert_eq!(calls, expected, "{says}");
             std::fs::remove_file(&log).unwrap();
         }
@@ -667,12 +912,7 @@ mod tests {
             _ => (EM_AARCH64, "linux/arm64"),
         };
         assert_eq!(smoke_platform(Some(other)).as_deref(), Some(arch));
-        let outcome = |stderr: &str| SmokeOutcome {
-            code: Some(255),
-            stdout: String::new(),
-            stderr: stderr.into(),
-            engine_says_started: None,
-        };
+        let outcome = |stderr: &str| SmokeOutcome::of(Some(255), stderr);
         assert!(outcome("exec /app: exec format error\n").exec_format_failed());
         assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());
     }
