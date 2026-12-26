@@ -2275,7 +2275,8 @@ directory name in the search path and do not use the token:</p>
 <h3 id="a-needed-library-in-a-directory-whose-name-holds-a-colon">A needed library in a directory whose name holds a colon<a class="headerlink" href="#a-needed-library-in-a-directory-whose-name-holds-a-colon" title="Permanent link">&para;</a></h3>
 </summary>
 <p>A library that sits only in such a directory, for example in <code>x:y</code> from <code>RUNPATH</code> <code>$ORIGIN/x:y</code>, is
-missing if <code>ldconfig</code> does not cache it under the needed name. Architecture has
+missing if <code>ldconfig</code> does not cache it under the needed name. A name that <code>ldconfig</code> skips is still
+found, with a warning from <code>pack</code>. Architecture has
 <a href="../architecture/#empty-entries-and-a-directory-whose-name-holds-a-colon">the rules of <code>ldconfig</code></a>.</p>
 </details>
 <h2 id="all-cases">All cases<a class="headerlink" href="#all-cases" title="Permanent link">&para;</a></h2>

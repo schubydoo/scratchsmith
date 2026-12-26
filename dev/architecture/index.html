@@ -1398,14 +1398,21 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li>If the split entries miss, a string that holds <code>:</code> is also tried whole as one directory, before
   the default directories (for an earlier list, after them). The loader finds a <code>DT_NEEDED</code> library
   (one that an ELF lists as needed) there only through the <code>ld.so.cache</code> of the image. So
-  Scratchsmith takes only a library that <code>ldconfig</code> caches under the needed name. An <code>--include</code> file
-  there stages with no such check.</li>
+  Scratchsmith takes only a library that <code>ldconfig</code> caches under the needed name, with one exception
+  <a href="#skipped-by-ldconfig">below</a>. An <code>--include</code> file there stages with no such check.</li>
 </ul>
-<p><code>ldconfig</code> caches a library under the needed name by two rules, and both must hold:</p>
+<p><code>ldconfig</code> looks at each file and link whose name starts with <code>lib</code> or <code>ld-</code> and holds <code>.so</code>, or starts
+with <code>ld.so.</code> or <code>ld64.so.</code>. It skips a name that holds <code>;</code> or ends as a temporary file of prelink, rpm or
+dpkg does, such as <code>.dpkg-new</code>. It caches the library under one of these names:</p>
 <ul>
-<li>The name starts with <code>lib</code> or <code>ld-</code> and holds <code>.so</code>, or starts with <code>ld.so.</code> or <code>ld64.so.</code>.</li>
-<li>The soname of the library, the name that it records for itself, is that name, or is absent.</li>
+<li>its soname, the name that it records for itself</li>
+<li>the file name, if it has no soname</li>
+<li>the name of a link that ends with <code>.so</code>, if the soname starts with that name</li>
 </ul>
+<p>Scratchsmith takes a copy that is cached only through such a link if it finds no other copy. The same
+holds for a copy that is cached by its soname, if a file of that name would not be, such as <code>plugin.so</code>.</p>
+<p><a id="skipped-by-ldconfig"></a>A copy whose name <code>ldconfig</code> skips, such as <code>libfoo.so.dpkg-new</code>, is still
+taken, as before 2.7.7, and <code>pack</code> warns that the loader does not find it.</p>
 </details>
 <details>
 <summary>
@@ -1425,13 +1432,17 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li>Under <code>--sysroot DIR</code>, an entry such as <code>/x/$ORIGIN/lib</code>, read again with the <code>DIR</code> prefix. An
   added program <a href="../configure-image/#add-a-program-with-its-libraries">at the path with the prefix</a> gets only
   this reading, which is that of <code>ld.so</code> there.</li>
+<li>Under <code>--sysroot DIR</code>, an entry that goes on with <code>..</code> from a file, such as <code>/lib/libfoo.so.1/..</code>.
+  Scratchsmith reads it as the folder of that file, only if the program's libraries cannot all be found
+  without it.</li>
 <li>An entry that is expanded twice, so that a <code>$LIB</code>, <code>$PLATFORM</code> or <code>$ORIGIN</code> in the name of the object's
   own directory counts too. <code>ld.so</code> expands an entry once. Scratchsmith searches this reading last.</li>
 </ul>
 <p>The image can load a library found only through such an entry from its <code>ld.so.cache</code>, by the
-<a href="#empty-entries-and-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> rules above</a>. <code>pack</code> prints one
-note on stderr for the entry. The note names any library that the cache does not list, which the
-image then cannot load through it.</p>
+<a href="#empty-entries-and-a-directory-whose-name-holds-a-colon"><code>ldconfig</code> rules above</a>. <code>pack</code> and <code>graph</code>
+print one note on stderr for the entry. For the one with the <code>..</code>, both print a warning, <code>graph</code> in its
+report. The note names any library that the cache does not list, which the image then cannot load through
+it.</p>
 </details>
 <details>
 <summary>
@@ -1456,11 +1467,11 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
 <li>glibc reads it as <code>haswell</code> or <code>xeon_phi</code> on some Intel CPUs. Those copies are optimized builds
   that not every CPU can run, so they never stage. A library missing as <code>x86_64</code> but present under
   such a name gets a hint. A library that ships, where <code>ld.so</code> on such a CPU loads such a copy, gets a
-  note from <code>pack</code> on stderr.</li>
+  note from <code>pack</code> and <code>graph</code> on stderr.</li>
 <li>glibc 2.33 and later also try a <code>glibc-hwcaps/&lt;level&gt;</code> subdirectory of each directory first, such
   as <code>glibc-hwcaps/x86-64-v3</code>, on a CPU that supports that level. Scratchsmith stages the baseline
-  copy, so the image runs on every CPU of its arch. A library that has such a copy gets a note from
-  <code>pack</code> too, and one found only as such a copy gets a hint.</li>
+  copy, so the image runs on every CPU of its arch. A library that has such a copy
+  gets a note too, and one found only as such a copy gets a hint.</li>
 </ul>
 </details>
 <h3 id="stage">Stage<a class="headerlink" href="#stage" title="Permanent link">&para;</a></h3>
@@ -1599,12 +1610,14 @@ other differences in the image.</p>
 <li><strong>RPATH and RUNPATH are one value.</strong> RUNPATH wins when both are set, and either one is
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
-   is dropped whole for that object, and <code>pack</code> prints a note. In a needed name no token expands,
+   is dropped whole for that object, and <code>pack</code> and <code>graph</code> print a note. In a needed name no token expands,
    <code>$ORIGIN</code> included. musl skips an entry that is over 511 bytes with the name of the library.
    Scratchsmith skips one that expands to more than 4096 bytes. It still finds a library through one
    between the two, and warns if no shorter entry leads to it. For <code>$ORIGIN</code>, <code>pack</code> and <code>graph</code> can also search
    <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>, such as <code>/</code>
-   for a program at the top of <code>/</code>, and warn.</li>
+   for a program at the top of <code>/</code>, and warn.
+   If the program's own path is over 511 bytes and its search path holds <code>$ORIGIN</code>, musl skips that
+   whole search path, and <code>pack</code> and <code>graph</code> warn.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
