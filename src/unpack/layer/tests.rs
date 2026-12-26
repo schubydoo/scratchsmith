@@ -1629,6 +1629,28 @@ fn a_path_that_leaves_an_aufs_directory_through_a_link_refuses_the_layer() {
             "a hard link's target",
             vec![link_to("new", ".wh..wh.orph/sub/t", 0o644, 0)],
         ),
+        // These come back to an AUFS directory, but would make directories outside on the way.
+        (
+            "past a new directory",
+            vec![
+                symlink(".wh..wh.plnk/way", "../new/../.wh..wh.orph"),
+                owned(".wh..wh.plnk/way/f", 0o644, 0, 0),
+            ],
+        ),
+        (
+            "past new directories from the root",
+            vec![
+                symlink(".wh..wh.plnk/way", "/x/new/deeper/../../../.wh..wh.plnk"),
+                owned(".wh..wh.plnk/way/f", 0o644, 0, 0),
+            ],
+        ),
+        (
+            "past a new directory in one that exists",
+            vec![
+                symlink(".wh..wh.plnk/way", "../x/new/../../.wh..wh.plnk/d"),
+                owned(".wh..wh.plnk/way/f", 0o644, 0, 0),
+            ],
+        ),
         (
             "through a link outside",
             vec![
@@ -1662,8 +1684,7 @@ fn a_path_that_leaves_an_aufs_directory_through_a_link_refuses_the_layer() {
 }
 
 const LEFT_OUT: &str =
-    "some container runtimes leave out the files under these directories of the \
-                        old AUFS storage, which unpack wrote: ";
+    "some container runtimes leave out whatever lies under these directories of the old AUFS storage: ";
 
 // The shapes that AUFS wrote, a hard-linked symlink and a deleted directory that was still open too.
 #[test]
@@ -1686,9 +1707,11 @@ fn files_left_in_aufs_directories_get_one_warning() {
         root_dir(".wh..wh.orph/5.6/"),
         owned(".wh..wh.orph/5.6/f", 0o644, 0, 0),
         symlink(".wh..wh.orph/5.6/l", "/etc"),
-        // A link that stays inside.
+        // Links that stay inside, or lead from one of these directories into another.
         symlink(".wh..wh.orph/in", "5.6"),
         owned(".wh..wh.orph/in/g", 0o644, 0, 0),
+        symlink(".wh..wh.plnk/over", "../.wh..wh.orph/new"),
+        owned(".wh..wh.plnk/over/h", 0o644, 0, 0),
     ]);
     let both = format!("{LEFT_OUT}\".wh..wh.orph\", \".wh..wh.plnk\"");
     assert_eq!(report_of(vec![layer(), left.clone()]).warnings, [both]);
@@ -1714,6 +1737,13 @@ fn the_warning_about_aufs_directories_is_bounded_and_escaped() {
         report_of(vec![layer]).warnings,
         [format!("{LEFT_OUT}{first}")]
     );
+}
+
+#[test]
+fn a_file_in_the_target_is_no_aufs_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(".wh..wh.aufs"), b"").unwrap();
+    assert_eq!(aufs_warning(tmp.path()), None);
 }
 
 #[test]

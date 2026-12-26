@@ -540,7 +540,7 @@ fn global_names_two_ways<'a>(
 // Refuse a layer whose whiteouts or entries a runtime places another way, before it changes
 // anything. Runtimes disagree here among themselves, so unpack shows no tree for it.
 // - A marker that names no file, `.wh.`, `.wh..` or `.wh...` (TASK-817): one runtime refuses it, and
-//   another deletes the directory that holds it, or the one above.
+//   another deletes a whole directory.
 // - An opaque marker at the image root (TASK-321): unpack cleared every lower layer, which an
 //   overlay runtime keeps.
 // - A marker and an entry for the same path, or beneath it (TASK-330): one runtime deletes the

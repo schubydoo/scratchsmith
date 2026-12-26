@@ -3,6 +3,7 @@
 # path/whiteout string branches.
 ".wh."
 ".wh..wh..opq"
+".wh..wh.plnk/"
 "blobs/sha256/"
 "sha256:"
 "application/vnd.oci.image.layer.v1.tar+gzip"

@@ -160,8 +160,8 @@ fn aufs_warning(dest: &Path) -> Option<String> {
 
 fn aufs_line(names: &str) -> String {
     format!(
-        "some container runtimes leave out the files under these directories of the old AUFS \
-         storage, which unpack wrote: {names}"
+        "some container runtimes leave out whatever lies under these directories of the old AUFS \
+         storage: {names}"
     )
 }
 

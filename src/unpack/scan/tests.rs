@@ -747,8 +747,8 @@ fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath
     assert!(!dest.join("run/app.pid").exists());
 }
 
-// TASK-817: Docker refuses a marker that names no file, and another runtime deletes `d` for the
-// first two.
+// TASK-817: one runtime refuses a marker that names no file, and another deletes `d` for the first
+// two.
 #[test]
 fn a_marker_naming_no_file_refuses_the_layer_before_it_changes_anything() {
     for marker in [
