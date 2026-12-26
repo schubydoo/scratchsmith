@@ -14,10 +14,10 @@ name: Push auth smoke (live GHCR)
 # workflow_dispatch ONLY: a push creates a package in this account's GHCR namespace, so it must
 # never run unattended. It targets a dedicated throwaway package (`<repo>-authtest`) with
 # FIXED tags, kept separate from the real `scratchsmith` package. GITHUB_TOKEN can neither delete
-# a package nor reliably make it private, so the final step self-cleans by deleting the whole
-# throwaway package using a separate PAT secret, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT
-# with delete:packages). Without that secret the cleanup step warns and skips, and the package
-# must be deleted by hand. The `keep_package` input skips cleanup on purpose, so the signed
+# a package nor reliably make it private, so the cleanup job deletes the whole throwaway package
+# using a separate PAT secret, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT with
+# delete:packages). Without that secret the cleanup job warns and skips, and the package must be
+# deleted by hand. The `keep_package` input skips cleanup on purpose, so the signed
 # image stays up for manual `cosign verify` checks; delete it by hand afterwards.
 
 on:
@@ -59,6 +59,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: 1.100.1
+          cache: false # a cache that another run wrote must not reach this job's write tokens
           rustflags: ""
       - name: Build scratchsmith
         run: cargo build --release --bin scratchsmith
@@ -199,7 +200,7 @@ jobs:
       - name: Install Go (for pack go)
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: 1.27.5
           cache: false
       - name: Pack a Go module with pack go, push it to GHCR, sign it, and attest its SBOM
         run: |
@@ -226,11 +227,23 @@ jobs:
             --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer" > /dev/null
           ./target/release/scratchsmith verify "$GO_REF" --sbom \
             --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer"
-      # Delete the throwaway package so it doesn't linger (public) in the namespace. Runs even
-      # if an earlier step failed. GITHUB_TOKEN can't delete packages, so this uses a separate
-      # PAT secret; without it, warn and skip rather than fail the run. `keep_package` skips it.
+      - name: Note the kept package
+        if: always() && inputs.keep_package
+        run: echo "::notice::keep_package is set, so cleanup was skipped. If this run pushed $PUSH_REF or $GO_REF, they stay in GHCR. Delete the package by hand when done."
+
+  # Delete the throwaway package so it doesn't linger (public) in the namespace. Runs even if the
+  # job above failed. GITHUB_TOKEN can't delete packages, so this uses a separate PAT secret;
+  # without it, warn and skip rather than fail the run. `keep_package` skips it. A job of its own,
+  # so that no tool which the job above downloads or builds runs beside that secret.
+  cleanup:
+    name: delete the throwaway package
+    needs: push-ghcr
+    if: always() && !inputs.keep_package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
       - name: Delete the throwaway package
-        if: always() && !inputs.keep_package
         env:
           CLEANUP_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN }}
           PACKAGE: ${{ github.event.repository.name }}-authtest
@@ -246,6 +259,3 @@ jobs:
           else
             echo "::warning::Could not delete '$PACKAGE' (already gone, or the token lacks delete:packages)."
           fi
-      - name: Note the kept package
-        if: always() && inputs.keep_package
-        run: echo "::notice::keep_package is set, so cleanup was skipped. If this run pushed $PUSH_REF or $GO_REF, they stay in GHCR. Delete the package by hand when done."
