@@ -20,13 +20,14 @@ A breaking change to any of these requires a new **major** version. No other sur
   documented access can stop working.
 - **`scratchsmith.toml`**: the config keys and their types, and the accepted values of a key that takes
   a fixed set.
-- **`--format json`**: the field names and types of every report. A new field joins the contract when
-  it ships. A minor release can add a field, so a script must ignore a field that it does not know. A
-  minor release can also add a new value to a field that the docs mark as open to new values. A field
-  gets that mark only in the release that adds the field. For such a field, a script must expect a
-  value that it does not know. A field can also hold what a new accepted value of a flag, a config key
-  or an Action input puts there, such as the name of a new `--fail-on` gate in `violations`. Only a run
-  that uses that value gets it.
+- **`--format json`**: the field names and types of every report. A script must expect three things
+  from a minor release:
+    - **A new field.** Ignore a field that you do not know. A new field joins the contract when it ships.
+    - **A new value in a field that the docs mark as open to new values.** Expect a value that you do not
+      know there. A field gets that mark only in the release that adds the field.
+    - **A value from something new that you use**: a new accepted value of a flag, a config key or an
+      Action input, such as the name of a new `--fail-on` gate in `violations`. Only a run that uses that
+      value gets it.
 - **Hook environment**: the variables that a `[hooks]` command gets beside scratchsmith's own
   environment, and what they hold. [Hooks](docs/ci.md#run-your-own-steps-before-and-after-a-pack) has
   their names. A minor release can add a variable, and its name starts with `SCRATCHSMITH_`.
@@ -105,13 +106,14 @@ A wrong exit `0` is a bug, not a contract. In such a run, an operation that scra
 returned an error. The run dropped that error and exited `0`. A minor or patch can make such a run
 exit `1`. The rule applies only when the run did not deliver what the command line asked for, such
 as its output, image, push or signature. Output that did not reach its reader, a closed pipe
-included, counts as not delivered. It also applies only when nothing told the user. A documented
-tolerance, or one announced by a warning, is behavior, not a dropped error. Examples are a
-best-effort default, a warn-and-continue and a fallback. To make such a run
-fail is a major change. The rule does not cover input that scratchsmith accepted and now refuses.
-That is tightened validation and a major change, or the security exception. It does not cover a
-change between two non-zero codes. Each use needs a `patch` changeset that names the old and the new
-code, and an entry in [History of the exit codes](docs/reference.md#history-of-the-exit-codes).
+included, counts as not delivered. It also applies only when nothing told the user. If the docs say
+that `scratchsmith` goes on after such an error, or a warning says so in the run, that is behavior,
+not a dropped error. Examples are a best-effort default, a warning after which the run goes on, and
+a fallback. To make such a run fail is a major change. The rule does not cover input that
+scratchsmith accepted and now refuses. That is tightened validation and a major change, or the
+security exception. It does not cover a change between two non-zero codes. Each use needs a `patch`
+changeset that names the old and the new code, and an entry in [History of the exit
+codes](docs/reference.md#history-of-the-exit-codes).
 
 ## The deprecation cycle
 
