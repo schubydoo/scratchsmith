@@ -1564,6 +1564,11 @@ row whose version is newer than the one you use now.</strong> From 2.6.3, for ex
 </thead>
 <tbody>
 <tr>
+<td>2.7.6</td>
+<td>In a musl image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">the copies of its libraries that a program in the image leads it to</a>. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
+<td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
 <td>2.7.5</td>
 <td>In a glibc image, a library from <code>--add-binary</code> can bring <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">another copy of a library that it needs</a>, or two copies. So <code>--max-size</code> or <code>--scan-fail-on</code> can give another result</td>
 <td>Check the libraries in the pack report. Then change the limit, or <a href="../check-image/#list-the-findings">handle the finding</a></td>

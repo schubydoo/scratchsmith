@@ -1645,6 +1645,11 @@ the added library needs from the first of these that works:</p>
 </ol>
 <p>If none of them finds every library, the pack fails. <code>pack</code> does not accept a copy that would fail <code>--deny</code> or
 <code>--require</code>, or one at whose path you add another file with <code>--add-file</code> or <code>--add-binary</code>.</p>
+<p>In a musl image, <code>pack</code> takes the libraries that the packed program leads the added library to, and also
+those that an <code>--add-binary</code> program leads it to. It leaves out copies of an <code>--add-binary</code> program that are not
+complete, that bring a warning, or that <code>pack</code> does not accept. If the packed program does not lead the library
+to all that it needs, and all complete copies bring a warning or are not accepted, <code>pack</code> takes those of one
+program, and fails if it does not accept them. If no copies are complete, the pack fails too.</p>
 <p>A library that also names a loader, such as <code>libcap.so.2</code>, can start as a program. So the image also has what
 it needs to start, and the pack fails if a search for the library alone does not find all of that. A
 position-independent program without the flag <code>DF_1_PIE</code> counts as such a library too.</p>

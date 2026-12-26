@@ -1177,7 +1177,9 @@ resolves the libraries by musl's rules, which
 <li><strong>One libc per image.</strong> An <code>--add-binary</code> program or library of the other libc fails the pack.</li>
 <li><strong>Added libraries follow musl's rules.</strong> An <code>--add-binary</code> shared library resolves as the
   packed program sees it when it <code>dlopen</code>s the library, with the program's search path after the
-  library's own.</li>
+  library's own. The image also gets what
+  <a href="../configure-image/#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">an <code>--add-binary</code> program</a>
+  leads the library to.</li>
 <li><strong><code>--ca-certs</code>.</strong> Alpine's OpenSSL and curl read the CA bundle at <code>/etc/ssl/cert.pem</code>, not at
   <code>/etc/ssl/certs/ca-certificates.crt</code>. <code>--ca-certs</code> stages the bundle at the second path and
   <a href="../configure-image/#add-ca-certificates-or-the-time-zone">links the first to it</a>, as Alpine does, so TLS works with
@@ -1248,7 +1250,8 @@ root you keep pinned for your builds. If <code>DIR</code> is not a directory, th
   is a relative path, and <code>graph</code> does not search <code>DIR/-x</code>. For a bare <code>$ORIGIN</code> there, <code>graph</code>
   still searches <code>DIR</code>, which the loader does not. An entry such as <code>/x/$ORIGIN/lib</code> is read the
   same way first, and then with the <code>DIR</code> prefix. The loader does not do that second read. For a musl
-  program, <code>graph</code> warns if no other entry and no default system directory leads to a library found there.</p>
+  program, <code>graph</code> warns if no other entry, no default system directory and no other system directory
+  that the program's libraries come from leads to a library found there.</p>
 </li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>
