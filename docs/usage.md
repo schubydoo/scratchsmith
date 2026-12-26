@@ -26,7 +26,8 @@ What you get:
 - **The libraries.** They come from the host that runs `pack`. Pack on a host whose glibc, libstdc++
   and libgcc_s are as new as the ones that the program was built with. If they are older, the
   container can fail with ``version `GLIBC_2.38' not found``.
-- **The user.** The program runs as user `65532`, not as root.
+- **The user.** The program runs as user `65532`, not as root. If you mount a file, this
+  user must be able to read it.
 - **Not in it.** The image has no shell, no CA certificates and no `/tmp`. Your configuration files
   and plugins are not in it. The table below shows how to add them. Besides the program and its
   libraries, the image has only small system files, such as `/etc/passwd`, and for glibc the modules
@@ -59,7 +60,7 @@ the end is dropped. If no letter or digit is left, `<name>` is `image`.
 | Set the entrypoint, the arguments, the environment or the user | [Image metadata and entrypoint](configure-image.md#image-metadata-and-entrypoint) |
 | Keep the settings in a file | [Configuration](configuration.md) |
 | Pack a service that listens on a port | [Pack a service](configuration.md#pack-a-service) |
-| Make the image smaller (`--strip`, `--upx`), or limit its size | [Make the image smaller](configure-image.md#make-the-image-smaller), [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) |
+| Make the image of a Rust, Go or other program smaller (`--strip`, `--upx`), or limit its size | [Make the image smaller](configure-image.md#make-the-image-smaller), [Limit the size of the image](configure-image.md#limit-the-size-of-the-image) |
 | Load with podman or nerdctl (`--runtime`) | [Load the image into a container engine](#load-the-image-into-a-container-engine) |
 | Write a directory or an archive, with no Docker (`--no-build`, `--oci-archive`) | [Stage a rootfs directory](#stage-a-rootfs-directory-and-build-no-image), [Write an OCI archive](#write-an-oci-archive) |
 | Push and sign (`--push`, `--sign`, `--push-untagged`) | [Push to a registry](#push-to-a-registry), [Sign the pushed image](#sign-the-pushed-image), [Push without a tag](#push-without-a-tag) |
@@ -246,7 +247,7 @@ scratchsmith pack --push ghcr.io/you/app:latest ./app
 ```
 
 The login comes from your Docker configuration. In CI, you can write `config.json` yourself and set
-`DOCKER_CONFIG` to its directory.
+`DOCKER_CONFIG` to its directory, as the [GitLab job](ci.md#gitlab-ci) does.
 
 - With no login for the registry, `--push`, `index` and `verify` go on anonymously.
 - A Docker configuration file that cannot be read or parsed counts as no login, with no warning.
@@ -393,6 +394,10 @@ If you did not build the program:
     not in the image, so set its other variables with `--env`. A program that checks its own file can
     refuse the changed copy.
 
+- **A plugin that you added with `--include` needs the library.** A second `--include` for that library gives
+  the same error. For a glibc program, write the directory of that library into a copy of the program, as
+  above. This works unless the plugin has a `RUNPATH` of its own.
+
 - **You have a root directory with the library.** Pack a glibc program against it, with
   [`--sysroot`](platforms.md#pack-against-a-sysroot).
 
@@ -447,8 +452,8 @@ the file that needs the library, with links followed, and not at the current dir
 2. Check that the token may write. GHCR needs `write:packages`.
 3. If a script writes the Docker configuration, check `DOCKER_CONFIG`, and check that the file is
    valid JSON. A file that `pack` cannot read counts as no login, with no warning.
-4. In a job with no Docker, list the hosts in the login file. This needs `jq`. The GitLab example does not
-   install it, so add it to the `apt-get install` line there:
+4. In a job with no Docker, list the hosts in the login file. This needs `jq`, which the GitLab example
+   does not install.
 
     ```sh
     jq '{auths: (.auths // {} | keys), credsStore, credHelpers}' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"
@@ -461,14 +466,14 @@ the file that needs the library, with links followed, and not at the current dir
 
 5. If you have Docker, test the stored login. Run `docker login <host>` again, with the same `DOCKER_CONFIG` as
    the pack:
-    - It prints `Login Succeeded` and asks for nothing: the login is good. That does not prove that you may
-      push. For that, see step 2.
+    - It prints `Login Succeeded` and asks for nothing: the login is good. That does not prove that you may push.
     - It asks for a user or a password, or prints `cannot perform an interactive login from a non-TTY device`:
       there is no login for that host, or the registry refused it.
 6. For your own registry, run the push with `--verbose`. Look for a line that says `asks for no login at /v2/,
    so the stored login for it is not used`:
     - The line is there: configure the registry to answer `/v2/` with a `WWW-Authenticate` header.
-    - The line is not there: `--verbose` does not say whether `pack` found your login. For other causes, see
+    - The line is not there: check the login with step 4 or 5. If it is good, or if the error names a realm,
+      check that the registry follows the rules in
       [Logins and token servers](reference.md#logins-and-token-servers).
 
 **The scan fails, or finds nothing**
@@ -526,8 +531,9 @@ Read the warnings of the pack:
 The image may have no module for DNS, or the container cannot reach a DNS server.
 
 - Check `--nss`, and the key `nss` in `scratchsmith.toml`. They choose the
-  [modules for name lookups](configure-image.md#trim-the-nss-modules). `--nss files` leaves DNS out. Remove it,
-  or write `--nss files,dns`. If the program looks up users or groups, keep `files`.
+  [modules for name lookups](configure-image.md#trim-the-nss-modules). The value `files` leaves DNS
+  out. Remove it, or write `--nss files,dns`, or `nss = ["files", "dns"]` in the file. If the program looks up
+  users or groups, keep `files`.
 - If you did not set `--nss`, check the host name, and the network and the DNS server of the container. To
   test them without your image, run `docker run --rm busybox nslookup example.com`, with the same
   `--network` and `--dns` options.
@@ -545,9 +551,15 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file, as
-below. If it names no file and the program uses glibc, the loader can show which library it looks for in the
-image:
+A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
+it does not, list the files that the program opens on the host, as in
+[Find what the program opens](configure-image.md#find-what-the-program-opens), and add what the image lacks:
+
+- a library with [`--include`](configure-image.md#add-a-library-loaded-with-dlopen)
+- any other file with [`--add-file`](configure-image.md#add-a-host-file)
+- a `/tmp` with [`--tmp`](configure-image.md#add-a-writable-tmp)
+
+If the program uses glibc, the loader can also show which library it looks for in the image:
 
 ```sh
 docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
@@ -555,14 +567,7 @@ docker run --rm -e LD_DEBUG=libs scratchsmith/app:packed
 
 Look for the last `find library=` before the error. If no `calling init:` line names that library, the
 loader could not load it. It is missing, unless the error gives another reason, such as `undefined symbol`.
-musl has no `LD_DEBUG`.
-
-A library that the program opens by a path has no `find library=` line. To find that one, or another file, list
-what the program opens on the host, as in
-[Find what the program opens](configure-image.md#find-what-the-program-opens). Then add what the image lacks. Add a library with
-[`--include`](configure-image.md#add-a-library-loaded-with-dlopen), and any other file with
-[`--add-file`](configure-image.md#add-a-host-file). If the program needs a `/tmp`, add
-[`--tmp`](configure-image.md#add-a-writable-tmp).
+A library that the program opens by a path has no `find library=` line. musl has no `LD_DEBUG`.
 
 **`--smoke` passed, but the image does not work**
 
@@ -649,7 +654,7 @@ These sections were on this page before.
 - <a id="automate-the-pack"></a>[Automate the pack](ci.md)
 - <a id="pack-again-on-every-change"></a>[Pack again on every change](ci.md#pack-again-on-every-change)
 - <a id="run-your-own-steps-before-and-after-a-pack"></a>[Run your own steps before and after a pack](ci.md#run-your-own-steps-before-and-after-a-pack)
-- <a id="in-ci"></a>[In CI](ci.md#in-ci)
+- <a id="in-ci"></a>[Workflow commands in GitHub Actions](ci.md#in-ci)
 - <a id="the-wait-at-the-end-of-a-run-and-a-lost-last-line"></a>[The wait at the end of a run, and a lost last line](ci.md#the-wait-at-the-end-of-a-run-and-a-lost-last-line)
 - <a id="run-pack-in-a-container-the-toolbox-image"></a>[Run `pack` in a container: the `:toolbox` image](ci.md#run-pack-in-a-container-the-toolbox-image)
 - <a id="registry-certificates-in-the-from-scratch-release-image"></a>[Registry certificates in the `FROM scratch` release image](ci.md#registry-certificates-in-the-from-scratch-release-image)

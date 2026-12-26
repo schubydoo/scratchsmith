@@ -33,7 +33,8 @@ Other sections hold the related rules:
 
 ## Write an SBOM
 
-`--sbom` lists what is in the image. It needs `syft`:
+`--sbom` lists what `syft` finds in the image, such as distribution packages and Go modules. It needs
+`syft`:
 
 ```sh
 scratchsmith pack --sbom ./app
@@ -44,9 +45,12 @@ Without `--sbom-file`, the SBOM goes to `sbom.json` in the directory where you r
 - If `sbom.json` is already there as a normal file, `pack` overwrites it.
 - If it is a symlink, `pack` replaces the link with a new file and prints a warning.
 
+The SBOM can leave out a file that no package owns, such as your own C or Rust program. On a host with no
+dpkg or rpm database, or with `--packages report` or `none`, it names
+[almost none of the libraries](#name-the-packages-behind-the-bundled-files).
+
 The default format is CycloneDX. For SPDX, pass `--sbom-format spdx-json`. If `--symlinks` keeps a link of an
-added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan). To attach the SBOM to a
-pushed image, see [Sign the pushed image](usage.md#sign-the-pushed-image).
+added file, see [Links in the SBOM and the scan](#links-in-the-sbom-and-the-scan).
 
 ## Security gates in CI
 
@@ -74,6 +78,10 @@ To try the gates with no registry, replace the whole `--push ... --sign \` line 
 | [`pack --require`](#gate-on-libraries) | the image does not hold that library |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
+
+The scan gate can pass without a check of the libc, for example on Alpine or with `--packages none`. See
+[What the scan gate can miss](#what-the-scan-gate-can-miss). `no-relro` accepts partial RELRO. To require full
+RELRO, use `--fail-on partial-relro`.
 
 A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so it fails `no-pie` and
 `no-relro`. For it, use only `--fail-on no-nx`.
@@ -165,7 +173,7 @@ scratchsmith step. For the gates alone, leave out the `args` line:
     args: --push ghcr.io/you/app:${{ github.ref_name }} --sign
 ```
 
-- For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`. It fails `no-pie` and `no-relro`.
+- For a Go program built with `CGO_ENABLED=0`, use only `--fail-on no-nx`.
 - The action has no input for `lint` and does not put scratchsmith on the `PATH`, so the job installs it for
   that step.
 - The shell commands of these steps were tested on their own. The whole workflow was not run.
@@ -323,8 +331,7 @@ tools start in the private folder, some other things change:
   pack can exit `1`. Set `SYFT_CONFIG` and `GRYPE_CONFIG`, or put the real programs first in `PATH`.
 - A relative path inside a configuration file that you did not name, such as `log.file` in
   `~/.grype.yaml`, starts at the private folder, which is gone after the run, and the pack can exit
-  `1`. Write an absolute path there, or name the file in the variable. A warning says so if no other
-  warning names a file that is left out.
+  `1`. Write an absolute path there, or name the file in the variable.
 - If the path of the directory where you run `pack` has a `:`, a relative entry in `PATH`, `GOPATH` or
   `SSL_CERT_DIR` does not work. If it has a comma, one in `GRYPE_VEX_DOCUMENTS` needs a mounted `/proc`.
 - If syft starts in `/`, its search for licenses does not find the `vendor` directory where you run

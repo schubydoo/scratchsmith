@@ -307,16 +307,15 @@ names what it refused. Some can hit honest input, such as:
   the latter with `--pax-option`, if a layer below has a file, directory or link of its name, or if
   `/tmp` (or the `$TMPDIR` of the tar run, or a directory above it) is a symlink in a layer below.
 - [rare valid content](security-changes.md#the-layers-that-unpack-applies) in a layer from an unusual tool.
-- a layer that Docker wrote with a path or a link target that holds a newline and is over 100
-  characters or not ASCII, or with a rare set of file capabilities on a path of that length or kind.
-  [That section](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer) says how to
-  get the files.
+- in rare cases, a layer that Docker wrote with a newline in a long or non-ASCII path or link target, or
+  with a rare set of file capabilities on such a path.
+  [Security changes](security-changes.md#a-malformed-repeated-or-empty-pax-record-in-a-layer) has the
+  exact cases, and says how to get the files.
 - in rare cases, [a valid archive](security-changes.md#the-archive-that-unpack-reads), such as one that
   `docker save` wrote from two images for one platform.
 
-Apart from such rare cases, Docker, BuildKit, skopeo and `pack --oci-archive` do not normally write
-such content. So do not run a refused image until you know who built it, or that the cause of the
-refusal is harmless.
+Docker, BuildKit, skopeo and `pack --oci-archive` do not normally write such content. So do not
+run a refused image until you know who built it, or that the cause of the refusal is harmless.
 
 `unpack` also refuses these, with exit `1`:
 
@@ -446,11 +445,10 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 Unpack into a directory that other local users cannot enter. A user who can write in the tree while
 `unpack` runs, for example in an image directory that is open to all, can change what it holds.
 
-`unpack` applies the mode of each directory after the last layer, so a directory without owner
-write permission, such as `/root` in a Fedora image, unpacks for a user who is not root. Until
-then such a directory stays open to its owner, so a failed unpack leaves a tree that its owner
-can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+w` before
-`rm -rf`.
+If the mode of a directory lacks read, write or execute permission for the owner, such as `/root` in a
+Fedora image, `unpack` sets it only after the last layer. So a user who is not root can unpack the image,
+and can remove the tree that a failed unpack leaves. A finished tree keeps the image's modes, so it may
+need `chmod -R u+w` before `rm -rf`.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid

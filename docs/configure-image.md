@@ -26,10 +26,14 @@ command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one c
 The interval, the timeout and the retries are Docker's defaults, and you cannot change them. A
 runtime that reads only the OCI image config ignores the healthcheck.
 
+Write `--user` as two numbers, such as `1000:1000`. They need no entry in the image's `/etc/passwd`. With
+no group, Docker takes the group from that file, or uses `0` (root) if the uid is not in it, as with `1000`. A
+name works only if the file has it. By default, it has `root`, `nonroot` and `nobody`. With `--nss none` or
+`--nss dns`, the image has no such file.
+
 `--user` warns when the image runs as root: `root`, uid `0` in any spelling such as `00`, or an
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
-refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
-`65532`, or leave `user` out. See [Deprecations](deprecations.md#user-empty-uid).
+refuses it. See [Deprecations](deprecations.md#user-empty-uid).
 
 `--workdir` sets the directory in which the program starts. `pack` only writes the path into the
 image. It does not make the directory, so a `--no-build` tree does not have it. If the directory is
@@ -267,20 +271,20 @@ order:
 In a glibc image, `pack` does not count the added library itself as loaded. So if a library that it
 needs also needs it back, a search path must lead to it.
 
-In a glibc image, a program that you add with `--add-binary` can open the library too. If that program
-leads the library to another copy of one that it needs, the image gets both copies. A library that
-also names a loader, such as `libcap.so.2`, can start as a program. So the image has what it needs
-to start, and what it needs when a program opens it. A position-independent program without the flag
-`DF_1_PIE` counts as such a library too.
+In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
+the added library needs from the first of these that works:
 
-If no program in the image leads a glibc library to copies that load and that `pack` accepts, `pack`
-stages what a search for the library alone finds, and warns. `pack` does not accept a copy that would
-fail `--deny` or `--require`, or one at whose path you add another file with `--add-file` or
-`--add-binary`. If another program leads the library to copies that `pack` accepts, it stages those,
-with no warning. If the search for the library alone fails too, `pack` fails, with one exception: if
-the library names no loader, and a program leads it to copies that only lack a needed symbol version,
-`pack` stages those and warns. A library that names a loader must also find all that it needs alone,
-or `pack` fails.
+1. **The copies that a program in the image leads it to**, if they are complete, have the versions that the
+   library needs, and `pack` accepts them. If two programs lead it to different copies, the image gets both.
+2. **What a search for the library alone finds.** `pack` then warns.
+3. **Copies that a program leads it to, but that lack a needed symbol version.** `pack` then warns.
+
+If none of them finds every library, the pack fails. `pack` does not accept a copy that would fail `--deny` or
+`--require`, or one at whose path you add another file with `--add-file` or `--add-binary`.
+
+A library that also names a loader, such as `libcap.so.2`, can start as a program. So the image also has what
+it needs to start, and the pack fails if a search for the library alone does not find all of that. A
+position-independent program without the flag `DF_1_PIE` counts as such a library too.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
 that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
@@ -333,9 +337,13 @@ scratchsmith pack \
   ./app
 ```
 
-- Name each library on its own. `--include` does not take a directory. In `scratchsmith.toml`, the key
+- Name each plugin on its own. `--include` does not take a directory. In `scratchsmith.toml`, the key
   `include` holds the list.
-- The image has the library at the same path as the host. The libraries that it needs come too.
+- The image has the library at the same path as the host. The libraries that it needs come too, so do not name
+  a library that `graph` now shows. If `graph` marks one `(missing)`, see
+  [unresolved dependencies](usage.md#the-pack-fails).
+- Write absolute paths. A relative path does not start at your current directory, and a value with no `/` is a
+  library name. See [the rules](#include-paths).
 - If the program opens the library by a relative path, also set `--workdir` to the directory where that
   path starts.
 - If the library must have another path in the image, use
@@ -356,7 +364,7 @@ runs the program once, with its default arguments. If a library is missing, the 
 `libplugin.so.1: cannot open shared object file` (glibc) or
 `Error loading shared library libplugin.so.1` (musl).
 
-<details markdown="1">
+<details markdown="1" id="include-paths">
 <summary markdown="block">
 
 ### Names, relative paths and `$ORIGIN` in `--include`
@@ -540,8 +548,8 @@ Try these in order, and test the image after each step:
       looks up no users either.
 
 4. **`--upx`** compresses the program, but not its libraries. The program starts more slowly and can
-   break, so check the image with `--smoke`. A scan cannot see all that is in the compressed program, so
-   [some flags do not go with it](#compress-with-upx).
+   break. `--smoke` shows only that it starts, so test its features too. A scan cannot see all that is in the
+   compressed program, so [some flags do not go with it](#compress-with-upx).
 
 For a dynamic program that looks up host names, all steps together are:
 
@@ -549,8 +557,8 @@ For a dynamic program that looks up host names, all steps together are:
 scratchsmith pack --strip --upx --smoke ./app
 ```
 
-If it looks up no host names, add `--nss files`. If it looks up no users either, add `--nss none` instead. For
-a static program, leave out `--nss`.
+If it looks up no host names, add the `--nss` value of step 3. If you do not know, keep the default. For a
+static program, leave out `--nss`.
 
 Four small release builds, as the bytes that `pack` reports:
 
@@ -561,11 +569,10 @@ Four small release builds, as the bytes that `pack` reports:
 | Go with cgo, an HTTP client | 10,647,206 | 7,958,392 | 4,594,988 |
 | The same Go program, static | 8,266,220 | 5,597,976 | 2,266,088 |
 
-In the two dynamic rows, `--nss files` saves 74,176 bytes more, or `--nss none` 88,512. Use them only for a
-program that looks up no host names. An HTTP client normally needs DNS.
+In the two dynamic rows, `--nss files` saves 74,176 bytes more, or `--nss none` 88,512.
 
-These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. A static program has no NSS
-modules, so `--nss` saves nothing there. In the small dynamic Rust program, most of what is left is glibc.
+These are from x86_64 Debian 13 with glibc 2.41, Rust 1.101 and Go 1.24.4. In the small
+dynamic Rust program, most of what is left is glibc.
 
 To stop an image from growing, [limit its size](#limit-the-size-of-the-image).
 

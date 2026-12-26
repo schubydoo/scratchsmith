@@ -59,6 +59,9 @@ the same between releases. Four of its rules matter for a script:
 - `tag`, `archive`, `pushed`, `staged_dir`: where the image went. The one for the sink you used
   is set and the others are null: the loaded image tag, the `--oci-archive` path, the `--push`
   reference, or the `--no-build` directory.
+  `pushed` holds the reference as you gave it, or with
+  [`--push-untagged`](usage.md#push-without-a-tag) the one with the digest. After a push with a tag, only
+  `signed` has the digest, so it needs `--sign`.
 - `entrypoint`: the packed binary's real path in the image, after symlinks
   (`/usr/local/bin/<name>` for a program from a source). It does not change with `--entrypoint` or
   `--init`.
@@ -540,7 +543,8 @@ certificates, so scratchsmith does not use the built-in ones there.
 
 </summary>
 
-Read this only if you run your own registry, or if a login fails.
+Read this only if you run your own registry, or if an error names a realm or a token server. For a
+`401` or `403`, start with [Troubleshooting](usage.md#the-pack-fails).
 
 A realm is the token server that a registry names for logins. A login stored as an identity
 token (`identitytoken` in the Docker config) is exchanged for an access token at that realm. A

@@ -42,12 +42,14 @@ docker run --rm scratchsmith/id:packed
 
 `pack` loads the image `scratchsmith/id:packed` into Docker. The container prints a line that starts with `uid=65532(nonroot)`, the non-root user of the image. Without Docker, read [Pack without a daemon](#pack-without-a-daemon).
 
-To pack your own program, give its path. Four things to know first:
+To pack your own program, give its path. When you run the image, the words after the image name are arguments for your program. Four things to know first:
 
 1. Pack a compiled program, not a script. To see which one you have, run `file` on it.
-2. If the program runs on this host, you can normally pack it here. The libraries in the image come from this host, so pack on a Linux release that is not older than the one that built the program.
+2. If the program runs on this host, you can normally pack it here. The libraries in the image come from this host.
 3. The image has no CA certificates. Add `--ca-certs` if the program uses HTTPS.
-4. For [your own Go code](docs/pack-go.md#pack-your-own-go-code), run `go build` and pack the file. `pack go` is for a published module.
+4. For your own code, build the program first and pack the file, such as `target/release/app` for Rust. For Go, see [Pack your own Go code](docs/pack-go.md#pack-your-own-go-code). `pack go` is for a published module.
+
+For a smaller image, see [Make the image smaller](docs/configure-image.md#make-the-image-smaller).
 
 If something fails, look up the message in [Troubleshooting](docs/usage.md#troubleshooting).
 
@@ -108,7 +110,7 @@ On GitHub, the [GitHub Action](docs/github-action.md) installs scratchsmith and 
 
 ### More recipes
 
-[Usage](docs/usage.md#find-your-task) has a table of tasks, such as files and certificates, the user, an SBOM, a scan, a size limit and a signature.
+[Usage](docs/usage.md#find-your-task) has a table of tasks, such as files and certificates, the user, a smaller image, an SBOM, a scan and a signature.
 
 ## What works today
 

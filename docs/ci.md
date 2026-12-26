@@ -94,8 +94,8 @@ from another repository or a child pipeline. On your own GitLab server, push wit
 
 ### Jenkins and others
 
-This script does all steps in a shell on Linux. It signs with your own key, because `--sign` needs an
-identity token that many systems do not give to a job:
+This script does all steps in a shell on Linux. It signs with your own key. Without a key, `--sign`
+needs an identity token that many systems do not give to a job:
 
 ```sh
 set -eu
@@ -131,11 +131,22 @@ crane tag "$image" "$TAG"
   first two with `apt-get install -y jq cosign`. `crane` adds the tag in the registry. Debian has no package
   for the program, so take it from the
   [releases of go-containerregistry](https://github.com/google/go-containerregistry/releases).
-- In Jenkins, `withCredentials` gives the job the user, the password and the key file. Your build then also
-  sees them. If it runs code that you do not trust, build in an earlier step, outside `withCredentials`, and
-  remove the `make` line here.
-- By default, cosign records the signature in Sigstore's public log. See
-  [Sign with your own key](#sign-with-your-own-key).
+- In Jenkins, save the script as a file, such as `ci/pack.sh`. Set the first four variables in the job, and
+  give the script the four secrets with `withCredentials`:
+
+    ```groovy
+    withCredentials([
+      usernamePassword(credentialsId: 'registry', usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_PASSWORD'),
+      file(credentialsId: 'cosign-key', variable: 'SIGNING_KEY'),
+      string(credentialsId: 'cosign-password', variable: 'COSIGN_PASSWORD')
+    ]) {
+      sh 'sh ci/pack.sh'
+    }
+    ```
+
+    Your build also sees these secrets. If it runs code that you do not trust, build in an earlier step,
+    outside `withCredentials`, and remove the `make` line of the script.
+- By default, cosign records the signature in Sigstore's public log.
 - For Docker Hub, set `REGISTRY=https://index.docker.io/v1/` and `IMAGE=docker.io/you/app`. cosign and
   crane look for the login under that address.
 - To push with no signature, replace the last four lines with
@@ -147,19 +158,30 @@ Jenkins job and no push to Docker Hub was tested.
 
 ### Sign with your own key
 
-Install `cosign`, `jq` and `crane` in the job, and give it your key file. Push with no tag, sign the digest
-that the report names, and then add the tag:
+Install `cosign` in the job. Name the key file in `COSIGN_KEY`, put its password in `COSIGN_PASSWORD`, and add
+`--sign`:
 
 ```sh
-scratchsmith pack --push registry.example.com/you/app --push-untagged --format json ./app > report.json
-image=$(jq -r .pushed report.json)
-cosign sign --yes --key cosign.key "$image"
-crane tag "$image" v1.0.0
+COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0.0 --sign ./app
 ```
 
-cosign reads the password of the key from `COSIGN_PASSWORD`. By default, it also records the
-signature in Sigstore's public log. [Push without a tag](usage.md#push-without-a-tag) says what the push
-and the signature add to the repository.
+In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. Protect
+both, so that only protected branches and tags get them. Every command of the job sees them, so do not build
+code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older `install.sh` also reads
+`COSIGN_KEY` and can refuse a good release.
+
+With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
+add it only after the signature, use `jq` and [`crane`](#jenkins-and-others):
+
+```sh
+COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app --push-untagged --sign --format json ./app > report.json
+crane tag "$(jq -r .signed report.json)" v1.0.0
+```
+
+The GitLab variables and this last form were not tested.
+
+By default, cosign also records the signature in Sigstore's public log. [Push without a
+tag](usage.md#push-without-a-tag) says what the push and the signature add to the repository.
 
 Check this signature with `cosign verify --key cosign.pub`. `scratchsmith verify` does not take a key.
 It checks only a signature that carries an identity.
@@ -257,18 +279,16 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 
 - **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
   environment and the variables in the [table below](#the-variables-that-a-hook-gets).
-- **Output.** A hook reads no input. Its output goes to standard error, so standard output stays
-  the report, and `--format json` stays one JSON value. Scratchsmith prints each command on
-  standard error before it runs. In GitHub Actions, a workflow command in hook output does
-  nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)). Pass a secret to
-  a hook in an environment variable, not in its command, since scratchsmith prints the command
-  before the hook can mask anything. In GitHub Actions, scratchsmith writes out its own earlier
-  lines on standard error before it starts a hook, and `timeout-secs` does not count that wait.
-  It also writes out the whole output of a hook before it goes on, however slow the reader is. A
-  process that the hook leaves running can keep that output open. It then delays the pack by 5
-  seconds after the hook, or by up to 10 if it writes in that time. If it writes later, it can
-  delay the pack once more, at the end or before an archive on the same stream. To avoid this,
-  send that process's output to a file.
+- **Output.** A hook reads no input. Its output goes to standard error, so standard output stays the report,
+  and `--format json` stays one JSON value.
+- **Secrets.** Pass a secret to a hook in an environment variable, not in its command. Scratchsmith prints each
+  command on standard error before it runs, so the hook cannot mask it in time.
+- **In GitHub Actions.** A workflow command in hook output does nothing, except a line that starts with
+  `::add-mask::` (see [Workflow commands](#in-ci)). Scratchsmith writes out its own earlier lines before it
+  starts a hook, and the whole output of the hook before it goes on, however slow the reader is.
+  `timeout-secs` does not count the first wait. A process that the hook leaves running can keep that output
+  open. It then delays the pack by 5 to 10 seconds after the hook and, if it writes later, once more at the end
+  or before an archive on the same stream. To avoid this, send the output of that process to a file.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past its
   limit is killed with every process in its process group. A process that left the group, as with
   `setsid`, runs on. A signal to scratchsmith, such as Ctrl-C, acts on a hook as on
@@ -298,10 +318,9 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   `packages` key names `report`. The text report leaves `report` out unless you name it.
 - A later minor release can add a variable. Its name starts with `SCRATCHSMITH_`.
 
-## In CI
+<a id="in-ci"></a>
 
-To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
-see [GitHub Action](github-action.md).
+## Workflow commands in GitHub Actions
 
 A workflow command is a line, such as `::error::`, that the GitHub Actions runner acts on. When
 `GITHUB_ACTIONS` is `true`, as on every GitHub Actions runner, scratchsmith rewrites the
@@ -318,10 +337,8 @@ same text. So a JSON parser sees the same values. An OCI archive at `/dev/stdout
 [An archive on a stream in GitHub Actions](#an-archive-on-a-stream-in-github-actions) explains.
 
 In a hook's output, on standard output or standard error, a line that starts with
-`::add-mask::` (in lowercase), after any leading whitespace, passes through unchanged. So a hook
-that masks a secret still keeps it out of the job log. Every other workflow command, such as
-`::group::` and `::notice::`, is rewritten. So a hook that folds its log or annotates the job no
-longer does.
+`::add-mask::` (in lowercase), after any leading whitespace, passes through unchanged.
+Every other workflow command, such as `::group::` and `::notice::`, is rewritten.
 
 scratchsmith's own output, and that of the other programs it runs, keeps no command,
 `::add-mask::` included. A mask hides its value inside any text. Without this rule, a name that
@@ -371,8 +388,8 @@ silent since an earlier wait, such as the one after its hook, there is no second
 </summary>
 
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
-commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
-through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
+commands (see [Workflow commands in GitHub Actions](#in-ci)). An archive at a path that opens the filter's
+own pipe does not go through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
 `/dev/stderr` and `/dev/fd/1`.
 
 Another path can lead to the real stream too, such as `/dev/fd/3` after `3>&1`. An archive there

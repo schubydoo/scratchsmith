@@ -161,15 +161,14 @@ lists them.
 
 ### With `scratchsmith verify`
 
-`scratchsmith verify` runs both checks below with cosign, which must be installed. Only cosign
+`scratchsmith verify` checks the signature with cosign, which must be installed. Only cosign
 [2.6.3 or newer](#verifying-releases) finds a signature that cosign 3 made. The command takes cosign's
 names for the identity and issuer flags:
 
 ```sh
 scratchsmith verify ghcr.io/you/app@sha256:... \
   --certificate-identity-regexp '^https://github\.com/you/app/\.github/workflows/release\.yml@' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --sbom
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 - **Identity:** give exactly one of `--certificate-identity` (an exact value) and
@@ -183,9 +182,9 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **A pattern with `|`:** each alternative matches only
   [at the start of the identity](security-changes.md#an-identity-pattern-with-an-alternative-that-is-not-anchored).
   The `$` closes only the alternative where it stands. So write `^(a|b)$`.
-- **`--sbom`:** also checks the SBOM attestation, of the type that `--sbom-format` names
-  (`cyclonedx-json` by default, the same values as `pack`). Leave it out for an image signed
-  with no SBOM, or for an index.
+- **`--sbom`:** add it if you signed with `--sbom --sign`, with the same `--sbom-format` if you set one
+  (`cyclonedx-json` is the default). It also checks the SBOM attestation, so it fails for an image
+  signed with no SBOM. It is refused for an index.
 - **A tag:** verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.
 - **An attestation alone** [does not pass](security-changes.md#an-image-with-an-attestation-and-no-signature),
