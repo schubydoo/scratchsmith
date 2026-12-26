@@ -1471,7 +1471,8 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
 <li>glibc 2.33 and later also try a <code>glibc-hwcaps/&lt;level&gt;</code> subdirectory of each directory first, such
   as <code>glibc-hwcaps/x86-64-v3</code>, on a CPU that supports that level. Scratchsmith stages the baseline
   copy, so the image runs on every CPU of its arch. A library that has such a copy
-  gets a note too, and one found only as such a copy gets a hint.</li>
+  gets a note too. One found only as such a copy fails the pack, with a hint, because the image would
+  not start on an older CPU.</li>
 </ul>
 </details>
 <h3 id="stage">Stage<a class="headerlink" href="#stage" title="Permanent link">&para;</a></h3>

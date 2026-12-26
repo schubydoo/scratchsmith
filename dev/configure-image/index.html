@@ -1639,6 +1639,15 @@ order:</p>
 link in the image, <code>pack</code> makes it. <code>pack</code> warns if another file is at the path of the link. glibc
 knows the added library by its soname. For any other name, and always for musl, a search path must lead
 back to it.</p>
+<p>An added library can need another one that no search finds. In a glibc image, the pack still works if another
+<code>--add-binary</code> library has that soname, or loads such a library, with the versions that are needed. <code>pack</code>
+then warns that a program can open the first one only after the other. The pack fails if <code>pack</code> finds no such
+order, as when each of the two needs the other one first. A file that <code>dlopen</code> refuses, such as a static
+program or a library linked with <code>-z nodlopen</code>, does not count. In a musl image the pack always fails,
+because musl does not look at the soname.</p>
+<p>A <code>DST</code> through a linked directory, such as <code>/lib</code> on a host where that leads to <code>/usr/lib</code>, can give the
+image a second copy of a library that it already has. <code>pack</code> warns if a program can load both. Set <code>DST</code> to
+the path that the warning gives for it, and open the library there.</p>
 <p>In a glibc image, an <code>--add-binary</code> program can open the library too. There, <code>pack</code> takes the libraries that
 the added library needs from the first of these that works:</p>
 <ol>
@@ -1647,8 +1656,9 @@ the added library needs from the first of these that works:</p>
 <li><strong>What a search for the library alone finds.</strong> <code>pack</code> then warns.</li>
 <li><strong>Copies that a program leads it to, but that lack a needed symbol version.</strong> <code>pack</code> then warns.</li>
 </ol>
-<p>If none of them finds every library, the pack fails. <code>pack</code> does not accept a copy that would fail <code>--deny</code> or
-<code>--require</code>, or one at whose path you add another file with <code>--add-file</code> or <code>--add-binary</code>.</p>
+<p>If none of them finds every library, and no other added library brings what is missing, the pack fails.
+<code>pack</code> does not accept a copy that would fail <code>--deny</code> or <code>--require</code>, or one at whose path you add another
+file with <code>--add-file</code> or <code>--add-binary</code>.</p>
 <p>In a musl image, <code>pack</code> takes the libraries that the packed program leads the added library to, and also
 those that an <code>--add-binary</code> program leads it to. It leaves out copies of an <code>--add-binary</code> program that are not
 complete, that bring a warning, or that <code>pack</code> does not accept. If the packed program does not lead the library

@@ -2011,8 +2011,9 @@ loader refuses the program.</p>
 library need. It reads four kinds: <code>GLIBC_</code>, <code>GLIBCXX_</code> and <code>CXXABI_</code> (both of libstdc++), and <code>GCC_</code>
 (of libgcc_s). When the library in the image does not define a needed version, <code>pack</code> prints one
 warning for each object and each kind, with the highest missing version. If the image holds two copies
-of a library, <code>pack</code> checks each object against the copy that the loader gives it. A version that is
-needed only weakly does not count, because the program starts without it.</p>
+of a library, <code>pack</code> checks each object against the copy that it found for that object. The loader in the
+image can take another one, and <code>pack</code> then warns if it can tell. A version that is needed only weakly
+does not count, because the program starts without it.</p>
 </details>
 <p><strong><code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code> (musl), but the pack
 succeeded</strong></p>
