@@ -975,41 +975,83 @@ fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
         }
         assert!(!out.join("home").exists(), "{host_path}");
     }
+}
 
-    // An added link or file on the way to that path: the default goes on without the records.
-    fake_tools(&base, &[("syft", FAKE_SYFT)]);
+// An added link or file where the records of a root need a directory. If the root keeps its database at
+// another path than this host's rpm does, the default goes on without the records, as 2.7.6 did, which
+// found no database there. With the database at the host's path, the pack fails, as before.
+#[test]
+fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some(bin) = small_program(&base) else {
+        skip_required("no program to pack");
+        return;
+    };
+    let rpm = fake_rpm(&base);
+    rpm.answer(RPM_IN_ROOT);
+    // For a root, the call starts with `--root`.
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    let grype = r#"echo '{"matches":[]}'"#;
+    fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
     std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
     std::fs::write(base.join("file"), "x").unwrap();
-    for (i, (kind, at)) in ["link", "file"]
-        .into_iter()
-        .flat_map(|kind| ["/var", "/var/lib", "/var/lib/rpm"].map(|at| (kind, at)))
-        .enumerate()
-    {
-        let packed = |name: &str, extra: &[&str]| {
-            rpm.command()
-                .env("FAKE_DB", "/home/me/.rpmdb")
-                // Where `--sbom` writes its file.
-                .current_dir(&base)
-                .args(["pack", "--no-build", "--symlinks", "preserve", "--add-file"])
-                .arg(format!("{}:{at}", base.join(kind).display()))
-                .args(extra)
-                .arg("--sbom")
-                .args([Path::new("--sysroot"), &root, Path::new("-o")])
-                .args([&base.join(format!("{name}{i}")), &bin])
-                .output()
-                .unwrap()
-        };
-        let default = packed("default", &[]);
-        let stderr = String::from_utf8_lossy(&default.stderr);
-        assert!(default.status.success(), "{kind} {at}: {stderr}");
-        let report = String::from_utf8_lossy(&default.stdout);
-        let warned = report.contains("the SBOM and the scan see no package records");
-        assert!(warned && report.contains(at), "{kind} {at}: {report}");
-        let explicit = packed("explicit", &["--packages", "sbom"]);
-        let stderr = String::from_utf8_lossy(&explicit.stderr);
-        assert_eq!(explicit.status.code(), Some(1), "{kind} {at}: {stderr}");
-        let way_out = stderr.contains("Remove sbom from --packages");
-        assert!(way_out, "{kind} {at}: {stderr}");
+    let (old, new) = ("var/lib/rpm", "usr/lib/sysimage/rpm");
+    for dir in [old, new] {
+        let root = base.join(dir.replace('/', "-"));
+        rpm_root(&bin, &root, &[]);
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("rpmdb.sqlite"), "x").unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    }
+    let packed = |host_path: &str, db: &str, kind: &str, at: &str, flags: &[&str]| {
+        let out = tempfile::tempdir_in(&base).unwrap();
+        rpm.command()
+            .env("FAKE_DB", host_path)
+            // Where `--sbom` writes its file.
+            .current_dir(&base)
+            .args(["pack", "--no-build", "--symlinks", "preserve", "--add-file"])
+            .arg(format!("{}:{at}", base.join(kind).display()))
+            .args(flags)
+            .arg("--sysroot")
+            .arg(base.join(db.replace('/', "-")))
+            .args([Path::new("-o"), &out.path().join("out"), &bin])
+            .output()
+            .unwrap()
+    };
+    let home = "/home/me/.rpmdb";
+    let host_new = "/usr/lib/sysimage/rpm";
+    for kind in ["link", "file"] {
+        for (host_path, at) in [
+            (home, "/var"),
+            (home, "/var/lib"),
+            (home, "/var/lib/rpm"),
+            (host_new, "/usr/lib/sysimage"),
+            (host_new, "/usr/lib/sysimage/rpm"),
+        ] {
+            for flags in [&["--sbom"][..], &["--scan-fail-on", "low"]] {
+                let default = packed(host_path, old, kind, at, flags);
+                let stderr = String::from_utf8_lossy(&default.stderr);
+                assert!(default.status.success(), "{kind} {at} {flags:?}: {stderr}");
+                let report = String::from_utf8_lossy(&default.stdout);
+                let warned = report.contains("the SBOM and the scan see no package records");
+                assert!(warned && report.contains(at), "{kind} {at}: {report}");
+            }
+            for output in ["sbom", "image"] {
+                let flags = ["--sbom", "--packages", output];
+                let explicit = packed(host_path, old, kind, at, &flags);
+                let stderr = String::from_utf8_lossy(&explicit.stderr);
+                assert_eq!(explicit.status.code(), Some(1), "{kind} {at}: {stderr}");
+                let way_out = format!("Remove {output} from --packages");
+                assert!(stderr.contains(&way_out), "{kind} {at}: {stderr}");
+            }
+        }
+        let at = "/usr/lib/sysimage";
+        let as_before = packed(host_new, new, kind, at, &["--sbom"]);
+        let stderr = String::from_utf8_lossy(&as_before.stderr);
+        assert_eq!(as_before.status.code(), Some(1), "{kind}: {stderr}");
+        assert!(stderr.contains(at), "{kind}: {stderr}");
     }
 }
 

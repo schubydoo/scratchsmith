@@ -508,6 +508,8 @@ The records depend on the package manager of the build host, or of the root with
   `sbom` or `image` that you set then fails the pack, and the error says which output to
   remove. The default `sbom` leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.
+- A link or a file in place of a parent directory of the rpm records also fails the default. Only for a
+  `--sysroot` root whose database is at another path than this host's `rpm` uses does it give that warning.
 
 </details>
 

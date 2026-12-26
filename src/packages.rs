@@ -164,6 +164,8 @@ pub struct Owners {
     pub unasked: Vec<String>,
     /// What the answers of rpm or dpkg-query leave out, each a warning.
     pub missed: Vec<String>,
+    // `Database::elsewhere`.
+    elsewhere: bool,
     records: Records,
 }
 
@@ -208,6 +210,9 @@ pub struct Database {
     copy: Result<Option<db_copy::DbCopy>, String>,
     // For a private copy. A database that comes from anywhere can keep a tool busy for good.
     deadline: Option<Deadline>,
+    // The root keeps it at another path than this host's rpm does. Through 2.7.6, such a root had no
+    // records, so a pack of it must not fail because the default selection cannot place them.
+    elsewhere: bool,
     /// What is wrong with a database that rpm still answers for.
     pub warning: Option<String>,
 }
@@ -235,6 +240,7 @@ impl Database {
             manager,
             copy,
             deadline,
+            elsewhere: false,
             warning: None,
         }
     }
@@ -287,6 +293,7 @@ fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
     use crate::rpm::Contents;
     let dir = rpm_dir_in(root)?;
     let mut db = Database::open(Manager::Rpm, root, &dir, spare);
+    db.elsewhere = crate::rpm::db_dir_in(root).is_some_and(|host_path| host_path != dir);
     let Ok(tools) = db.source() else {
         return Some(db);
     };
@@ -416,6 +423,7 @@ pub fn owners(
         manager,
         copy: Ok(None),
         deadline: None,
+        elsewhere: false,
         warning: None,
     };
     owners_in(&host, Path::new("/"), files, conventions, want_records)
@@ -456,6 +464,7 @@ pub fn owners_in(
                 packages: found.packages,
                 unasked: Vec::new(),
                 missed: found.missed,
+                elsewhere: db.elsewhere,
                 records: Records::Rpm(headers),
             };
             match found.headers {
@@ -679,6 +688,7 @@ fn dpkg_owners(
         packages,
         unasked,
         missed: left_out(&refused, &rowless),
+        elsewhere: false,
         records: Records::Dpkg(records),
     })
 }
@@ -1214,14 +1224,16 @@ pub fn stage_records_in(
             // A scanner looks for the database of a root only where distributions keep it. The path
             // of this host's rpm can be in the user's home, as on Ubuntu.
             let known = RPM_DB_DIRS.map(|dir| rootfs.join(dir));
-            let db_dir = if crate::resolver::is_host(root) || known.contains(&db_dir) {
+            let as_on_host = crate::resolver::is_host(root) || known.contains(&db_dir);
+            let db_dir = if as_on_host {
                 db_dir
             } else {
-                let dir = rootfs.join(RPM_DB_DIRS[0]);
-                // The user did not choose this path, so what a file there blocks is only the records.
-                dirs_free(rootfs, &dir).map_err(skipped)?;
-                dir
+                rootfs.join(RPM_DB_DIRS[0])
             };
+            // 2.7.6 wrote nothing at this path, so a file there blocks only the records.
+            if owners.elsewhere || !as_on_host {
+                dirs_free(rootfs, &db_dir).map_err(skipped)?;
+            }
             create_dirs(rootfs, &db_dir, &mut staged.dirs)?;
             for (name, bytes) in files {
                 let path = db_dir.join(name);
