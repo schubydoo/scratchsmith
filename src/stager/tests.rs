@@ -1203,10 +1203,11 @@ fn the_loader_is_staged_before_the_libraries() {
 fn musl_res(src: &Path, system_dirs: &[&str]) -> Resolution {
     let loader = make_file(&src.join("lib/ld-musl-x86_64.so.1"), b"MUSL");
     let mut res = with_interp("/lib/ld-musl-x86_64.so.1", &loader);
-    res.musl = Some(MuslSearch {
+    res.musl = Some(crate::resolver::MuslSearch {
         path_file: PathBuf::from("/etc/ld-musl-x86_64.path"),
         system_dirs: system_dirs.iter().map(PathBuf::from).collect(),
         links: Vec::new(),
+        other_path_files: Vec::new(),
     });
     res
 }

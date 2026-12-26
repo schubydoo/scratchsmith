@@ -354,8 +354,8 @@ crafted file.
 
 Now `pack` makes these links itself, only next to the library, and `ldconfig` makes none. Before that,
 `pack` reads the soname of every ELF staged so far as each version of `ldconfig` does, refuses one with
-a `..` part, and exits `1`. A file that `--add-file` or `--add-binary` names comes later, so it gets no
-check, no link and no entry in the loader's cache. A build can also write such a soname with no harm
+a `..` part, and exits `1`. A file that only `--add-file` or `--add-binary` brings comes later, so it
+gets no check, no link and no entry in the loader's cache. A build can also write such a soname with no harm
 meant, when it passes the output path of the library, such as `../lib/libx.so`, to the linker as the
 soname. `pack` cannot tell it from the attack. A soname that holds `/` with no `..` part, such as
 `/opt/lib/libx.so.1`, still packs, and gets no link. The error names the file and its soname. It shows

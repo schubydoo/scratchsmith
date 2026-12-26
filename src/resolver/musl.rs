@@ -38,6 +38,31 @@ pub struct MuslSearch {
     /// file in a directory the image would not have. musl reads no cache, so the stager
     /// links each path to the staged file.
     pub links: Vec<(PathBuf, PathBuf)>,
+    /// `path_file` and `system_dirs` of each added program that gives the loader another name in memory.
+    pub other_path_files: Vec<(PathBuf, Vec<PathBuf>)>,
+}
+
+impl MuslSearch {
+    /// Each path file that a program of the image makes the loader read, with its directories.
+    pub(crate) fn path_files(&self) -> impl Iterator<Item = (&Path, &[PathBuf])> {
+        let others = self.other_path_files.iter();
+        let others = others.map(|(file, dirs)| (file.as_path(), dirs.as_slice()));
+        std::iter::once((self.path_file.as_path(), self.system_dirs.as_slice())).chain(others)
+    }
+
+    // The directories for `path_file`.
+    pub(super) fn dirs_of(&mut self, path_file: PathBuf) -> &mut Vec<PathBuf> {
+        if path_file == self.path_file {
+            return &mut self.system_dirs;
+        }
+        let others = &mut self.other_path_files;
+        let known = others.iter().position(|(file, _)| *file == path_file);
+        let at = known.unwrap_or_else(|| {
+            others.push((path_file, Vec::new()));
+            others.len() - 1
+        });
+        &mut others[at].1
+    }
 }
 
 /// The entries of a musl search path file, such as `/etc/ld-musl-x86_64.path`, in order. musl
@@ -973,6 +998,7 @@ pub(super) fn resolve_musl(
         path_file,
         system_dirs: Vec::new(),
         links: Vec::new(),
+        other_path_files: Vec::new(),
     };
 
     let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source, false)?

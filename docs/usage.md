@@ -523,8 +523,8 @@ Read the warnings of the pack:
 
 - If one says that the loader opens a path from the working directory, set the `--workdir` that it
   names.
-- If one says that a file will not start or cannot start, that a program cannot open a file, or that
-  the loader can fail to load a library, do what that warning says.
+- If one says that a file will not start or cannot start, that a program cannot open a file, that
+  the loader can fail to load a library, or that the loader can load both files, do what that warning says.
 - Otherwise the program probably opens the library while it runs. See
   [Add a library loaded with dlopen](configure-image.md#add-a-library-loaded-with-dlopen).
 
@@ -553,7 +553,8 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-If `pack` warned that a program loads another library than the one it found, the warning names the fix.
+If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
+the warning names the fix.
 
 A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in
