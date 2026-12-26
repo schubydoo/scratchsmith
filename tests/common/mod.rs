@@ -78,6 +78,24 @@ pub fn small_program(dir: &Path) -> Option<PathBuf> {
     Some(bin)
 }
 
+/// A minimal static x86-64 ELF: an ELF header and nothing else, so no `PT_INTERP` and no
+/// `DT_NEEDED`.
+pub fn tiny_static_elf() -> Vec<u8> {
+    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+    b.resize(16, 0);
+    b.extend(2u16.to_le_bytes()); // ET_EXEC
+    b.extend(62u16.to_le_bytes()); // EM_X86_64
+    b.extend(1u32.to_le_bytes());
+    for _ in 0..3 {
+        b.extend(0u64.to_le_bytes()); // e_entry, e_phoff, e_shoff
+    }
+    b.extend(0u32.to_le_bytes());
+    for half in [64u16, 56, 0, 64, 0, 0] {
+        b.extend(half.to_le_bytes());
+    }
+    b
+}
+
 /// `small_fixture_str` and its loader (`PT_INTERP`), when it is a dynamic glibc program.
 ///
 /// On a musl host such as Alpine the fixture is musl busybox, so a test that needs a glibc pack
