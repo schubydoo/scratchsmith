@@ -3240,7 +3240,8 @@ fn walk_from(
 // What a file under a `--sysroot` root may lead to outside it. The root is untrusted. So a library whose
 // real file is under it, found through a link outside, takes a file outside the root only from a folder
 // that the program, or a library whose real file is outside, searches or names in a needed path. The
-// folder of a relative `--include` path counts too, because the user names it.
+// folder of an `--include` path that is relative or starts with `$ORIGIN/` counts too, because the user
+// names it.
 #[derive(Clone, Default)]
 struct Outside {
     // Those folders, by their real path.

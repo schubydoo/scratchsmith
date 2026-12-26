@@ -75,6 +75,7 @@ The command then prints one line on standard error for each decision, each start
   more than 4,096 bytes
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
+- with `--sysroot`: that a file outside the root is not taken, or that a name is searched again
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
