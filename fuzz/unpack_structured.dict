@@ -28,7 +28,7 @@
 # `Extra` entries as the input holds them: a 1 for one more, then `what`, `at`, `to` and `how`.
 # A file in an AUFS directory, and a hard link to it.
 "\x01\x00\x23\x00\x00\x01\x03\x01\x00\x00"
-# The same with another mode for the link, and with a second AUFS name for the file.
+# The same with another mode for the link, and with a second link to the file, by the name of the first.
 "\x01\x00\x23\x00\x00\x01\x03\x01\x00\x10"
 "\x01\x00\x23\x00\x00\x01\x03\x01\x00\x00\x01\x03\x02\x01\x01"
 # A link to the folder beside the output, relative and absolute, and a file beneath it.
