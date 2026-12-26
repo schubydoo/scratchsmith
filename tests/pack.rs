@@ -858,8 +858,11 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
         "warning: a library that {linked} loads needs it back from {real}. Another file or link is in \
          the way of that path"
     );
-    let (_, _, said) = tree.pack_with(&[], &["--add-binary", &linked, "--add-file", &no_dir]);
-    assert!(said.contains(&blocked), "{said}");
+    for file in [&no_dir, &dangling] {
+        let args = [&mode[..], &["--add-file", file]].concat();
+        let (_, _, said) = tree.pack_with(&[], &args);
+        assert!(said.contains(&blocked), "{said}");
+    }
     tree.build_cycle("plugins/plugin.so", "", &[], &back);
     // With a DT_SONAME the loader does not look there.
     tree.build_cycle("plugins/plugin.so", "", &["-Wl,-soname,plugin.so"], &back);
@@ -873,6 +876,93 @@ fn an_added_library_is_found_again_at_each_path_that_leads_back_to_it() {
     std::os::unix::fs::symlink("plugin-1.so", &real).unwrap();
     tree.build_opener("plugins/plugin-1.so", &[]);
     assert_eq!(tree.opens_as_on_the_host(&["--add-binary", &versioned]), "");
+}
+
+// TASK-1015. A program can open one library after another only if glibc's `dlopen` takes both, in the
+// versions that are needed.
+#[test]
+fn an_added_library_packs_after_another_one_only_if_a_program_can_open_both() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tree = PluginTree::new();
+    let shared = ["-shared", "-fPIC", "-Wl,--allow-shlib-undefined"];
+    let named = "-Wl,-soname,libssone.so";
+    let library = |name: &str, code: &str, more: &[&str]| {
+        tree.build(name, code, &[&shared[..], more].concat());
+        tree.at(name)
+    };
+    let code = "int ssone(void) { return 1; }";
+    let needs = "int ssone(void); int ssuser(void) { return ssone(); }";
+    let first = library("one.so", code, &[named]);
+    let user = library("user.so", needs, &[&first]);
+    let host = "#include <dlfcn.h>\n#include <stdio.h>\n\
+                int main(int c, char **v) { for (int i = 1; i < c; i++)\n\
+                if (!dlopen(v[i], RTLD_NOW)) { puts(dlerror()); return 9; }\n\
+                return 0; }";
+    tree.build("app", host, &["-ldl"]);
+    // Whether the pack works, what must be open first, and whether glibc opens the files in `order`.
+    let check = |added: &[&str], after: Option<&str>, order: &[&str]| {
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let _ = std::fs::remove_dir_all(tree.at("rootfs"));
+        pack.args(["pack", "-n", "-o", &tree.at("rootfs")]);
+        for name in added {
+            pack.args(["--add-binary", name]);
+        }
+        let out = run(pack.arg(tree.at("app")));
+        let said = text(&out);
+        let host = run(Command::new(tree.at("app")).args(order));
+        assert_eq!(host.status.success(), after.is_some(), "{}", text(&host));
+        assert_eq!(out.status.code(), Some(after.is_none().into()), "{said}");
+        let only = after.map(|after| format!("can open it only after {after}, which brings"));
+        let only = only.unwrap_or("unresolved dependencies: ".into());
+        assert!(said.contains(&only), "{said}");
+    };
+    check(&[&first, &user], Some(&first), &[&first, &user]);
+    // A static program with a DT_SONAME, and a library that must not be opened.
+    let no_open = "-Wl,-z,nodlopen";
+    let program = ["-pie", "-fPIE", "-nostdlib", "-Wl,--no-dynamic-linker"];
+    let start = format!("{code} void _start(void) {{}}");
+    tree.build("static", &start, &[&program[..], &[named]].concat());
+    let program = tree.at("static");
+    check(&[&program, &user], None, &[&program, &user]);
+    let closed = library("closed.so", code, &[named, no_open]);
+    check(&[&closed, &user], None, &[&closed, &user]);
+    // glibc does not take such a library as one that an opened library needs either.
+    let shut = library("deps/libssone.so", code, &[named, no_open]);
+    let by = library("by.so", needs, &[&shut, &tree.rpath("deps")]);
+    check(&[&by, &user], None, &[&by, &user]);
+    // Nor as the one that waits.
+    let waits = library("waits.so", needs, &[&first, no_open]);
+    check(&[&first, &waits], None, &[&first, &waits]);
+
+    // Two libraries of one name.
+    let versioned = |name: &str, version: &str, more: &[&str]| {
+        let map = tree.at(&format!("{name}.map"));
+        std::fs::write(&map, format!("{version} {{ global: ssone; }};")).unwrap();
+        let map = format!("-Wl,--version-script,{map}");
+        library(name, code, &[&[named, &map], more].concat())
+    };
+    let deep = library("deep/libssdeep.so", "", &["-Wl,-soname,libssdeep.so"]);
+    for family in ["GLIBCXX", "SSLIB"] {
+        let old = versioned(
+            "old.so",
+            &format!("{family}_1.0"),
+            &[&deep, &tree.rpath("deep")],
+        );
+        let new = versioned("new.so", &format!("{family}_9.9"), &[]);
+        let user = library("user.so", needs, &[&new]);
+        check(&[&old, &new, &user], Some(&new), &[&new, &user]);
+        check(&[&user, &new, &old], Some(&new), &[&new, &user]);
+        check(&[&old, &user], None, &[&old, &user]);
+        // `old.so` also brings `libssdeep.so`. Opened first, it takes the name of `new.so`.
+        let both = library("both.so", needs, &[&new, &deep]);
+        let after = format!("{new} and {old}");
+        check(&[&old, &new, &both], Some(&after), &[&new, &old, &both]);
+        let both = library("both.so", needs, &[&deep, &new]);
+        check(&[&old, &new, &both], None, &[&old, &new, &both]);
+    }
 }
 
 // The search finds the added library in `own`, and the DST names it through a link, as `/lib` can be one.
@@ -899,7 +989,7 @@ fn an_added_library_named_through_a_directory_link_is_the_one_that_another_needs
     let app = tree.at("app");
     let twice = format!(
         "warning: the image has {lib} a second time at {needed}, which leads to the same file on the \
-         host. So {app} can load both copies, if it opens {needed}. For one copy, set the DST to {lib}, \
+         host. So {app} can load both copies, by opening {needed}. For one copy, set the DST to {lib}, \
          and open the library there\n"
     );
     let warned = |args: &[&str]| tree.opens_as_on_the_host(args).trim_end().to_owned();

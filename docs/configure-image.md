@@ -277,11 +277,12 @@ back to it.
 
 An added library can need another one that no search finds. In a glibc image, the pack still works if another
 `--add-binary` library has that soname, or loads such a library. `pack` then warns that a program can open the
-first one only after the other. In a musl image the pack fails, because musl does not look at the soname.
+first one only after the other. If each of the two needs the other one first, the pack fails. In a musl image
+the pack always fails, because musl does not look at the soname.
 
 A `DST` through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, can give the
 image a second copy of a library that it already has. `pack` warns if a program can load both. Set `DST` to
-the path that the warning names, and open the library there.
+the path that the warning gives for it, and open the library there.
 
 In a glibc image, an `--add-binary` program can open the library too. There, `pack` takes the libraries that
 the added library needs from the first of these that works:

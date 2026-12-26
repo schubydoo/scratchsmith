@@ -228,8 +228,9 @@ fn library_names(resolution: &resolver::Resolution) -> HashSet<String> {
         if let Some(file) = lib.path.file_name() {
             name(&file.to_string_lossy());
         }
-        // A library named by another link or path is still that library. The image has no link by the
-        // DT_SONAME if ldconfig does not take the file name, such as `e f.so`. The name counts then too:
+        // A library named by another link or path is still that library. The image can lack a link by the
+        // DT_SONAME, if nothing needs the library by that name and ldconfig does not take the file name,
+        // such as `e f.so`. The name counts then too:
         // `--deny` must see the library, and a stricter `--require` could fail a pack that passes.
         if let Some(own) = object_of(resolution, &lib.path).and_then(|o| o.info.soname.as_deref()) {
             name(own);
@@ -3241,6 +3242,7 @@ mod tests {
                     loader_name: None,
                     e_type: goblin::elf::header::ET_DYN,
                     pie: false,
+                    no_open: false,
                     libc: None,
                 }))
             }
@@ -3311,6 +3313,7 @@ mod tests {
             loader_name: None,
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
+            no_open: false,
             libc,
         };
         let versions = resolver::SymbolVersions {
@@ -3373,6 +3376,7 @@ mod tests {
             loader_name: None,
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
+            no_open: false,
             libc: None,
         };
         // Their walk pins what it read, as a real walk does, so the record survives only when
@@ -3424,6 +3428,7 @@ mod tests {
             loader_name: None,
             e_type: goblin::elf::header::ET_DYN,
             pie: false,
+            no_open: false,
             libc: None,
         };
         theirs.objects.insert(

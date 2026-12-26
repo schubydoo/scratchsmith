@@ -497,7 +497,7 @@ impl<'a> Search<'a> {
                 ),
                 printable(program),
                 format!(
-                    " can load both copies, if it opens {dst}. For one copy, set the DST to {twin}, and open \
+                    " can load both copies, by opening {dst}. For one copy, set the DST to {twin}, and open \
                      the library there"
                 ),
             );

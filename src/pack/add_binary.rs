@@ -14,6 +14,7 @@ use goblin::elf::header::ET_DYN;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 /// What `add_binary_libs` adds.
 #[derive(Debug)]
@@ -396,23 +397,27 @@ pub(super) fn ways_back(
 }
 
 // Link each of `ways` to the added file at `dst`, so the loader finds the file that it has loaded.
-// Returns a warning for each one that holds another file, or that cannot be made.
+// Returns a warning for each one where the image holds another file, and for each one where the loader
+// opens no file, unless `Loads` warns of that.
 pub(super) fn link_ways_back(root: &Path, dst: &Path, ways: &[WayBack]) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     let Some(file) = stager::opened_file(root, dst) else {
         return Ok(warnings);
     };
     for WayBack { at: way, checked } in ways {
+        let in_the_way = || {
+            format!(
+                "a library that {} loads needs it back from {}. Another file or link is in the way of \
+                 that path, so the loader cannot open it there. Leave that one out, or give it another \
+                 DST",
+                display::printable(dst),
+                display::printable(way)
+            )
+        };
         // Another added file can be where a directory must be.
         let Ok(link) = stager::staged_path(root, way, true) else {
             if !checked {
-                warnings.push(format!(
-                    "a library that {} loads needs it back from {}. Another file or link is in the \
-                     way of that path, so the loader cannot open it there. Leave that one out, or give \
-                     it another DST",
-                    display::printable(dst),
-                    display::printable(way)
-                ));
+                warnings.push(in_the_way());
             }
             continue;
         };
@@ -424,8 +429,13 @@ pub(super) fn link_ways_back(root: &Path, dst: &Path, ways: &[WayBack]) -> Resul
             crate::verbose::line(|| format!("linked {} to {}", way.display(), dst.display()));
             continue;
         }
+        let there = stager::opened_file(root, way);
+        // Such as an added link that leads to nothing.
+        if there.is_none() && !checked {
+            warnings.push(in_the_way());
+        }
         // The loader maps a copy of the same content too.
-        if stager::opened_file(root, way).is_some_and(|other| other != file) {
+        if there.is_some_and(|other| other != file) {
             warnings.push(format!(
                 "a library that {} loads needs it back from {}, where the image holds another file, so \
                  the loader can load both. Leave the other file out, or give it another DST",
@@ -478,8 +488,8 @@ struct Openers<'a> {
     // The packed binary first.
     programs: Vec<Program<'a>>,
     sysroot: &'a Sysroot,
-    // The index of an added glibc library, the `Program::added` of a program that finds all that the
-    // library needs, and how it opens it. Not of a program that is a library too.
+    // The index of an added glibc library, and how a program that finds all that the library needs opens
+    // it. Not a program that is a library too.
     complete: RefCell<Vec<(usize, Opening)>>,
     added: &'a [AddFile],
     files: &'a [(StartFile, Kind)],
@@ -495,11 +505,21 @@ struct After {
     walk: resolver::Resolution,
 }
 
-// What a program has loaded once it has opened an added library.
+// An added library that a glibc program can open.
 struct Brought {
+    library: usize,
+    // As in `After`.
+    others: Vec<usize>,
+    // The names that need no search once it is open.
+    names: HashMap<String, Name>,
+    // See `version_needs`.
+    needs: Vec<(String, String)>,
+}
+
+// The file that has a name, and the versions that it defines.
+struct Name {
     file: PathBuf,
-    // The added libraries that it has opened for that, in order.
-    after: Vec<usize>,
+    defined: Rc<[String]>,
 }
 
 struct Program<'a> {
@@ -617,26 +637,28 @@ impl<'a> Openers<'a> {
     // The added libraries that `program` can open only after other added ones. glibc does not search for
     // a name that something loaded has, such as its DT_SONAME.
     fn after_others(&self, program: &Program) -> Vec<After> {
-        let mut brought = HashMap::new();
-        let (mut waiting, mut found) = (Vec::new(), Vec::new());
+        let (mut brought, mut waiting, mut found) = (Vec::new(), Vec::new(), Vec::new());
         for (i, (file, kind)) in self.files.iter().enumerate() {
-            if *kind == Kind::Program {
+            if *kind == Kind::Program || !is_openable(&file.object.info) {
                 continue;
             }
             match program.open(file, self.sysroot) {
-                Ok(walk) if found_all(&walk) => bring(&mut brought, (i, file), &[], &walk),
-                Ok(walk) => waiting.push((i, file, walk)),
-                Err(_) => {}
+                Ok(walk) if !found_all(&walk) => waiting.push((i, file, walk)),
+                Ok(walk) if loads(&walk) => {
+                    brought.push(Brought::new((i, file), &[], &walk, &HashMap::new()));
+                }
+                _ => {}
             }
         }
-        // Each round opens one more, so two that need each other stay out.
+        // Until a round opens none. Two that need each other stay out.
         loop {
             let known = found.len();
             waiting.retain(|(i, file, walk)| {
-                let Some(after) = self.after_brought(program, (*i, file), walk, &brought) else {
+                let after = self.after_brought(program, (*i, file), walk, &brought);
+                let Some((after, opened)) = after else {
                     return true;
                 };
-                bring(&mut brought, (*i, file), &after.others, &after.walk);
+                brought.push(opened);
                 found.push(after);
                 false
             });
@@ -646,40 +668,61 @@ impl<'a> Openers<'a> {
         }
     }
 
-    // `walk` lacks libraries. `None` if they are not all in `brought`.
+    // `walk` lacks libraries. `None` if no order of those in `brought` is known to give them all, each in
+    // the versions that are needed.
     fn after_brought(
         &self,
         program: &Program,
         (library, file): (usize, &StartFile),
         walk: &resolver::Resolution,
-        brought: &HashMap<String, Brought>,
-    ) -> Option<After> {
-        let mut after = After {
-            library,
-            others: Vec::new(),
-            names: Vec::new(),
-            walk: walk.clone(),
-        };
+        brought: &[Brought],
+    ) -> Option<(After, Brought)> {
+        let (mut others, mut names) = (Vec::new(), Vec::new());
         let (mut loaded, mut staged) = (HashMap::new(), HashSet::new());
-        while !found_all(&after.walk) {
-            for name in &after.walk.missing {
+        let mut defined = HashMap::new();
+        let mut opened = None;
+        while let Some(now) = Some(opened.as_ref().unwrap_or(walk)).filter(|now| !found_all(now)) {
+            let needs = version_needs(file, now);
+            for name in &now.missing {
                 // Each name helps once.
-                let Brought { file, after: first } =
-                    brought.get(name).filter(|_| !loaded.contains_key(name))?;
-                after.names.push(name.clone());
-                loaded.insert(name.clone(), file.clone());
-                let is_added = self.files.iter().any(|(added, _)| added.path == *file);
-                staged.extend(is_added.then(|| file.clone()));
-                for i in first {
-                    if !after.others.contains(i) {
-                        after.others.push(*i);
+                if loaded.contains_key(name) {
+                    return None;
+                }
+                let fits = |has: &Name| {
+                    let mut needs = needs.iter().filter(|(file, _)| file == name);
+                    needs.all(|(_, version)| defines(&has.defined, version))
+                };
+                let mut candidates = brought.iter();
+                let (by, has) = candidates.find_map(|by| {
+                    let has = by.names.get(name).filter(|has| fits(has))?;
+                    Some((by, has))
+                })?;
+                names.push(name.clone());
+                loaded.insert(name.clone(), has.file.clone());
+                defined.insert(has.file.clone(), Rc::clone(&has.defined));
+                let is_added = self.files.iter().any(|(added, _)| added.path == has.file);
+                staged.extend(is_added.then(|| has.file.clone()));
+                for i in by.others.iter().chain([&by.library]) {
+                    if !others.contains(i) {
+                        others.push(*i);
                     }
                 }
             }
             let walk = program.open_after(file, self.sysroot, &loaded, &staged);
-            after.walk = walk.ok()?;
+            opened = Some(walk.ok()?);
         }
-        Some(after)
+        let walk = opened.filter(loads)?;
+        let own = Brought::new((library, file), &others, &walk, &defined);
+        if !opens_in_order(brought, &own) {
+            return None;
+        }
+        let after = After {
+            library,
+            others,
+            names,
+            walk,
+        };
+        Some((after, own))
     }
 
     // The libraries of the added file `i`, which no program can open first, if one can open it after
@@ -830,25 +873,94 @@ impl<'a> Openers<'a> {
     }
 }
 
-// Keep each name that is loaded once a program has opened the added file `i` after `others`.
-fn bring(
-    brought: &mut HashMap<String, Brought>,
-    (i, file): (usize, &StartFile),
-    others: &[usize],
-    walk: &resolver::Resolution,
-) {
-    let named = walk.edges.iter().filter(|e| is_bare(&e.soname));
-    let named = named.filter_map(|e| Some((e.soname.clone(), e.to.clone()?)));
-    let files = walk.libs.iter().map(|lib| &lib.path).chain([&file.path]);
-    let own = files.filter_map(|at| {
-        let soname = walk.objects.get(at)?.info.soname.clone();
-        Some((soname.filter(|name| is_bare(name))?, at.clone()))
-    });
-    for (name, file) in own.chain(named) {
-        brought.entry(name).or_insert_with(|| Brought {
-            file,
-            after: others.iter().copied().chain([i]).collect(),
+// Whether glibc's `dlopen` takes the file, and takes it as a library of another one.
+fn is_openable(info: &resolver::ElfInfo) -> bool {
+    info.e_type == ET_DYN && !info.pie && !info.no_open
+}
+
+// ld.so takes any version from a library that defines none.
+fn defines(defined: &[String], version: &String) -> bool {
+    defined.is_empty() || defined.contains(version)
+}
+
+// The versions that `file` and the libraries of its walk need, each with the name of the library.
+fn version_needs(file: &StartFile, walk: &resolver::Resolution) -> Vec<(String, String)> {
+    let libs = walk
+        .libs
+        .iter()
+        .filter_map(|lib| object_of(walk, &lib.path));
+    let libs = libs.flat_map(|object| &object.versions.needed);
+    let needs = file.object.versions.needed.iter().chain(libs);
+    needs.cloned().collect()
+}
+
+// Whether glibc's `dlopen` takes each library of a complete walk, with the versions that are needed.
+fn loads(walk: &resolver::Resolution) -> bool {
+    let object = |at: &Path| object_of(walk, at);
+    let mut libs = walk.libs.iter().filter_map(|lib| object(&lib.path));
+    let mut edges = walk.edges.iter();
+    libs.all(|object| is_openable(&object.info))
+        && edges.all(|edge| {
+            let ends = (object(&edge.from), edge.to.as_deref().and_then(object));
+            let (Some(from), Some(to)) = ends else {
+                return true;
+            };
+            let mut needs = from.versions.needed.iter();
+            needs.all(|(name, version)| {
+                *name != edge.soname || defines(&to.versions.defined, version)
+            })
+        })
+}
+
+// Whether each one of `last.others`, and then `last`, gets the versions that it needs from what those
+// before it loaded: the first library with a name answers to it.
+fn opens_in_order(brought: &[Brought], last: &Brought) -> bool {
+    let mut names: HashMap<&String, &Name> = HashMap::new();
+    let known: HashMap<_, _> = brought.iter().map(|one| (one.library, one)).collect();
+    let others = last.others.iter().filter_map(|i| known.get(i).copied());
+    others.chain([last]).all(|one| {
+        let mut needs = one.needs.iter();
+        let fits = needs.all(|(file, version)| {
+            let has = names.get(file);
+            has.is_none_or(|has| defines(&has.defined, version))
         });
+        for (name, has) in &one.names {
+            names.entry(name).or_insert(has);
+        }
+        fits
+    })
+}
+
+impl Brought {
+    // `file` has the walk `walk` after `others`. `known` has the versions of the files that they loaded.
+    fn new(
+        (library, file): (usize, &StartFile),
+        others: &[usize],
+        walk: &resolver::Resolution,
+        known: &HashMap<PathBuf, Rc<[String]>>,
+    ) -> Self {
+        let defined = |at: &Path| {
+            let own = || object_of(walk, at).map(|object| object.versions.defined.as_slice());
+            let known = known.get(at).cloned();
+            known.unwrap_or_else(|| own().unwrap_or_default().into())
+        };
+        let edges = walk.edges.iter();
+        let needed = edges.filter_map(|e| Some((e.soname.clone(), e.to.as_ref()?)));
+        let files = walk.libs.iter().map(|lib| &lib.path).chain([&file.path]);
+        let own = files.filter_map(|at| Some((object_of(walk, at)?.info.soname.clone()?, at)));
+        let mut names = HashMap::new();
+        for (name, at) in own.chain(needed).filter(|(name, _)| is_bare(name)) {
+            names.entry(name).or_insert_with(|| Name {
+                file: at.clone(),
+                defined: defined(at),
+            });
+        }
+        Self {
+            library,
+            others: others.to_vec(),
+            names,
+            needs: version_needs(file, walk),
+        }
     }
 }
 

@@ -50,6 +50,7 @@ pub enum Linking {
 /// precedence and scope, and conflating them is the classic resolution bug —
 /// RUNPATH is not inherited by a library's own dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Each is a fact of its own.
 pub struct ElfInfo {
     /// Program interpreter (`PT_INTERP`) — the dynamic loader. Absent for static
     /// binaries and shared objects. Not listed in `DT_NEEDED`, so it must be staged
@@ -80,6 +81,8 @@ pub struct ElfInfo {
     pub e_type: u16,
     /// `DF_1_PIE`, the mark of a position-independent program, which glibc's `dlopen` refuses.
     pub pie: bool,
+    /// `DF_1_NOOPEN` (`-z nodlopen`), which glibc's `dlopen` refuses too.
+    pub no_open: bool,
     /// Set when the object defines both `__libc_start_main` and `stdin`, the two symbols musl's
     /// loader takes as the mark of a C library: `Glibc` when it also defines a `GLIBC_` symbol
     /// version, `Musl` otherwise. musl loads its own libc in place of any such file.
@@ -359,7 +362,7 @@ pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
 // `parse_elf_info`, and with `with_versions` the symbol versions from the same parse. A version
 // list that `symbol_versions` refuses reads as none, as pack's own read of it did (TASK-455).
 fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
-    use goblin::elf::dynamic::{DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
+    use goblin::elf::dynamic::{DF_1_NOOPEN, DF_1_PIE, DT_NEEDED, DT_RPATH, DT_RUNPATH};
     let elf = Elf::parse(bytes).context("not a valid ELF binary")?;
     if let Some(why) = crate::lint::loads_in_another_way(&elf, bytes) {
         return Err(TwoReadings(why).into());
@@ -393,6 +396,7 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
     let loader_name = elf
         .loader_name()
         .map(|name| OsStr::from_bytes(&name[..name.len().min(NAME_MAX + 1)]).to_owned());
+    let flags_1 = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
     let info = ElfInfo {
         interpreter,
         loader_name,
@@ -404,10 +408,8 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<Object> {
         machine: elf.header.e_machine,
         uses_dlopen: references_dlopen(&elf),
         e_type: elf.header.e_type,
-        pie: elf
-            .dynamic
-            .as_ref()
-            .is_some_and(|d| d.info.flags_1 & DF_1_PIE != 0),
+        pie: flags_1 & DF_1_PIE != 0,
+        no_open: flags_1 & DF_1_NOOPEN != 0,
         libc: libc_kind(&elf),
     };
     let other_loads = other_loads_of(&elf);

@@ -6,9 +6,9 @@ use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, keep_new, load_interpreter, loaded_at_start, locate,
     names_of, names_token, open_dir, open_flags_in, open_in, push_unique, refuse_unless_library,
-    refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource,
-    OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
-    LOOKUPS_MAX,
+    refuse_unless_regular, reroot, started, with_start, DepEdge, ElfInfo, GoblinSource, Hit, Libc,
+    LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot,
+    WalkItem, LOOKUPS_MAX,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -805,8 +805,10 @@ impl MuslOpener {
             let (library, program) = (library.path.display(), self.program.display());
             format!("the search for {library} as {program} opens it")
         });
+        let once = started(library);
         let info = library.object.info.clone();
-        self.walk(&library.path, info, sysroot, &GoblinSource)
+        let resolution = self.walk(&library.path, info, sysroot, &once)?;
+        Ok(with_start(resolution, library, &once))
     }
 
     fn of(
@@ -854,7 +856,7 @@ impl MuslOpener {
         path: &Path,
         mut info: ElfInfo,
         sysroot: &Sysroot,
-        source: &dyn LinkInfoSource,
+        once: &OnceSource,
     ) -> Result<Resolution> {
         // The library loads through the program's loader, which also names the path file.
         info.interpreter.clone_from(&self.interpreter);
@@ -865,10 +867,8 @@ impl MuslOpener {
             dlopened: true,
             ..MuslStart::default()
         };
-        let once = OnceSource::new(source);
         let declared = info.needed.len();
-        let (mut resolution, _) = resolve_musl(path, &info, declared, start, sysroot, &once)?;
-        once.keep_objects(&mut resolution);
+        let (resolution, _) = resolve_musl(path, &info, declared, start, sysroot, once)?;
         Ok(resolution)
     }
 }
@@ -905,7 +905,10 @@ pub fn resolve_musl_library_with(
             escape_for_display(interp)
         );
     }
-    opener.walk(&library, info, sysroot, source)
+    let once = OnceSource::new(source);
+    let mut resolution = opener.walk(&library, info, sysroot, &once)?;
+    once.keep_objects(&mut resolution);
+    Ok(resolution)
 }
 
 // The objects musl has loaded, by the names they answer to (the last path part a search found

@@ -2810,14 +2810,23 @@ fn a_musl_library_that_is_needed_back_is_found_at_its_other_path() {
     // The link cannot be made.
     let file = format!("{}:{}", at("main.c"), at("plugins"));
     let added = at("link/libplugin.so");
-    let args = ["--add-binary", &added, "--add-file", &file, &app];
-    let report = pack_rootfs(&dir.join("blocked"), &args.map(AsRef::as_ref)).unwrap();
     let start = format!(
         "a library that {added} loads needs it back from {plugin}. Another file or link is in the way"
     );
-    let warnings = report["warnings"].as_array().unwrap().iter();
-    let mut warnings = warnings.map(|w| w.as_str().unwrap());
-    assert!(warnings.any(|w| w.starts_with(&start)), "{report}");
+    // The second one is a link that leads to nothing.
+    std::os::unix::fs::symlink("/nowhere", at("dangling")).unwrap();
+    for (i, file) in [file, format!("{}:{plugin}", at("dangling"))]
+        .iter()
+        .enumerate()
+    {
+        let mode = ["--symlinks", "preserve", "--add-binary"];
+        let args = [&mode[..], &[&added, "--add-file", file, &app]].concat();
+        let args: Vec<_> = args.iter().map(AsRef::as_ref).collect();
+        let report = pack_rootfs(&dir.join(format!("blocked{i}")), &args).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().iter();
+        let mut warnings = warnings.map(|w| w.as_str().unwrap());
+        assert!(warnings.any(|w| w.starts_with(&start)), "{report}");
+    }
     // Through a link in another directory.
     let versioned = at("libplugin-1.so");
     std::fs::rename(&plugin, &versioned).unwrap();
@@ -2881,6 +2890,41 @@ fn a_musl_library_that_a_program_loads_too_is_there_once_or_warned_of() {
     // The program finds the library at the added path.
     tool("link");
     assert_eq!(pack(&linked), [] as [&str; 0]);
+    // Only another added library needs it, and the program opens both.
+    std::fs::write(
+        at("opener.c"),
+        "#include <dlfcn.h>\n\
+         int main(int c,char**v){void*a=dlopen(v[1],RTLD_NOW),*b=dlopen(v[2],RTLD_NOW);\
+         return !a||!b?9:dlsym(a,\"dep\")==dlsym(b,\"dep\");}",
+    )
+    .unwrap();
+    std::fs::write(at("plugin.c"), "int dep(void);int p(void){return dep();}").unwrap();
+    let (plugin, opener) = (at("plugin.so"), at("opener"));
+    let rpath = format!("-Wl,-rpath,{}", at("lib"));
+    musl_gcc(&[
+        "-shared",
+        "-fPIC",
+        "-o",
+        &plugin,
+        &at("plugin.c"),
+        &lib,
+        &rpath,
+    ]);
+    musl_gcc(&["-o", &opener, &at("opener.c")]);
+    for (added, same) in [(&linked, false), (&lib, true)] {
+        let rootfs = dir.join(format!("plugin-{same}"));
+        let args = ["--add-binary", &plugin, "--add-binary", added, &opener];
+        let report = pack_rootfs(&rootfs, &args.map(AsRef::as_ref)).unwrap();
+        let mut warnings = report["warnings"].as_array().unwrap().iter();
+        let is_twin = |w: &serde_json::Value| w.as_str().unwrap().starts_with(&start);
+        assert_eq!(warnings.any(is_twin), !same, "{report}");
+        if runs {
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let mut ran = in_rootfs(&rootfs, Path::new(&opener));
+            let ran = ran.args([&plugin, added]).output().unwrap();
+            assert_eq!(ran.status.code(), Some(same.into()));
+        }
+    }
 }
 
 // A library that names a loader must also find all that it needs as a program, whatever a program that
