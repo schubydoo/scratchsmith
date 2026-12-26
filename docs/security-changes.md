@@ -26,6 +26,8 @@ the new one, as in "since 2.6.0".
 
 - Changed in 2.7.6:
     - [A `--sysroot` package lookup or `os-release` past its limit](#sysroot-package-lookup-past-its-limit)
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs):
+      a directory or link of another user in the place of one that the pack just made
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
       a search path entry of a musl program that `$ORIGIN` makes too long
@@ -940,6 +942,10 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 - an entry of another user is in `DIR`, or in a directory that the pack filled there
 - another user [can change `DIR`](deprecations.md#output-staged-in-place), and something took a name that the pack
   copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
+- another user can change `DIR`, and a directory or link that the pack just made there belongs to another
+  user (since 2.7.6)
+
+In the last two cases, your group counts as another user also below a closed directory.
 
 `DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
 working pack depends on that.
