@@ -2599,7 +2599,7 @@ fn a_long_path_unpacks() {
 }
 
 // The first layer has the link `d` to the folder `a`. The second one replaces it with a folder, in which its
-// whiteout deletes nothing, so `a/b` stays. `run` compares the files.
+// whiteout of `d/a` deletes nothing, so `a/a` stays. `run` compares the files.
 fn a_whiteout_beneath_a_replaced_link_unpacks() {
     let extra = |what, at, to, how| Extra { what, at, to, how };
     let spec = only(vec![
