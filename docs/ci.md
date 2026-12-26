@@ -166,7 +166,8 @@ COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0
 ```
 
 In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. Protect
-both, so that only protected branches and tags get them. Every command of the job sees them, so do not build
+both, so that only protected branches and tags get them, and protect the release tags too. Without the key, the
+signing can fail after the push. Every command of the job sees them, so do not build
 code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older `install.sh` also reads
 `COSIGN_KEY` and can refuse a good release.
 

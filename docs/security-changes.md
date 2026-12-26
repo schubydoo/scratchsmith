@@ -1856,11 +1856,12 @@ Accepted through 2.7.4:
     - `trusted.overlay.metacopy` or `user.overlay.metacopy`. With it, a container can show the content of
       the lower file, or fail to read the file.
 
-Two tools can write such an attribute with no harm meant, in three ways:
+Some tools can write such an attribute with no harm meant, for example:
 
-- GNU tar with `--xattrs` over the upper directory of an overlay mount with `userxattr` writes
-  `user.overlay.opaque` for a directory that was removed and made again. In the layer, write a
-  `.wh..wh..opq` marker in that directory in its place.
+- GNU tar with `--xattrs` over the upper directory of an overlay mount writes an `opaque` attribute for a
+  directory that was removed and made again. It is `user.overlay.opaque` from a mount with `userxattr`, or
+  `trusted.overlay.opaque` from another mount if tar runs as root. In the layer, write a `.wh..wh..opq`
+  marker in that directory in its place.
 - GNU tar with `--xattrs`, as root, over the upper directory of a mount with `metacopy=on` writes
   `trusted.overlay.metacopy` for a file of which only the mode or owner changed. In the layer, write the
   full file without the attribute.
