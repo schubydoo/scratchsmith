@@ -1892,6 +1892,10 @@ fn is_plain_path(path: &[u8]) -> bool {
         && path.split(|&b| b == b'/').next() != Some(b"a")
 }
 
+fn has_parent_part(path: &[u8]) -> bool {
+    path.split(|&b| b == b'/').any(|part| part == b"..")
+}
+
 impl PaxEntry {
     // The IDs that the tar header gives.
     const OWNER: [(&'static str, u32); 2] = [("uid", 1000), ("gid", 1001)];
@@ -2016,6 +2020,13 @@ impl PaxEntry {
             return;
         }
         assert!(!overlays(&records), "unpack accepted an attribute");
+        let link = last(&records, "linkpath").unwrap_or(b"a");
+        // `inside` drops each `..`, so these come first.
+        assert!(!has_parent_part(name), "unpack accepted a name with `..`");
+        assert!(
+            self.kind() != tar::EntryType::Link || !leaves_root(&String::from_utf8_lossy(link)),
+            "unpack accepted a hard link that leaves the root"
+        );
         // Relative to the root, without `.` and `..` parts.
         let inside = |path: &[u8]| {
             let mut clean = PathBuf::new();
@@ -2039,7 +2050,6 @@ impl PaxEntry {
         let meta = at.symlink_metadata();
         let meta =
             meta.unwrap_or_else(|e| panic!("Go reads another name, {}: {e}", name.display()));
-        let link = last(&records, "linkpath").unwrap_or(b"a");
         match self.kind() {
             tar::EntryType::Symlink => {
                 let target = std::fs::read_link(&at).expect("a symlink");
