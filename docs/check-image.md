@@ -218,9 +218,9 @@ For syft it is always a warning, because only grype decides the gate.
 Both tools also leave out packages in a damaged archive. If they log that they cannot read it, the
 report has a warning, and the gate does not fail.
 
-The log does not show a failed copy of a Nix database (`nix/var/nix/db/db.sqlite`, in any directory of
-the image). So a pack with
-`--scan-fail-on` [exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
+The log of the current syft and grype does not show a failed copy of a Nix database
+(`nix/var/nix/db/db.sqlite`, in any directory of the image). So a pack with `--scan-fail-on`
+[exits `1`](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) before
 grype starts if the database is larger than the room in `$TMPDIR`. Without a gate, only the warning on
 standard error tells you.
 

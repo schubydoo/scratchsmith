@@ -446,9 +446,11 @@ certificate store. It runs every subcommand that needs no external tool. That is
 `doctor` is the one that looks like an exception: it probes for each external tool and reports
 every one as missing, which is the right answer on an image that carries none.
 
-Two subcommands do not run there. `pack` needs ldconfig for a dynamic glibc binary, plus a
-container engine for the default sink and strip, syft or grype for the options that use them.
-`verify` needs cosign. The `:toolbox` image below runs both.
+`verify` does not run there, because it needs cosign. `pack` needs ldconfig for a dynamic glibc
+binary, plus a container engine for the default sink and strip, syft or grype for the options that
+use them. So there it can pack a static program with `--oci-archive` or `--push`. Add `--tmpfs /tmp`
+to `docker run`, because the image has no `/tmp`, and let the image's user, 65532, write to the
+directory of the archive. The `:toolbox` image below runs both.
 
 <details markdown="1">
 <summary markdown="block">
