@@ -472,7 +472,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
         marker_dirs.clear();
         applied.marker_dirs_lost = true;
     } else {
-        // `sure_to_make` holds these too, unless it is 0.
+        // This checks the room again, still before anything changes: `sure_to_make` can leave some of
+        // these out, such as one over a lower file.
         applied.make(shared_dirs_new)?;
         applied.marker_dirs += marker_dirs_new;
     }

@@ -344,9 +344,9 @@ run a refused image until you know who built it, or that the cause of the refusa
 
 `unpack` applies the limits that [The limits of `unpack`](#the-limits-of-unpack) lists. A limit
 also exits `1`, and its error names the limit. Only the one for the directories of whiteouts warns
-instead. The limits are a hard ceiling, not a sign of a
-crafted image. An honest image cannot be unpacked if a gzip layer decompresses past 2 GiB, an
-uncompressed layer is over 2050 MiB, or all layers together are over 16 GiB.
+instead. The other limits are a hard ceiling, not a sign of a crafted image. An honest image cannot be
+unpacked if a gzip layer decompresses past 2 GiB, an uncompressed layer is over 2050 MiB, or all layers
+together are over 16 GiB.
 
 <details markdown="1">
 <summary markdown="block">
@@ -592,8 +592,8 @@ These cases are fine or need care:
   [lacks an entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), or if any
   entry of the layer lies beneath a file or link of the layer itself.
 - A whiteout whose directory the image lacks makes that directory, up to
-  [the limit](#the-limits-of-unpack). If a lower layer has a file there, the
-  directory replaces it. Both are as in overlay storage.
+  [the limit](#the-limits-of-unpack). If a lower layer has a file there, the directory replaces it. Both
+  are as in overlay storage.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a
