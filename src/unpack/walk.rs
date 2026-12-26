@@ -232,49 +232,59 @@ fn make_missing(root: Root<'_>, rel: &Path) -> Result<Option<Walked>> {
 }
 
 // Make the directory `rel`, a clean path of plain names, for a whiteout. It follows no link, and gives
-// `false` if the file system takes no such name, path or number of directories. Then, and after an error,
-// it removes what it made from the part on that ends at `alone`. Another error, such as for a full disk or
-// a missing permission, stays an error.
-pub(super) fn make_marker_dir(root: Root<'_>, rel: &Path, alone: usize) -> Result<bool> {
+// `false` if the file system takes no such name, path or number of directories. Another error, such as for
+// a full disk or a missing permission, stays an error. `made` gets what it made, also if it then fails, and
+// the caller removes that.
+pub(super) fn make_marker_dir(
+    root: Root<'_>,
+    rel: &Path,
+    alone: usize,
+    made: &mut MarkerParts,
+) -> Result<bool> {
     use rustix::io::Errno;
     debug_assert!(plain_parts(rel));
     let bytes = rel.as_os_str().as_bytes();
     let ends: Vec<usize> = ends_above(bytes).chain([bytes.len()]).collect();
     let deepest = deepest_dir(root.fd, bytes, &ends);
+    made.last = deepest.as_ref().map_or(0, |(end, _)| *end);
     let (mut from, mut dir) = deepest.map_or((0, None), |(end, fd)| (end + 1, Some(fd)));
-    // The first directory made from `alone` on: its parent, opened, and its name.
-    let mut undo: Option<(OwnedFd, &OsStr)> = None;
-    let mut step = |from: usize, end: usize| {
+    for &end in &ends[ends.partition_point(|end| *end < from)..] {
         let at = dir.as_ref().map_or(root.fd, |fd| fd.as_fd());
         let name = OsStr::from_bytes(&bytes[from..end]);
-        let parent = (undo.is_none() && end >= alone).then(|| at.try_clone_to_owned());
-        let made = make_dir(at, name)?;
-        if let Some(parent) = parent.filter(|_| made > 0) {
-            undo = Some((parent.map_err(|_| Errno::MFILE)?, name));
-        }
-        let next = open_dir_handle(at, name)?;
-        dir = Some(next);
-        Ok(())
-    };
-    let mut done = Ok(());
-    for &end in &ends[ends.partition_point(|end| *end < from)..] {
-        done = step(from, end);
-        if done.is_err() {
-            break;
-        }
+        let next = make_dir(at, name).and_then(|new| {
+            if new > 0 && end >= alone {
+                made.first.get_or_insert(end);
+            }
+            made.last = end;
+            #[cfg(test)]
+            MARKER_DIRS_MADE.with(|n| n.set(n.get() + new));
+            open_dir_handle(at, name)
+        });
+        dir = match next {
+            Ok(fd) => Some(fd),
+            Err(Errno::NAMETOOLONG | Errno::INVAL | Errno::ILSEQ | Errno::MLINK) => {
+                return Ok(false)
+            }
+            Err(e) => return Err(e).with_context(|| opening_in(root.path, rel)),
+        };
         from = end + 1;
     }
-    let Err(errno) = done else {
-        return Ok(true);
-    };
-    if let Some((parent, name)) = undo {
-        remove_at(&parent, name, root.path)?;
-    }
-    match errno {
-        Errno::NAMETOOLONG | Errno::INVAL | Errno::ILSEQ | Errno::MLINK => Ok(false),
-        errno => Err(errno).with_context(|| opening_in(root.path, rel)),
-    }
+    Ok(true)
 }
+
+// Which parts of a path `make_marker_dir` made, each by where it ends.
+#[derive(Default)]
+pub(super) struct MarkerParts {
+    // The first one from `alone` on that it made.
+    pub(super) first: Option<usize>,
+    // The last one that is there, 0 for the root.
+    pub(super) last: usize,
+}
+
+// Counts the directories that `make_marker_dir` makes.
+#[cfg(test)]
+thread_local!(pub(super) static MARKER_DIRS_MADE: std::cell::Cell<usize> =
+    const { std::cell::Cell::new(0) });
 
 // The extraction root that a walk starts from, already open. `path` names it in messages.
 #[derive(Clone, Copy, Debug)]

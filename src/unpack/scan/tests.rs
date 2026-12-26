@@ -1282,6 +1282,55 @@ fn a_marker_directory_that_the_file_system_refuses_is_left_out() {
     }
 }
 
+// Refused directories that share their parents make those once, not each again, and the lower file stays.
+// One that is not refused keeps what it needs of them, wherever it stands.
+#[test]
+fn refused_marker_directories_make_the_parents_that_they_share_once() {
+    use crate::unpack::walk::MARKER_DIRS_MADE;
+    let deep = "p/".repeat(40);
+    let refused = |top: &str| -> Vec<String> {
+        let long = |i| format!("{top}/{deep}{i:02}{}/.wh.q", "x".repeat(300));
+        (0..50).map(long).collect()
+    };
+    let with = |top, more: &[&str]| {
+        let mut all = refused(top);
+        all.extend(more.iter().map(|path| format!("{path}/.wh.q")));
+        all
+    };
+    let all = &["d/", "d/f", "low"][..];
+    for (markers, made, want) in [
+        (refused("n"), 41, all),
+        (refused("low"), 41, all),
+        (refused("d"), 40, all),
+        ([refused("low"), refused("n")].concat(), 82, all),
+        (with("n", &["n/a"]), 42, &["d/", "d/f", "low", "n/", "n/a/"]),
+        (with("n", &["n/z"]), 42, &["d/", "d/f", "low", "n/", "n/z/"]),
+        (with("n", &["n/p"]), 41, &["d/", "d/f", "low", "n/", "n/p/"]),
+        (
+            with("low", &["low/z"]),
+            42,
+            &["d/", "d/f", "low/", "low/z/"],
+        ),
+        (
+            with("low", &["low/a", "n"]),
+            43,
+            &["d/", "d/f", "low/", "low/a/", "n/"],
+        ),
+    ] {
+        let (tmp, _) = over_a_lower_tree(&tar_raw(vec![]));
+        let before = MARKER_DIRS_MADE.with(std::cell::Cell::get);
+        apply_layer(
+            Cursor::new(&layer_of(&markers)),
+            tmp.path(),
+            &mut Applied::default(),
+        )
+        .unwrap();
+        let count = MARKER_DIRS_MADE.with(std::cell::Cell::get) - before;
+        assert_eq!(tree_of(tmp.path()), want);
+        assert_eq!(count, made, "{want:?}");
+    }
+}
+
 // A missing permission says nothing about the directory itself, so it stays an error.
 #[test]
 fn a_marker_directory_without_permission_fails() {

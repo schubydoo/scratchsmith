@@ -9,11 +9,12 @@ use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, is_opaque,
     read_paths_two_ways, scan_layer, still_absent, HeaderDir, LayerPlan, MarkerDir,
 };
+use super::sorted::{ends_above, ends_part, shared_len};
 use super::tar_guard::Described;
 use super::walk::{
     chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, make_marker_dir,
     open_dir_handle, open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at,
-    stat_nofollow, DirId, Root, Walk, Walked, AUFS_DIRS,
+    stat_nofollow, DirId, MarkerParts, Root, Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -544,44 +545,102 @@ fn apply_whiteouts(dest: Dest<'_>, markers: &[&Path], applied: &mut Applied) -> 
     Ok(())
 }
 
-// Make the directory of each marker that `read_paths_two_ways` gives. One that the file system cannot hold
-// is left out with a warning, and a lower file in its place stays, as unpack made none before TASK-1016.
+// Make the directory of each marker that `read_paths_two_ways` gives, in the order of their paths. One that
+// the file system cannot hold is left out with a warning, and a lower file in its place stays, as unpack
+// made none before TASK-1016.
 fn make_marker_dirs(
     dest: Dest<'_>,
     marker_dirs: &[MarkerDir<'_>],
     applied: &mut Applied,
 ) -> Result<()> {
     let mut held = None;
-    for new in marker_dirs {
-        let making = || format!("making {}", shown(new.dir.display(), SHOWN_MAX));
+    let mut unsure = Unsure::default();
+    for (at, new) in marker_dirs.iter().enumerate() {
         let root = held_root(&mut held, dest.canon, new.dir)?;
-        let mut aside = None;
-        if let Some(file) = new.over() {
-            let parent = file.parent().unwrap_or(Path::new(""));
-            let found = open_dir_in_root_at(root, parent, Walk::Strict).with_context(making)?;
-            if let (Some(Walked { dir, image, .. }), Some(name)) = (found, file.file_name()) {
-                aside = set_aside(dir, name, &dest.given.join(parent))
-                    .with_context(making)?
-                    .map(|aside| (aside, image.join(name)));
-            }
-        }
-        // No link is in the way, as a path through a lower one was refused.
-        let made = make_marker_dir(root, new.dir, new.from).with_context(making);
-        if let Some((aside, image)) = aside {
-            if new.keeps_file() && !matches!(made, Ok(true)) {
-                aside.put_back().with_context(making)?;
-            } else {
-                remove_at(&aside.parent, &aside.kept, &dest.given.join(new.dir))?;
+        let made = make_one_marker_dir(root, dest, new, &mut unsure, applied)
+            .with_context(|| format!("making {}", shown(new.dir.display(), SHOWN_MAX)));
+        if matches!(made, Ok(true)) {
+            unsure.made.first = None;
+            if let Some((aside, image, _)) = unsure.aside.take() {
+                remove_at(&aside.parent, &aside.kept, dest.given)?;
                 forget_under(applied, &image, false);
             }
+            continue;
         }
-        if !made? {
-            applied
-                .marker_dir_refused
-                .get_or_insert_with(|| shown(new.dir.display(), SHOWN_MAX));
-        }
+        let next = marker_dirs.get(at + 1).filter(|_| made.is_ok());
+        unsure.clean_up(root, new.dir, next.map_or(Path::new(""), |next| next.dir))?;
+        made?;
+        applied
+            .marker_dir_refused
+            .get_or_insert_with(|| shown(new.dir.display(), SHOWN_MAX));
     }
     Ok(())
+}
+
+fn make_one_marker_dir<'a>(
+    root: Root<'_>,
+    dest: Dest<'_>,
+    new: &'a MarkerDir<'_>,
+    unsure: &mut Unsure<'a>,
+    applied: &mut Applied,
+) -> Result<bool> {
+    if let Some(file) = new.over() {
+        let parent = file.parent().unwrap_or(Path::new(""));
+        let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
+        if let (Some(Walked { dir, image, .. }), Some(name)) = (found, file.file_name()) {
+            let image = image.join(name);
+            if !new.keeps_file() {
+                let at = Place {
+                    parent: &dir,
+                    name,
+                    image: &image,
+                };
+                replace_existing(at, &dest.given.join(parent), true, applied)?;
+                forget_under(applied, &image, false);
+            } else if let Some(aside) = set_aside(dir, name, &dest.given.join(parent))? {
+                unsure.aside = Some((aside, image, file.as_os_str().len()));
+            }
+        }
+    }
+    // No link is in the way, as a path through a lower one was refused.
+    make_marker_dir(root, new.dir, new.from, &mut unsure.made)
+}
+
+// What only refused marker directories needed so far, on the path of the last one. The next one can share
+// a part of it, so that part stays until one that does not. If each removed its own, many could make and
+// remove the same directories again and again.
+#[derive(Default)]
+struct Unsure<'a> {
+    made: MarkerParts,
+    // The lower file whose place one of them takes, with its path in the image and where that ends.
+    aside: Option<(Aside<'a>, PathBuf, usize)>,
+}
+
+impl Unsure<'_> {
+    // Remove those on `path` that the path `next` does not go through.
+    fn clean_up(&mut self, root: Root<'_>, path: &Path, next: &Path) -> Result<()> {
+        let (bytes, next) = (path.as_os_str().as_bytes(), next.as_os_str().as_bytes());
+        let shared = shared_len(bytes, next);
+        let stays = |end: usize| end <= shared && ends_part(next, end);
+        let MarkerParts { first, last } = self.made;
+        let goes =
+            |end: &usize| !stays(*end) && *end <= last && first.is_some_and(|first| *end >= first);
+        if let Some(end) = ends_above(bytes).chain([bytes.len()]).find(goes) {
+            let gone = Path::new(OsStr::from_bytes(&bytes[..end]));
+            let parent = gone.parent().unwrap_or(Path::new(""));
+            let found = open_dir_in_root_at(root, parent, Walk::Strict)?;
+            if let (Some(Walked { dir, .. }), Some(name)) = (found, gone.file_name()) {
+                remove_at(&dir, name, &root.path.join(parent))?;
+            }
+        }
+        self.made.first = first.filter(|first| stays(*first));
+        if let Some((aside, image, _)) = self.aside.take_if(|(.., end)| !stays(*end)) {
+            aside
+                .put_back()
+                .with_context(|| format!("keeping {}", shown(image.display(), SHOWN_MAX)))?;
+        }
+        Ok(())
+    }
 }
 
 // A lower file that has another name while the directory in its place is made.
@@ -598,7 +657,7 @@ impl Aside<'_> {
 }
 
 // Give the file `name` in `parent` another name, unless a directory is there already. The name is random,
-// so that no image can hold it.
+// so that no image can foresee it.
 fn set_aside<'a>(parent: OwnedFd, name: &'a OsStr, shown_dir: &Path) -> Result<Option<Aside<'a>>> {
     use std::hash::{BuildHasher as _, Hasher as _};
     let Some(stat) = stat_nofollow(&parent, name, shown_dir)? else {
