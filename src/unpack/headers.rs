@@ -468,15 +468,17 @@ pub(super) fn refuse_misread_pax(body: &[u8], size: u64) -> Result<()> {
 }
 
 // The PAX records of the overlay attributes that `unpack` refuses. With them, overlay storage can hide,
-// replace or delete files of the layers below. Go-based runtimes set an attribute from a `SCHILY.xattr.`
-// record only, and overlayfs reads `trusted.` as root and `user.` in a rootless mount. Never match every
-// overlay attribute: podman before 5.0 and buildah before 1.35 wrote `user.overlay.origin` into real
-// images.
-const OVERLAY_RECORDS: [&str; 8] = [
+// replace or delete files. With `metacopy`, it shows the data of the lower file, or none can be read.
+// Go-based runtimes set an attribute from a `SCHILY.xattr.` record only, and overlayfs reads `trusted.`
+// as root and `user.` in a rootless mount. Never match every overlay attribute: podman before 5.0 and
+// buildah before 1.35 wrote `user.overlay.origin` into real images.
+const OVERLAY_RECORDS: [&str; 10] = [
+    "SCHILY.xattr.trusted.overlay.metacopy",
     "SCHILY.xattr.trusted.overlay.opaque",
     "SCHILY.xattr.trusted.overlay.redirect",
     "SCHILY.xattr.trusted.overlay.whiteout",
     "SCHILY.xattr.trusted.overlay.whiteouts",
+    "SCHILY.xattr.user.overlay.metacopy",
     "SCHILY.xattr.user.overlay.opaque",
     "SCHILY.xattr.user.overlay.redirect",
     "SCHILY.xattr.user.overlay.whiteout",

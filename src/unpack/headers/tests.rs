@@ -470,7 +470,7 @@ fn described(records: &[(&str, &str)], name: &str, kind: tar::EntryType) -> Vec<
     raw_layer(vec![file("first", b"1"), pax(records), (h, body)])
 }
 
-// TASK-894: a runtime sets these on the file, and overlayfs then hides or replaces lower files.
+// TASK-894: a runtime sets these on the file, and overlayfs then shows other files.
 #[test]
 fn an_overlay_attribute_that_changes_lower_files_refuses_the_layer() {
     let dir = tar::EntryType::Directory;
@@ -483,19 +483,24 @@ fn an_overlay_attribute_that_changes_lower_files_refuses_the_layer() {
         ("user.overlay.redirect", "/e"),
         ("user.overlay.whiteout", "y"),
         ("user.overlay.whiteouts", "y"),
+        ("trusted.overlay.metacopy", "y"),
+        ("user.overlay.metacopy", "y"),
         // fuse-overlayfs hides lower files for these two.
         ("trusted.overlay.opaque", "yy"),
         ("user.overlay.opaque", "yes"),
         // Go keeps an empty value, and overlayfs acts on it.
         ("user.overlay.redirect", ""),
         ("trusted.overlay.whiteout", ""),
+        ("trusted.overlay.metacopy", ""),
+        ("user.overlay.metacopy", ""),
     ] {
         let key = format!("SCHILY.xattr.{attribute}");
         let err = refused(&described(&[(&key, value)], "d\x1b[2J", dir));
         let want = format!(
-            "refusing entry \"d\\u{{1b}}[2J\" in a layer: its extended attribute `{attribute}` makes"
+            "refusing entry \"d\\u{{1b}}[2J\" in a layer: its extended attribute `{attribute}` makes \
+             some container runtimes hide, replace or delete files"
         );
-        assert!(err.contains(&want), "{err}");
+        assert!(err.ends_with(&want), "{err}");
         assert!(!err.chars().any(char::is_control), "{err:?}");
     }
     let opaque = "SCHILY.xattr.user.overlay.opaque";

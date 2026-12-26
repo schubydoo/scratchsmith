@@ -1951,19 +1951,25 @@ leaves such a directory through a link in it. It finds the second case only as i
 Old images with files in these directories still unpack, with a warning that names the directories.
 
 Through 2.7.4, `unpack` also ignored the extended attributes with which overlay storage hides, replaces
-or deletes files of the layers below. Some runtimes set them from the layer, so the container showed
-other files than the unpacked tree. Now `unpack` exits `1` before it writes or deletes any file for a
-layer that sets one of these:
+or deletes files. Some runtimes set them from the layer, so the container showed other files than the
+unpacked tree. Now `unpack` exits `1` before it writes or deletes any file for a layer that sets one of
+these:
 
 - `trusted.overlay.opaque` or `user.overlay.opaque`, with a value that starts with `y`
 - `trusted.overlay.redirect` or `user.overlay.redirect`
 - `trusted.overlay.whiteout` or `user.overlay.whiteout`
 - `trusted.overlay.whiteouts` or `user.overlay.whiteouts`
+- `trusted.overlay.metacopy` or `user.overlay.metacopy`
+
+With `metacopy`, a container can show the content of the lower file at that path, or fail to read the
+file.
 
 GNU tar with `--xattrs` writes `user.overlay.opaque` if you run it over the upper directory of an overlay
 mount with `userxattr` in which a directory was removed and made again. In a layer, write a
-`.wh..wh..opq` marker in that directory in its place. An image with `user.overlay.origin`, which Podman
-before 5.0 wrote, still unpacks.
+`.wh..wh..opq` marker in that directory in its place. As root, over the upper directory of a mount with
+`metacopy=on`, it writes `trusted.overlay.metacopy` for a file of which only the mode or owner was
+changed. In a layer, write the full file without the attribute. An image with `user.overlay.origin`,
+which Podman before 5.0 wrote, still unpacks.
 
 </details>
 

@@ -362,7 +362,7 @@ It also refuses an entry that a container runtime reads another way:
 - in a layer, a PAX global header that is malformed, is over 1 MiB, or has
   [a name that a runtime acts on](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on)
 - in a layer, one of
-  [eight overlay attributes](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently),
+  [ten overlay attributes](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently),
   such as `trusted.overlay.redirect`
 - in a layer,
   [a hard link that differs from its AUFS file](security-changes.md#a-hard-link-that-differs-from-its-aufs-file)

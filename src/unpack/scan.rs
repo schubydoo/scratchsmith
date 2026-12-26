@@ -287,7 +287,7 @@ pub(super) fn scan_layer<R: Read>(tar: R) -> Result<LayerScan> {
             if let Some(attribute) = overlay_attribute(&described.borrow()) {
                 bail!(
                     "refusing entry {} in a layer: its extended attribute `{attribute}` makes some \
-                     container runtimes hide, replace or delete files of the layers below",
+                     container runtimes hide, replace or delete files",
                     shown(path.display(), SHOWN_MAX)
                 );
             }

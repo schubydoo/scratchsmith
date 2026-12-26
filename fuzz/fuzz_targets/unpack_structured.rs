@@ -161,7 +161,7 @@ const MAJORS: [u32; 4] = [1, 0, 8, 4096];
 const MINORS: [u32; 4] = [3, 0, 1, 1 << 20];
 // One extended attribute, or one given twice, and whether unpack must refuse it on a file.
 type Attribute = (&'static [(&'static str, &'static str)], bool);
-const ATTRIBUTES: [Attribute; 16] = [
+const ATTRIBUTES: [Attribute; 20] = [
     (&[("trusted.overlay.opaque", "y")], true),
     (&[("user.overlay.opaque", "yy")], true),
     (&[("trusted.overlay.redirect", "/b")], true),
@@ -169,6 +169,8 @@ const ATTRIBUTES: [Attribute; 16] = [
     (&[("trusted.overlay.whiteout", "")], true),
     (&[("user.overlay.whiteout", "y")], true),
     (&[("trusted.overlay.whiteouts", "y")], true),
+    (&[("trusted.overlay.metacopy", "")], true),
+    (&[("user.overlay.metacopy", "y")], true),
     (
         &[("user.overlay.opaque", "x"), ("user.overlay.opaque", "y")],
         true,
@@ -185,7 +187,9 @@ const ATTRIBUTES: [Attribute; 16] = [
         false,
     ),
     (&[("user.overlay.impure", "y")], false),
+    (&[("user.overlay.nlink", "U+1")], false),
     (&[("trusted.overlay.overlay.opaque", "y")], false),
+    (&[("trusted.overlay.overlay.metacopy", "")], false),
     (&[("user.a", "trusted.overlay.opaque=y")], false),
 ];
 // The folder beside the output, and what a link names in it: the folder itself, or one of these.
@@ -1695,14 +1699,17 @@ fn before_the_first_run() {
         // Harmless attributes, and a refused one on a marker, for which no runtime makes a file.
         (
             vec![
-                with(beneath),
-                with(extra(What::HardLink, 1, 0o10, 1)),
+                with(extra(What::File, 0o20, 0, 0)),
+                with(extra(What::HardLink, 1, 0o20, 1)),
                 with(extra(What::Dir, 2, 0o10, 0)),
-                with(extra(What::Marker, 0, 0o44, 0)),
+                with(extra(What::Marker, 0, 0o54, 0)),
             ],
             Ok(3),
         ),
         (vec![with(extra(What::File, 0, 0, 0))], Err(attribute)),
+        // The two `metacopy` forms.
+        (vec![with(extra(What::File, 0, 7, 0))], Err(attribute)),
+        (vec![with(extra(What::File, 0, 8, 0))], Err(attribute)),
         (vec![with(extra(What::Dir, 0, 0, 0))], Err(attribute)),
         (
             vec![beneath, with(extra(What::HardLink, 1, 0, 0))],
