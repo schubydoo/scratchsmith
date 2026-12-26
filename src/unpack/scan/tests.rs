@@ -747,6 +747,306 @@ fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath
     assert!(!dest.join("run/app.pid").exists());
 }
 
+// Every path beneath `dir`, sorted, a directory with a `/` at its end and a link with its target.
+fn tree_of(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(next) = open.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let (path, kind) = entry.map(|e| (e.path(), e.file_type().unwrap())).unwrap();
+            let rel = path.strip_prefix(dir).unwrap().display().to_string();
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                found.push(format!("{rel} -> {}", target.display()));
+            } else if kind.is_dir() {
+                found.push(format!("{rel}/"));
+                open.push(path);
+            } else {
+                found.push(rel);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+// TASK-1014: podman writes such a marker for a directory that a build made in place of a link.
+#[test]
+fn a_marker_beneath_a_link_that_the_layer_replaced_before_it_deletes_nothing() {
+    use tar::EntryType::Directory;
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    for (lower_link, layer, want) in [
+        (
+            ("var/run", "/run"),
+            vec![
+                dir("var/run/"),
+                file("var/run/.wh..wh..opq"),
+                file("var/run/f"),
+            ],
+            &["var/", "var/run/", "var/run/f"][..],
+        ),
+        (
+            ("var/run", "../run"),
+            vec![
+                dir("var/"),
+                dir("var/run/"),
+                file("var/run/f"),
+                file("var/run/.wh.old.pid"),
+                file("var/run/.wh.d"),
+            ],
+            &["var/", "var/run/", "var/run/f"],
+        ),
+        // The replaced link is higher up, and the marker names what it led to.
+        (
+            ("var", "/"),
+            vec![
+                dir("var/"),
+                dir("var/run/"),
+                dir("var/run/d/"),
+                file("var/run/d/.wh..wh..opq"),
+                file("var/run/.wh.old.pid"),
+            ],
+            &["var/", "var/run/", "var/run/d/"],
+        ),
+        (
+            ("var/run", "/none"),
+            vec![dir("var/run/"), file("var/run/.wh..wh..opq")],
+            &["var/", "var/run/"],
+        ),
+        // Another marker clears the directory of the link.
+        (
+            ("var/run", "/run"),
+            vec![
+                file("var/.wh..wh..opq"),
+                dir("var/run/"),
+                file("var/run/.wh.old.pid"),
+            ],
+            &["var/", "var/run/"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        let first = tar_entries(&[
+            ("run/old.pid", None, 0o644, ""),
+            ("run/d/x", None, 0o644, ""),
+            (
+                lower_link.0,
+                Some(tar::EntryType::Symlink),
+                0o777,
+                lower_link.1,
+            ),
+        ]);
+        apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
+        let layer = tar_entries(&layer);
+        apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap();
+        let kept = ["run/", "run/d/", "run/d/x", "run/old.pid"];
+        assert_eq!(tree_of(dest), [&kept[..], want].concat(), "{lower_link:?}");
+    }
+}
+
+// Runtimes delete or make other files for these. With an entry for each directory, before what lies
+// in it, they agree.
+#[test]
+fn a_marker_in_a_replaced_directory_that_lacks_an_entry_refuses_the_layer() {
+    use tar::EntryType::{Directory, Symlink};
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    let opaque = file("var/run/.wh..wh..opq");
+    let mut unpacked = Vec::new();
+    for (case, layer) in [
+        (
+            "its own directory",
+            vec![dir("var/run/"), file("var/run/c/.wh..wh..opq")],
+        ),
+        (
+            "its own directory, which comes later",
+            vec![dir("var/run/"), file("var/run/c/.wh.f"), dir("var/run/c/")],
+        ),
+        (
+            "a directory of an earlier entry",
+            vec![dir("var/run/"), file("var/run/i/f"), opaque],
+        ),
+        (
+            "a directory further down",
+            vec![
+                dir("var/run/"),
+                dir("var/run/a/"),
+                dir("var/run/a/i/b/"),
+                file("var/run/a/i/b/f"),
+                opaque,
+            ],
+        ),
+        (
+            "a directory whose entry comes after what lies in it",
+            vec![
+                dir("var/run/"),
+                file("var/run/i/f"),
+                dir("var/run/i/"),
+                opaque,
+            ],
+        ),
+        (
+            "an entry that a link of the layer leads there",
+            vec![
+                dir("var/run/"),
+                ("z", Some(Symlink), 0o777, "var/run"),
+                file("z/f"),
+                opaque,
+            ],
+        ),
+    ] {
+        let tmp = lower_var_run_link();
+        let dest = tmp.path();
+        let before = tree_of(dest);
+        let layer = tar_entries(&layer);
+        match apply_layer(Cursor::new(&layer), dest, &mut Applied::default()) {
+            Ok(_) => unpacked.push(case),
+            Err(err) => {
+                let err = format!("{err:#}");
+                let why = err.contains("entry for each directory there");
+                assert!(why, "{case}: {err}");
+                assert_eq!(tree_of(dest), before, "{case}");
+            }
+        }
+    }
+    assert!(unpacked.is_empty(), "{unpacked:?}");
+    // Neither an implied directory elsewhere nor a deep whole tree matters.
+    let tmp = lower_var_run_link();
+    let layer = tar_entries(&[
+        file("q/i/f"),
+        dir("var/run/"),
+        dir("var/run/a/"),
+        dir("var/run/a/b/"),
+        file("var/run/a/b/f"),
+        file("var/run/a-b"),
+        file("var/run/a/.wh..wh..opq"),
+        opaque,
+    ]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert!(tmp.path().join("var/run/a/b/f").is_file());
+    assert!(tmp.path().join("run/old.pid").is_file());
+}
+
+// 2.7.5 unpacked such a layer over a lower file, unless the marker is in the very directory that
+// replaces the file and no earlier marker cleared that file.
+#[test]
+fn a_marker_in_a_replaced_file_that_lacks_an_entry_deletes_nothing() {
+    use tar::EntryType::{Directory, Symlink};
+    let dir = |path| (path, Some(Directory), 0o755, "");
+    let file = |path| (path, None, 0o644, "");
+    let link = |path, to| (path, Some(Symlink), 0o777, to);
+    let cleared = |rest: &[_]| {
+        let first = [dir("var/"), file("var/.wh..wh..opq"), dir("var/run/")];
+        [&first[..], rest].concat()
+    };
+    let mut refused = Vec::new();
+    for (layer, want) in [
+        (
+            vec![dir("var/run/"), file("var/run/c/.wh..wh..opq")],
+            &["var/", "var/run/"][..],
+        ),
+        (
+            vec![dir("var/run/"), file("var/run/c/.wh.f"), dir("var/run/c/")],
+            &["var/", "var/run/", "var/run/c/"],
+        ),
+        (
+            vec![
+                dir("var/run/"),
+                dir("var/run/c/"),
+                file("var/run/c/.wh..wh..opq"),
+                file("var/run/c/i/f"),
+            ],
+            &[
+                "var/",
+                "var/run/",
+                "var/run/c/",
+                "var/run/c/i/",
+                "var/run/c/i/f",
+            ],
+        ),
+        (
+            vec![
+                dir("var/run/"),
+                dir("var/run/c/"),
+                file("var/run/c/.wh.x"),
+                link("z", "d"),
+                file("z/g"),
+            ],
+            &["d/g", "var/", "var/run/", "var/run/c/", "z -> d"],
+        ),
+        (
+            cleared(&[file("var/run/.wh..wh..opq"), file("var/run/i/f")]),
+            &["var/", "var/run/", "var/run/i/", "var/run/i/f"],
+        ),
+        (
+            cleared(&[file("var/run/.wh.q"), file("var/run/i/f")]),
+            &["var/", "var/run/", "var/run/i/", "var/run/i/f"],
+        ),
+        (
+            cleared(&[file("var/run/.wh..wh..opq"), link("z", "/d"), file("z/g")]),
+            &["d/g", "var/", "var/run/", "z -> /d"],
+        ),
+        (
+            cleared(&[file("var/run/.wh.q"), link("z", "/d"), file("z/g")]),
+            &["d/g", "var/", "var/run/", "z -> /d"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        let first = tar_entries(&[dir("d/"), file("d/f"), file("var/run")]);
+        apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
+        let layer = tar_entries(&layer);
+        match apply_layer(Cursor::new(&layer), dest, &mut Applied::default()) {
+            Ok(_) => assert_eq!(tree_of(dest), [&["d/", "d/f"][..], want].concat()),
+            Err(err) => refused.push(format!("{err:#}")),
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+// A runtime that applies a layer file by file deletes through the link that is still there.
+#[test]
+fn a_marker_before_the_directory_that_replaces_a_lower_symlink_refuses_the_layer() {
+    use tar::EntryType::Directory;
+    for marker in ["var/run/.wh..wh..opq", "var/run/.wh.old.pid"] {
+        assert_refused_beneath_the_link(&tar_entries(&[
+            ("var/", Some(Directory), 0o755, ""),
+            (marker, None, 0o644, ""),
+            ("var/run/", Some(Directory), 0o755, ""),
+        ]));
+    }
+    // One marker after the directory does not let the one before it pass.
+    assert_refused_beneath_the_link(&tar_entries(&[
+        ("var/run/.wh.old.pid", None, 0o644, ""),
+        ("var/run/", Some(Directory), 0o755, ""),
+        ("var/run/.wh..wh..opq", None, 0o644, ""),
+    ]));
+}
+
+// A directory above the link merges, so the marker still goes through the link.
+#[test]
+fn a_marker_beneath_a_lower_symlink_in_a_merged_directory_refuses_the_layer() {
+    assert_refused_beneath_the_link(&tar_entries(&[
+        ("var/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("var/run/.wh..wh..opq", None, 0o644, ""),
+    ]));
+}
+
+// A lower file has nothing beneath it, so a marker there deletes nothing.
+#[test]
+fn a_marker_beneath_a_file_that_the_layer_replaced_deletes_nothing() {
+    let layer = tar_entries(&[
+        ("low/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("low/.wh..wh..opq", None, 0o644, ""),
+        ("low/.wh.g", None, 0o644, ""),
+        ("low/f", None, 0o644, ""),
+    ]);
+    let (tmp, applied) = over_a_lower_tree(&layer);
+    assert_eq!(applied.unwrap(), 2);
+    assert_eq!(tree_of(tmp.path()), ["d/", "d/f", "low/", "low/f"]);
+}
+
 // TASK-817: one runtime refuses a marker that names no file, and another deletes `d` for the first
 // two.
 #[test]
@@ -1213,7 +1513,7 @@ fn a_short_name_takes_little_memory_in_the_scan() {
     assert!(size_of::<LayerEntry>() <= 16);
     let names: Vec<String> = (0..4096).map(|i| format!("{i}.")).collect();
     let scan = scan_layer(Cursor::new(&layer_of(&names))).unwrap();
-    let Entries { bytes, list } = &scan.entries;
+    let Entries { bytes, list, .. } = &scan.entries;
     assert_eq!(list.len(), names.len());
     assert_eq!(bytes.len(), names.iter().map(String::len).sum::<usize>());
 }

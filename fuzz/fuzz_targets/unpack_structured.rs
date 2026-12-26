@@ -2199,6 +2199,8 @@ fn before_the_first_run() {
     let by_path = extra(What::Symlink, 0, 0, 5);
     let by_root = extra(What::Symlink, 0, 0, 4);
     let beneath = extra(What::File, 0o10, 0, 0);
+    let folder = next_layer(extra(What::Dir, 0, 0, 0));
+    let clear = next_layer(extra(What::Marker, 0, 0o14, 0));
     let origin = with(extra(What::File, 0, 22, 0));
     let cases = [
         // A hard link to a file in an AUFS directory, nodes, and a closed folder that gets a file.
@@ -2226,10 +2228,9 @@ fn before_the_first_run() {
             vec![by_path, next_layer(beneath)],
             Err("a symlink from a lower layer"),
         ),
-        (
-            vec![by_root, next_layer(extra(What::Marker, 0, 0o14, 0))],
-            Err("a symlink from a lower layer"),
-        ),
+        (vec![by_root, clear], Err("a symlink from a lower layer")),
+        // A marker for all beneath a folder that replaced the link, which must not clear the host's.
+        (vec![by_path, folder, clear], Ok(2)),
         (
             vec![extra(What::HardLink, 0, 1, 5)],
             Err("outside the target"),
