@@ -472,7 +472,7 @@ fn described(records: &[(&str, &str)], name: &str, kind: tar::EntryType) -> Vec<
 
 // TASK-894: a runtime sets these on the file, and overlayfs then shows other files.
 #[test]
-fn an_overlay_attribute_that_changes_lower_files_refuses_the_layer() {
+fn an_overlay_attribute_that_changes_the_files_shown_refuses_the_layer() {
     let dir = tar::EntryType::Directory;
     for (attribute, value) in [
         ("trusted.overlay.opaque", "y"),
