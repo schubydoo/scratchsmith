@@ -450,12 +450,60 @@ impl ScanSummary {
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
 pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
-    let (out, loss) = run_cataloger(Tool::Grype, &grype_args(&absolute(rootfs)))?;
+    let rootfs = absolute(rootfs);
+    let ran = run_cataloger(Tool::Grype, &grype_args(&rootfs));
+    let (out, loss) = match ran {
+        // A grype without `--from` stops there, and so can a script of the user in place of grype that
+        // looks for `dir:`. A gate of grype itself and a time limit have no `retry`.
+        Err(e) if matches!(e.downcast_ref(), Some(ToolFailed { retry: Some(_), .. })) => {
+            run_cataloger(Tool::Grype, &old_grype_args(&rootfs))
+        }
+        ran => ran,
+    }?;
     Ok((parse_grype(&out)?, loss))
 }
 
+// grype first opens its argument as a file, and `dir:/tree` is a relative path. So the path of the tree
+// stands alone, and an entry of the directory where grype starts can never be read in its place.
 fn grype_args(rootfs: &Path) -> Vec<OsString> {
+    let mut args = vec![rootfs.into()];
+    args.extend(["-o", "json", "--from", "dir"].map(OsString::from));
+    args
+}
+
+// For grype before 0.104, which has no `--from`. The path alone would not do: such a grype can take a
+// directory for an image.
+fn old_grype_args(rootfs: &Path) -> Vec<OsString> {
     vec![prefixed("dir:", rootfs), "-o".into(), "json".into()]
+}
+
+// The path of a Nix database from the root of an image.
+const NIX_DATABASE: &str = "nix/var/nix/db/db.sqlite";
+
+/// The path in the image and the size of a Nix database in `rootfs` that is larger than the room in
+/// `$TMPDIR`. grype reads a copy there, and when the copy fails, it reports no Nix package and its log
+/// says nothing.
+#[must_use]
+pub fn nix_database_without_room(rootfs: &Path) -> Option<(PathBuf, u64)> {
+    let rootfs = absolute(rootfs);
+    let stat = rustix::fs::statvfs(std::env::temp_dir().join(".")).ok()?;
+    // A file system without a limit has 0 blocks.
+    if stat.f_blocks == 0 {
+        return None;
+    }
+    let room = stat.f_bavail.saturating_mul(stat.f_frsize);
+    // grype finds one at any depth, and the first also behind a link to a directory.
+    let below = crate::walk(&rootfs).into_iter().filter_map(Result::ok);
+    let below = below.map(walkdir::DirEntry::into_path);
+    let found = below.filter(|path| path.ends_with(NIX_DATABASE));
+    let all = std::iter::once(rootfs.join(NIX_DATABASE)).chain(found);
+    let sizes = all.filter_map(|path| {
+        let real = crate::resolver::canonical_in(&rootfs, &path)?;
+        let meta = std::fs::symlink_metadata(real).ok()?;
+        let shown = Path::new("/").join(path.strip_prefix(&rootfs).ok()?);
+        meta.is_file().then_some((shown, meta.len()))
+    });
+    sizes.into_iter().find(|(_, size)| *size > room)
 }
 
 fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
@@ -552,15 +600,21 @@ pub enum Unwritten {
     /// The update of grype's database, so grype used the one it had.
     Database,
     Other,
+    /// Nothing: there is only an archive that the tool could not read.
+    Nothing,
 }
 
-/// A failed write of syft or grype: the error of the system, and what helps.
+/// What syft or grype left out: a failed write, with the error of the system and what helps, or an
+/// archive that it could not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loss {
     pub what: Unwritten,
     pub reason: &'static str,
     /// The rest of a sentence, or empty.
     pub hint: &'static str,
+    /// Whether the tool could not read an archive, because of what is in it. Not set for `ImageFile`,
+    /// whose error can look the same.
+    pub unread_archive: bool,
 }
 
 const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
@@ -576,12 +630,50 @@ const WRITE_ERRORS: [(&str, &str); 7] = [
     // Of a copy, whose name is longer than that of the file in the image.
     ("file name too long", ". Give the archive a shorter name"),
 ];
-// The errors that count only for `$TMPDIR` itself, the tool's folder in it and grype's database.
-// Deeper, a damaged archive can cause them too.
+// The errors that count only for `$TMPDIR` itself, the tool's folder in it, grype's database and an
+// operation in `WRITES`.
 const UNUSABLE: [(&str, &str); 3] = [
     ("no such file or directory", WRITABLE),
     ("permission denied", WRITABLE),
     ("not a directory", WRITABLE),
+];
+// More errors of an operation in `WRITES`. Any other one counts too, as `ANOTHER`.
+const MORE_ERRORS: [(&str, &str); 4] = [
+    ("cannot allocate memory", ""),
+    // The file system refuses the name of the copy.
+    (
+        "invalid argument",
+        ". Set TMPDIR to a writable directory on another file system",
+    ),
+    ("stale NFS file handle", WRITABLE),
+    ("operation not permitted", WRITABLE),
+];
+const ANOTHER: (&str, &str) = ("another error of the system", "");
+// How Go names the operations with which syft makes a copy of a file of the image. It names the copies
+// itself, each in a folder that it just made, so an archive has a part in their errors only by a name
+// in it.
+const WRITES: [&str; 3] = ["open", "write", "mkdir"];
+// How syft starts the error for an archive that it cannot read. For one with no package in it, it logs
+// other text.
+const UNREAD: [&str; 5] = [
+    "unable to read files from java archive: ",
+    "unable to extract files from zip: ",
+    "unable to extract files from tar: ",
+    "unable to extract maven files: ",
+    "unable to extract java manifests (",
+];
+// How the Go runtime starts a crash. For a signal, it is the whole line.
+const CRASHES: [&str; 3] = ["panic: ", "fatal error: ", "runtime: "];
+const SIGNALS: [&str; 9] = [
+    "SIGABRT: abort",
+    "SIGBUS: bus error",
+    "SIGFPE: floating-point exception",
+    "SIGILL: illegal instruction",
+    "SIGQUIT: quit",
+    "SIGSEGV: segmentation violation",
+    "SIGSTKFLT: stack fault",
+    "SIGSYS: bad system call",
+    "SIGTRAP: trace trap",
 ];
 
 // The variables that name a path for syft or grype, each with what separates the paths in it. The
@@ -622,8 +714,8 @@ fn from_here(path: &Path) -> PathBuf {
     absolute(path)
 }
 
-// The relative `path` as another process can name it without the path of this directory, which has a
-// comma. Without `/proc` it stays as it is.
+// The relative `path` as another process can name it without the path of this directory, which has the
+// separator of a list in it. Without `/proc` it stays as it is.
 fn through_proc(path: &Path) -> PathBuf {
     let here = PathBuf::from(format!("/proc/{}/cwd", std::process::id()));
     let seen = std::fs::read_link(&here).ok();
@@ -634,7 +726,7 @@ fn through_proc(path: &Path) -> PathBuf {
 }
 
 // `value` of the variable `name` with each relative path in it made absolute. The tools split a list at
-// each comma, so a path with one goes through `/proc`.
+// each separator, so a path with one goes through `/proc`.
 fn paths_from_here(name: &str, value: &OsStr, separator: Option<u8>) -> OsString {
     let parts = value.as_bytes().split(|b| Some(*b) == separator);
     let parts = parts.map(|part| {
@@ -655,7 +747,7 @@ fn paths_from_here(name: &str, value: &OsStr, separator: Option<u8>) -> OsString
         } else {
             absolute(given)
         };
-        if separator == Some(b',') && path.as_os_str().as_bytes().contains(&b',') {
+        if separator.is_some_and(|s| path.as_os_str().as_bytes().contains(&s)) {
             path = through_proc(given);
         }
         path.into_os_string().into_vec()
@@ -702,10 +794,15 @@ fn run_traced(
     command.args(args).arg("-vvv");
     command.env("TMPDIR", &temp);
     // Now, and not earlier in the pack, so that a file that came meanwhile counts.
+    let tree = if args[0].as_bytes().starts_with(b"dir:") {
+        args[0].clone()
+    } else {
+        prefixed("dir:", Path::new(&args[0]))
+    };
     let kept_out = if project::names_configuration(tool) {
         None
     } else {
-        project::keeps_out(tool, &args[0], Path::new("."))
+        project::keeps_out(tool, &tree, Path::new("."))
     };
     if kept_out.is_some() {
         for (name, separator) in PATH_VARIABLES {
@@ -725,9 +822,9 @@ fn run_traced(
         // Without a private folder, only root can put a configuration in `/`.
         command.current_dir(own.as_ref().map_or(Path::new("/"), |dir| dir.path()));
     } else if tool == "grype" {
-        // The path of the tree is known in advance if the pack stages in the output directory. syft
-        // never opens the whole argument.
-        project::refuse_in_place_of(&args[0], Path::new("."))?;
+        // For a grype without `--from`. The path of the tree is known in advance if the pack stages in
+        // the output directory. syft never opens the whole argument.
+        project::refuse_in_place_of(&tree, Path::new("."))?;
     }
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
@@ -749,21 +846,26 @@ fn run_traced(
     })
 }
 
-// The trace log of syft or grype on its way through. It finds a loss in `temp`, and lets only the
-// warnings, the errors and a crash pass, which is what the tool prints without `-vvv`. A file name
-// with a line break and `[0000] ERROR` or `panic: ` lets the rest of its own entry pass too.
+// The trace log of syft or grype on its way through. It finds a loss in `temp` and an archive that the
+// tool could not read, and lets only the warnings, the errors and the start of a crash pass, which is
+// what the tool prints without `-vvv`. A file name with a line break and `[0000] ERROR` or `panic: `
+// lets the rest of its own entry pass too.
 struct TraceLog<R> {
     log: R,
     /// ` DIR`, as in `write DIR/x: no space left on device`.
     temp: Vec<u8>,
     recent: Vec<u8>,
     loss: Option<Loss>,
+    unread_archive: bool,
     /// The start of a line, until it tells if the line passes.
     head: Vec<u8>,
     in_line: bool,
     /// Whether the entry that the text belongs to is a warning, an error or a crash. `None` before the
     /// first entry: a wrapper, or a tool that cannot start, prints plain text there.
     quoted: Option<bool>,
+    /// The lines of a crash so far, and whether the text belongs to it.
+    crash: usize,
+    in_crash: bool,
     out: Vec<u8>,
 }
 
@@ -772,6 +874,8 @@ impl<R> TraceLog<R> {
     const REST: usize = 8192;
     // More than `[0012] DEBUG`, also behind the time that a wrapper can put before it.
     const HEAD: usize = 1024;
+    // Hundreds of lines about each goroutine follow, and an error quotes only the last lines.
+    const CRASH_LINES: usize = 10;
 
     fn new(log: R, temp: &Path) -> Self {
         let temp = temp.as_os_str().as_bytes();
@@ -781,33 +885,61 @@ impl<R> TraceLog<R> {
             temp: [b" ", temp].concat(),
             recent: Vec::new(),
             loss: None,
+            unread_archive: false,
             head: Vec::new(),
             in_line: false,
             quoted: None,
+            crash: 0,
+            in_crash: false,
             out: Vec::new(),
         }
     }
 
-    // Not by line: the path ends in a name from the image, which can hold a line break.
-    fn look(&mut self, new: &[u8]) {
+    // Not by line: the path ends in a name from the image, which can hold a line break. Before the end
+    // of the log, a path waits until all of `REST` is there, or the result depends on how the log was
+    // cut.
+    fn look(&mut self, new: &[u8], ends: bool) {
         self.recent.extend_from_slice(new);
-        let paths = self.recent.windows(self.temp.len()).enumerate();
-        let losses = paths.filter_map(|(at, w)| {
+        let waits = if ends {
+            0
+        } else {
+            self.temp.len() + Self::REST
+        };
+        let ready = self.recent.len().saturating_sub(waits);
+        for at in 0..ready {
             let (before, rest) = self.recent.split_at(at);
-            let rest = rest.strip_prefix(w).filter(|_| w == self.temp)?;
-            loss_at(before, &rest[..rest.len().min(Self::REST)])
-        });
-        for loss in losses {
-            // A file of the image can still be lost after another write failed.
-            if loss.what == Unwritten::ImageFile {
-                self.loss = Some(loss);
-                break;
+            if let Some(rest) = rest.strip_prefix(&*self.temp) {
+                let loss = loss_at(before, &rest[..rest.len().min(Self::REST)]);
+                // A file of the image can still be lost after another write failed.
+                if loss.is_some_and(|loss| loss.what == Unwritten::ImageFile) {
+                    self.loss = loss;
+                    break;
+                }
+                self.loss = self.loss.or(loss);
+            } else if rest.starts_with(b"unable to ") {
+                self.unread_archive |= UNREAD.iter().any(|text| rest.starts_with(text.as_bytes()));
             }
-            self.loss.get_or_insert(loss);
         }
         // With the ` mkdir` before the path.
-        let keep = self.temp.len() + Self::REST + 8;
-        self.recent.drain(..self.recent.len().saturating_sub(keep));
+        self.recent.drain(..ready.saturating_sub(8));
+    }
+
+    // What the log told, once it was read to its end.
+    fn found(&self) -> Option<Loss> {
+        let nothing = Loss {
+            what: Unwritten::Nothing,
+            reason: "",
+            hint: "",
+            unread_archive: true,
+        };
+        let Some(loss) = self.loss else {
+            return self.unread_archive.then_some(nothing);
+        };
+        let unread_archive = self.unread_archive && loss.what != Unwritten::ImageFile;
+        Some(Loss {
+            unread_archive,
+            ..loss
+        })
     }
 
     fn pass(&mut self, new: &[u8]) {
@@ -832,7 +964,25 @@ impl<R> TraceLog<R> {
 
     fn settle(&mut self) {
         let head = std::mem::take(&mut self.head);
-        self.quoted = quoted(&String::from_utf8_lossy(&head), self.quoted);
+        let line = plain(&String::from_utf8_lossy(&head));
+        if let Some(said) = entry(&line) {
+            self.in_crash = false;
+            self.quoted = Some(["WARN", "ERROR"].iter().any(|l| said.starts_with(l)));
+        } else if CRASHES.iter().any(|l| line.starts_with(l)) || SIGNALS.contains(&line.trim_end())
+        {
+            self.in_crash = true;
+        } else if self.quoted.is_none() && !self.in_crash {
+            // A log in a form that is not known here passes nothing, as it can hold a secret.
+            let is_log = line.starts_with('{')
+                || ["TRACE", "DEBUG", "INFO", "level"]
+                    .iter()
+                    .any(|part| line.contains(part));
+            self.quoted = is_log.then_some(false);
+        }
+        if self.in_crash {
+            self.crash += 1;
+            self.quoted = Some(self.crash <= Self::CRASH_LINES);
+        }
         self.emit(&head);
     }
 
@@ -844,7 +994,7 @@ impl<R> TraceLog<R> {
 }
 
 /// What scratchsmith finds in the trace log of syft or grype whose `$TMPDIR` was `temp`: a file that
-/// the tool could not write, and the text that scratchsmith quotes in an error. The log holds names
+/// the tool could not write or read, and the text that scratchsmith quotes in an error. The log holds names
 /// from the image, so it is untrusted. Public for the `trace_log` fuzz target.
 pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
     let mut log = TraceLog::new(log, temp);
@@ -852,13 +1002,18 @@ pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
     while let Ok(n @ 1..) = log.read(&mut buf) {
         passed.extend_from_slice(&buf[..n]);
     }
-    (log.loss, passed)
+    (log.found(), passed)
 }
 
 // The loss that the log tells of, with ` DIR` between `before` and `rest`.
 fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     let text = String::from_utf8_lossy(rest);
-    let loss = |what, &(reason, hint)| Loss { what, reason, hint };
+    let loss = |what, &(reason, hint)| Loss {
+        what,
+        reason,
+        hint,
+        unread_archive: false,
+    };
     // `stat DIR: no such file or directory`, `mkdir DIR/syft-cataloger-1: permission denied`
     let folder = text
         .strip_prefix("/syft-")
@@ -875,13 +1030,18 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     }
     // `write DIR/syft-cataloger-1/archive-contents-2/archive-app.jar: no space left on device`
     let path = text.strip_prefix('/')?;
+    // The link to the user's own directory, in which syft only reads.
+    if path.starts_with("vendor/") {
+        return None;
+    }
     // A Go module that syft downloads for its license is no file of the image.
     // Only up to the first `:`, because an image path can follow the error.
     let own = path.split(':').next().unwrap_or_default();
-    let module = own
-        .split('/')
-        .nth(1)
-        .is_some_and(|p| p.starts_with("gomodule-"));
+    let module = own.split_once('/').and_then(|(_, name)| {
+        let number = name.strip_prefix("gomodule-")?.strip_suffix(".zip")?;
+        Some(!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let module = module.unwrap_or(false);
     let (what, unusable) = if path.starts_with("syft-") && !module {
         (Unwritten::ImageFile, &[][..])
     } else if path.starts_with("getter") || path.starts_with("grype-") {
@@ -895,58 +1055,62 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     // The first one in the text, so that the result does not depend on how the log was cut. It can
     // stand in the name of a file whose real error is another one. That counts as a loss too,
     // because the two cannot be told apart.
-    let (at, error) = told.min_by_key(|(at, _)| *at)?;
     // Only the last part of the path has a name from the image. A space before it means that
     // the error belongs to a later entry of the log, about another file.
-    let folder = path[..at].rsplit_once('/').map_or("", |(folder, _)| folder);
-    (!folder.contains(char::is_whitespace)).then(|| loss(what, error))
+    let of_path = |at: usize| {
+        let folder = path[..at].rsplit_once('/').map_or("", |(folder, _)| folder);
+        !folder.contains(char::is_whitespace)
+    };
+    let told = told.min_by_key(|(at, _)| *at);
+    if let Some((_, error)) = told.filter(|(at, _)| of_path(*at)) {
+        return Some(loss(what, error));
+    }
+    let writes = WRITES.iter().any(|op| before.ends_with(op.as_bytes()));
+    if what != Unwritten::ImageFile || !writes {
+        return None;
+    }
+    // A name with a zero byte in it never reaches the system. Only an archive can hold one.
+    let at = path.find(": ").filter(|at| of_path(*at))?;
+    if path[..at].contains('\0') {
+        return None;
+    }
+    let errors = UNUSABLE.iter().chain(&MORE_ERRORS);
+    let told = errors.filter_map(|error| Some((path.find(&format!(": {}", error.0))?, error)));
+    let told = told.min_by_key(|(at, _)| *at);
+    Some(loss(what, told.map_or(&ANOTHER, |(_, error)| error)))
 }
 
-// `TraceLog::quoted` for the line that starts with `head`, after `before`.
-fn quoted(head: &str, before: Option<bool>) -> Option<bool> {
-    // Old versions color the log always.
-    let mut parts = head.split("\x1b[");
+// A line of the log without its colors. Old versions color the log always.
+fn plain(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
     let first = parts.next().unwrap_or_default().to_string();
-    let plain = parts.fold(first, |plain, part| {
+    parts.fold(first, |plain, part| {
         plain + part.split_once('m').map_or("", |(_, text)| text)
-    });
-    // `[0012]  WARN text`. A line without that belongs to the entry before.
-    let entry = plain.strip_prefix('[').and_then(|l| l.split_once(']'));
-    if let Some((_, said)) = entry.filter(|(secs, _)| secs.parse::<u32>().is_ok()) {
-        let said = said.trim_start();
-        return Some(["WARN", "ERROR"].iter().any(|l| said.starts_with(l)));
-    }
-    // The Go runtime's own lines.
-    if ["panic: ", "fatal error: "]
-        .iter()
-        .any(|l| plain.starts_with(l))
-    {
-        return Some(true);
-    }
-    // A log in a form that is not known here passes nothing, as it can hold a secret.
-    let is_log = plain.starts_with('{')
-        || ["TRACE", "DEBUG", "INFO", "level"]
-            .iter()
-            .any(|part| plain.contains(part));
-    before.or(is_log.then_some(false))
+    })
+}
+
+// What follows `[0012]` in the first line of an entry: `[0012]  WARN text`. A line without that belongs
+// to the entry before.
+fn entry(line: &str) -> Option<&str> {
+    let (secs, said) = line.strip_prefix('[')?.split_once(']')?;
+    secs.parse::<u32>().ok()?;
+    Some(said.trim_start())
 }
 
 impl<R: Read> Read for TraceLog<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         while self.out.is_empty() {
             let n = self.log.read(buf)?;
+            let lost = self.loss.is_some_and(|l| l.what == Unwritten::ImageFile);
+            if !lost {
+                self.look(&buf[..n], n == 0);
+            }
             if n == 0 && self.head.is_empty() {
                 return Ok(0);
             }
             if n == 0 {
                 self.settle();
                 continue;
-            }
-            if self
-                .loss
-                .is_none_or(|loss| loss.what != Unwritten::ImageFile)
-            {
-                self.look(&buf[..n]);
             }
             self.pass(&buf[..n]);
         }
@@ -1042,7 +1206,7 @@ fn run_to_end(
                 return (crate::proc::read_tail(pipe, kept), None);
             };
             let mut log = TraceLog::new(pipe, &temp);
-            (crate::proc::read_tail(&mut log, kept), log.loss)
+            (crate::proc::read_tail(&mut log, kept), log.found())
         })
     });
     let stderr = stderr.unwrap_or_else(|| std::thread::spawn(Default::default));
@@ -1352,11 +1516,42 @@ mod tests {
         );
     }
 
+    // TASK-790
+    #[test]
+    fn a_nix_database_without_room_is_found_at_any_depth_and_behind_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = |name: &str, dir: &str, size: u64| {
+            let root = tmp.path().join(name);
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = std::fs::File::create(dir.join("db.sqlite")).unwrap();
+            file.set_len(size).unwrap();
+            root
+        };
+        // A sparse file, larger than any file system here has room for.
+        let huge = 1 << 43;
+        let shown = |path: &str| Some((PathBuf::from(path), huge));
+        let root = tree("root", "nix/var/nix/db", huge);
+        let found = nix_database_without_room(&root);
+        assert_eq!(found, shown("/nix/var/nix/db/db.sqlite"));
+        let deep = nix_database_without_room(&tree("deep", "a/nix/var/nix/db", huge));
+        assert_eq!(deep, shown("/a/nix/var/nix/db/db.sqlite"));
+        let linked = tree("linked", "data", huge);
+        std::fs::create_dir_all(linked.join("nix/var/nix")).unwrap();
+        std::os::unix::fs::symlink("/data", linked.join("nix/var/nix/db")).unwrap();
+        let found = nix_database_without_room(&linked);
+        assert_eq!(found, shown("/nix/var/nix/db/db.sqlite"));
+        for (name, dir, size) in [("fits", "nix/var/nix/db", 4096), ("other", "var/db", huge)] {
+            let root = tree(name, dir, size);
+            assert_eq!(nix_database_without_room(&root), None, "{name}");
+        }
+    }
+
     #[test]
     fn grype_args_scan_the_rootfs() {
         assert_eq!(
             grype_args(Path::new("/tmp/rootfs")),
-            ["dir:/tmp/rootfs", "-o", "json"].map(OsString::from)
+            ["/tmp/rootfs", "-o", "json", "--from", "dir"].map(OsString::from)
         );
     }
 
@@ -1445,7 +1640,7 @@ mod tests {
             passed.extend_from_slice(&chunk[..n]);
         }
         let passed = String::from_utf8(passed).unwrap();
-        (trace.loss.map(|loss| (loss.what, loss.reason)), passed)
+        (trace.found().map(|loss| (loss.what, loss.reason)), passed)
     }
 
     #[test]
@@ -1552,6 +1747,81 @@ mod tests {
         assert!(root.loss.is_some());
     }
 
+    // TASK-952
+    #[test]
+    fn a_copy_that_fails_for_any_reason_is_a_loss() {
+        let copies = [
+            "mkdir /t/.tmpAb/syft-cataloger-1",
+            "mkdir /t/.tmpAb/syft-cataloger-1/archive-contents-2",
+            "open /t/.tmpAb/syft-1/archive-contents-2/archive-a b.jar",
+            "write /t/.tmpAb/syft-1/archive-contents-2/archive-a: b.jar",
+            "open /t/.tmpAb/syft-1/archive-contents-2/contents/a.jar-1038607288",
+            "write /t/.tmpAb/syft-1/rpmdb-2",
+            "write /t/.tmpAb/syft-1/syft-kmod-5.ko: copy_file_range",
+        ];
+        for copy in copies {
+            for (error, reason) in [
+                ("cannot allocate memory", "cannot allocate memory"),
+                ("invalid argument", "invalid argument"),
+                ("stale NFS file handle", "stale NFS file handle"),
+                ("operation not permitted", "operation not permitted"),
+                ("no such file or directory", "no such file or directory"),
+                ("permission denied", "permission denied"),
+                ("structure needs cleaning", ANOTHER.0),
+                ("errno 524", ANOTHER.0),
+            ] {
+                let log = format!("{}error={copy}: {error} location=/a: b\n", "a".repeat(9000));
+                for step in [1, 61, 100_000] {
+                    let found = read_log(log.as_bytes(), step).0;
+                    assert_eq!(found, Some((Unwritten::ImageFile, reason)), "{step}: {log}");
+                }
+            }
+        }
+    }
+
+    // TASK-968: the entries of syft 1.51.0 and of older versions.
+    #[test]
+    fn an_archive_that_a_tool_could_not_read_is_found() {
+        let damaged = [
+            "[0000] TRACE cataloger returned errors cataloger=java-archive-cataloger error=unable to \
+             read files from java archive: zip: not a valid zip file location=/x.jar",
+            "[0000] DEBUG unable to discover java packages from opener error=unable to process nested \
+             java archive (BOOT-INF/lib/x.jar): unable to read files from java archive: zip: not a \
+             valid zip file location=/outer.jar",
+            "[0000] TRACE cataloger returned errors error=unable to extract maven files: handling file \
+             1: pom.properties: unable to copy source=\"pom.properties\" for \
+             zip=\"/t/.tmpAb/syft-1/archive-contents-2/archive-x.jar\": failed to read archive entry: \
+             zip: checksum error location=/x.jar",
+            "[0000]  WARN cataloger failed error=unable to extract files from zip: unable to open zip",
+            "[0000] TRACE error=could not generate package from /x.jar: unable to extract java \
+             manifests (/x.jar): flate: corrupt input before offset 5",
+        ];
+        for entry in damaged {
+            let log = format!("{}\n{entry}\n{}", "a".repeat(9000), "b".repeat(20_000));
+            for step in [1, 61, 100_000] {
+                let (found, _) = read_log(log.as_bytes(), step);
+                assert_eq!(found, Some((Unwritten::Nothing, "")), "{step}: {entry}");
+            }
+            // Another failed write does not hide it, and a lost file of the image counts for more.
+            let near = |path: &str| {
+                let log = format!("{entry}\nerror=write /t/.tmpAb/{path}: file too large");
+                read_trace_log(log.as_bytes(), Path::new("/t/.tmpAb"))
+                    .0
+                    .unwrap()
+            };
+            let (other, lost) = (near("getter1/archive"), near("syft-1/archive-a"));
+            assert!(other.what == Unwritten::Database && other.unread_archive);
+            assert!(lost.what == Unwritten::ImageFile && !lost.unread_archive);
+        }
+        for entry in [
+            "[0000] TRACE cataloger returned errors cataloger=java-archive-cataloger error=/x.jar: no \
+             package identified in archive location=/x.jar",
+            "[0000] TRACE error attempting to find licenses error=unable to resolve pom a b 1",
+        ] {
+            assert_eq!(read_log(entry.as_bytes(), 8192).0, None, "{entry}");
+        }
+    }
+
     #[test]
     fn text_that_the_image_controls_is_no_loss() {
         for line in [
@@ -1561,13 +1831,18 @@ mod tests {
             "error=stat /t/.tmpAbc: no such file or directory",
             // A broken archive with such a name.
             "for zip=\"/t/.tmpAb/c/archive-x\": zip: checksum error location=/x: no space left on device",
-            // What is in the archive.
-            "error=open /t/.tmpAb/syft-1/c/x: permission denied",
-            "error=mkdir /t/.tmpAb/syft-1/c/x: permission denied",
-            "error=open /t/.tmpAb/syft-1/c/x: no such file or directory",
+            // An operation that makes no copy, as on a damaged database.
+            "error=seek /t/.tmpAb/syft-1/rpmdb-2: invalid argument",
+            "error=readat /t/.tmpAb/syft-1/rpmdb-2: negative offset",
+            // The name of a file in an archive, which no file system holds.
+            "error=open /t/.tmpAb/syft-1/archive-contents-2/contents/a\0b.jar-3: invalid argument",
+            // The user's own directory.
+            "error=open /t/.tmpAb/vendor/x: too many open files",
+            // The path of a copy with no error.
+            "copying to open /t/.tmpAb/syft-1/x\n[0001] DEBUG path=/a b/c: 1",
             // The error is about another file, in a later entry.
-            "error=open /t/.tmpAb/syft-1/c/x: zip: checksum error\n[0001]  WARN error=write \
-             /cache/x: no space left on device",
+            "error=seek /t/.tmpAb/syft-1/c/x: bad\n[0001]  WARN error=write /cache/x: no space left \
+             on device",
         ] {
             assert_eq!(read_log(line.as_bytes(), 8192).0, None, "{line}");
         }
@@ -1612,7 +1887,7 @@ mod tests {
         ] {
             let alone = format!("{update}{error}");
             // The path of an archive without an error of its own, before or after.
-            let near = format!("error=open /t/.tmpAb/syft-1/c/x: zip: bad\n{alone}\n{error}");
+            let near = format!("zip=\"/t/.tmpAb/syft-1/c/x\": zip: bad\n{alone}\n{error}");
             for log in [&alone, &near] {
                 let found = read_log(log.as_bytes(), 61).0;
                 assert_eq!(found, Some((what, reason)), "{log}");
@@ -1667,12 +1942,40 @@ mod tests {
     #[test]
     fn a_crash_passes_the_trace() {
         let trace = "[0001] TRACE hunter2\n  panic: hunter2 is indented\n";
-        for crash in ["panic: no luck", "fatal error: out of memory"] {
+        for crash in [
+            "panic: no luck",
+            "fatal error: out of memory",
+            "runtime: cannot allocate memory\nfatal error: out of memory",
+            "SIGABRT: abort",
+            "SIGQUIT: quit",
+        ] {
             let crash = format!("{crash}\n[signal SIGSEGV: x]\n\ngoroutine 1 [running]:\nmain()\n");
             let log = format!("{trace}{crash}{trace}");
             for step in [1, 8192] {
                 assert_eq!(read_log(log.as_bytes(), step).1, crash, "{step}");
             }
+        }
+    }
+
+    #[test]
+    fn only_the_start_of_a_crash_passes_the_trace() {
+        let crash = format!("SIGABRT: abort\nPC=0x1\n{}", "goroutine\n".repeat(900));
+        let log = format!("[0000]  WARN early\n{crash}[0001] TRACE hunter2\n[0001] ERROR late\n");
+        let start: String = crash.split_inclusive('\n').take(10).collect();
+        let want = format!("[0000]  WARN early\n{start}[0001] ERROR late\n");
+        for step in [1, 8192] {
+            assert_eq!(read_log(log.as_bytes(), step).1, want, "{step}");
+        }
+        // The configuration in the log is indented, and a signal is a whole line.
+        for line in [
+            "\x1b[35m  SIGABRT: abort",
+            "  runtime: hunter2",
+            "SIGABRT: abort hunter2",
+            "SIGABRT: hunter2",
+            "runtime:",
+        ] {
+            let log = format!("[0000] DEBUG config:\n{line}\n  key: hunter2\n");
+            assert_eq!(read_log(log.as_bytes(), 8192).1, "", "{line}");
         }
     }
 

@@ -24,6 +24,10 @@ part that changed.
 The text of a case names the last version with the old behavior, as in "Through 2.5.0", or the first with
 the new one, as in "since 2.6.0".
 
+- Changed in 2.7.6:
+    - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
+      any other error of the write
+    - [A Nix database that does not fit in `$TMPDIR`](#a-nix-database-that-does-not-fit-in-tmpdir)
 - Changed in 2.7.5:
     - [An ELF whose names exceed what any loader opens](#an-elf-whose-names-exceed-what-any-loader-opens):
       a search path entry of a musl program that `$ORIGIN` makes too long
@@ -709,8 +713,8 @@ grype leaves out an archive that it cannot unpack
 [in `$TMPDIR`](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), or another file of the image that
 it cannot copy there, such as the package database of an RPM system. It still exits 0. Through
 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it, in a file that the
-gate never checked. Now the pack exits `1` if grype's log shows a write error that `pack` knows. The
-log shows it for each file except a Nix database. This applies when `$TMPDIR` has too little room,
+gate never checked. Now the pack exits `1` if grype's log shows that the write failed. The log shows it
+for each file except [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir). This applies when `$TMPDIR` has too little room,
 when it is missing or read-only with `--no-build`, or when another error stops the write, such as a
 file size limit. Set `TMPDIR` to a writable directory with more room.
 
@@ -718,6 +722,27 @@ Through 2.7.3, the gate could also pass in these two cases, and now the pack exi
 its own folder in `$TMPDIR` for a file of the image whose path starts with `/gomodule-`: after some
 errors, `pack` only warned. grype could not copy an archive with a name of about 245 bytes or more: `pack` said nothing.
 Give such an archive a shorter name.
+
+Through 2.7.5, the gate passed after some rarer errors, and now the pack exits `1`, where it exited `0`
+before. Examples are no free memory, a network file system that is gone, and a file system for `$TMPDIR`
+that refuses the name of an archive. Set `TMPDIR` to a directory on another file system.
+
+A damaged archive does not fail the gate. From 2.7.6, the report has a warning about it.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### A Nix database that does not fit in `$TMPDIR`
+
+</summary>
+
+To read a Nix database (`/nix/var/nix/db/db.sqlite`), grype copies it to `$TMPDIR`. If the copy fails,
+grype reports no Nix package and no error. Through 2.7.5, `--scan-fail-on` then passed, with only a
+warning on standard error about the room in `$TMPDIR`. Now the pack exits `1`, where it exited `0` before,
+if the image has such a database and it is larger than the free room in `$TMPDIR`. Set `TMPDIR` to a
+writable directory with more room. Without such a database, low room alone does not fail a pack.
 
 </details>
 

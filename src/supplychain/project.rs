@@ -128,7 +128,8 @@ pub(crate) fn project_configuration(
         }
         let set = format!("{var}={}", unread.join(","));
         let mut warning = format!(
-            "{name} does not read {} in {here} unless you set {set}",
+            "{name} does not read {} in {here} unless you set {set}, and then it reads no other \
+             configuration, such as one in your home directory",
             unread.join(",")
         );
         // grype lets the variable win, also an empty one.

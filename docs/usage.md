@@ -160,6 +160,8 @@ Scratchsmith stages in a [private folder](reference.md#temporary-directories) fi
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
 only some folders, set `TMPDIR` to one of them, or the pack runs twice. Name such a folder by its path,
 not by `$PWD`: they [can start in another directory](check-image.md#the-configuration-of-syft-and-grype).
+syft gets the tree as `dir:` and its path. grype gets only the path, with `--from dir`, and if that fails,
+it runs again with the `dir:` form, for a grype before 0.104.
 
 The pack warns and stages in the output directory itself in these cases:
 
