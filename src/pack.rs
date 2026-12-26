@@ -1100,11 +1100,13 @@ enum Delivered {
     Rootfs {
         staged_dir: String,
     },
-    /// `smoked` is true when the smoke-run started the binary. A failed smoke-run is an error,
-    /// so the report's `smoke_ok` is never `Some(false)`.
+    /// `smoked` is true when the smoke-run passed. A failed smoke-run is an error, so the
+    /// report's `smoke_ok` is never `Some(false)`. `start_unproven`: it passed with a warning
+    /// that the program may not have run.
     EngineLoad {
         tag: String,
         smoked: bool,
+        start_unproven: bool,
     },
     OciArchive {
         archive: String,
@@ -1138,10 +1140,16 @@ fn report(
 ) -> PackReport {
     let (mut tag, mut archive, mut pushed, mut staged_dir) = (None, None, None, None);
     let (mut smoke_ok, mut signed) = (None, None);
+    let mut smoke_start_unproven = false;
     match delivered {
         Delivered::Rootfs { staged_dir: dir } => staged_dir = Some(dir),
-        Delivered::EngineLoad { tag: t, smoked } => {
+        Delivered::EngineLoad {
+            tag: t,
+            smoked,
+            start_unproven,
+        } => {
             tag = Some(t);
+            smoke_start_unproven = start_unproven;
             smoke_ok = smoked.then_some(true);
         }
         Delivered::OciArchive { archive: a } => archive = Some(a),
@@ -1165,6 +1173,7 @@ fn report(
         size: c.size,
         warnings: c.warnings,
         smoke_ok,
+        smoke_start_unproven,
         sbom: c.sbom,
         scan: c.scan,
         signed,
@@ -1894,7 +1903,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
         timed(|| image::load_into_engine(&s.tree, &s.tag, smoke_name, &s.cfg, opts.runtime))?;
     s.clock.timings.deliver_ms = Some(ms);
 
-    let mut smoked = false;
+    let (mut smoked, mut start_unproven) = (false, false);
     if let Some(name) = smoke_name {
         let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
@@ -1922,18 +1931,24 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
+        start_unproven = outcome.start_unproven();
     }
     let tag = s.tag.clone();
-    Ok((Delivered::EngineLoad { tag, smoked }, s.into_common()))
+    let delivered = Delivered::EngineLoad {
+        tag,
+        smoked,
+        start_unproven,
+    };
+    Ok((delivered, s.into_common()))
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
 // pass may come with warnings for standard error. One is for a run that the engine gave no clear
-// answer about, or had not started at the time limit. The others are deprecations: an exit code 125 from a container that the
-// engine does not say has started, or a gap the pack already warned of (`will_not_start`), fails
-// the pack only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an
-// --add-binary file the program never runs leaves a working image, so failing either in a minor
-// would break a pack that works.
+// answer about, or had not started at the time limit. The others are deprecations: an exit code
+// 125 from a container that the engine does not say has started, or a gap the pack already warned
+// of (`will_not_start`), fails the pack only in 3.0 (decision with TASK-346 F27). Both passed
+// before 2.6.0, and a gap in an --add-binary file the program never runs leaves a working image,
+// so failing either in a minor would break a pack that works.
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
@@ -2713,9 +2728,11 @@ mod tests {
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
+            let start_unproven = false;
             let engine = Delivered::EngineLoad {
                 tag: "app:1".into(),
                 smoked,
+                start_unproven,
             };
             assert_eq!(
                 fields(report(engine, common(), &Root::host(), None)),

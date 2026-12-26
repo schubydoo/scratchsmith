@@ -129,6 +129,16 @@ impl SmokeOutcome {
         !matches!(self.code, None | Some(125)) && self.engine_says_started == Some(Started::Never)
     }
 
+    /// Nothing shows that the container started, in a run that passes with a warning about it.
+    #[must_use]
+    pub fn start_unproven(&self) -> bool {
+        self.runtime_failed()
+            || matches!(
+                self.engine_says_started,
+                Some(Started::Never | Started::Unclear)
+            )
+    }
+
     // glibc's ld.so refusing a binary that needs a newer library version, such as "version
     // `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary
     // needs only weakly, it prints "weak version `...' not found (required by ...)" and starts the
@@ -618,6 +628,19 @@ mod tests {
         assert!(!failed.never_started());
         failed.code = Some(1);
         assert!(failed.never_started());
+        // What the text report says of a run that passes.
+        for (code, says, unproven) in [
+            (Some(125), None, true),
+            (Some(125), Some(Started::Yes), false),
+            (Some(1), Some(Started::Unclear), true),
+            (None, Some(Started::Never), true),
+            (None, Some(Started::Yes), false),
+            (Some(0), None, false),
+        ] {
+            failed.code = code;
+            failed.engine_says_started = says;
+            assert_eq!(failed.start_unproven(), unproven, "{code:?} {says:?}");
+        }
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
     }

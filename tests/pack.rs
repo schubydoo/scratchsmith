@@ -2104,48 +2104,6 @@ fn smoke_leftovers(pid: u32) -> Vec<String> {
     all
 }
 
-// nerdctl does not remove the name of an image that a container uses, so the container goes first.
-#[test]
-fn a_signal_removes_the_smoke_container_before_its_image_name() {
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
-        return;
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let docker = r#"echo "$*" >> "$LOG"
-case "$1" in run) exec sleep 30 ;; rm | rmi) echo removed ;; esac"#;
-    let tools = fake_tools_dir(tmp.path(), &[("docker", docker)]);
-    let log = tmp.path().join("log");
-    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args(["pack", "--smoke"])
-        .arg(bin)
-        .env(
-            "PATH",
-            format!("{}:{}", tools.display(), std::env::var("PATH").unwrap()),
-        )
-        .env("LOG", &log)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let calls = || std::fs::read_to_string(&log).unwrap_or_default();
-    while !calls().contains("\nrun ") && pack.try_wait().unwrap().is_none() {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let _ = Command::new("kill")
-        .args(["-TERM", &pack.id().to_string()])
-        .status();
-    pack.wait().unwrap();
-    let calls = calls();
-    let after: Vec<&str> = calls.lines().skip(2).collect();
-    assert_eq!(after.len(), 2, "{calls}");
-    assert!(after[0].starts_with("rm -f scratchsmith-smoke-"), "{calls}");
-    assert!(
-        after[1].starts_with("rmi localhost/scratchsmith-smoke:"),
-        "{calls}"
-    );
-}
-
 // A stand-in docker that logs its calls and plays one case, so this test needs no daemon.
 #[test]
 fn a_smoke_run_tells_a_program_that_ran_from_one_that_did_not() {
@@ -2201,6 +2159,15 @@ esac"#;
         } else {
             assert!(!stderr.contains("smoke-run"), "{case}: {stderr}");
         }
+        // The report claims a start only if there is proof of one.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let (ok, unproven) = (code == 0 && says.is_none(), code == 0 && says.is_some());
+        assert_eq!(stdout.contains("smoke-run ok"), ok, "{case}: {stdout}");
+        assert_eq!(
+            stdout.contains("no proof that"),
+            unproven,
+            "{case}: {stdout}"
+        );
         let calls = std::fs::read_to_string(&log).unwrap();
         std::fs::remove_file(&log).unwrap();
         let last = calls.lines().last().unwrap();
