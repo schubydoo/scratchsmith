@@ -491,3 +491,35 @@ fn a_reused_pid_counts_as_gone_and_a_surviving_hook_does_not() {
     let start = common::start_time(&own).unwrap();
     assert!(!common::gone_since(Some(&own), &start));
 }
+
+// A name can hold a terminal escape. Neither the report nor the hook's report file shows it raw.
+#[test]
+fn the_json_report_and_the_hooks_report_file_show_no_control_character() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npost-pack = [[\"sh\", \"-c\", \"cp \\\"$SCRATCHSMITH_REPORT\\\" report.json\"]]\n",
+    )
+    .unwrap();
+    let dir = "root\u{9b}2J\u{202e}\u{2028}\u{7f}";
+    let args = ["pack", "--config", "s.toml", "--format", "json", "-n", "-o"];
+    let out = scratchsmith(
+        tmp.path(),
+        &[&args[..], &[dir, fixture.to_str().unwrap()]].concat(),
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    for json in [
+        out.stdout,
+        std::fs::read(tmp.path().join("report.json")).unwrap(),
+    ] {
+        let json = text(&json);
+        let raw = json.contains(|c| c != '\n' && scratchsmith::display::breaks_a_line(c));
+        assert!(!raw, "{json:?}");
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let staged = report["staged_dir"].as_str().unwrap();
+        assert!(staged.ends_with(dir), "{staged:?}");
+    }
+}

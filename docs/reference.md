@@ -81,7 +81,8 @@ the same between releases. Four of its rules matter for a script:
   or change the terminal. Some warnings go only to standard error,
   such as those of a `--smoke` run, those about the `--output` directory, the one about too little
   room for syft and grype, and some deprecations.
-- `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
+- `smoke_ok`: `true` after a passing `--smoke`, also when a warning says that the program may not have
+  run, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
   `unknown` and `total`. Otherwise null.
@@ -193,7 +194,7 @@ These cases differ:
 
 Under GitHub Actions, scratchsmith's output goes through [its own output filter](ci.md#in-ci). From 2.6.5,
 at the end of the run, scratchsmith waits until the filter has written everything, however slow the
-reader is.
+reader is. When a signal ends the run, [the wait is short](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 
 A process that scratchsmith started can still hold the stream open. The wait then ends after 5 seconds
 with no progress, or at once when the filter can tell that it gets text from that process. The filter
@@ -220,10 +221,12 @@ that the contract promises.
 [How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
 says what the running tool gets.
 
-### A smoke run that nerdctl ends with exit code 1
+### A smoke run whose container never started
 
-From 2.7.0, a `pack --smoke --runtime nerdctl` run that nerdctl ends with exit code `1` exits `1` if
-nerdctl's messages show that the container never started.
+<a id="a-smoke-run-that-nerdctl-ends-with-exit-code-1"></a>
+`pack --smoke` exits `1` if the engine says that the container never started. nerdctl has this rule from
+2.7.0, docker and podman from 2.7.7. Two cases only warn: a run that ends with exit code `125`,
+[until 3.0](deprecations.md#smoke-exit-125), and a container that has not started after 15 seconds.
 [Smoke-run the image](check-image.md#smoke-run-the-image) has the other results of a smoke run.
 
 ## History of the exit codes
@@ -313,7 +316,7 @@ its report. From 2.6.5, such a run exits `1`. This shipped as a fix under the wr
 Up to 2.6.5, `pack --smoke --runtime nerdctl` could print `smoke-run ok` and exit `0` although
 nerdctl never started the container, as with `--user` and a name that the image does not have.
 nerdctl exits `1` for its own failure, and scratchsmith read that as the program's exit code. From
-2.7.0, [the rule above](#a-smoke-run-that-nerdctl-ends-with-exit-code-1) holds, and such a run exits `1`.
+2.7.0, [the rule above](#a-smoke-run-whose-container-never-started) holds, and such a run exits `1`.
 This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
@@ -327,6 +330,24 @@ This shipped as a fix under the wrong-exit-`0` rule.
 
 In 2.7.1 to 2.7.3, `graph` warned and exited `0` when a FIFO named with `--include` gave more than
 256 MiB or a damaged ELF. From 2.7.4 it exits `1`, as in 2.0.0 to 2.7.0.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+### Up to 2.7.6: a smoke run whose program never started
+
+</summary>
+
+Up to 2.7.6, `pack --smoke` could print `smoke-run ok` and exit `0` in these cases, although the program
+never started. From 2.7.7, they exit `1`:
+
+- docker or podman says that the container never started, and its command ended with a code other than `125`
+- the kernel refused the entrypoint with `exec format error`, in an image for the host's architecture
+- glibc's loader refused a library version, and more than 64 KiB of other messages followed
+
+This shipped as a fix under the wrong-exit-`0` rule.
 
 </details>
 
@@ -430,15 +451,16 @@ If scratchsmith ends early, most running tools end too. syft, grype, ldconfig, t
 root's database, the `go install` of `pack go` and each hook run in a process group of their own. So a
 terminal's Ctrl-C does not reach them directly.
 
-The following runs do not end with scratchsmith: `strip`, `upx`, `localedef`, the engine's load, `rpm` and
-`dpkg-query` on the host's own database, a registry's credential helper, and short checks such as
+The following runs do not end with scratchsmith: `strip`, `upx`, `localedef`, the engine's load without
+`--smoke`, `rpm` and `dpkg-query` on the host's own database, a registry's credential helper, and short checks such as
 `go env`. They share its process group, so a signal from the terminal, such as Ctrl-C or Ctrl-\, reaches
 them, but scratchsmith passes none on.
 
 scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a
 dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to every process in its
 process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in those 2 seconds changes nothing.
+SIGKILL, and waits up to 2 seconds more until its reader has taken the last output. Then it ends by the
+signal it got. A second Ctrl-C or SIGTERM in that time changes nothing.
 
 `cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C
 or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM
@@ -447,8 +469,9 @@ that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGK
 2 seconds.
 
 The container engine's command of a `--smoke` run shares the process group too, and gets the same
-signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
-it with `rm -f` before it ends.
+signals and the same 2 seconds. So does the engine's `load` before such a run. The container belongs to
+the engine, so scratchsmith then removes it with `rm -f`, and the image's second name with `rmi`,
+before it ends.
 
 Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
 `cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
@@ -466,9 +489,10 @@ If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool
 runs above that do not end with scratchsmith. A process that a killed tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb` on the
 host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks.
 It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
-kill the engine's command of a `--smoke` run, and nothing removes the container. Its name starts
+kill the engine's command of a `--smoke` run or the `load` before it, and nothing removes the container. Its name starts
 with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
-`docker rm -f` with that name removes it.
+`docker rm -f` with that name removes it. The image can keep its second name too:
+`docker images localhost/scratchsmith-smoke` finds it, and `docker rmi` with that name and tag removes it.
 
 scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without
 `--init`. There the kernel does not let it end by its own signal. Once a tool or hook has started,
@@ -514,6 +538,8 @@ out. So text that a registry gave cosign cannot pass for a line of scratchsmith'
   escaped, but not a tab. Bytes that are not UTF-8 show as `�`.
 - A line of more than about 21 KiB goes on in a new line behind `|`.
 - In GitHub Actions, a line shows once it is complete, and a workflow command in it is rewritten.
+
+The output of `go install` in `pack go` follows the same rules.
 
 For the quote in an error, scratchsmith keeps only the last 64 KiB of the messages. When there were
 more lines than it quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in

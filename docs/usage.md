@@ -579,8 +579,8 @@ A library that the program opens by a path has no `find library=` line. musl has
 A pass normally means that the program started. A program that starts and then stops with its own
 error usually still passes. Run the image and test what you need.
 
-If the smoke run printed a warning, read it. With exit code 125, or an unclear answer of nerdctl, the
-program may not have run. See [which results fail it](check-image.md#smoke-run-the-image).
+If the smoke run printed a warning, read it. It says when the program may
+not have run. See [which results fail it](check-image.md#smoke-run-the-image).
 
 **You want to know at pack time whether the image starts**
 

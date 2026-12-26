@@ -64,17 +64,22 @@ impl Runtime {
 ///
 /// Fails when the staged rootfs cannot be read, and when the engine is missing or refuses the
 /// image.
+///
+/// `smoke_name` is a second name for the image, given in the same load. A name added after it
+/// could reach an image that another pack loaded as `tag` meanwhile.
 pub fn load_into_engine(
     staged: &StagedTree,
     tag: &str,
+    smoke_name: Option<&str>,
     cfg: &ImageConfig,
     runtime: Runtime,
 ) -> Result<()> {
     let built = build_image(staged, cfg)?;
     let work = crate::tempdir::private_tempdir(".tmp").context("temp dir for image archive")?;
     let archive = work.path().join("image.tar");
-    write_docker_archive(&built, tag, &archive)?;
-    load_archive(runtime, &archive)?;
+    let names: Vec<&str> = std::iter::once(tag).chain(smoke_name).collect();
+    write_docker_archive(&built, &names, &archive)?;
+    load_archive(runtime, &archive, smoke_name.is_some())?;
     Ok(())
 }
 
@@ -311,7 +316,7 @@ pub(crate) fn build_image(staged: &StagedTree, cfg: &ImageConfig) -> Result<Buil
 
 // A docker-archive is a tar of: the image config, the single rootfs layer, and a
 // manifest.json tying them together. `docker load` reads exactly this shape.
-fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()> {
+fn write_docker_archive(built: &BuiltImage, names: &[&str], out: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let config_name = format!("{}.json", built.config_digest);
     // The layer file is referenced by its gzip digest; the config records the
@@ -319,7 +324,7 @@ fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()>
     let layer_name = format!("{}/layer.tar", built.layer.digest);
     let manifest = serde_json::json!([{
         "Config": config_name,
-        "RepoTags": [tag],
+        "RepoTags": names,
         "Layers": [layer_name],
     }]);
     let manifest_bytes = serde_json::to_vec(&manifest)?;
@@ -421,7 +426,7 @@ fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
             // Name the entry that could not be read, not just the root: walkdir reports the
             // failing path, and that is the one thing the user can act on.
             let at = e.path().map_or_else(|| printable(root), printable);
-            anyhow::Error::new(e).context(format!("reading the staged rootfs entry {at}"))
+            crate::walk_error(e).context(format!("reading the staged rootfs entry {at}"))
         })?;
         let path = entry.into_path();
         if path != root {
@@ -711,14 +716,19 @@ fn merged_env(user: &[String]) -> Vec<String> {
     env
 }
 
-fn load_archive(runtime: Runtime, archive: &Path) -> Result<()> {
+// `watched`: a signal that ends scratchsmith ends the load too, so it cannot add the smoke run's
+// image after that name was removed.
+fn load_archive(runtime: Runtime, archive: &Path, watched: bool) -> Result<()> {
     let engine = runtime.binary();
-    let out = Command::new(engine)
-        .arg("load")
-        .arg("-i")
-        .arg(archive)
-        .output()
-        .with_context(|| format!("running {engine} load (is the {engine} engine running?)"))?;
+    let mut cmd = Command::new(engine);
+    cmd.arg("load").arg("-i").arg(archive);
+    let out = if watched {
+        crate::proc::output_watched(&mut cmd)
+    } else {
+        cmd.output()
+    };
+    let out =
+        out.with_context(|| format!("running {engine} load (is the {engine} engine running?)"))?;
     if !out.status.success() {
         bail!(
             "{engine} load failed:{}",
@@ -785,6 +795,11 @@ mod tests {
         // diff_id is the uncompressed hash, digest the gzip hash — never equal.
         assert_ne!(layer.diff_id, layer.digest);
         assert_ne!(layer.gzip, [] as [u8; 0]);
+    }
+
+    #[test]
+    fn a_walk_error_of_the_layer_is_escaped() {
+        crate::tests::escapes_a_walk_error(sorted_entries);
     }
 
     #[test]
@@ -1188,7 +1203,7 @@ mod tests {
         let staged = staged(&tmp);
         let built = build_image(&staged, &ImageConfig::default()).unwrap();
         let out = tmp.path().join("image.tar");
-        write_docker_archive(&built, "scratchsmith/app:packed", &out).unwrap();
+        write_docker_archive(&built, &["scratchsmith/app:packed"], &out).unwrap();
         let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
