@@ -1,6 +1,7 @@
 # Security changes
 
-Each case on this page closed a security hole in a minor or patch release, without a deprecation first.
+Each case on this page closed a security hole, or kept one closed, in a minor or patch release, without a
+deprecation first.
 [Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle) gives the rule
 for them.
 
@@ -32,6 +33,8 @@ the new one, as in "since 2.6.0".
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked):
       any other error of the write
     - [A Nix database that does not fit in `$TMPDIR`](#a-nix-database-that-does-not-fit-in-tmpdir)
+    - [A project entry that grype reads in place of the image](#a-project-entry-that-grype-reads-in-place-of-the-image):
+      an entry added after the check
     - [A `--sysroot` package lookup or `os-release` past its limit](#sysroot-package-lookup-past-its-limit)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs):
       a directory or link of another user in the place of one that the pack just made
@@ -54,6 +57,8 @@ the new one, as in "since 2.6.0".
     - [An image that makes more files, or longer paths, than any image holds](#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds):
       a layer that passes the limit of 4,000,000 with the directories above its entries, now normally
       refused before it changes anything
+    - [A target directory that another user changes while `unpack` runs](#a-target-directory-that-another-user-changes-while-unpack-runs):
+      the mode of a directory, which no longer goes through a link
 - Changed in 2.7.4:
     - [A binary whose RELRO entry protects no page](#a-binary-whose-relro-entry-protects-no-page)
     - [An ELF that the loader can read in another way](#an-elf-that-the-loader-can-read-in-another-way)
@@ -96,6 +101,8 @@ the new one, as in "since 2.6.0".
     - [`--sbom` or `--scan` with a file that its owner cannot read](#scan-file-without-owner-read)
     - [`--scan-fail-on` with a kept link that has a `..` in its value](#scan-with-a-dot-dot-link)
 - Changed in 2.7.1:
+    - [A file that is not an ELF, named by the binary, a library or an NSS module](#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module):
+      a warning, if `--include` of that file lets the pack pass
     - [An OCI archive with two `index.json` files, or a name image tools read another way](#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way):
       an entry beneath a link, links that take more than 64 MiB of memory, and a `repositories` file
       without a `manifest.json`
@@ -116,6 +123,8 @@ the new one, as in "since 2.6.0".
       the check of the NSS modules
     - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [A `--smoke` run whose loader refused a library version](#smoke-run-whose-loader-refused-a-library-version):
+      a version that the program needs only weakly passes again
     - [`--scan-fail-on` with a file that grype could not unpack or copy](#scan-fail-on-file-not-checked)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
@@ -236,9 +245,9 @@ works. `pack` reads it too, but then it refuses to stage it, because it is not a
 exits `1`. Both commands open the FIFO and wait for a writer, as `cat` does. With no writer they
 wait until you stop them, and that is accepted behavior.
 
-Both commands read at most 256 MiB from a FIFO or device that you name with `--include`. If it gives
-more, they refuse it and exit `1`. For a larger library, or to pack one, write it to a regular file and
-name that.
+Since 1.8.0, both commands read at most 256 MiB from a FIFO or device that you name with `--include`. If it
+gives more, they refuse it and exit `1`. For a larger library, or to pack one, write it to a regular file
+and name that.
 
 </details>
 
@@ -254,9 +263,10 @@ interpreter (`PT_INTERP`) names a file too. Through 1.7.2, scratchsmith staged t
 it did not check that the file was an ELF. The name can point at any file on the host, such as
 `~/.docker/config.json`, and that file shipped in the image.
 
-Now `pack` and `graph` refuse such a file and exit `1`. The loader cannot start a binary that
-needs it, so no working image depends on it. A data file that you name with `--include` still
-stages. A library deeper in the tree that names the same file then resolves to that staged copy.
+Now `pack` and `graph` refuse such a file and exit `1`. The loader cannot start a binary that needs it, so
+no working image depends on it. A data file that you name with `--include` still stages. If a library
+deeper in the tree names the same file, the pack then passes too. Since 2.7.1, a warning says that the
+program can fail to start.
 
 An NSS module's name can point at any host file in the same way, through a link at that name. Through
 2.5.0, `pack` followed the link and staged the file. Now `pack` refuses an NSS module that is not an ELF
@@ -288,10 +298,9 @@ An NSS module must be a shared object too, of libc's ELF class and machine, beca
 refuses any other ELF there and exits `1`. To pack a binary whose libc directory holds such a
 file, leave the module out with `--nss`.
 
-The library and interpreter check reads the ELF type only. A PIE executable is `ET_DYN` too,
-so a name that points at one still stages it. A core dump, an object file (`ET_REL`), and an
-executable built without PIE do not. A file that you name with `--include` stages as before.
-If the binary itself also names that file, the refusal comes first.
+A PIE executable is `ET_DYN` too, so a name that points at one still stages it. A core dump, an object file
+(`ET_REL`), and an executable built without PIE do not. A file that you name with `--include` stages as
+before. If the binary itself also names that file, the refusal comes first.
 
 </details>
 
@@ -317,13 +326,15 @@ A `DT_RPATH` or `DT_RUNPATH` value is a list of paths separated by `:`, so the 4
 applies to each path in it, not to the whole list. No loader opens a library name or a path over
 `PATH_MAX` (4096 bytes), and a real binary holds tens of names, so no working binary is refused.
 
-`$ORIGIN` can make a path in the list longer. Through 2.7.4, the search for the libraries of a musl
-program had no limit on the expanded path, so a crafted program could make `graph` and `pack` use over
-1 GB of memory, and `graph --sysroot` could also take minutes. Now `pack` and `graph` skip a path that
-expands to more than 4096 bytes and go on with the next one, as musl's loader does. If only such a path
-leads to a library, `graph --sysroot` reports the library as missing and exits `1`, where it exited `0`
-before. A `note:` line then names the file whose search path has the entry. musl cannot start such a
-program. To fix it, link the program or library that has the path with a shorter `RUNPATH`.
+`$ORIGIN` can make a path in the list longer. Through 2.7.4, the search for the libraries of a musl program
+had no limit on the expanded path, so a crafted program could make `graph` and `pack` use over 1 GB of
+memory, and `graph --sysroot` could also take minutes. Now `pack` and `graph` skip a path that expands to
+more than 4096 bytes and go on with the next one. musl itself skips a path over 511 bytes with the name of
+the library. Since 2.7.6, a warning says so if only such a path leads to a library, and the exit code stays
+`0`. If only a path over 4096 bytes leads to a library, `graph --sysroot` reports the library as missing
+and exits `1`, where it exited `0` before. A `note:` line then names the file whose search path has the
+entry. musl cannot start such a program. To fix it, link the program or library that has the path with a
+shorter `RUNPATH`.
 
 For a glibc program, `pack` and `graph` also try a list that holds a `:` whole, for a directory with a `:`
 in its name. Through 2.7.5, the expanded text had no limit, so a crafted program could make them use
@@ -373,10 +384,10 @@ out of the image, or, if the program opens it by its path, add it and the librar
 </summary>
 
 `pack` lists the library directories in the image's `/etc/ld.so.conf`, one per line, for the host's
-`ldconfig`. For a musl image, it lists them in musl's search path file. Through 2.7.1, it wrote each
-name as it was, so a name with a line break added lines of its own. `ldconfig` followed such a line:
-it could run with no end, or fail the pack and, with glibc 2.36 or older, show text from a file of the
-host in the error.
+`ldconfig`. If a musl image needs a search path file, `pack` lists them there. Through 2.7.1, it wrote each
+name as it was, so a name with a line break added lines of its own. `ldconfig` followed such a line: it
+could run with no end, or fail the pack and, with glibc 2.36 or older, show text from a file of the host in
+the error.
 
 Now `pack` leaves such a directory out of both files, and warns if the loader may then miss a library
 there. So a pack that failed in `ldconfig` on such a name can now succeed, with that warning.
@@ -421,8 +432,8 @@ read, and the pack exited `0`. Such a change needs write access to the file or i
 runs. That can be someone else, or a build that is still writing the file. No working pack depends on it.
 
 Now `pack` holds the binary, each `--add-binary` file, each library, the loader and each `--include` file
-open, and one read serves the checks and the copy. So a swap at the path of a held file changes nothing.
-A file that the command names twice can get a read for each. `pack` exits `1` in these cases:
+open, and one read serves the checks and the copy. So a swap at the path of a held file changes nothing. A
+file that the command names twice can get a read for each. `pack` exits `1`, for example, in these cases:
 
 - The file was written in place: the number of bytes copied, or the modification time, differs from the
   first read.
@@ -520,11 +531,13 @@ that the two agree. So for a crafted binary it could report hardening that the r
 not have, and `--fail-on` passed.
 
 Now `lint` refuses a binary that a kernel can load by a layout other than the declared one. It prints no
-report and exits `1`, with or without `--fail-on`. It does not count a layout that names no loader and
-has no loadable segment with an address or a size in memory, although a kernel can still start a process
-for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. `lint` can also
-refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to read
-as fields of a 32-bit header. If it has debug info or symbols to remove, run `lint` on a stripped copy.
+report and exits `1`, with or without `--fail-on`. Since 2.7.4, `pack` and `graph`
+[refuse it too](#an-elf-that-the-loader-can-read-in-another-way). `lint` does not count a layout that names no
+loader and has no loadable segment with an address or a size in memory, although a kernel can still start a
+process for it. An x32 program, which is a 32-bit file for x86_64, gets its report as before. `lint` can
+also refuse a genuine 64-bit file of about 12 GiB or more, if the offset of its section table happens to
+read as fields of a 32-bit header. If it has debug info or symbols to remove, run `lint` on a stripped
+copy.
 
 </details>
 
@@ -535,11 +548,11 @@ as fields of a 32-bit header. If it has debug info or symbols to remove, run `li
 
 </summary>
 
-Through 2.7.3, scratchsmith did not check that the kernel and the loader read an ELF as it does. So for
-a crafted file, the image and the report could miss what the program loads, and `lint --fail-on` could
-pass on other data than the loader uses. Now `pack` and `graph` exit `1` for a packed program, an
-`--add-binary` file, a loader or a library, `pack` for an NSS module, and `lint` for its binary, where
-they could exit `0`, if the file:
+Through 2.7.3, scratchsmith did not check that the kernel and the loader read an ELF as it does. So for a
+crafted file, the image and the report could miss what the program loads, and `lint --fail-on` could pass
+on other data than the loader uses. Now `pack` and `graph` exit `1` for a packed program, an `--add-binary`
+file, a loader, a library or an ELF from `--include`, `pack` for an NSS module, and `lint` for its binary,
+where they could exit `0`, if the file:
 
 - loads by [another layout than it declares](#a-binary-that-loads-by-another-layout-than-it-declares),
   which `lint` refuses since 2.7.2
@@ -588,7 +601,8 @@ worked before, and now give the root's own file or exit `1`:
   use a path that goes through no link in the root.
 - A library in the root that a program outside finds through a link of yours, and that needs a file in a
   folder outside the root that only this library names. If you want that file, add the folder to the
-  `RUNPATH` of the program, or copy the file into a directory in the root that the library searches.
+  `RUNPATH` of the program as a path from `$ORIGIN`, or copy the file into a directory in the root that the
+  library searches. An absolute path is read under the root.
 
 What changed, by the last version with the old behavior:
 
@@ -602,18 +616,18 @@ What changed, by the last version with the old behavior:
   depends on it.
 - Through 2.6.1: a link that `--symlinks` keeps was read through the host, if it was under a directory in
   the root that links to a place the root lacks. Also, on a kernel without `openat2`, or with a seccomp
-  filter that blocks it, a `.` part and a trailing `/` in a link value were dropped. Now a link such as
-  `lib -> libc.so.6/` fails there too.
+  filter that blocks it, the walk dropped a `.` part and a trailing `/` in a link value.
 - Through 2.7.3: the path of the binary, an `--add-binary` or an `--add-file` could go through a link
   outside the root to a link in the root, and from there to a host file.
 - Through 2.7.4: a relative `--include`, or a library that a program outside the root finds through
   `$ORIGIN` or needs by a relative path, could go through a link in the root to a host file. This was so
   for `pack go` too.
-- Through 2.7.5: a library in the root, found through a link outside it, read `$ORIGIN` as the folder of
-  the link. So it could lead to a host file. Now it takes a file outside the root only from a folder that
-  the program, or a library whose own file is outside the root, searches or names in a path, or from the
-  folder of an `--include` path that is relative or starts with `$ORIGIN/`. Other files outside are
-  passed over. If another copy is found, a warning names both files. If not, `pack` and `graph` exit `1`.
+- Through 2.7.5: for a glibc program, a library in the root, found through a link outside it, read
+  `$ORIGIN` as the folder of the link. So it could lead to a host file. Now it takes a file outside the
+  root only from a folder that the program, or a library whose own file is outside the root, searches or
+  names in a path, or from the folder of an `--include` path that is relative or starts with `$ORIGIN/`.
+  Other files outside are passed over. If another copy is found, a warning names both files, for the first
+  16. If not, `pack` and `graph` exit `1`.
 
 </details>
 
@@ -699,8 +713,9 @@ missing library or loader as that, but not glibc's refusal of a library version,
 `version 'GLIBC_2.38' not found`, or a version lookup error. The binary never started, and the
 smoke run passed.
 
-Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. Pack on
-a host whose glibc, libstdc++ or libgcc_s has the version that the message names.
+Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. Pack on a host
+whose library has the version that the message names. From 2.6.0 through 2.6.5, a missing version that the
+program needs only weakly failed the pack too, although the program starts.
 
 The check reads the error output of the container. So it also fails a program that runs well but prints
 such a message itself, such as one that goes on without an optional plugin that the loader refused. Ship
@@ -773,9 +788,9 @@ its own folder in `$TMPDIR` for a file of the image whose path starts with `/gom
 errors, `pack` only warned. grype could not copy an archive with a name of about 245 bytes or more: `pack` said nothing.
 Give such an archive a shorter name.
 
-Through 2.7.5, the gate passed after some rarer errors, such as no free memory, a network file system
-that is gone, or a file system that refuses the name of an archive. Now the pack exits `1`, where it
-exited `0` before. Set `TMPDIR` to a directory on another file system.
+Through 2.7.5, the gate passed after some rarer errors, such as no free memory, a network file system that
+is gone, or a file system that refuses the name of an archive. Now the pack exits `1`, where it exited `0`
+before. If the file system refuses the name, set `TMPDIR` to a directory on another one.
 
 </details>
 
@@ -786,10 +801,10 @@ exited `0` before. Set `TMPDIR` to a directory on another file system.
 
 </summary>
 
-To read a Nix database (`/nix/var/nix/db/db.sqlite`), grype copies it to `$TMPDIR`, and reports no
-error if the copy fails. Through 2.7.5, `--scan-fail-on` then passed. Now the pack exits `1`, where it exited
-`0` before, if the database is larger than the free room there. Set `TMPDIR` to a writable directory with
-more room.
+To read a Nix database (`nix/var/nix/db/db.sqlite`, in any directory of the image), grype copies it to
+`$TMPDIR`, and reports no error if the copy fails. Through 2.7.5, `--scan-fail-on` then passed. Now the
+pack exits `1`, where it exited `0` before, if the database is larger than the free room there. Set
+`TMPDIR` to a writable directory with more room.
 
 </details>
 
@@ -851,10 +866,11 @@ To use the file of a project that you trust, name it in `GRYPE_CONFIG` or `SYFT_
 starts in the directory where you run `pack`, so a relative path inside that file leads into the project.
 
 One value of the project's grype file still counts: in a pack with a scan, `pack` applies its
-`fail-on-severity` as if you passed it to `--scan-fail-on`, and the stricter of the two wins. So the pack
-also exits `1` on a file of the image that grype could not read, where 2.7.1 only warned or said nothing.
-It exits `1` too if `pack` cannot read the configuration file, or finds the key in a form that it does not
-read. It does not see a key written with escapes.
+`fail-on-severity` like `--scan-fail-on`, and the stricter of the two wins. So the pack also exits `1` on a
+file of the image that grype could not read, where 2.7.1 only warned or said nothing. It exits `1` too if
+`pack` cannot read a JSON, TOML or YAML configuration file, or finds the key in a form that it does not
+read. It does not see a key written with escapes. The value does not count if `GRYPE_FAIL_ON_SEVERITY` is
+set, and with `--upx` on a Go program it gives a warning, not exit `2`.
 
 The tools start in a private folder if the directory where you run `pack` has an entry named `dir:`, or
 one whose name starts with `.syft` or `.grype`, in upper or lower case, or if `pack` cannot list it. Your
@@ -883,11 +899,12 @@ home directory can be such a directory. Then these can make the pack exit `1`, w
 If you name a configuration in `GRYPE_CONFIG`, grype starts in the directory where you run `pack`. Through
 2.7.4, if a `--no-build` pack also
 [staged in the output directory itself](usage.md#the-private-folder-and-when-the-pack-stages-in-the-output-directory-itself),
-as with an unusable `$TMPDIR`, grype could read an entry of the project in place of the files of the
-image. So `--scan-fail-on` could pass without a check of them. Now such a pack with `--scan` or
-`--scan-fail-on` exits `1` before grype starts if the directory where you run `pack` holds an entry of any
-type at `dir:` plus the path of the output directory. For the output directory `/work/out`, that is
-`dir:/work/out`: a folder named `dir:`, with `work/out` in it. The message names the entry.
+as with an unusable `$TMPDIR`, grype could read an entry of the project in place of the files of the image.
+So `--scan-fail-on` could pass without a check of them. Now such a pack with `--scan` or `--scan-fail-on`
+exits `1` before grype starts if the directory where you run `pack` holds an entry of any type at `dir:`
+plus the path of the output directory. For the output directory `/work/out`, that is `dir:/work/out`: a
+folder named `dir:`, with `work/out` in it. The message names the entry. Through 2.7.5, an entry added
+after that check still counted. Now it does not, with grype 0.104 or later.
 
 No tool is known to make such an entry. If it is yours, rename the folder `dir:`, set `TMPDIR` to a
 writable directory with enough room, or run `pack` in another directory.
@@ -901,7 +918,7 @@ writable directory with enough room, or run `pack` in another directory.
 
 </summary>
 
-`--sbom` without a path writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
+`--sbom` without `--sbom-file` writes `sbom.json` in the directory where you run `pack`. Through 2.7.1, it
 followed a link of that name, and overwrote or created the file that the link leads to. Now a new file
 takes the place of the link, and a warning says so. The pack exits `1` if it cannot replace the link,
 because the directory takes no new file.
@@ -954,11 +971,12 @@ filter changes `##[` and a line that starts with `::`, and a compressed layer ca
 The archive was then broken, and the pack still exited `0`.
 
 Now the archive does not go through the filter. A stream that the step sends to a file or to `/dev/null`
-gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
-command in the archive acts on the job. There, the pack stops before the first text that the filter
-would change, and exits `1`. Such text comes about once in each 5 to 6 MiB of archive, so a pipe suits
-only a very small image. Releases before 2.6.0 had no filter: they wrote the exact archive, and a workflow
-command in it acted on the job.
+gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow command
+in the archive acts on the job. There, for `/dev/stdout`, `/dev/stderr`, `/dev/fd/1` and `/dev/fd/2`, the pack stops
+before the first text that the filter would change, and exits `1`. Such text comes about once in each 5 to
+6 MiB of archive, so a pipe suits only a very small image. Releases before 2.6.0 had no filter: they wrote
+the exact archive, and a workflow command in it acted on the job. Another path to the stream, such as
+`/dev/fd/3`, only [gets a warning](deprecations.md#oci-archive-other-path) until 3.0.
 
 The pack also exits `1` if a process that scratchsmith started writes to the stream while the archive goes
 out. From 2.6.0 to 2.6.4, that text went into the archive and broke it.
@@ -979,7 +997,7 @@ Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another
 to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
 copies the finished tree into `DIR`. It exits `1` in these cases:
 
-- an entry of another user is in `DIR`, or in a directory that the pack filled there
+- an entry of another user appears in `DIR`, or in a directory that the pack filled there
 - another user [can change `DIR`](deprecations.md#output-staged-in-place), and something took a name that the pack
   copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
 - another user can change `DIR`, and a directory or link that the pack just made there belongs to another
@@ -987,8 +1005,8 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 
 In the last two cases, your group counts as another user also below a closed directory.
 
-`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
-working pack depends on that.
+`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree. So a pack
+can stop only if another user can change the directory, or puts an entry in it.
 
 If only you can change `DIR`, the pack only warns about a replaced or removed entry. It also warns
 about any other entry of your own user, which stays in `DIR`. The usual cause is a cache that syft
@@ -1043,11 +1061,10 @@ answers to a push with `--sign`.
 
 </summary>
 
-A Docker config can hold a login as an identity token, a refresh token that `--push`, `index`
-and `verify` exchange for an access token at the realm that the registry names. Through 2.0.2, the
-exchange posted the refresh token to that realm over plain `http` too, and followed a redirect
-from it with the token in the body. A registry, or anyone on the network path, could then read
-the refresh token.
+A Docker config can hold a login as an identity token, a refresh token that `--push`, `index` and, since
+2.3.0, `verify` exchange for an access token at the realm that the registry names. Through 2.0.2, the
+exchange posted the refresh token to that realm over plain `http` too, and followed a redirect from it with
+the token in the body. A registry, or anyone on the network path, could then read the refresh token.
 
 Now the realm must be `https`, and a redirect from it is refused, not followed. Either one makes
 `--push`, `index` or `verify` fail with exit `1`. The one exception is an `http` realm on a loopback
@@ -1073,11 +1090,11 @@ plain `http` too, and followed a redirect from it. A registry, or anyone on the 
 could then read the password.
 
 Now the trade follows the
-[identity-token rules](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect): the realm must be `https`, or
-`http` on a loopback address for a local registry, and a redirect from it is refused, not followed.
-Either one fails the command with exit `1`. A registry that asks for Basic auth and not for a token
-still gets the login directly. The identity-token case also says which
-registries this refuses and what to do. For a local test registry, use `127.0.0.1`.
+[identity-token rules](#an-identity-token-sent-to-an-http-realm-or-across-a-redirect): the realm must be
+`https`, or `http` on a loopback address for a local registry, and a redirect from it is refused, not
+followed. Either one fails the command with exit `1`. A registry that asks for Basic auth and not for a
+token still gets the login directly. The identity-token case also says which registries this refuses and
+what to do. For a local test registry, use `localhost`, `127.0.0.1` or `::1`.
 
 Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
 one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
@@ -1115,8 +1132,8 @@ there, also inside another key or value. Now they read the `realm` parameter by 
 client oci-client does: the key in any case, spaces around `=`, an unquoted value (which cannot hold `/`
 or `:`, so a realm URL still needs quotes), backslash escapes undone, and the last value of a repeated key.
 
-When the two reads differ, the login goes to another realm, finds one where 2.6.2 found none, or fails.
-The realm check of the two cases above still applies, as it did in 2.6.2, so 2.6.2 leaked nothing. If
+When the two reads differ, the login goes to another realm, finds one where 2.6.2 found none, or fails. The
+realm check of the two cases above still applies, as it did in 2.6.2, so this difference leaked nothing. If
 there is no realm, or it is not a URL or fails that check, the command exits `1`, also where 2.6.2 logged
 in. For example:
 
@@ -1303,7 +1320,9 @@ Accepted through 2.5.0:
 - Other names that lead to the same file once a tool extracts the archive, such as `/index.json` and
   `a/../index.json`. The same holds for two `manifest.json` files.
 - A name that climbs above the archive's root.
-- A link, a directory or a sparse entry at `index.json`, `manifest.json` or a blob's name.
+- A link, a directory or a GNU sparse entry at `index.json`, `manifest.json` or a blob's name, unless
+  `unpack` needed to read it. A PAX sparse entry there was
+  [accepted through 2.7.0](#an-oci-archive-whose-tar-headers-docker-load-reads-another-way).
 - A link or file at `blobs/` or `blobs/sha256/`.
 
 Accepted through 2.7.0, and now refused before `unpack` writes any file:
@@ -1395,15 +1414,16 @@ Now `unpack` refuses an archive whose `manifest.json` lists any of these, and ex
 
 - an image that `index.json` does not list
 - a second image for the same platform as the applied image
-- a path that is not one of the archive's blobs
+- a path that is not of the form `blobs/sha256/<digest>`
 
-The platform comes from each image's config, which `docker load` reads. For the applied image, the
-platform in `index.json` counts too since 2.7.2. The names are read as Docker reads them, so `x86_64` is
-`amd64`. A host runs every variant of its arch up to its own, 386 images on amd64 and arm images on
-arm64, so those count as one platform. A multi-platform archive whose `manifest.json` lists only some of
-its images still unpacks. `docker save` writes both files from one image list, so `unpack` accepts the
-`manifest.json` of an archive that `docker save` wrote from one image. It refuses a valid archive that
-`docker save` wrote from two images for one platform. Save each image to its own archive.
+The platform comes from each image's config, which `docker load` reads. For the applied image, the platform
+in `index.json` counts too since 2.7.2. The names are read as Docker reads them, so `x86_64` is `amd64`. A
+host runs every variant of its arch up to its own, 386 images on amd64 and arm images on arm64, so those
+count as one platform. A multi-platform archive whose `manifest.json` lists only some of its images still
+unpacks, since 2.7.2 with a warning if it lists one for another platform. `docker save` writes both files
+from one image list, so `unpack` accepts the `manifest.json` of an archive that `docker save` wrote from
+one image. It refuses a valid archive that `docker save` wrote from two images for one platform. Save each
+image to its own archive.
 
 Through 2.7.1, the config of the applied image could name another platform than `index.json`, or none,
 and `manifest.json` a second image for the platform in `index.json`. `docker load` loaded that one.
@@ -1479,13 +1499,13 @@ Through 2.6.1, `unpack` held every blob of an image archive in memory. Through 1
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
 limit.
 
-Now `unpack` refuses an entry larger than 2 GiB plus 2 MiB, and a pipe that yields more than
-16 GiB in all, and exits `1`. A gzip layer that decompresses past 2 GiB was already refused, so
-an uncompressed layer over 2 GiB is now refused too. An archive file on disk keeps its own size
-as the total limit, so write a larger archive to a file and not to a pipe.
+Now `unpack` refuses a blob larger than 2 GiB plus 2 MiB, such as an uncompressed layer, and a pipe that
+yields more than 16 GiB in all, and exits `1`. A gzip layer that decompresses past 2 GiB was already
+refused. An archive file on disk keeps its own size as the total limit, so write a larger archive to a file
+and not to a pipe.
 
-There is no way around the limit for one entry. `unpack` cannot read a layer over 2 GiB of either type,
-and gzipping the layer does not help, because a gzip layer stops at the same limit.
+There is no way around the limit for one blob. Gzipping the layer does not help, because a gzip layer stops
+at 2 GiB.
 
 Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
 extension blocks in the archive was read whole into memory before either limit counted it, and
@@ -1753,12 +1773,12 @@ refuses each old v7 header, also one that both read alike. Write the tar again i
 format. A prefix or mode that both readers agree on, such as a GNU header whose times
 parse, or a blank mode on an entry that is not a directory, still unpacks.
 
-Through 2.7.0, `unpack` also kept a zero byte inside a GNU long name, where Go ends the name. So it
-skipped an entry such as `usr/bin/evil`, a zero byte and `/.wh.` as a whiteout, and exited `0`,
-where a runtime extracts `usr/bin/evil`. Now `unpack` refuses a layer with a zero byte in the name
-of an entry or in the target of a link, and exits `1` before it writes or deletes any file for that
-layer. The zero byte that ends a long name does not count. Go's tar library refuses such a name in a
-PAX record, and its writer does not write one, so no working image has one.
+Through 2.7.0, `unpack` also kept a zero byte inside a GNU long name, where Go ends the name. So it skipped
+an entry such as `usr/bin/evil`, a zero byte and `/.wh.` as a whiteout, and exited `0`, where a runtime
+extracts `usr/bin/evil`. Now `unpack` refuses a layer with a zero byte in the name of an entry or in the
+target of a link, and exits `1` before it writes or deletes any file for that layer. The zero byte that
+ends a long name does not count. Go's tar library refuses such a name in a PAX record, and its writer does
+not write one.
 
 </details>
 
@@ -1914,7 +1934,8 @@ writes such a marker, `.wh..wh..opq`, when a build puts a directory in place of 
 through 2.7.5, `unpack` refused it. It still refuses a marker beneath such a link if the marker's own
 directory, or one beneath it, has no entry before what lies in it, or if any entry of the layer lies
 beneath a file or link of that layer. podman does not write that, and runtimes can then keep different
-files.
+files. If the layer replaces a file and not a link, `unpack` refuses no marker for these two reasons, and
+handles it as 2.7.5 did.
 
 A directory over a lower directory does not count: it merges with the lower one and keeps a link beneath
 it. A path through a symlink of the layer itself also unpacks, if it meets no lower link and leaves no AUFS
@@ -1962,9 +1983,9 @@ An image with `user.overlay.origin`, which Podman before 5.0 wrote, still unpack
 
 </summary>
 
-Each layer stops at 2 GiB once decompressed, but a manifest can list the same layer many
-times. Through 2.0.1, one small gzip layer listed N times decompressed N times, and `unpack`
-wrote up to N times 2 GiB to the target.
+A gzip layer stops at 2 GiB once decompressed, but a manifest can list the same layer many times. Through
+2.0.1, one small gzip layer listed N times decompressed N times, and `unpack` wrote up to N times 2 GiB to
+the target.
 
 Now `unpack` refuses an image whose layers hold more than 16 GiB in all once decompressed, and
 exits `1`. A layer listed twice counts twice, and an uncompressed layer counts at its own size.
@@ -2028,10 +2049,11 @@ not count device, FIFO and AUFS file paths.
 
 </summary>
 
-Through 2.7.5, `unpack` could set the mode of an entry on a file or directory that is not from the
-image, if another user of the machine changed the target directory while it ran. Now the mode of a hard
-link goes to the file that it was made from. If another directory, with something in it, takes the place
-of one that `unpack` just made, `unpack` can stop with exit `1`.
+Through 2.7.5, `unpack` could set the mode of an entry on a file or directory that is not from the image,
+if another user of the machine changed the target directory while it ran. Through 2.7.4, it could also do
+so through a link in the place of a directory. Now the mode of a hard link goes to the file that it was
+made from. If another directory, with something in it, takes the place of one that `unpack` just made,
+`unpack` can stop with exit `1`.
 
 Only something else that writes in the target while `unpack` runs can cause this, so no working unpack
 depends on it. Unpack into a directory that other users cannot enter.

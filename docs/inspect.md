@@ -575,7 +575,8 @@ These cases are fine or need care:
 - An entry or whiteout is fine there when the same layer replaces the link itself earlier in the
   tar with a directory, as podman writes it. A whiteout there deletes nothing. `unpack` still refuses
   it if the whiteout's directory, or one beneath it,
-  [lacks an entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently).
+  [lacks an entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), or if any
+  entry of the layer lies beneath a file or link of the layer itself.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a
