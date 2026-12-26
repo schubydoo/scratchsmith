@@ -1514,14 +1514,8 @@ func main() {
     fn go_install_is_stopped_at_its_limit() {
         assert_eq!(GO_INSTALL_LIMIT, Duration::from_mins(30));
         let dir = tempfile::tempdir().unwrap();
-        // A child writes the script: a fork in another test thread could hold our write fd
-        // open, and the exec would then fail (ETXTBSY).
-        let script = r#"printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$0" && chmod 755 "$0""#;
-        let wrote = Command::new("/bin/sh")
-            .args(["-c", script])
-            .arg(dir.path().join("go"))
-            .status();
-        assert!(wrote.unwrap().success());
+        let script = "#!/bin/sh\nexec /bin/sleep 30\n";
+        crate::test_support::write_program(&dir.path().join("go"), script);
         let started = Instant::now();
         let envs = [(HANGING_GO, "1".as_ref()), ("PATH", dir.path().as_os_str())];
         crate::test_support::rerun("fetch::tests::a_go_install_that_hangs", envs).unwrap();

@@ -41,7 +41,7 @@ mod common;
 use common::differential::{
     chroot_available, dir_of, in_rootfs, needs, run, run_cases, s, text, total, Node, Rng,
 };
-use common::{musl_gcc, skip_required};
+use common::{musl_gcc, skip_required, write_program};
 
 const DEFAULT_SEED: u64 = 0x5eed_3000;
 // About 140 ms a case. The nightly `differential` workflow runs thousands from a fresh seed.
@@ -444,7 +444,7 @@ fn set_runpath(path: &Path, runpath: &str) {
         usize::try_from(dynamic.p_offset).unwrap() + index * 16
     };
     bytes[at..at + 8].copy_from_slice(&DT_RUNPATH.to_le_bytes());
-    std::fs::write(path, bytes).unwrap();
+    write_program(path, bytes);
 }
 
 // An empty shared object at `path` whose soname is `soname`: it gives the linker a NEEDED name.
