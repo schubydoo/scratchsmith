@@ -236,7 +236,10 @@ only. With no such `libc.so.6`, the old value is the only one.
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
   an `--add-binary` library that brings libraries of its own.
 - **Soname links.** For a glibc image, Scratchsmith makes a link named for each library's soname
-  next to the library, but not for a file that `--add-file` or `--add-binary` names. For a binary of the host's architecture, the host's `ldconfig` runs with `-X`,
+  next to the library, but not for a file that only `--add-file` or `--add-binary` brings.
+  An `--add-binary` library that no other file in the image needs gets a link only where a library that
+  it loads needs it back.
+  For a binary of the host's architecture, the host's `ldconfig` runs with `-X`,
   so it makes no link itself. The links follow the rules of `ldconfig`, but they are not always the
   same: a soname that holds a `/`, or that is not UTF-8, gets none. A host other than x86_64 can get
   more links than its `ldconfig` makes. So can a subdirectory of `glibc-hwcaps` that holds a staged
@@ -340,7 +343,7 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    the `--sysroot` root), split on `:` and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is `/lib:/usr/local/lib:/usr/lib`. When the system path
    finds a library outside those defaults, the image gets its own path file that lists that directory
-   and the defaults.
+   and the defaults. If an added program gives the loader another name, its path file is another one.
 7. **"Already loaded" goes by file name.** musl never reads `DT_SONAME`. A name matches an
    object found under the same file name, or the same file by device and inode.
 8. **A glibc libc is not loaded.** musl takes a library that defines `__libc_start_main` and

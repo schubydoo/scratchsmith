@@ -334,6 +334,7 @@ fn run(case: &Case) -> std::io::Result<anyhow::Result<Made>> {
                 .into_iter()
                 .collect(),
             links: found.collect(),
+            other_path_files: Vec::new(),
         }),
         sysroot: Root::new(root),
         ..Resolution::default()

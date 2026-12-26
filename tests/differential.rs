@@ -415,8 +415,10 @@ struct Object {
     file: PathBuf,
     // Each an index of `PluginCase::names`.
     needs: Vec<usize>,
-    // It needs the plugin too, so the two form a cycle.
+    // It needs the plugin too. A library then forms a cycle with it.
     needs_plugin: bool,
+    // It names what it needs by its path, if that has no DT_SONAME.
+    by_path: bool,
     runpath: bool,
     paths: Vec<String>,
 }
@@ -425,7 +427,12 @@ struct Object {
 struct PluginCase {
     // Each name with its copies. What a library needs has a later index.
     names: Vec<(String, Vec<Object>)>,
+    // Whether the copies of each name have a DT_SONAME.
+    sonames: Vec<bool>,
     plugin: Object,
+    // The path at which the programs open the plugin and the user adds it. It can go through a link to
+    // the directory.
+    opened: PathBuf,
     // The plugin has a PT_INTERP, as libcap.so.2 has.
     plugin_starts: bool,
     plugin_soname: bool,
@@ -434,9 +441,8 @@ struct PluginCase {
     tool: Option<Object>,
 }
 
-fn generate_plugin_case(rng: &mut Rng, root: &Path) -> PluginCase {
-    let count = 1 + rng.below(3);
-    let mut names: Vec<(String, Vec<Object>)> = Vec::new();
+fn generate_names(rng: &mut Rng, root: &Path, count: usize) -> Vec<(String, Vec<Object>)> {
+    let mut names = Vec::new();
     for (index, host_name) in HOST_NAMES.iter().enumerate().take(count) {
         let needs: Vec<usize> = (index + 1..count).filter(|_| rng.chance(50)).collect();
         let (name, copies) = if rng.chance(35) {
@@ -455,6 +461,12 @@ fn generate_plugin_case(rng: &mut Rng, root: &Path) -> PluginCase {
         let copies = copies.collect();
         names.push((name, copies));
     }
+    names
+}
+
+fn generate_plugin_case(rng: &mut Rng, root: &Path) -> PluginCase {
+    let count = 1 + rng.below(3);
+    let mut names = generate_names(rng, root, count);
     let program = |rng: &mut Rng, file: &str| Object {
         file: root.join(file),
         needs: (0..count).filter(|_| rng.chance(25)).collect(),
@@ -498,23 +510,45 @@ fn generate_plugin_case(rng: &mut Rng, root: &Path) -> PluginCase {
     }
     let plugin_starts = rng.chance(20);
     let plugin_soname = rng.chance(50);
-    // `pack` refuses to add a plugin that a program links, so no program needs a library that leads
-    // to it.
-    let linked = |program: &Object| program.needs.iter().min().copied();
-    let programs = [Some(&app), tool.as_ref()].into_iter().flatten();
-    let free = programs.filter_map(linked).min().unwrap_or(count);
-    for copy in names[..free].iter_mut().flat_map(|(_, copies)| copies) {
+    let programs = [Some(&mut app), tool.as_mut()].into_iter().flatten();
+    for program in programs {
+        program.needs_plugin = rng.chance(10);
+        if !program.needs_plugin {
+            continue;
+        }
+        add_entry(rng, root, program, &["plugins".to_string()]);
+    }
+    for copy in names.iter_mut().flat_map(|(_, copies)| copies) {
         copy.needs_plugin = rng.chance(30);
-        if copy.needs_plugin {
-            // `pack` does not see that a loaded DT_SONAME meets the need, so there the path must.
+        // The DT_SONAME of the loaded plugin can meet the need without a path.
+        if copy.needs_plugin && !(plugin_soname && rng.chance(50)) {
             let own = plugin_soname || rng.chance(50);
             let object = if own { copy } else { &mut app };
             add_entry(rng, root, object, &["plugins".to_string()]);
         }
     }
+    let sonames: Vec<_> = names.iter().map(|_| rng.chance(75)).collect();
+    let copies = names.iter_mut().flat_map(|(_, copies)| copies);
+    for object in copies.chain([&mut plugin, &mut app]).chain(&mut tool) {
+        object.by_path = rng.chance(30);
+    }
+    let mut opened = plugin.file.clone();
+    if rng.chance(25) {
+        opened = root.join("link/plugin.so");
+        // `pack` takes an `$ORIGIN` only in the directory of the file.
+        for path in &mut plugin.paths {
+            if let Some((_, rest)) = path.split_once("ORIGIN}/../") {
+                *path = s(&root.join(rest));
+            } else if let Some(rest) = path.strip_prefix("$ORIGIN/../") {
+                *path = s(&root.join(rest));
+            }
+        }
+    }
     PluginCase {
         names,
+        sonames,
         plugin,
+        opened,
         plugin_starts,
         plugin_soname,
         app,
@@ -532,6 +566,17 @@ fn add_entry(rng: &mut Rng, root: &Path, object: &mut Object, dirs: &[String]) {
     object.paths.push(entry(rng, root, &from, to));
 }
 
+// The arguments that link `library` to `object`. A path becomes the needed name if the library has no
+// DT_SONAME.
+fn link(object: &Object, library: &Path) -> Vec<String> {
+    if object.by_path {
+        return vec![s(library)];
+    }
+    let name = library.file_name().unwrap().to_string_lossy();
+    let dir = library.parent().unwrap();
+    vec![format!("-L{}", s(dir)), format!("-l:{name}")]
+}
+
 // Compile `object` from `body`, after the declaration of each function that it needs.
 fn compile(case: &PluginCase, object: &Object, body: &str, more: &[String]) {
     std::fs::create_dir_all(object.file.parent().unwrap()).unwrap();
@@ -542,13 +587,10 @@ fn compile(case: &PluginCase, object: &Object, body: &str, more: &[String]) {
     args.push("-Wl,--no-as-needed,--allow-shlib-undefined,-z,now".to_string());
     for need in &object.needs {
         writeln!(text, "extern int f{need}(void);").unwrap();
-        let (name, copies) = &case.names[*need];
-        args.push(format!("-L{}", s(copies[0].file.parent().unwrap())));
-        args.push(format!("-l:{name}"));
+        args.extend(link(object, &case.names[*need].1[0].file));
     }
     if object.needs_plugin {
-        args.push(format!("-L{}", s(case.plugin.file.parent().unwrap())));
-        args.push("-l:plugin.so".to_string());
+        args.extend(link(object, &case.plugin.file));
     }
     text.push_str(body);
     std::fs::write(&src, text).unwrap();
@@ -583,14 +625,21 @@ fn build_plugin_case(case: &PluginCase) {
         ..Object::default()
     };
     compile(case, &stub, "", &plugin_args);
+    if case.opened != case.plugin.file {
+        let link = case.opened.parent().unwrap();
+        std::os::unix::fs::symlink("plugins", link).unwrap();
+    }
     let programs = || [Some(&case.app), case.tool.as_ref()].into_iter().flatten();
     // What a library needs is compiled before it.
     let mut value = 1;
     for (index, (name, copies)) in case.names.iter().enumerate().rev() {
         for copy in copies {
             let body = format!("int f{index}(void){{ return {value}{}; }}\n", sum(copy));
-            let soname = format!("-Wl,-soname,{name}");
-            compile(case, copy, &body, &[&shared[..], &[soname]].concat());
+            let mut args = shared.to_vec();
+            if case.sonames[index] {
+                args.push(format!("-Wl,-soname,{name}"));
+            }
+            compile(case, copy, &body, &args);
             value *= 10;
         }
     }
@@ -604,7 +653,7 @@ fn build_plugin_case(case: &PluginCase) {
              printf(\"%d\\n\", ((int (*)(void))dlsym(plugin, \"plugin\"))());\n\
              return 0; }}\n",
             sum(program),
-            s(&case.plugin.file)
+            s(&case.opened)
         );
         compile(case, program, &body, &["-ldl".to_string()]);
     }
@@ -629,7 +678,7 @@ fn check_plugin_case(seed: u64) -> Result<bool, String> {
     let case = generate_plugin_case(&mut rng, &root);
     build_plugin_case(&case);
 
-    let plugin = s(&case.plugin.file);
+    let plugin = s(&case.opened);
     let mut specs = vec![vec!["--add-binary".to_string(), plugin.clone()]];
     let mut programs = vec![(&case.app.file, run(&mut Command::new(&case.app.file)))];
     if let Some(tool) = &case.tool {
