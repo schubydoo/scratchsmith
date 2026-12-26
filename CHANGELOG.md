@@ -5,6 +5,130 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.6 (2026-12-26)
+
+### Fixes
+
+#### On an arm64 host, the loader cache has the right type for a 32-bit and a 64-bit library that share a soname ([#1220](https://github.com/schubydoo/scratchsmith/pull/1220))
+
+If a 32-bit and a 64-bit library in one directory have the same soname, `ldconfig` records the type of the one that the file system lists first. Through 2.7.5, `pack` corrected that only on x86_64 hosts. Now it does so on arm64 hosts too, so the cache no longer depends on the order of the directory. On a host with glibc before 2.33, x86_64 too, the bytes of the cache no longer depend on that order either.
+
+#### `pack` removes a very deep temporary tree ([#1219](https://github.com/schubydoo/scratchsmith/pull/1219))
+
+If an image had more nested directories than the limit of open files allows, 1,024 on many systems, 2.7.5 left its temporary directory behind, usually with no message. Now `pack` removes it.
+
+#### The warning for a failed package lookup says what misses the packages ([#1207](https://github.com/schubydoo/scratchsmith/pull/1207))
+
+When the default `--packages` lookup fails, the warning now says what misses the packages: with `--sbom`, that the SBOM has no package records, and with `--scan`, that the scan did not see them. Before, it gave only the cause.
+
+#### A signal during a package lookup leaves no private copy behind ([#1207](https://github.com/schubydoo/scratchsmith/pull/1207))
+
+Through 2.7.5, a Ctrl-C or a SIGTERM during a `--packages` lookup could leave the private copy of the `--sysroot` package database, or the new rpm database, in `$TMPDIR`. Now `pack` removes both before it ends.
+
+#### Find the libraries of an `--add-binary` library for each program of a musl image ([#1210](https://github.com/schubydoo/scratchsmith/pull/1210))
+
+An `--add-binary` program can open an `--add-binary` library too, and musl then searches the search path of that program. In a musl image, `pack` did not look at the added programs, so the library could fail to load, or the pack failed with `unresolved dependencies`. Now the image also gets the copies that each added program leads to, and `--max-size` and `--scan-fail-on` judge them too.
+
+#### Warn about a search path entry that is too long for musl ([#1210](https://github.com/schubydoo/scratchsmith/pull/1210))
+
+musl skips an entry of a search path that is longer than 511 bytes together with the name of the library. `pack` and `graph` found a library behind such an entry and said nothing, but the program could not start. Now they warn if no shorter entry leads to the library. The exit code stays `0`.
+
+#### No deprecation for an `--output` directory that a private parent directory protects ([#1206](https://github.com/schubydoo/scratchsmith/pull/1206))
+
+When `pack --no-build` stages in the output directory itself, it prints a deprecation if another user can change that directory. It did so for each directory that its group can write to, which is the default with umask `002` on Fedora and RHEL. Now such a directory does not count if a directory above it is yours and closed to all others, such as a home directory of mode `700`. [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#output-staged-in-place) has the details.
+
+#### `pack --no-build` warns about a `--user` with no uid ([#1206](https://github.com/schubydoo/scratchsmith/pull/1206))
+
+With `--no-build`, `pack` printed no deprecation for an empty uid in `--user`, such as `--user :1000`, or one of only whitespace. 3.0 will refuse such a value there too, so `pack` now prints the same line on standard error as for an image. The exit code stays the same.
+
+#### `pack` warns when rpm gives no usable answer for a file ([#1207](https://github.com/schubydoo/scratchsmith/pull/1207))
+
+With a damaged rpm database, rpm can skip a package, give no name for it, or find no owner for any file, and still report success. Through 2.7.5, the package could then be missing from the report, the SBOM or the scan with no word about it. Now `pack` prints a warning, and the exit code stays the same.
+
+#### A crash of syft or grype is quoted from its start ([#1212](https://github.com/schubydoo/scratchsmith/pull/1212))
+
+When syft or grype ended by a signal such as `SIGABRT`, the error of `pack` said `(no messages)`. For another crash, it could quote only the end of a long dump. Now the error quotes the first lines, which name the cause.
+
+#### A relative `PATH` entry works in a directory with a `:` in its path ([#1212](https://github.com/schubydoo/scratchsmith/pull/1212))
+
+When syft or grype starts in a private folder, `pack` rewrites relative paths in variables such as `PATH`. With a `:` in the path of the directory where you run `pack`, a relative entry in `PATH`, `GOPATH` or `SSL_CERT_DIR` did not work. Now it works if `/proc` is mounted. The warning about a configuration file that a tool does not read also says that naming one turns off your other ones.
+
+#### `pack` warns about an archive that syft or grype cannot read ([#1212](https://github.com/schubydoo/scratchsmith/pull/1212))
+
+syft and grype leave out the packages in an archive that they cannot read, such as a jar with a wrong checksum, and exit `0`. This includes an archive inside another one. When they report such an archive in their log, the report of `pack` now has a warning about it, with `--sbom`, `--scan` and `--scan-fail-on`. The exit code does not change.
+
+#### `pack --sysroot` handles a search path that spells the root's own path ([#1218](https://github.com/schubydoo/scratchsmith/pull/1218))
+
+A program can hold the path of the `--sysroot` root on the host in its search path, such as `/build/root/opt/b`. The image has no such directory, so there the loader finds the library only through `ld.so.cache`. Through 2.7.5, `pack` did not count that, so if another program had its own copy of the library, this one could load that copy with no warning. Now the cache leads to the right copy if only one of the programs needs the cache. If both need it, one of them still gets the other's copy, which can be another program than through 2.7.5, and `pack` warns. The same holds for a program with `$ORIGIN` that `--add-binary` puts at its host path, prefix included.
+
+#### `unpack` reads an image that replaces the directory of a hard link with a file ([#1219](https://github.com/schubydoo/scratchsmith/pull/1219))
+
+If one layer made a hard link in a directory, and a later layer put a file in place of that directory, 2.7.5 wrote the files and then exited `1` with `Not a directory`. Now `unpack` finishes and exits `0`.
+
+#### `unpack` warns about an attribute that makes fuse-overlayfs show other files ([#1219](https://github.com/schubydoo/scratchsmith/pull/1219))
+
+The extended attribute `user.fuseoverlayfs.origin` names a path. If that is another path than that of its file, a container on fuse-overlayfs, which Podman can use, can hide or replace files that `unpack` writes. Now `unpack` prints one warning line, also for several such attributes. The unpacked files and the exit code are the same.
+
+#### `unpack` reads an image where a build puts a directory in place of a symlink or file ([#1222](https://github.com/schubydoo/scratchsmith/pull/1222))
+
+If a layer replaces a symlink or file of a lower layer with a directory, podman also writes a whiteout marker, `.wh..wh..opq`, in that directory. An example is a build that runs `rm /var/run && mkdir /var/run`. Now `unpack` reads such an image, where 2.7.5 exits `1`. The files that the old symlink led to stay as they are.
+
+#### `pack` warns when a glibc program gets another library in the image than on the host ([#1220](https://github.com/schubydoo/scratchsmith/pull/1220))
+
+An image does not keep every link of the host, so a library's name can lead to another version there. Through 2.7.5, `pack` warned only if the loader cache led to a copy in another directory. Now it also warns about another version in the same directory, and about a name that a search path entry of the program leads to. A pack of a glibc program from the host now also warns if the image's loader does not find a library at all, as a `--sysroot` pack does. The image and the exit codes stay the same.
+
+### Security
+
+#### A glibc program with a very long search path is searched quickly and in little memory ([#1218](https://github.com/schubydoo/scratchsmith/pull/1218))
+
+`$ORIGIN` in the search path of a program or library can expand to a long text, and `pack` and `graph` made that text for every entry before the search. Through 2.7.5, a crafted program with a search path of 1 MB could take a minute and 3 GB of memory, and with `--sysroot` a short chain of crafted libraries took as long. Now they expand one entry at a time and look up each directory at most once for each search path, so the same files take a few seconds and less than 100 MB. This also holds for `pack --add-file` with `--sysroot`. `--verbose` now shows a repeated entry once, at most 64 directories, and only the start of a path of more than 4,096 bytes.
+
+`pack` and `graph` also try a search path that holds a `:` whole, as one directory. With `--sysroot`, they now skip a path that expands to more than 4 MiB. If only such a path leads to a library, they exit `1`, as a security exception, where they exited `0` before. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#an-elf-whose-names-exceed-what-any-loader-opens).
+
+ld.so expands an entry once, so a `$LIB`, `$PLATFORM` or `$ORIGIN` in the name of the object's own directory stays as it is. `pack` and `graph` now search that directory first. A library that only the old reading finds still ships, with a note.
+
+#### `pack --no-build` checks the owner of each directory and link that it makes ([#1206](https://github.com/schubydoo/scratchsmith/pull/1206))
+
+`pack --no-build` now also exits `1` if a directory or link that it just made in the output directory belongs to another user. That happens if another user can write to that directory and changes it while `pack` runs. A pack into a directory that only you can change is not affected.
+
+#### `--scan-fail-on` fails after any error that kept a file from the scan ([#1212](https://github.com/schubydoo/scratchsmith/pull/1212))
+
+Through 2.7.5, `--scan-fail-on` failed only for a list of common errors, such as a full disk, when grype could not copy a file of the image to `$TMPDIR`. After others, such as no free memory or a network file system that is gone, the gate passed a file that was not checked. Now, as a security exception, the pack exits `1` after any such error, where it exited `0` before. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#scan-fail-on-file-not-checked).
+
+#### `--scan-fail-on` fails if a Nix database does not fit in `$TMPDIR` ([#1212](https://github.com/schubydoo/scratchsmith/pull/1212))
+
+grype copies the Nix database of an image to `$TMPDIR`, and reports no Nix package and no error if it does not fit. Through 2.7.5, `--scan-fail-on` then passed. Now, as a security exception, the pack exits `1`, where it exited `0` before, if the database is larger than the free room. Set `TMPDIR` to a directory with more room. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-nix-database-that-does-not-fit-in-tmpdir).
+
+#### A file added to the project during a pack no longer changes the scan ([#1212](https://github.com/schubydoo/scratchsmith/pull/1212))
+
+`pack` checks that the directory where grype starts has no entry that grype would read in place of the files of the image. Through 2.7.5, an entry added right after that check still counted, so a scan could report on other files. Now it does not. This needs grype 0.104 or later.
+
+#### A library in the `--sysroot` root leads to no host file that only it names ([#1218](https://github.com/schubydoo/scratchsmith/pull/1218))
+
+A program outside the root can find a library in the root through a link of yours. Through 2.7.5, the search path of that library could then lead `pack` and `graph` to a library of the host. Now such a library takes a file outside the root only from a folder that the program, or a library whose own file is outside the root, searches or names in a path. The folder of an `--include` path that is relative or starts with `$ORIGIN/` counts too. If another copy is found, a warning names both files. If not, `pack` and `graph` exit `1`, as a security exception, where they exited `0` before, and a hint says what to do. If your program searches the folder of its libraries, as with `$ORIGIN`, they are found as before. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#sysroot-path-that-leads-out-of-the-root).
+
+#### `--packages` with `--sysroot` has limits on time and size ([#1207](https://github.com/schubydoo/scratchsmith/pull/1207))
+
+Through 2.7.5, a crafted package database under the root could hold `pack` forever, and an `os-release` of any size was read into memory and copied to the image. Now the lookup has a limit of 5 minutes, and limits on its memory and output, and `os-release` may have 1 MiB. As a security exception, an explicit `--packages sbom` or `--packages image` past a limit exits `1`, where the pack did not end or exited `0` before. The default only warns. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#sysroot-package-lookup-past-its-limit).
+
+#### `unpack` guards file modes in a target that another user changes ([#1219](https://github.com/schubydoo/scratchsmith/pull/1219))
+
+If another user of the machine changed the target directory while `unpack` ran, 2.7.5 could set the mode of an entry on a file or directory that is not from the image. As a security exception, `unpack` can now exit `1`, where it went on before, if another directory with something in it takes the place of one that it just made. A normal unpack is not affected. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-target-directory-that-another-user-changes-while-unpack-runs).
+
+### Performance
+
+#### Search long musl search paths faster ([#1210](https://github.com/schubydoo/scratchsmith/pull/1210))
+
+`pack` and `graph` find the libraries of a musl program with a very long search path much faster.
+
+#### `unpack` is fast with more kinds of very deep paths ([#1209](https://github.com/schubydoo/scratchsmith/pull/1209))
+
+2.7.5 opened the directories of a path one by one if the path was longer than 4,096 bytes, or if it belonged to a whiteout, the target of a hard link or a PAX global header. An archive with 20,000 such files, whiteouts or hard links, each 1,000 directories deep, took 22 to 60 seconds. Now it takes 3 to 8 seconds on the same machine. The unpacked files and the refusals are the same.
+
+#### `unpack --platform` takes less memory with long platform names ([#1209](https://github.com/schubydoo/scratchsmith/pull/1209))
+
+With `--platform`, 2.7.5 held the platform of each image for the error message of a run with no match, so an archive of 25 images for other platforms, with names of 3 MiB, took about 160 MiB. Now `unpack` holds only what the message shows, and takes about 20 MiB. The message is the same.
+
 ## 2.7.5 (2026-12-26)
 
 ### Fixes
