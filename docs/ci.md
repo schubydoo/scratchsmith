@@ -167,8 +167,8 @@ COSIGN_KEY=cosign.key scratchsmith pack --push registry.example.com/you/app:v1.0
 
 In GitLab, make a CI/CD variable `COSIGN_KEY` of the type File, and a masked variable `COSIGN_PASSWORD`. Protect
 both, so that only protected branches and tags get them, and protect the release tags too. Without the key, the
-signing can fail after the push. Every command of the job sees them, so do not build
-code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older `install.sh` also reads
+signing can fail after the push. Every command of the job sees both variables, so do
+not build code that you do not trust in it. This needs scratchsmith v2.7.4 or later: an older `install.sh` also reads
 `COSIGN_KEY` and can refuse a good release.
 
 With this command, the tag is in the registry before the signature, and it stays there if the signing fails. To
@@ -334,7 +334,7 @@ as `::error::` there acts on the job.
 A `::` at the start of a line, after any leading whitespace, becomes `:\u003a`. `##[` anywhere
 becomes `#\u0023[`. In `--format json` the change is inside a string, where it reads back as the
 same text. So a JSON parser sees the same values. An OCI archive at `/dev/stdout` or
-`/dev/stderr` is the exception: it goes past the filter, as
+`/dev/stderr` is one exception: it goes past the filter, as
 [An archive on a stream in GitHub Actions](#an-archive-on-a-stream-in-github-actions) explains.
 
 In a hook's output, on standard output or standard error, a line that starts with

@@ -14,7 +14,7 @@
 
 mod musl;
 
-pub(crate) use self::musl::resolve_musl_library;
+pub(crate) use self::musl::MuslOpener;
 pub use self::musl::{
     ensure_packable_musl, parse_musl_path_file, resolve_musl_library_with, MuslSearch,
     MUSL_DEFAULT_DIRS,
@@ -913,7 +913,8 @@ pub struct Resolution {
     /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
     /// and stages the library as it did before. `graph` lists them in its report. Also, if only the
     /// old order finds every library (`walk_in_order`), each library that the loader's order misses,
-    /// or the file that it meets and that is refused. For musl, also those of `check_origin`.
+    /// or the file that it meets and that is refused. For musl, also those of
+    /// `MuslWalk::opened_in`.
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
