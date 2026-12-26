@@ -458,10 +458,10 @@ go on until they finish, unless the runner's end-of-job cleanup stops them first
 
 If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
 that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb` on the
-host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
-write to the closed pipe, or runs on until it finishes. The kernel does not kill the engine's
-command of a `--smoke` run, and nothing removes the container. Its name starts with
-`scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
+host's own database, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks.
+It ends on its next write to the closed pipe, or runs on until it finishes. The kernel does not
+kill the engine's command of a `--smoke` run, and nothing removes the container. Its name starts
+with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
 `docker rm -f` with that name removes it.
 
 scratchsmith can be PID 1 in a container, as in the toolbox image started by `docker run` without

@@ -725,8 +725,8 @@ struct Answer {
 // `rpmdb --exportdb` runs in a group of its own (TASK-617), watched, so a signal to
 // scratchsmith is passed on to that group, then SIGKILL after proc's grace, as `stop` does.
 // On the host's own database it is not spawned with `proc::dies_with_scratchsmith` (TASK-580):
-// that SIGKILL comes with no SIGTERM first, the lock risk. Once scratchsmith is gone, the next write to the closed pipe
-// ends an rpmdb that is still writing.
+// that SIGKILL comes with no SIGTERM first, the lock risk. Once scratchsmith is gone, the next
+// write to the closed pipe ends an rpmdb that is still writing.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must

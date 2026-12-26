@@ -154,8 +154,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   directory in the first of these that works: the `--no-build` output directory, `/var/tmp`, `/tmp`
   and `/dev/shm`. It skips a place where another user could replace that directory, and a link at one
   of the last three names. `/dev/shm`, and on many systems `/tmp`, keep the copy in memory. If no
-  place works, the lookup fails. The directory is removed after the lookup, also
-  if [a signal](reference.md#temporary-directories) such as Ctrl-C ends scratchsmith.
+  place works, the lookup fails. The directory is removed after the lookup. If
+  [a signal](reference.md#temporary-directories) such as Ctrl-C ends scratchsmith, the removal has
+  2 seconds.
 - Scratchsmith refuses some databases, and the error names the file or directory. An explicit
   `sbom` or `image` then fails the pack with exit `1`. Otherwise the report warns and names no
   packages. Fix what the error names, or pack with `--packages none`. It refuses:

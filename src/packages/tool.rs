@@ -162,7 +162,7 @@ fn run(
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child =
         crate::proc::spawn_watched(command).with_context(|| format!("running {tool}"))?;
-    let read = pipes(&mut child, input, deadline);
+    let read = pipes(&mut child, tool, input, deadline);
     // The child is not reaped yet, so its pid is still the id of its group.
     let in_time = match &read {
         Ok(Ok((stdout, ..))) if deadline.is_none() || stdout.len() as u64 <= MAX_OUTPUT => deadline
@@ -212,6 +212,7 @@ type Pipes = (Vec<u8>, Vec<u8>, std::io::Result<()>);
 // holds one is killed (`until_sent`).
 fn pipes(
     child: &mut std::process::Child,
+    tool: &str,
     input: Option<Vec<u8>>,
     deadline: Option<Deadline>,
 ) -> Result<Result<Pipes, Unsent>> {
@@ -233,7 +234,7 @@ fn pipes(
     })?;
     let mut grace_spent = false;
     let stdout = match until_sent(&printed, child, &mut grace_spent, deadline) {
-        Ok(text) => text.context("reading the output of a package tool")?,
+        Ok(text) => text.with_context(|| format!("reading the output of {tool}"))?,
         Err(why) => return Ok(Err(why)),
     };
     if deadline.is_some() && stdout.len() as u64 > MAX_OUTPUT {

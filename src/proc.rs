@@ -681,8 +681,8 @@ fn park() -> ! {
 }
 
 /// Kill the process group that `child` leads, by `own_group` or by `process_group(0)`
-/// (`rpm.rs`'s rpmdb on the host's own database, which has no parent-death SIGKILL). The group's id is the child's pid.
-/// Call it only while `child` is unreaped, a zombie included: after the reap that pid is free,
+/// (`rpm.rs`'s rpmdb on the host's own database, which has no parent-death SIGKILL). The group's
+/// id is the child's pid. Call it only while `child` is unreaped, a zombie included: after the reap that pid is free,
 /// and the kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {
     let pid = rustix::process::Pid::from_child(child);
