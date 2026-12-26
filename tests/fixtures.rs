@@ -2085,6 +2085,59 @@ fn a_library_that_ldconfig_does_not_cache_in_a_colon_directory_is_missing() {
     assert!(!walk_contains(&rootfs, "foo.so"), "nothing stages");
 }
 
+// TASK-806. ldconfig caches a `.so` link by its own name if that name starts the DT_SONAME, and a
+// library by its DT_SONAME whatever the name of a link to it. So the image loads both libraries, from a
+// directory that only the cache leads to.
+#[test]
+fn a_library_that_the_cache_finds_by_another_rule_ships() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    for (file, soname, needed) in [
+        ("libfoo.so.1", "libfoo.so.1", "libfoo.so"),
+        ("libfoo.so.1", "foo", "foo"),
+    ] {
+        for (dir, entry) in [("x:y", "$ORIGIN/x:y"), ("lib", "lib")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path().canonicalize().unwrap();
+            let p = |name: &str| base.join(name).to_str().unwrap().to_string();
+            let tags = "-Wl,--enable-new-dtags";
+            foo_app(
+                &base,
+                &format!("{dir}/{file}"),
+                Some(needed),
+                "app",
+                tags,
+                entry,
+            );
+            // Linked by the needed name, and then given its own.
+            let own = format!("-Wl,-soname,{soname}");
+            let (lib, src) = (p(&format!("{dir}/{file}")), p("foo.c"));
+            cc(&["-shared", "-fPIC", &own, "-o", &lib, &src]);
+            std::os::unix::fs::symlink(file, base.join(dir).join(needed)).unwrap();
+            let rootfs = base.join("rootfs");
+            let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "-o", rootfs.to_str().unwrap(), &p("app")])
+                .output()
+                .expect("run");
+            let stderr = String::from_utf8_lossy(&pack.stderr);
+            assert!(pack.status.success(), "{dir} {needed}: {stderr}");
+            assert!(
+                !stderr.contains("does not cache"),
+                "{dir} {needed}: {stderr}"
+            );
+            if !chroot_available() {
+                skip_required("no unprivileged user namespace for `unshare -r chroot`");
+                continue;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let ran = in_rootfs(&rootfs, &base.join("app")).output().unwrap();
+            assert!(ran.status.success(), "{dir} {needed}: {ran:?}");
+        }
+    }
+}
+
 #[test]
 fn an_include_in_a_colon_directory_stages_as_in_1x() {
     // The ldconfig rule is for DT_NEEDED names. An --include file is the operator's: a data
@@ -2448,6 +2501,21 @@ fn a_search_path_entry_that_ld_so_skips_packs_as_before_with_one_note() {
             .lines()
             .filter(|l| l.contains("ld.so does not search this entry"))
             .collect();
+        // TASK-783. `graph` prints the same line on stderr, and its report is as before.
+        for format in ["text", "json"] {
+            let graph = Command::new(bin)
+                .args(["graph", "--format", format, &p("app/app")])
+                .output()
+                .expect("run");
+            let (out, err) = (
+                String::from_utf8_lossy(&graph.stdout),
+                String::from_utf8_lossy(&graph.stderr),
+            );
+            assert!(graph.status.success(), "{dtags} {entry:?}: {err}");
+            let printed: Vec<&str> = err.lines().collect();
+            assert_eq!(printed, notes, "{dtags} {entry:?} {format}");
+            assert!(!out.contains("does not search"), "{dtags} {entry:?}: {out}");
+        }
         match note {
             None => assert!(notes.is_empty(), "{dtags} {entry:?}: {stderr}"),
             Some(start) => {
@@ -3110,9 +3178,10 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             graphs.push(vec!["graph", "--sysroot", root.to_str().unwrap(), app]);
         }
         for args in graphs {
-            let (text, _) = run(&args);
+            let (text, err) = run(&args);
             let line = format!("\nwarning: {}\n", of_pack[0]);
             assert!(text.ends_with(&line), "{args:?}: {text}");
+            assert!(!err.contains(of_pack[0]), "{args:?}: twice: {err}");
             let (json, _) = run(&[&args[..], &["--format", "json"]].concat());
             let report: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");
@@ -3644,6 +3713,16 @@ fn a_library_that_only_a_plugin_finds_warns_of_what_the_image_does() {
             let (graph, _) = scratchsmith(&["graph", "--format", "json"]);
             let graph: serde_json::Value = serde_json::from_str(&graph).unwrap();
             assert_eq!(graph["warnings"], serde_json::json!(warnings), "{case}");
+            // TASK-806. An added program changes nothing of it.
+            if libc == "glibc" {
+                build_object(libc, dir, "second", &opener(""), &[], "");
+                let (second, other) = (at("second"), at("with-added"));
+                let args = ["pack", "-n", "-o", &other, "--add-binary", &second];
+                let (_, with_added) = scratchsmith(&args);
+                let mut with_added = with_added.lines();
+                let same = |l: &str| l.strip_prefix("warning: ") == warnings.first().copied();
+                assert!(warnings.is_empty() || with_added.any(same), "{case}");
+            }
             let mut walks = lines("verbose: ");
             walks.retain(|l| {
                 l.ends_with("walk the --include libraries together with the program too")
