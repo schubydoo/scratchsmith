@@ -2622,6 +2622,140 @@ fn a_list_of_directories_shows_only_the_start_of_a_long_one() {
 thread_local! {
     // How many times `walk_glibc_once` ran in this thread.
     pub(super) static ROUNDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How many paths were looked up in this thread, and how many entries expanded.
+    pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// TASK-1001. The lookups are a few per entry and a few per name, not entries times names.
+#[test]
+fn a_long_search_path_is_not_searched_for_each_name() {
+    const ENTRIES: usize = 500;
+    const NAMES: usize = 200;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let exe = dir.join("exe");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    touch(&exe);
+    let names: Vec<String> = (0..NAMES).map(|i| format!("libx{i}.so")).collect();
+    // Every second name is missing.
+    let found: Vec<_> = names.iter().step_by(2).collect();
+    let mut infos = HashMap::new();
+    for name in &found {
+        touch(&dir.join("lib").join(name));
+        infos.insert(dir.join("lib").join(name), elf(&[], &[], &[], None));
+    }
+    let needed: Vec<&str> = names.iter().map(String::as_str).collect();
+    let missing = |i: usize| format!("$ORIGIN/no/{i}:");
+    // Other paths of one directory.
+    let same = |i: usize| {
+        let bits = (0..9).map(|bit| if i >> bit & 1 == 1 { "/./" } else { "/" });
+        format!("$ORIGIN{}lib:", bits.collect::<String>())
+    };
+    for entry in [&missing as &dyn Fn(usize) -> String, &same] {
+        let search = (0..ENTRIES).map(entry).collect::<String>() + "$ORIGIN/lib";
+        for (rpaths, runpaths) in [(vec![&*search], vec![]), (vec![], vec![&*search])] {
+            for root in [Path::new("/"), &dir] {
+                let mut infos = infos.clone();
+                infos.insert(exe.clone(), elf(&needed, &rpaths, &runpaths, None));
+                LOOKUPS.set(0);
+                EXPANDED.set(0);
+                let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos });
+                let res = res.unwrap();
+                let lookups = LOOKUPS.get() + EXPANDED.get();
+                assert_eq!(res.libs.len(), found.len());
+                assert_eq!(res.missing.len(), NAMES - found.len());
+                assert!(lookups < 10 * (ENTRIES + 10 * NAMES), "{lookups}");
+            }
+        }
+    }
+}
+
+// A directory after the one with the library can be on a mount that does not answer. So a search looks
+// at none of them, and a later name goes on where the last search ended.
+#[test]
+fn a_search_looks_no_further_than_the_directory_with_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let exe = dir.join("exe");
+    let libs = [dir.join("a/liba.so"), dir.join("b/libb.so")];
+    for file in libs.iter().chain([&exe]) {
+        touch(file);
+    }
+    let search = (0..100).fold("$ORIGIN/a:$ORIGIN/b".to_owned(), |list, i| {
+        list + &format!(":$ORIGIN/no/{i}")
+    });
+    let run = |needed: &[&str], search: &str, runpath: bool| {
+        let lists = [search];
+        let (rpaths, runpaths): (&[&str], &[&str]) = if runpath {
+            (&[], &lists)
+        } else {
+            (&lists, &[])
+        };
+        let mut infos = HashMap::from(libs.clone().map(|lib| (lib, elf(&[], &[], &[], None))));
+        infos.insert(exe.clone(), elf(needed, rpaths, runpaths, None));
+        LOOKUPS.set(0);
+        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &MapSource { infos }).unwrap();
+        (LOOKUPS.get(), res.missing.len())
+    };
+    for runpath in [false, true] {
+        for needed in [&["liba.so"][..], &["liba.so", "libb.so"]] {
+            let short = run(needed, "$ORIGIN/a:$ORIGIN/b", runpath);
+            assert_eq!(run(needed, &search, runpath), short, "{needed:?}");
+            assert_eq!(short.1, 0);
+        }
+        // The rest counts for a name that no directory has.
+        assert!(run(&["liba.so", "libno.so"], &search, runpath).0 > 100);
+        // The first name does not look at the second directory.
+        let one = run(&["liba.so"], &search, runpath).0;
+        assert_eq!(run(&["liba.so"], "$ORIGIN/a", runpath).0, one);
+    }
+}
+
+// A directory can be on the search path under several names. A search uses the first one, and the
+// notes and hints still tell what the others do.
+#[test]
+fn a_second_path_of_a_directory_keeps_its_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let (exe, lib) = (dir.join("exe"), dir.join("lib/libfoo.so.1"));
+    let level = dir.join("lib/glibc-hwcaps/x86-64-v3/libbar.so.1");
+    for file in [&exe, &lib, &level] {
+        touch(file);
+    }
+    let run = |search: &str| {
+        let infos = HashMap::from([
+            (
+                exe.clone(),
+                elf(&["libfoo.so.1", "libbar.so.1"], &[], &[search], None),
+            ),
+            (lib.clone(), elf(&[], &[], &[], None)),
+            (level.clone(), elf(&[], &[], &[], None)),
+        ]);
+        resolve_with(&exe, &Sysroot::new("/"), &[], &MapSource { infos }).unwrap()
+    };
+    let hints = |res: &Resolution| {
+        let hints = res.hints.iter();
+        let copies = hints.filter(|h| h.contains("only as a copy built for"));
+        copies.count()
+    };
+    let gaps = |res: &Resolution| {
+        let notes = res.notes.iter();
+        notes
+            .filter(|n| n.contains("ld.so does not search"))
+            .count()
+    };
+    // ld.so reads `lib` against the working directory, and it does search `$ORIGIN/lib`.
+    assert_eq!(gaps(&run("lib")), 1);
+    let both = run("lib:$ORIGIN/lib");
+    assert_eq!((gaps(&both), both.libs.len(), hints(&both)), (0, 1, 1));
+    // One hint for each path of the directory that ld.so searches.
+    assert_eq!(hints(&run("$ORIGIN/lib:$ORIGIN/lib/../lib")), 2);
+    // A name makes the first path too long for the kernel, and not the second.
+    let pad = PATH_MAX - 5 - dir.join("lib").as_os_str().len();
+    let long = format!("$ORIGIN{}/lib", "/.".repeat(pad / 2));
+    let res = run(&format!("{long}:$ORIGIN/lib"));
+    assert_eq!(res.edges[0].searched, Some(lib.clone()));
 }
 
 // Each library outside the root searches the folder of the next one. So the walk trusts one folder after
