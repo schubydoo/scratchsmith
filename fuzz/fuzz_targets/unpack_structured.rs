@@ -245,9 +245,10 @@ fn one<T: Copy>(of: &[T], pick: u8) -> T {
     of[usize::from(pick) % of.len()]
 }
 
-fn is_marker(name: &str) -> bool {
-    let last = name.rsplit('/').next();
-    last.is_some_and(|last| last.starts_with(".wh."))
+// As a runtime cleans the name first: `.wh.a/.` is a marker too.
+fn is_marker(name: impl AsRef<OsStr>) -> bool {
+    let last = Path::new(&name).file_name();
+    last.is_some_and(|last| last.as_bytes().starts_with(b".wh."))
 }
 
 // The path that a byte picks: 3 bits for each of the first two parts, and 2 for the last.
@@ -2000,7 +2001,7 @@ impl PaxEntry {
             let split = tar::PaxExtensions::new(&body).all(|record| record.is_ok());
             assert!(split, "unpack accepted a header that no reader can split");
             let marker = by_tar.iter().find(|(key, _)| *key == b"path");
-            let marker = marker.is_some_and(|(_, path)| is_marker(&String::from_utf8_lossy(path)));
+            let marker = marker.is_some_and(|(_, path)| is_marker(OsStr::from_bytes(path)));
             assert!(marker || !overlays(&by_tar), "unpack accepted an attribute");
             return;
         };
@@ -2011,22 +2012,29 @@ impl PaxEntry {
             "unpack accepted a sparse entry"
         );
         let name = last(&records, "path").unwrap_or(b"own");
-        if is_marker(&String::from_utf8_lossy(name)) {
+        if is_marker(OsStr::from_bytes(name)) {
             return;
         }
         assert!(!overlays(&records), "unpack accepted an attribute");
-        // Without a `/` or `./` at its start.
+        // Relative to the root, without `.` and `..` parts.
         let inside = |path: &[u8]| {
-            let mut path = Path::new(OsStr::from_bytes(path)).components();
-            while matches!(
-                path.clone().next(),
-                Some(Component::RootDir | Component::CurDir)
-            ) {
-                path.next();
+            let mut clean = PathBuf::new();
+            for part in Path::new(OsStr::from_bytes(path)).components() {
+                match part {
+                    Component::Normal(name) => clean.push(name),
+                    Component::ParentDir => {
+                        clean.pop();
+                    }
+                    _ => {}
+                }
             }
-            path.as_path().to_path_buf()
+            clean
         };
         let name = inside(name);
+        // The root itself, for which unpack writes nothing.
+        if name.as_os_str().is_empty() {
+            return;
+        }
         let at = out.join(&name);
         let meta = at.symlink_metadata();
         let meta =
@@ -2275,6 +2283,7 @@ fn before_the_first_run() {
         assert!(right, "{expected:?} expected, not {outcome:?}: {spec:?}");
     }
     a_sound_pax_entry_unpacks();
+    odd_paths_match();
 }
 
 // Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short
@@ -2302,6 +2311,40 @@ fn a_sound_pax_entry_unpacks() {
         };
         assert!(entry.is_plain(), "{entry:?}");
         run_pax(&entry).expect("the target's own files");
+    }
+}
+
+// Paths that name the image root, a marker with more after its name, and a target with a `..` part. The
+// kinds are a file, a symlink and a hard link.
+fn odd_paths_match() {
+    let paths: [(&[u8], &[u8]); 12] = [
+        (b"path", b"."),
+        (b"path", b"/"),
+        (b"path", b".//."),
+        (b"path", b".wh.z/."),
+        (b"path", b"b/.wh.z//"),
+        (b"path", b".wh./."),
+        (b"path", b".wh..wh..opq/."),
+        (b"path", b".wh..wh.plnk/."),
+        (b"path", b".wh..wh.plnk/b/."),
+        (b"path", b"b//c/."),
+        (b"linkpath", b"b/../a"),
+        (b"linkpath", b"/a//."),
+    ];
+    for (key, value) in paths {
+        for what in [0b100, 2, 3] {
+            let record = PaxRecord {
+                key: 31,
+                value: u8::MAX,
+                how: 0,
+                raw: [key, b"=", value].concat(),
+            };
+            let entry = PaxEntry {
+                what,
+                records: vec![record],
+            };
+            run_pax(&entry).expect("the target's own files");
+        }
     }
 }
 
