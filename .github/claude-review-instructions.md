@@ -40,9 +40,10 @@ if tests pass — flag it Important:
    the [fix of a wrong exit `0`](../COMPATIBILITY.md#the-fix-of-a-wrong-exit-0) to exit `1`, and the
    [security exception](../COMPATIBILITY.md#the-security-exception). When a change makes a run fail,
    refuses input, stops using a file or makes a result safe, read the full rule there, and check the
-   changeset and the entry that `CONTRIBUTING.md` asks for. For the security exception, that entry is one line under
-   "All cases" in `docs/deprecations.md`, and the case and a table row in `docs/security-changes.md`. A case that
-   can stop a normal job also gets a row under "Upgrade within 2.x" in `docs/deprecations.md`.
+   changeset and the entry that `CONTRIBUTING.md` asks for. For the security exception, that entry is
+   one line under "All cases" in `docs/deprecations.md`, and the case and a table row in
+   `docs/security-changes.md`. A case that can stop a normal job also gets a row under "Upgrade within
+   2.x" in `docs/deprecations.md`.
    For the fix of a wrong exit `0`, it is an entry under "History of the exit codes" in
    `docs/reference.md`. The special cases under "Exit codes" there are part of the contract too.
    If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Every

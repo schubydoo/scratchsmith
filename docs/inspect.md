@@ -316,8 +316,8 @@ error for each one in the final image, with its path and type. It also warns abo
   these directories for that layer, and container runtimes do.
 - A whiteout in a directory that the image lacks and the file system cannot hold, such as `n/<name>/` with a
   name of over 255 bytes. `unpack` leaves out that directory and those above it that only it needs, and
-  keeps a lower file in their place. If a lower layer has the directory right above the long name,
-  `unpack` exits `1`.
+  keeps a lower file in their place. If the directory right above the long name is the root of the
+  image, or a lower layer has it, `unpack` exits `1`.
 - [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
   that of an OCI artifact such as a Helm chart.
 

@@ -701,7 +701,8 @@ mod tests {
         ] {
             (failed.code, failed.timed_out) = (code, timed_out);
             failed.engine_says_started = says;
-            assert_eq!(failed.start_unproven(), unproven, "{code:?} {says:?}");
+            let case = format!("{code:?} {timed_out} {says:?}");
+            assert_eq!(failed.start_unproven(), unproven, "{case}");
         }
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
