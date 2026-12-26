@@ -61,8 +61,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   the rule for each kind of path.
 - **A library that the loader misses.** A program can name a library or its directory by a path with
   the `DIR` prefix, which the image does not have. If the image's loader then finds no copy of the
-  library, `pack` warns and names the `--add-file` to add. For a glibc program, it also does so without
-  `--sysroot`.
+  library, `pack` warns and names the `--add-file` to add. If the loader finds the copy of another
+  program in the image instead, `pack` warns too. For a glibc program, it also gives both warnings
+  without `--sysroot`.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
@@ -120,6 +121,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   relative path can lead through a link under `DIR`. If the path ends in `DIR` on the host, that file is
   taken. If not, the path is followed from the link under `DIR` on as in a chroot of `DIR`, so it leads
   to no host file.
+- A glibc program outside `DIR` can find a library under `DIR` through a link of yours. For that library,
+  `$ORIGIN` is the folder of the link. It takes a file outside `DIR` only from a folder that the program,
+  or a library whose own file is outside `DIR`, searches or names in a path, or from the folder of an
+  `--include` path that is relative or starts with `$ORIGIN/`. It finds
+  [no other host file](security-changes.md#sysroot-path-that-leads-out-of-the-root).
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link under `DIR` on one of these
   paths is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and

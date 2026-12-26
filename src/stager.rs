@@ -2442,7 +2442,7 @@ fn cache_needs<'a>(dest: &Path, resolution: &'a Resolution) -> Vec<(&'a DepEdge,
         let to =
             e.to.as_deref()
                 .filter(|_| crate::resolver::is_bare(&e.soname))?;
-        let entry = e.searched.as_deref().and_then(staged);
+        let entry = e.searched_in_image().and_then(staged);
         if entry.is_some() && entry == staged(to) {
             return None;
         }
@@ -2462,7 +2462,7 @@ fn foreign_loader(resolution: &Resolution) -> Option<u16> {
 // Map an absolute image path to its location under the staging root. The HOST walks the
 // result, so it is right only where no staged link can be on the way; anything that touches
 // the tree goes through `staged_path`.
-fn under(root: &Path, abs: &Path) -> PathBuf {
+pub(crate) fn under(root: &Path, abs: &Path) -> PathBuf {
     root.join(abs.strip_prefix("/").unwrap_or(abs))
 }
 

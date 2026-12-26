@@ -502,6 +502,21 @@ pub(super) fn overlay_attribute(read: &Described) -> Option<&'static str> {
     key.strip_prefix("SCHILY.xattr.")
 }
 
+// The path in the attribute `user.fuseoverlayfs.origin` that a runtime sets on the entry's file, from
+// the bytes `read` that stand before the entry. fuse-overlayfs notes there where the file it copied up
+// was, with a zero byte at the end. It opens that path in the layers below, so a longer one than the
+// kernel takes does nothing, nor does an empty one.
+pub(super) fn fuse_origin(read: &Described) -> Option<PathBuf> {
+    let body = read.pax.as_deref()?;
+    let records = pax_records(body).unwrap_or_else(|| tar_records(body).collect());
+    let key = b"SCHILY.xattr.user.fuseoverlayfs.origin";
+    let (_, value) = records.iter().rev().find(|(k, _)| k == key)?;
+    let path = value.split(|&b| b == 0).next().unwrap_or_default();
+    (1..4096)
+        .contains(&path.len())
+        .then(|| PathBuf::from(OsStr::from_bytes(path)))
+}
+
 // A GNU sparse entry of a layer, or a PAX one (formats 0.x and 1.0 mark a regular entry with
 // `GNU.sparse.*` records). tar does not expand the PAX kind, so it would write the sparse map
 // under a different name than the runtime does. `refuse_misread_pax` has passed the PAX header.

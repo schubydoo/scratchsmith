@@ -43,7 +43,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or skips an entry that is too long |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or skips an entry that is too long |
 
 Each node has these fields:
 
@@ -71,9 +71,11 @@ scratchsmith graph --verbose ./app
 The command then prints one line on standard error for each decision, each starting
 `verbose: `. Each line says one of these:
 
-- the directories that an object searches (for a musl program, at most the first 64)
+- the directories that an object searches, at most the first 64, and only the start of a path of
+  more than 4,096 bytes
 - the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
   it is not found, or already loaded
+- with `--sysroot`: that a file outside the root is not taken, or that a name is searched again
 - that a library is missing, or a file is refused, in the order of the loader, so that a second walk
   takes the `--include` libraries together with the program
 - for `pack`: the binary, interpreter, libraries and name-service files it stages
@@ -290,13 +292,17 @@ shares with its target, as Docker does. So a setuid link to a plain file is list
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
-error for each one in the final image, with its path and type. It also warns about
-[a PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
-container runtimes make a directory that the unpacked tree lacks, about
-[files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
-old image, such as `.wh..wh.plnk`, which some container runtimes leave out, and about
-[an image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
-that of an OCI artifact such as a Helm chart.
+error for each one in the final image, with its path and type. It also warns about:
+
+- [A PAX global header](security-changes.md#a-pax-global-header-whose-name-a-runtime-acts-on) for which some
+  container runtimes make a directory that the unpacked tree lacks.
+- [Files in AUFS directories](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently) of an
+  old image, such as `.wh..wh.plnk`, which some container runtimes leave out.
+- A `user.fuseoverlayfs.origin` attribute that names another path. A container on fuse-overlayfs can then
+  show other files than the unpacked tree. `unpack` prints one line, also for several such attributes,
+  or if the image has more of them than it can check.
+- [An image config that names no layers](security-changes.md#a-layer-that-the-image-config-does-not-name), as
+  that of an OCI artifact such as a Helm chart.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -444,6 +450,8 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 
 Unpack into a directory that other local users cannot enter. A user who can write in the tree while
 `unpack` runs, for example in an image directory that is open to all, can change what it holds.
+In some cases `unpack` notices that and
+[stops](security-changes.md#a-target-directory-that-another-user-changes-while-unpack-runs) with exit `1`.
 
 If the mode of a directory lacks read, write or execute permission for the owner, such as `/root` in a
 Fedora image, `unpack` sets it only after the last layer. So a user who is not root can unpack the image,

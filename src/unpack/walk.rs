@@ -567,7 +567,16 @@ fn open_path(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
 // Make the directory `name` in `at`. Returns how many directories that made: none if something has
 // that name by now, which can be a link, so open the result with O_NOFOLLOW.
 pub(super) fn make_dir(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<usize> {
-    match rustix::fs::mkdirat(at, name, rustix::fs::Mode::from_raw_mode(0o777)) {
+    make_dir_with(at, name, 0o777)
+}
+
+// `make_dir` with a mode, from which the kernel takes the umask off.
+pub(super) fn make_dir_with(
+    at: BorrowedFd<'_>,
+    name: &OsStr,
+    mode: u32,
+) -> rustix::io::Result<usize> {
+    match rustix::fs::mkdirat(at, name, rustix::fs::Mode::from_raw_mode(mode)) {
         Ok(()) => Ok(1),
         Err(rustix::io::Errno::EXIST) => Ok(0),
         Err(e) => Err(e),
@@ -657,6 +666,19 @@ pub(super) fn remove_at(dir: &OwnedFd, name: &OsStr, shown_dir: &Path) -> Result
     }
 }
 
+/// Remove the directory `path` and all in it, as `remove_at` does, for a tree with more levels than the
+/// process may hold directories open. The links in the path to it count, as for the caller.
+pub(crate) fn remove_deep(path: &Path) -> Result<()> {
+    use rustix::fs::{Mode, OFlags};
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        bail!("{} names no directory", shown(path.display(), SHOWN_MAX));
+    };
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let dir = rustix::fs::open(parent, flags, Mode::empty())
+        .with_context(|| format!("opening {}", shown(parent.display(), SHOWN_MAX)))?;
+    remove_at(&dir, name, parent)
+}
+
 // Remove everything inside `dir`, but not `dir` itself. `dir` may be an O_PATH handle, so each
 // listing reopens its directory for reading, relative to the handle.
 //
@@ -718,6 +740,16 @@ pub(super) fn clear_dir(dir: &OwnedFd, shown_dir: &Path) -> Result<()> {
         rustix::fs::unlinkat(at, &done.name, AtFlags::REMOVEDIR).with_context(removing)?;
         shown_path.pop();
     }
+}
+
+// Whether the directory `dir` holds nothing. `dir` may be an O_PATH handle.
+pub(super) fn is_empty(dir: &OwnedFd) -> rustix::io::Result<bool> {
+    for entry in rustix::fs::Dir::new(open_dir(dir, OsStr::new("."))?)? {
+        if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // Remove every entry in `dir` that is not a directory, and return the names of those that are.

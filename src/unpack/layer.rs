@@ -1,7 +1,7 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the records of
 //! setuid and setgid bits, modes, devices and links that `unpack` keeps across layers.
 
-use super::headers::{device_number, go_owner};
+use super::headers::{device_number, fuse_origin, go_owner};
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
     clean_marker_path, entry_rel, global_in_use, hard_link_rel, is_marker, read_paths_two_ways,
@@ -9,9 +9,9 @@ use super::scan::{
 };
 use super::tar_guard::Described;
 use super::walk::{
-    chmod_fd, clear_dir, held_root, make_dir, make_dir_in_root, open_dir_handle, open_dir_in_root,
-    open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root, Walk, Walked,
-    AUFS_DIRS,
+    chmod_fd, clear_dir, held_root, is_empty, make_dir_in_root, make_dir_with, open_dir_handle,
+    open_dir_in_root, open_dir_in_root_at, open_image_dir, remove_at, stat_nofollow, DirId, Root,
+    Walk, Walked, AUFS_DIRS,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -105,16 +105,27 @@ pub(super) struct Applied {
     // The PAX global headers for which some runtimes make a directory that a layer lacks, each with
     // that directory.
     header_dirs: std::collections::BTreeMap<PathBuf, PathBuf>,
+    // The files and directories whose `user.fuseoverlayfs.origin` names another path than their own,
+    // with it. The attribute belongs to the file, so `linked_origins` holds it for each hard-linked
+    // one, and `settle_links` gives it to every name. `origin_bytes` counts the bytes ever added to
+    // both. Past MAX_ORIGIN_BYTES no more are added, and `origins_lost` is set.
+    origins: std::collections::BTreeMap<PathBuf, PathBuf>,
+    linked_origins: HashMap<DirId, PathBuf>,
+    origin_bytes: usize,
+    origins_lost: bool,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
-    // The path bytes ever added to the four records above, to `linked_names` and to the `kept` files
-    // of a layer, and `HEADER_COST` for each header, against MAX_RECORD_BYTES.
+    // The path bytes ever added to `setid`, `dir_modes`, `nodes` and `header_dirs`, to `linked_names`
+    // and to the `kept` files of a layer, and `HEADER_COST` for each header, against MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
     // and its target share, so whether that file is setuid or setgid is the last such entry's
-    // word, for every name of it. `linked_names` holds each target and link name, and `linked`
-    // the setuid or setgid state that the last entry gave each file, by its identity.
-    linked_names: std::collections::BTreeSet<PathBuf>,
+    // word, for every name of it. `linked_names` holds each target and link name with the
+    // file that it last named as one, and `linked` the setuid or setgid state that the last entry
+    // gave each file, by its identity. `settle_links` puts the files that still have a name in
+    // `linked_left`.
+    linked_names: std::collections::BTreeMap<PathBuf, DirId>,
+    linked_left: HashSet<DirId>,
     linked: HashMap<DirId, Option<SetId>>,
     // The files that a layer stored in the AUFS link directory (see `Kept`), by identity. Later
     // layers count too, since they can link to another name of such a file.
@@ -125,6 +136,52 @@ pub(super) struct Applied {
 
 // The most AUFS directories that the warning about them names.
 const AUFS_NAMED: usize = 3;
+
+const MAX_ORIGIN_BYTES: usize = 4 << 20;
+
+// The warning about `user.fuseoverlayfs.origin`, one line for the image (TASK-997). fuse-overlayfs
+// takes an entry for the file or directory that its origin names in a lower layer: it hides a directory
+// there, and before 1.18 it can show the content of a file there. The origin does nothing if it names
+// another name of the same file, or a path that is gone, as after a rename in an image of an old Podman.
+// But a file whose path is gone still counts while the image has another hard link to it.
+//
+// `override_stat`, which can give a file another type, needs no warning: it acts only if the root of
+// the layer has it too, and runtimes set no attribute of an image there.
+fn origin_warning(dest: &Path, applied: &Applied) -> Option<String> {
+    let file_at = |image: &Path| {
+        let parent = open_image_dir(dest, image.parent()?).ok().flatten()?;
+        let stat = stat_nofollow(&parent.dir, image.file_name()?, image).ok()??;
+        Some(DirId::of(&stat))
+    };
+    let acts = |image: &Path, origin: &Path| {
+        // Not a path in the layer, so no copy-up wrote it.
+        let Some(named) = safe_join(Path::new("/"), origin).filter(|p| p.file_name().is_some())
+        else {
+            return true;
+        };
+        let linked = || applied.linked_names.get(&named).copied();
+        let file = file_at(&named).or_else(|| linked().filter(|f| applied.linked_left.contains(f)));
+        file.is_some() && file != file_at(image)
+    };
+    let about = match applied
+        .origins
+        .iter()
+        .find(|(image, origin)| acts(image, origin))
+    {
+        Some((image, origin)) => format!(
+            "the attribute user.fuseoverlayfs.origin of {} names {}",
+            shown(image.display(), SHOWN_MAX),
+            shown(origin.display(), SHOWN_MAX)
+        ),
+        None if applied.origins_lost => "the image has more user.fuseoverlayfs.origin attributes \
+                                         than unpack can check"
+            .into(),
+        None => return None,
+    };
+    Some(format!(
+        "some container runtimes can show other files than the unpacked tree holds: {about}"
+    ))
+}
 
 // The warning about the AUFS directories in the final tree at `dest` (TASK-893). One line, however
 // many files and directories there are.
@@ -209,6 +266,54 @@ impl Applied {
         Ok(())
     }
 
+    // Record the `origin` of the entry at `image`, if it names another path. An entry that names
+    // its own leads on to the same path in a lower layer, so that one's record stays. Below an entry
+    // without an origin, that one's does nothing.
+    fn mark_origin(&mut self, image: &Path, origin: Option<PathBuf>) {
+        if origin
+            .as_deref()
+            .and_then(|origin| safe_join(Path::new("/"), origin))
+            .is_some_and(|origin| origin == image)
+        {
+            return;
+        }
+        self.origins.remove(image);
+        let Some(origin) = origin else {
+            return;
+        };
+        if self.origin_fits(image.as_os_str().len() + origin.as_os_str().len()) {
+            self.origins.insert(image.to_path_buf(), origin);
+        }
+    }
+
+    // Record the `origin` of a hard link entry for its `file`, which `target` names too. Without one,
+    // the file keeps what it had.
+    fn link_origin(&mut self, file: DirId, target: &Path, origin: Option<PathBuf>) {
+        let had = || self.origins.get(target).cloned();
+        let had = || {
+            (!self.linked_origins.contains_key(&file))
+                .then(had)
+                .flatten()
+        };
+        let Some(origin) = origin.or_else(had) else {
+            return;
+        };
+        if self.origin_fits(origin.as_os_str().len() + size_of::<DirId>()) {
+            self.linked_origins.insert(file, origin);
+        }
+    }
+
+    // Charge `bytes` to the records of origins, if they have room.
+    fn origin_fits(&mut self, bytes: usize) -> bool {
+        let fits = self.origin_bytes + bytes <= MAX_ORIGIN_BYTES;
+        if fits {
+            self.origin_bytes += bytes;
+        } else {
+            self.origins_lost = true;
+        }
+        fits
+    }
+
     // Record a PAX global header that `read_paths_two_ways` lets pass with a warning.
     fn mark_header(&mut self, header: &HeaderDir<'_>) -> Result<()> {
         let HeaderDir { name, dir } = *header;
@@ -239,7 +344,8 @@ impl Applied {
             )
         });
         let aufs = self.aufs_dirs.then(|| aufs_warning(dest)).flatten();
-        Ok(nodes.chain(headers).chain(aufs))
+        let origin = origin_warning(dest, self);
+        Ok(nodes.chain(headers).chain(aufs).chain(origin))
     }
 
     // Charge a path newly added to the setid, dir_modes, nodes, header_dirs or linked_names record,
@@ -273,8 +379,8 @@ struct Place<'a> {
     image: &'a Path,
 }
 
-// Drop everything under `path` from the `setid`, `dir_modes` and `nodes` records, and `path` itself
-// unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
+// Drop everything under `path` from the `setid`, `dir_modes`, `nodes` and `origins` records, and `path`
+// itself unless `keep_self`: a whiteout removed them. `Path` orders by component, so the descendants sit
 // right after `path`, and a range walk touches only them. A `retain` over the whole record per
 // whiteout would let a hostile layer make this quadratic.
 fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
@@ -297,6 +403,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     drop_under(&mut applied.setid, path, keep_self);
     drop_under(&mut applied.dir_modes, path, keep_self);
     drop_under(&mut applied.nodes, path, keep_self);
+    drop_under(&mut applied.origins, path, keep_self);
 }
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
@@ -516,10 +623,14 @@ impl Extraction<'_> {
         // The mask clears the bits on disk; remember where, so the report can say so.
         let setid = SetId::of(e.header(), &self.described);
         applied.mark_setid(&image, setid)?;
+        // Linux keeps no `user.` attribute on a symlink, device or FIFO.
+        let has = kind.is_file() || kind.is_dir() || kind.is_hard_link();
+        let origin = has.then(|| fuse_origin(&self.described.borrow())).flatten();
+        applied.mark_origin(&image, origin.clone());
         if kind.is_hard_link() {
-            let target = hard_link_in_root(root, e, path, at)?;
+            let (target, file) = hard_link_in_root(root, e, path, at)?;
             self.check_aufs_link(e, path, at, &target, &applied.aufs_files)?;
-            link_mode(e, at, &target, setid, applied)?;
+            link_mode(e, &image, &target, &file, (setid, origin), applied)?;
             applied.mark_node(&image, applied.nodes.get(&target).copied())?;
         } else if kind.is_dir() {
             put_dir(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
@@ -569,6 +680,7 @@ impl Extraction<'_> {
         let id = inode_at(at)?;
         // A new file can take the inode number of a linked file that is gone.
         applied.linked.remove(&id);
+        applied.linked_origins.remove(&id);
         applied.aufs_files.remove(&id);
         if symlink {
             self.own_links.insert(id);
@@ -699,14 +811,16 @@ fn replace_existing(
 }
 
 // A hard link's target is walked inside the image too, and the link is made between the two
-// opened parents. linkat never follows a symlink, as link(2) does not.
+// opened parents. linkat never follows a symlink, as link(2) does not. Returns the target's path in the
+// image, and a handle to the file there, opened before the link: by the link's name, `link_mode` could
+// reach a file that another user put in its place.
 fn hard_link_in_root<R: Read>(
     root: Root<'_>,
     e: &mut tar::Entry<'_, R>,
     path: &Path,
     at: Place<'_>,
-) -> Result<PathBuf> {
-    use rustix::fs::AtFlags;
+) -> Result<(PathBuf, OwnedFd)> {
+    use rustix::fs::{AtFlags, Mode, OFlags};
     let (src, src_parent, src_name) = hard_link_rel(e, path)?;
     let shown_src = || shown(src.display(), SHOWN_MAX);
     let Some(Walked {
@@ -717,78 +831,85 @@ fn hard_link_in_root<R: Read>(
     else {
         bail!("hard link target {} does not exist", shown_src());
     };
-    rustix::fs::linkat(&src_dir, &src_name, at.parent, at.name, AtFlags::empty()).with_context(
-        || {
-            format!(
-                "hard linking {} to {}",
-                shown_src(),
-                shown(path.display(), SHOWN_MAX)
-            )
-        },
-    )?;
-    Ok(src_image.join(src_name))
+    let linking = || {
+        format!(
+            "hard linking {} to {}",
+            shown_src(),
+            shown(path.display(), SHOWN_MAX)
+        )
+    };
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file =
+        rustix::fs::openat(&src_dir, &src_name, flags, Mode::empty()).with_context(linking)?;
+    rustix::fs::linkat(&src_dir, &src_name, at.parent, at.name, AtFlags::empty())
+        .with_context(linking)?;
+    #[cfg(test)]
+    tests::step();
+    Ok((src_image.join(src_name), file))
 }
 
 // Docker sets a hard-link entry's mode on the file that the link and its target share, unless
 // that file is a symlink (TASK-375). Do the same, with the setuid and setgid bits cleared as
-// for any entry, and note the bits for that file, which `settle_links` gives every name of it.
+// for any entry, and note the bits and the origin for that file, which `settle_links` gives every
+// name of it.
 fn link_mode<R: Read>(
     e: &mut tar::Entry<'_, R>,
-    at: Place<'_>,
+    image: &Path,
     target: &Path,
-    setid: Option<SetId>,
+    file: &OwnedFd,
+    (setid, origin): (Option<SetId>, Option<PathBuf>),
     applied: &mut Applied,
 ) -> Result<()> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    let Place {
-        parent,
-        name,
-        image,
-    } = at;
-    let stat = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+    use rustix::fs::FileType;
+    let stat = rustix::fs::fstat(file)
+        .with_context(|| format!("stat {}", shown(target.display(), SHOWN_MAX)))?;
     if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
         if let Some(setid) = applied.setid.get_mut(image) {
             setid.symlink = true;
         }
+        applied.origins.remove(image);
         return Ok(());
     }
     let stored = e.header().mode().map_err(escape_tar_err)?;
     let mode = stored & 0o7777 & !0o6000;
-    let fd = rustix::fs::openat(
-        parent,
-        name,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))?;
-    chmod_fd(&fd, mode, image)?;
+    chmod_fd(file, mode, image)?;
+    let id = DirId::of(&stat);
     for path in [target, image] {
-        if applied.linked_names.insert(path.to_path_buf()) {
+        if applied
+            .linked_names
+            .insert(path.to_path_buf(), id)
+            .is_none()
+        {
             applied.record(path)?;
         }
     }
-    applied.linked.insert(DirId::of(&stat), setid);
+    applied.linked.insert(id, setid);
+    applied.link_origin(id, target, origin);
     Ok(())
 }
 
-// Give every name of a hard-linked file the setuid or setgid state that the last entry set on
-// that file. A name that a later entry replaced or a whiteout deleted is another file now, or
+// Give every name of a hard-linked file the setuid or setgid state and the origin that the last entry
+// set on that file. A name that a later entry replaced or a whiteout deleted is another file now, or
 // none, and keeps what its own entry said. So does a name whose parent now resolves through a
 // symlink to another directory, as it names the file only by that path, and a name that is a
 // directory now: a hard-linked file never is, but a new directory can reuse its inode.
 pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<()> {
     use rustix::fs::{AtFlags, FileType};
     let names = std::mem::take(&mut applied.linked_names);
-    for image in &names {
+    for image in names.keys() {
         let (Some(parent), Some(name)) = (image.parent(), image.file_name()) else {
             continue;
+        };
+        let found = match open_image_dir(dest_canon, parent) {
+            // A later layer put a file in place of the directory.
+            Err(e) if e.downcast_ref() == Some(&rustix::io::Errno::NOTDIR) => continue,
+            found => found?,
         };
         let Some(Walked {
             dir,
             image: resolved,
             ..
-        }) = open_image_dir(dest_canon, parent)?
+        }) = found
         else {
             continue;
         };
@@ -801,10 +922,16 @@ pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<(
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
             continue;
         }
-        if let Some(&setid) = applied.linked.get(&DirId::of(&stat)) {
+        let id = DirId::of(&stat);
+        if let Some(&setid) = applied.linked.get(&id) {
             applied.mark_setid(image, setid)?;
+            applied.linked_left.insert(id);
+        }
+        if let Some(origin) = applied.linked_origins.get(&id).cloned() {
+            applied.mark_origin(image, Some(origin));
         }
     }
+    applied.linked_names = names;
     Ok(())
 }
 
@@ -834,20 +961,38 @@ fn set_dir_mtime(at: Place<'_>, header: &tar::Header) -> Result<()> {
 // by path, and what is at that path can be a link by then. Here the mode goes to the directory that
 // was opened, never through a link.
 //
+// A user who can write in the parent can put another directory there before the open. A new directory
+// holds nothing, so where this finds something in one, unpack stops.
+//
 // When the mode lacks owner rwx, a user who is not root could not write the entries that follow, so
 // record it for `restore_dir_modes` and leave the directory open to its owner until then.
 fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     let image = at.image;
     let shown_image = || shown(image.display(), SHOWN_MAX);
-    make_dir(at.parent.as_fd(), at.name).with_context(|| format!("making {}", shown_image()))?;
+    let wanted = mode & 0o7777 & !0o6000;
+    let open = wanted | 0o700;
+    let new = make_dir_with(at.parent.as_fd(), at.name, open)
+        .with_context(|| format!("making {}", shown_image()))?;
     #[cfg(test)]
-    tests::dir_step();
+    tests::step();
     let fd = open_dir_handle(at.parent, at.name)
         .with_context(|| format!("opening {}", shown_image()))?;
     #[cfg(test)]
-    tests::dir_step();
-    let wanted = mode & 0o7777 & !0o6000;
-    chmod_fd(&fd, wanted | 0o700, image)?;
+    tests::step();
+    if dir_mode(&fd, image)? != open {
+        let empty = || match is_empty(&fd) {
+            // Under some umasks and default ACLs, a new directory cannot be listed yet.
+            Err(rustix::io::Errno::ACCESS) if closes_new_dirs(at.parent) => Ok(true),
+            read => read.with_context(|| format!("reading {}", shown_image())),
+        };
+        if new == 1 && !empty()? {
+            bail!(
+                "another directory took the place of {} while unpacking, so unpack stopped",
+                shown_image()
+            );
+        }
+        chmod_fd(&fd, open, image)?;
+    }
     if wanted & 0o700 == 0o700 {
         applied.dir_modes.remove(image);
     } else if applied
@@ -860,10 +1005,45 @@ fn put_dir(at: Place<'_>, mode: u32, applied: &mut Applied) -> Result<()> {
     Ok(())
 }
 
+// Whether the owner cannot list a new directory in `parent` until it has its mode. As in the kernel, a
+// default ACL of `parent` decides, and only without one the umask. `false` if this cannot tell.
+fn closes_new_dirs(parent: &OwnedFd) -> bool {
+    use rustix::io::Errno;
+    static UMASK: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    // The umask call can only read it by changing it, for every thread.
+    let umask = || {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let umask = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
+        u32::from_str_radix(umask.trim(), 8).ok()
+    };
+    // As large as an attribute can be. `parent` is an O_PATH handle, which fgetxattr refuses.
+    let mut acl = vec![0; 1 << 16];
+    let path = format!("/proc/self/fd/{}", parent.as_raw_fd());
+    let owner = match rustix::fs::getxattr(path, c"system.posix_acl_default", &mut acl[..]) {
+        // After a header of 4 bytes, each entry has a tag, 1 for the owner, the permissions and an ID.
+        Ok(len) => acl[..len].get(4..).and_then(|entries| {
+            let owner = entries.as_chunks::<8>().0.iter().find(|e| e[0] == 1)?;
+            Some(u32::from(owner[2]))
+        }),
+        Err(Errno::NODATA | Errno::NOTSUP) => UMASK.get_or_init(umask).map(|mask| !mask >> 6),
+        Err(_) => None,
+    };
+    owner.is_some_and(|may| may & 0o5 != 0o5)
+}
+
+// The mode of the directory behind `fd`.
+fn dir_mode(fd: &OwnedFd, image: &Path) -> Result<u32> {
+    let stat = rustix::fs::fstat(fd)
+        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+    #[allow(clippy::useless_conversion)] // the field type differs between targets
+    Ok(u32::from(stat.st_mode) & 0o7777)
+}
+
 // Set each held-back directory mode, children before parents: `Path` orders by component, so
 // a directory's descendants sort right after it, and the reverse walk reaches them first, while
 // every directory above is still open to its owner. A directory that a later layer removed or
-// replaced is skipped.
+// replaced is skipped. `put_dir` gave each one its mode with owner rwx, so this only takes bits away. A
+// directory that another user put in its place meanwhile gains none either.
 pub(super) fn restore_dir_modes(
     dest_canon: &Path,
     modes: &std::collections::BTreeMap<PathBuf, u32>,
@@ -886,7 +1066,7 @@ pub(super) fn restore_dir_modes(
                     .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))
             }
         };
-        chmod_fd(&fd, mode, image)?;
+        chmod_fd(&fd, mode & dir_mode(&fd, image)?, image)?;
     }
     Ok(())
 }

@@ -2583,6 +2583,152 @@ fn the_glibc_arch_warning_reads_no_host_copy_after_a_swap() {
     );
 }
 
+// On the host an entry over PATH_MAX is skipped, and `$PLATFORM` has values of 6, 7 and 8 bytes. So an
+// entry can fit with some of them and not with the others.
+#[test]
+fn an_entry_that_only_some_cpu_names_make_too_long_is_skipped_for_those() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let (exe, lib) = (dir.join("exe"), dir.join("lib/libfoo.so.1"));
+    touch(&exe);
+    touch(&lib);
+    for tokens in [1, 3] {
+        for len in PATH_MAX - 9 * tokens..=PATH_MAX + 2 {
+            // `len` bytes with `x86_64`.
+            let pad = "/.".repeat(len)[..len - 7 * tokens].to_owned();
+            let entry = pad + &"/$PLATFORM".repeat(tokens);
+            for (search, missing) in [(format!("{entry}:$ORIGIN/lib"), 0), (entry, 1)] {
+                let infos = HashMap::from([
+                    (exe.clone(), elf(&["libfoo.so.1"], &[], &[&search], None)),
+                    (lib.clone(), elf(&[], &[], &[], None)),
+                ]);
+                let source = MapSource { infos };
+                let res = resolve_with(&exe, &Sysroot::new("/"), &[], &source).unwrap();
+                assert_eq!(res.missing.len(), missing, "{tokens} {len}");
+                assert_eq!(res.notes, Vec::<String>::new(), "{tokens} {len}");
+            }
+        }
+    }
+}
+
+// Both backends name their directories with it in a `--verbose` line.
+#[test]
+fn a_list_of_directories_shows_only_the_start_of_a_long_one() {
+    let long = PathBuf::from("/a".repeat(PATH_MAX));
+    let shown = dirs_for_display(&[long, PathBuf::from("/b")]);
+    assert_eq!(shown, format!("{}..., /b", "/a".repeat(PATH_MAX / 2)));
+}
+
+thread_local! {
+    // How many times `walk_glibc_once` ran in this thread.
+    pub(super) static ROUNDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Each library outside the root searches the folder of the next one. So the walk trusts one folder after
+// the other, and does not start again for each.
+#[test]
+fn a_chain_of_folders_outside_the_root_takes_two_rounds() {
+    const FOLDERS: usize = 30;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let real = root.join("opt/libs.so");
+    let name = |i: usize| format!("libx{i}.so");
+    let at = |i: usize| base.join(format!("f{i}")).join(name(i));
+    for file in (0..FOLDERS).map(at).chain([exe.clone(), real.clone()]) {
+        touch(&file);
+    }
+    std::os::unix::fs::symlink(&real, base.join("work/libs.so")).unwrap();
+    let needs: Vec<String> = (0..FOLDERS).map(name).collect();
+    let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
+    let folders: Vec<_> = (0..FOLDERS).map(|i| format!("$ORIGIN/../f{i}")).collect();
+    let mut infos = HashMap::from([
+        (
+            exe.clone(),
+            elf(&["libs.so"], &[], &["$ORIGIN:$ORIGIN/../f0"], None),
+        ),
+        (real, elf(&needs, &[], &[&folders.join(":")], None)),
+    ]);
+    for i in 0..FOLDERS {
+        let next = format!("$ORIGIN/../f{}", i + 1);
+        infos.insert(at(i), elf(&[], &[], &[&next], None));
+    }
+    ROUNDS.set(0);
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    assert_eq!((res.missing.len(), res.libs.len()), (0, FOLDERS + 1));
+    assert_eq!(res.hints, Vec::<String>::new());
+    assert_eq!(ROUNDS.get(), 2);
+}
+
+// A crafted root can name any number of files outside it.
+#[test]
+fn a_walk_warns_of_a_few_refused_files_only() {
+    const FILES: usize = PASSED_SHOWN + 3;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let lib = root.join("opt/libs.so");
+    let names: Vec<String> = (0..FILES).map(|i| format!("libx{i}.so")).collect();
+    let needs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut infos = HashMap::from([
+        (exe.clone(), elf(&["libs.so"], &[], &["$ORIGIN"], None)),
+        (lib.clone(), elf(&needs, &[], &["$ORIGIN/../f"], None)),
+    ]);
+    for name in &names {
+        infos.insert(base.join("f").join(name), elf(&[], &[], &[], None));
+        infos.insert(root.join("usr/lib").join(name), elf(&[], &[], &[], None));
+    }
+    for file in infos.keys() {
+        touch(file);
+    }
+    std::os::unix::fs::symlink(&lib, base.join("work/libs.so")).unwrap();
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    let (last, shown) = res.arch_warnings.split_last().unwrap();
+    assert_eq!((res.missing.len(), shown.len()), (0, PASSED_SHOWN));
+    assert!(shown.iter().all(|w| w.contains(" instead. ")), "{shown:?}");
+    assert!(last.contains("more than 16 libraries"), "{last}");
+}
+
+// As above, but each file has a copy in the root, which the walk takes until it trusts the folder. The
+// files outside open the next folder, their copies do not.
+#[test]
+fn a_chain_of_files_with_copies_in_the_root_takes_two_rounds() {
+    const FOLDERS: usize = 30;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (root, exe) = (base.join("root"), base.join("work/exe"));
+    let lib = |i: usize| root.join(format!("opt/libs{i}.so"));
+    let outside = |i: usize| base.join(format!("f{i}/libx{i}.so"));
+    let copy = |i: usize| root.join(format!("usr/lib/libx{i}.so"));
+    let mut infos = HashMap::new();
+    let needs: Vec<String> = (0..FOLDERS).map(|i| format!("libs{i}.so")).collect();
+    let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
+    infos.insert(
+        exe.clone(),
+        elf(&needs, &[], &["$ORIGIN:$ORIGIN/../f0"], None),
+    );
+    for i in 0..FOLDERS {
+        let (needed, own) = (format!("libx{i}.so"), format!("$ORIGIN/../f{i}"));
+        let next = format!("$ORIGIN/../f{}", i + 1);
+        infos.insert(lib(i), elf(&[&needed], &[], &[&own], None));
+        infos.insert(outside(i), elf(&[], &[], &[&next], None));
+        infos.insert(copy(i), elf(&[], &[], &[], None));
+    }
+    for file in infos.keys() {
+        touch(file);
+    }
+    for i in 0..FOLDERS {
+        let link = base.join(format!("work/libs{i}.so"));
+        std::os::unix::fs::symlink(lib(i), link).unwrap();
+    }
+    ROUNDS.set(0);
+    let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+    let libs: HashSet<_> = res.libs.iter().map(|lib| lib.path.clone()).collect();
+    let expected = (0..FOLDERS).flat_map(|i| [lib(i), outside(i)]).collect();
+    assert_eq!(libs, expected);
+    assert_eq!(ROUNDS.get(), 2);
+}
+
 // The CPU-copy fixture: `a/x86_64` ships `libfoo.so.1`, and `a/haswell` links to `cpu`.
 fn cpu_copy_swapped(
     haswell: &str,
@@ -5650,7 +5796,7 @@ fn the_glibc_hwcaps_note_keeps_the_read_of_the_file_the_walk_picked() {
         real: picked.clone(),
         found: dir.join("libfoo.so.1"),
     };
-    let searched = std::iter::once(dir.as_path());
+    let searched = std::iter::once(dir.clone());
     assert_eq!(hwcaps_note("libfoo.so.1", &hit, searched, &at), None);
     assert_eq!(pinning.open(), [picked]);
 }
@@ -6896,6 +7042,8 @@ fn canonical_in_walks_links_inside_the_root() {
         "lib/aarch64-linux-gnu/libz.so.1",
         "usr/lib/aarch64-linux-gnu/libz.so.1",
         "lib/../lib/aarch64-linux-gnu/./libz.so.1.3",
+        // The kernel refuses a `..` after a file. The doc comment says why the walk does not.
+        "usr/lib/aarch64-linux-gnu/libz.so.1.3/../libz.so.1",
     ] {
         assert_eq!(
             canonical_in(&root, &root.join(given)),
