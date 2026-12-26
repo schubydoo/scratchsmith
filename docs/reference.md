@@ -633,7 +633,7 @@ fails.
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the default `sbom.json` until it is whole (beside `sbom.json`, if the pack stages in the output
 directory and it can), the SBOM that `--sign` attests, the rpm database for `--packages`, the copy of the package
-database under `--sysroot`, what syft and grype unpack or copy, and the program of `pack go` or
+database under `--sysroot`, what syft and grype unpack or copy, a copy of the Nix databases of the image for a check, and the program of `pack go` or
 `pack github`. Only your user can open them (mode 0700, and 0600 for the archive), whatever your
 umask. If there is no room for the rootfs, a `--no-build` pack
 [stages it in the output directory](usage.md#stage-a-rootfs-directory-and-build-no-image). If `$TMPDIR`

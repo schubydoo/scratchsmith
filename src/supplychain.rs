@@ -7,6 +7,7 @@
 
 use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
+use std::cell::OnceCell;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -460,9 +461,13 @@ impl ScanSummary {
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
 pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
+    let (out, loss) = grype_json(rootfs)?;
+    Ok((parse_grype(&out)?, loss))
+}
+
+fn grype_json(rootfs: &Path) -> Result<(Vec<u8>, Option<Loss>)> {
     let rootfs = absolute(rootfs);
-    let ran = run_cataloger(Tool::Grype, &grype_args(&rootfs));
-    let (out, loss) = match ran {
+    match run_cataloger(Tool::Grype, &grype_args(&rootfs)) {
         // A grype without `--from` stops there, and so can a script of the user in place of grype that
         // looks for `dir:`. Such a script fails with any text, so this does not look for "unknown flag". A
         // gate of grype itself and a time limit have no `retry`.
@@ -470,8 +475,7 @@ pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
             run_cataloger(Tool::Grype, &old_grype_args(&rootfs))
         }
         ran => ran,
-    }?;
-    Ok((parse_grype(&out)?, loss))
+    }
 }
 
 // grype first opens its argument as a file, and `dir:/tree` is a relative path. So the path of the tree
@@ -502,90 +506,128 @@ pub struct NixDatabase {
     pub unwritable: Option<(&'static str, &'static str)>,
 }
 
-/// A Nix database in `rootfs` that does not fit in `$TMPDIR`, or any if nothing can be written there.
-/// grype reads a copy there, and when the copy fails, it reports no Nix package and its log says
-/// nothing.
-#[must_use]
-pub fn nix_database_without_copy(rootfs: &Path) -> Option<NixDatabase> {
-    let write = || {
-        let dir = crate::tempdir::private_tempdir(".tmp")?;
-        std::fs::write(dir.path().join("x"), "x")
-    };
-    let unwritable = write().err().map(|e| reason_of(&e));
-    let room = match rustix::fs::statvfs(std::env::temp_dir().join(".")) {
-        _ if unwritable.is_some() => None,
-        // A file system without a limit has 0 blocks. Not `f_bfree`, which can count blocks that no
-        // process gets.
-        Ok(stat) if stat.f_blocks > 0 => Some(stat.f_bavail.saturating_mul(stat.f_frsize)),
-        _ => return None,
-    };
-    let mut all = nix_databases(&absolute(rootfs)).into_iter();
-    let (path, _, size) = all.find(|(_, _, size)| room.is_none_or(|room| *size > room))?;
-    Some(NixDatabase {
-        path,
-        size,
-        unwritable,
-    })
+/// The Nix databases of a tree. The tree is walked once, when they are first asked for.
+pub struct NixDatabases {
+    tree: PathBuf,
+    all: OnceCell<Vec<NixFile>>,
 }
 
-// Each Nix database in `rootfs`: its path in the image, its file, and its size.
-fn nix_databases(rootfs: &Path) -> Vec<(PathBuf, PathBuf, u64)> {
-    // grype finds one at any depth, and the first also behind a link to a directory.
-    let below = crate::walk(rootfs).into_iter().filter_map(Result::ok);
-    let below = below.map(walkdir::DirEntry::into_path);
-    let first = rootfs.join(NIX_DATABASE);
-    let found = below.filter(|path| path.ends_with(NIX_DATABASE) && *path != first);
-    let all = std::iter::once(first.clone()).chain(found);
-    let files = all.filter_map(|path| {
-        let real = crate::resolver::canonical_in(rootfs, &path)?;
-        let meta = std::fs::symlink_metadata(&real).ok()?;
-        let shown = Path::new("/").join(path.strip_prefix(rootfs).ok()?);
-        meta.is_file().then_some((shown, real, meta.len()))
-    });
-    files.collect()
+struct NixFile {
+    /// Its path from the root of the tree, where a tool finds it.
+    path: PathBuf,
+    /// The file itself, which is another path behind a link.
+    file: PathBuf,
+    size: u64,
 }
 
-// What `tool` lost of the Nix databases of `rootfs` when it found no Nix package. It logs nothing, and a
-// damaged or empty database gives the same result. So this makes the same copy, and then lets the tool
-// read the databases alone. If it finds nothing there either, only `no_nix` is set.
-fn nix_loss(tool: Tool, args: &[OsString], rootfs: &Path) -> Loss {
-    let databases = nix_databases(rootfs);
-    if databases.is_empty() {
-        return Loss::NONE;
-    }
-    let lost = |(reason, hint)| Loss {
-        what: Unwritten::ImageFile,
-        reason,
-        hint,
-        ..Loss::NONE
-    };
-    let own = match crate::tempdir::private_tempdir(".tmp") {
-        Ok(own) => own,
-        Err(e) => return lost(reason_of(&e)),
-    };
-    for (n, (_, file, size)) in databases.iter().enumerate() {
-        let to = own.path().join(n.to_string()).join(NIX_DATABASE);
-        if let Err(e) = copy_in_full(file, *size, &to) {
-            return lost(reason_of(&e));
-        }
-        // The copy was the check. A link leaves its room to the tool.
-        let link = to.with_extension("link");
-        if std::fs::hard_link(file, &link).is_ok() {
-            let _ = std::fs::rename(&link, &to);
+impl NixDatabases {
+    #[must_use]
+    pub fn of(tree: &Path) -> Self {
+        Self {
+            tree: absolute(tree),
+            all: OnceCell::new(),
         }
     }
-    let args = match tool {
-        // Not the output file of the first run.
-        Tool::Syft => vec![prefixed("dir:", own.path()), "-o".into(), "json".into()],
-        _ if args[0].as_bytes().starts_with(b"dir:") => old_grype_args(own.path()),
-        _ => grype_args(own.path()),
-    };
-    match run_traced(tool.name(), &args, &tool.install_hint(), limit_for(tool)) {
-        Ok((_, ran)) if ran.no_nix => Loss {
-            no_nix: true,
-            ..Loss::NONE
-        },
-        _ => lost(SECOND_TRY),
+
+    fn all(&self) -> &[NixFile] {
+        self.all.get_or_init(|| {
+            // grype finds one at any depth, and the first also behind a link to a directory.
+            let below = crate::walk(&self.tree).into_iter().filter_map(Result::ok);
+            let below = below.map(walkdir::DirEntry::into_path);
+            let first = self.tree.join(NIX_DATABASE);
+            let found = below.filter(|path| path.ends_with(NIX_DATABASE) && *path != first);
+            let all = std::iter::once(first.clone()).chain(found);
+            let files = all.filter_map(|path| {
+                let file = crate::resolver::canonical_in(&self.tree, &path)?;
+                let meta = std::fs::symlink_metadata(&file).ok()?;
+                let path = path.strip_prefix(&self.tree).ok()?.to_path_buf();
+                let size = meta.len();
+                meta.is_file().then_some(NixFile { path, file, size })
+            });
+            files.collect()
+        })
+    }
+
+    /// One that does not fit in `$TMPDIR`, or any if nothing can be written there. grype reads a copy
+    /// there, and when the copy fails, it reports no Nix package and its log says nothing.
+    #[must_use]
+    pub fn without_copy(&self) -> Option<NixDatabase> {
+        if self.all().is_empty() {
+            return None;
+        }
+        let write = || {
+            let dir = crate::tempdir::private_tempdir(".tmp")?;
+            std::fs::write(dir.path().join("x"), "x")
+        };
+        let unwritable = write().err().map(|e| reason_of(&e));
+        let room = match rustix::fs::statvfs(std::env::temp_dir().join(".")) {
+            _ if unwritable.is_some() => None,
+            // A file system without a limit has 0 blocks. Not `f_bfree`, which can count blocks that no
+            // process gets.
+            Ok(stat) if stat.f_blocks > 0 => Some(stat.f_bavail.saturating_mul(stat.f_frsize)),
+            _ => return None,
+        };
+        let mut all = self.all().iter();
+        let found = all.find(|found| room.is_none_or(|room| found.size > room))?;
+        Some(NixDatabase {
+            path: Path::new("/").join(&found.path),
+            size: found.size,
+            unwritable,
+        })
+    }
+
+    /// `loss` of a run of `tool` on this tree, with what the tool lost of the databases if it found no
+    /// Nix package. It logs nothing about that, and an empty or damaged database gives the same result.
+    pub(crate) fn second_look(&self, tool: Tool, loss: Option<Loss>) -> Option<Loss> {
+        let mut loss = loss?;
+        if loss.nix == Nix::NoPackage {
+            // A lost file already fails the gate.
+            loss.nix = if loss.what == Unwritten::ImageFile || self.all().is_empty() {
+                Nix::Fine
+            } else {
+                let (nix, late) = self.try_again(tool);
+                loss.late |= late;
+                nix
+            };
+        }
+        Some(loss).filter(|loss| *loss != Loss::NONE)
+    }
+
+    // Makes the same copies as `tool`, and then lets it read the databases once more, and whether an entry
+    // came during that run. The databases are alone then, at the same paths, because the user's
+    // configuration can leave out a path. If they cannot be linked there, the tool reads the whole tree:
+    // copies of them would take the room that it needs for its own.
+    fn try_again(&self, tool: Tool) -> (Nix, bool) {
+        let own = match crate::tempdir::private_tempdir(".tmp") {
+            Ok(own) => own,
+            Err(e) => return (Nix::NotCopied(reason_of(&e)), false),
+        };
+        let mut alone = true;
+        for found in self.all() {
+            let to = own.path().join(&found.path);
+            if let Err(e) = copy_in_full(&found.file, found.size, &to) {
+                return (Nix::NotCopied(reason_of(&e)), false);
+            }
+            // Behind a link, a path that the user leaves out can be that of the link or of the file.
+            alone &= found.file == self.tree.join(&found.path)
+                && std::fs::remove_file(&to).is_ok()
+                && std::fs::hard_link(&found.file, &to).is_ok();
+        }
+        let own = alone.then_some(own);
+        let tree = own.as_ref().map_or(&*self.tree, |own| own.path());
+        let ran = match tool {
+            // Not the output file of the first run.
+            Tool::Syft => {
+                let args = [prefixed("dir:", tree), "-o".into(), "json".into()];
+                run_cataloger(tool, &args)
+            }
+            _ => grype_json(tree),
+        };
+        match ran.map(|(_, loss)| loss.unwrap_or(Loss::NONE)) {
+            Ok(Loss { nix, late, .. }) if nix == Nix::NoPackage => (nix, late),
+            Ok(loss) => (Nix::FoundAgain, loss.late),
+            Err(e) => (Nix::Failed(format!("{e:#}")), false),
+        }
     }
 }
 
@@ -668,7 +710,7 @@ pub(crate) const COSIGN_URL: &str = "https://github.com/sigstore/cosign";
 
 // The tools this module runs.
 #[derive(Clone, Copy)]
-enum Tool {
+pub(crate) enum Tool {
     Syft,
     Grype,
     Cosign,
@@ -713,19 +755,23 @@ pub enum Unwritten {
     /// The update of grype's database, so grype used the one it had.
     Database,
     Other,
-    /// Nothing: only one of the other fields of [`Loss`] is set.
+    /// Nothing: only other fields of [`Loss`] are set.
     Nothing,
 }
 
-/// An entry that came into the directory of the pack while syft or grype ran there, and that it could
-/// read as its configuration, or in place of the tree.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Late {
-    #[default]
-    No,
-    Configuration,
-    /// During a grype run with the arguments for a version before 0.104.
-    OldGrype,
+/// What a tool lost of the Nix databases of the image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nix {
+    /// It found packages, or there is no such database.
+    Fine,
+    /// It found no package there, also in a second try.
+    NoPackage,
+    /// It found no package, and another copy in `$TMPDIR` failed: the error, and what helps.
+    NotCopied((&'static str, &'static str)),
+    /// It found no package, but a second try did.
+    FoundAgain,
+    /// It found no package, and the second try failed with this error.
+    Failed(String),
 }
 
 /// The files that a tool can fail to read because of what is in them, as an error names them.
@@ -738,7 +784,7 @@ pub const DAMAGED: [&str; 4] = [
 
 /// What syft or grype left out: a failed write, with the error of the system and what helps, or a file
 /// that it could not read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loss {
     pub what: Unwritten,
     pub reason: &'static str,
@@ -747,9 +793,11 @@ pub struct Loss {
     /// Which of `DAMAGED` the tool could not read, because of what is in the file. Not set for
     /// `ImageFile`, whose error can look the same.
     pub unread: [bool; DAMAGED.len()],
-    /// Whether the tool found no package in the Nix databases of the image, also in a second try.
-    pub no_nix: bool,
-    pub late: Late,
+    /// Until [`NixDatabases::second_look`], only `Fine`, or `NoPackage` for any tree.
+    pub nix: Nix,
+    /// Whether an entry came into the directory of the pack while the tool ran there, and it could read
+    /// that as its configuration, or in place of the tree.
+    pub late: bool,
 }
 
 impl Loss {
@@ -758,12 +806,19 @@ impl Loss {
         reason: "",
         hint: "",
         unread: [false; DAMAGED.len()],
-        no_nix: false,
-        late: Late::No,
+        nix: Nix::Fine,
+        late: false,
     };
+
+    /// Whether the tool can have missed something of the image, so that a scan gate must not pass.
+    #[must_use]
+    pub fn fails_a_gate(&self) -> bool {
+        let nix = !matches!(self.nix, Nix::Fine | Nix::NoPackage);
+        self.what == Unwritten::ImageFile || nix || self.late
+    }
 }
 
-const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
+pub(crate) const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
 const WRITABLE: &str = ". Set TMPDIR to a writable directory";
 // The errors of a write, wherever it is below `$TMPDIR`.
 const WRITE_ERRORS: [(&str, &str); 7] = [
@@ -797,7 +852,6 @@ const MORE_ERRORS: [(&str, &str); 5] = [
     ("operation not permitted", WRITABLE),
 ];
 const ANOTHER: (&str, &str) = ("another error of the system", "");
-const SECOND_TRY: (&str, &str) = ("a Nix database that a second try could read", MORE_ROOM);
 // How Go names the operations with which syft makes a copy of a file of the image. It names the copies
 // itself, each in a folder that it just made, so an archive has a part in their errors only by a name
 // in it.
@@ -928,16 +982,8 @@ fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>
     let limit = limit_for(tool);
     let (out, ran) = run_traced(tool.name(), args, &tool.install_hint(), limit)?;
     let mut loss = ran.loss.unwrap_or(Loss::NONE);
-    if ran.no_nix && loss.what != Unwritten::ImageFile {
-        let tree = args[0].as_bytes();
-        let tree = Path::new(OsStr::from_bytes(
-            tree.strip_prefix(b"dir:").unwrap_or(tree),
-        ));
-        let nix = nix_loss(tool, args, tree);
-        if nix.what == Unwritten::ImageFile {
-            loss = nix;
-        }
-        loss.no_nix = nix.no_nix;
+    if ran.no_nix {
+        loss.nix = Nix::NoPackage;
     }
     loss.late = ran.late;
     Ok((out, Some(loss).filter(|loss| *loss != Loss::NONE)))
@@ -949,7 +995,7 @@ struct Traced {
     loss: Option<Loss>,
     // The part of syft that reads Nix databases ran and found no package.
     no_nix: bool,
-    late: Late,
+    late: bool,
 }
 
 // syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, or copy another file of
@@ -1029,13 +1075,8 @@ fn run_traced(
         Reads::Trace(&temp),
     );
     let ran = ran.map(|(out, mut ran)| {
-        if kept_out.is_none() && project::came(tool, old_grype.then_some(&*tree), Path::new(".")) {
-            ran.late = if old_grype {
-                Late::OldGrype
-            } else {
-                Late::Configuration
-            };
-        }
+        let tree = old_grype.then_some(&*tree);
+        ran.late = kept_out.is_none() && project::came(tool, tree, Path::new("."));
         (out, ran)
     });
     ran.map_err(|e| match (kept_out, e.downcast::<ToolFailed>()) {
@@ -1120,11 +1161,11 @@ impl<R> TraceLog<R> {
             if let Some(rest) = rest.strip_prefix(&*self.temp) {
                 let loss = loss_at(before, &rest[..rest.len().min(Self::REST)]);
                 // A file of the image can still be lost after another write failed.
-                if loss.is_some_and(|loss| loss.what == Unwritten::ImageFile) {
+                if loss.as_ref().is_some_and(is_lost) {
                     self.loss = loss;
                     break;
                 }
-                self.loss = self.loss.or(loss);
+                self.loss = self.loss.take().or(loss);
             } else if rest.starts_with(b"unable to ") {
                 // At the start of an error, also in a log with colors, or after what it is about. A file
                 // name can hold that too. Then the warning is needless, but none is lost.
@@ -1157,7 +1198,7 @@ impl<R> TraceLog<R> {
 
     // What the log told, once it was read to its end.
     fn found(&self) -> Option<Loss> {
-        let mut loss = self.loss.unwrap_or(Loss::NONE);
+        let mut loss = self.loss.clone().unwrap_or(Loss::NONE);
         if loss.what != Unwritten::ImageFile {
             loss.unread = self.unread;
         }
@@ -1226,6 +1267,10 @@ pub fn read_trace_log(log: impl Read, temp: &Path) -> (Option<Loss>, Vec<u8>) {
         passed.extend_from_slice(&buf[..n]);
     }
     (log.found(), passed)
+}
+
+fn is_lost(loss: &Loss) -> bool {
+    loss.what == Unwritten::ImageFile
 }
 
 // The loss that the log tells of, with ` DIR` between `before` and `rest`.
@@ -1304,7 +1349,13 @@ fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
     if path[..at].contains('\0') {
         return None;
     }
-    if reads && (long || NO_SUCH_PLACE.iter().any(|e| path[at..].starts_with(e))) {
+    let no_place = NO_SUCH_PLACE
+        .iter()
+        .find_map(|e| path[at..].strip_prefix(e));
+    // The error itself can be a part of the name. A name holds no `/`, so then the real error is before the
+    // next one.
+    let ends = |rest: &str| !rest.split('/').next().unwrap_or_default().contains(": ");
+    if reads && (long || no_place.is_some_and(ends)) {
         return None;
     }
     if long {
@@ -1345,8 +1396,7 @@ impl<R: Read> Read for TraceLog<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         while self.out.is_empty() {
             let n = self.log.read(buf)?;
-            let lost = self.loss.is_some_and(|l| l.what == Unwritten::ImageFile);
-            if !lost {
+            if !self.loss.as_ref().is_some_and(is_lost) {
                 self.look(&buf[..n], n == 0);
             }
             if n == 0 && self.head.is_empty() {
@@ -1531,7 +1581,7 @@ impl Pipes {
             Traced {
                 loss: log.found(),
                 no_nix: log.no_nix,
-                late: Late::No,
+                late: false,
             }
         });
         Self {
@@ -1868,18 +1918,18 @@ mod tests {
             })
         };
         let root = tree("root", "nix/var/nix/db", huge);
-        let found = nix_database_without_copy(&root);
+        let found = NixDatabases::of(&root).without_copy();
         assert_eq!(found, shown("/nix/var/nix/db/db.sqlite"));
-        let deep = nix_database_without_copy(&tree("deep", "a/nix/var/nix/db", huge));
+        let deep = NixDatabases::of(&tree("deep", "a/nix/var/nix/db", huge)).without_copy();
         assert_eq!(deep, shown("/a/nix/var/nix/db/db.sqlite"));
         let linked = tree("linked", "data", huge);
         std::fs::create_dir_all(linked.join("nix/var/nix")).unwrap();
         std::os::unix::fs::symlink("/data", linked.join("nix/var/nix/db")).unwrap();
-        let found = nix_database_without_copy(&linked);
+        let found = NixDatabases::of(&linked).without_copy();
         assert_eq!(found, shown("/nix/var/nix/db/db.sqlite"));
         for (name, dir, size) in [("fits", "nix/var/nix/db", 4096), ("other", "var/db", huge)] {
             let root = tree(name, dir, size);
-            assert_eq!(nix_database_without_copy(&root), None, "{name}");
+            assert_eq!(NixDatabases::of(&root).without_copy(), None, "{name}");
         }
     }
 
@@ -2131,6 +2181,17 @@ mod tests {
             (
                 "error=read /t/.tmpAb/syft-1/rpmdb-2: cannot allocate memory",
                 "cannot allocate memory",
+            ),
+            // The name holds the error for a place that no file has.
+            (
+                "error=read /t/.tmpAb/syft-1/c/archive-x: invalid argument.jar: stale file handle \
+                 location=/x: invalid argument.jar",
+                "invalid argument",
+            ),
+            (
+                "error=read /t/.tmpAb/syft-1/c/archive-x: value too large for defined data type \
+                 location=\n[0000] TRACE b.jar: errno 524 location=/x",
+                ANOTHER.0,
             ),
             (
                 &format!("{rpm}failed to SELECT query: disk I/O error (10) location=/x"),

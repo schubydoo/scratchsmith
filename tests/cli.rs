@@ -5832,7 +5832,8 @@ fn a_nix_database_with_an_unusable_tmpdir_fails_the_scan_gate() {
 }
 
 // TASK-1003: a quota can fill up while the scan runs, and grype logs no error for a Nix database. The fake
-// finds its packages only when `$FINDS` says so: `again` is the second try, with the database alone.
+// finds its packages only when `$FINDS` says so: `again` is the second try, with the database alone and at
+// its own path, which the user's configuration can leave out.
 #[test]
 fn a_nix_database_that_a_tool_lost_during_the_run_fails_the_scan_gate() {
     let Some(bin) = small_fixture() else {
@@ -5842,9 +5843,10 @@ fn a_nix_database_that_a_tool_lost_during_the_run_fails_the_scan_gate() {
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let tool = r#"tree=${1#dir:}; n=0
-if [ -e "$tree/0/nix/var/nix/db/db.sqlite" ]; then
-  echo "$*" >> "$ASKED"; cmp "$tree/0/nix/var/nix/db/db.sqlite" "$DB" >&2 || exit 9
+if [ "$(ls "$tree")" = "${AT%%/*}" ]; then
+  echo "$*" >> "$ASKED"; cmp "$tree/$AT" "$DB" >&2 || exit 9
   [ "$FINDS" != again ] || n=3
+  [ "$FINDS" != fails ] || { echo 'no way' >&2; exit 1; }
 elif [ "$FINDS" = first ]; then n=3; fi
 echo "[0000] DEBUG discovered $n packages cataloger=nix-cataloger from=syft" >&2
 for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
@@ -5855,8 +5857,11 @@ echo '{"matches":[]}'"#;
     let old_tools = fake_tools(&base.join("old"), &[("grype", &old)]);
     std::fs::write(base.join("db"), "a database").unwrap();
     let nix = "db:/nix/var/nix/db/db.sqlite";
-    let lost = "(a Nix database that a second try could read), so the";
-    let empty = "found no package in a Nix database of the image, which can be damaged";
+    let deep = "db:/a/nix/var/nix/db/db.sqlite";
+    let lost = "found no package in a Nix database of the image, but a second try did, so the";
+    let empty =
+        "found no package in a Nix database of the image, which is empty, damaged or left out";
+    let failed = "a Nix database of the image, and a second try failed, so the";
     let gate = "--scan-fail-on=low";
     for (run, (path, flag, add, finds, asked, code, want)) in [
         (&tools, gate, nix, "first", 0, 0, ""),
@@ -5866,6 +5871,9 @@ echo '{"matches":[]}'"#;
         (&tools, "--scan", nix, "again", 1, 0, lost),
         (&tools, "--sbom", nix, "again", 1, 0, lost),
         (&tools, gate, "db:/var/db", "again", 0, 0, ""),
+        (&tools, gate, deep, "again", 1, 1, lost),
+        (&tools, gate, nix, "fails", 1, 1, failed),
+        (&tools, "--sbom", nix, "fails", 1, 0, failed),
     ]
     .into_iter()
     .enumerate()
@@ -5879,13 +5887,17 @@ echo '{"matches":[]}'"#;
             .env("TMPDIR", &base)
             .env("FINDS", finds)
             .env("DB", base.join("db"))
+            .env("AT", add.strip_prefix("db:/").unwrap())
             .env("ASKED", &log)
             .output()
             .unwrap();
         let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
         assert_eq!(out.status.code(), Some(code), "{run}: {said}");
         let lines = std::fs::read_to_string(log).map_or(0, |log| log.lines().count());
-        assert_eq!(lines, asked, "{run}: {said}");
+        // A grype that fails gets the arguments for an old one too.
+        let again = usize::from(finds == "fails" && flag == gate);
+        assert_eq!(lines, asked + again, "{run}: {said}");
+        assert_eq!(said.contains("no way"), finds == "fails", "{run}: {said}");
         assert!(said.contains(want), "{run}: {said}");
         let warned = said.contains("Nix database");
         assert_eq!(warned, !want.is_empty(), "{run}: {said}");
@@ -5898,10 +5910,40 @@ echo '{"matches":[]}'"#;
     }
 }
 
+// The pack stages in the output directory, on another file system than `$TMPDIR`, so the database cannot be
+// linked there. The room is enough for one copy, and it must be left to the tool.
+#[test]
+fn a_second_look_at_a_nix_database_leaves_its_room_to_the_tool() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("db"), vec![1; 6 << 20]).unwrap();
+    std::fs::write(tmp.path().join("more"), vec![1; 12 << 20]).unwrap();
+    let grype = r#"n=0
+if [ -e ../ran ]; then cp "$1/nix/var/nix/db/db.sqlite" "$TMPDIR/copy" && n=3; fi
+: > ../ran
+echo "[0000] DEBUG discovered $n packages cataloger=nix-cataloger from=syft" >&2
+echo '{"matches":[]}'"#;
+    let dir = tmp.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    let path = fake_tools(&dir, &[("grype", grype)]);
+    let pack = r#""$0" pack -n -o out --packages none --scan-fail-on=low \
+        --add-file ../db:/nix/var/nix/db/db.sqlite --add-file ../more:/more "$1""#;
+    let Some(out) = with_small_tmpdir(&dir, "10m", &path, pack, bin) else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("but a second try did"), "{said}");
+}
+
 // TASK-1020 and TASK-1003: an entry that comes into the project while a tool runs there can change what it
 // reads. The arguments for an old grype also let an entry take the place of the tree.
 #[test]
-fn an_entry_that_comes_while_a_tool_runs_is_told_and_fails_the_gate_of_an_old_grype() {
+fn an_entry_that_comes_while_grype_runs_is_told_and_fails_the_gate() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -5918,7 +5960,8 @@ fn an_entry_that_comes_while_a_tool_runs_is_told_and_fails_the_gate_of_an_old_gr
         (old, configure, gate, 1, true),
         (old, configure, "--scan", 0, true),
         (old, other, gate, 0, false),
-        ("", configure, gate, 0, true),
+        ("", configure, gate, 1, true),
+        ("", configure, "--scan", 0, true),
         ("", replace, gate, 0, false),
     ]
     .into_iter()

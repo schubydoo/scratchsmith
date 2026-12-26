@@ -17,8 +17,8 @@ version.
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
-| 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) with a `$TMPDIR` that is missing or not writable, or that grype lost during the scan | `1` |
-| 2.7.7 | `pack` | `--scan-fail-on` with a grype before 0.104: [a project entry that is added while it runs](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
+| 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR` for another reason than its size | `1` |
+| 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
 | 2.7.6 | `pack`, `graph` | With `--sysroot`, a glibc library found only through a [search path that expands past 4 MiB](#an-elf-whose-names-exceed-what-any-loader-opens) is missing | `1` |
 | 2.7.6 | `pack`, `graph` | A library in the `--sysroot` root no longer takes a file from [a folder outside](#sysroot-path-that-leads-out-of-the-root) that only it names | `1`, or a warning if another copy is found |
 | 2.7.6 | `pack` | A `--sysroot` package lookup or `os-release` has [limits on time, memory and size](#sysroot-package-lookup-past-its-limit) | `1` with an explicit `sbom` or `image`, else a warning |
@@ -551,9 +551,8 @@ a stream and the `--output` directory of `--no-build`.
 - **Before:** grype copies a Nix database (`nix/var/nix/db/db.sqlite`) to `$TMPDIR`, and reports no error
   if that fails. Through 2.7.5, `--scan-fail-on` then passed.
 - **Now:** the pack exits `1` if the database is larger than the free room there. Since 2.7.7, it also does
-  if `$TMPDIR` is missing or cannot be written, or if grype lost the database
-  [during the scan](check-image.md#files-that-syft-and-grype-copy-to-tmpdir), such as when a quota filled
-  up.
+  if `$TMPDIR` is missing or cannot be written, or if grype found no Nix package and
+  [a second run](check-image.md#files-that-syft-and-grype-copy-to-tmpdir) finds some or fails.
 - **Also hits:** an image with nothing to find there.
 - **What to do:** set `TMPDIR` to a writable directory with more room.
 
@@ -635,12 +634,12 @@ a stream and the `--output` directory of `--no-build`.
   could scan an entry of the project in place of the image, and `--scan-fail-on` could pass.
 - **Now:** such a pack with a scan exits `1` if the directory where you run it holds an entry at `dir:`
   plus the path of the output directory, such as `dir:/work/out`. The message names it. Through 2.7.5, an
-  entry added after that check still counted. A grype before 0.104, or a script in its place that does not
-  know `--from`, still reads such an entry, or a new grype configuration there. Since 2.7.7, a pack with
-  `--scan-fail-on` exits `1` if one is there when that grype ends, and one without it warns.
-- **Also hits:** a grype configuration that you save there while such a grype runs.
+  entry added after that check still counted. Since 2.7.7, a pack with `--scan-fail-on` also exits `1` if
+  a grype configuration, such as `.grype.yaml`, is new in that directory when grype ends, and one without
+  it warns. For a grype that runs in the older `dir:` form, so does a new entry in place of the image.
+- **Also hits:** a job that saves a grype configuration there during the scan.
 - **What to do:** rename the folder `dir:`, set `TMPDIR` to a writable directory with enough room, or run
-  `pack` in another directory.
+  `pack` in another directory. Save a grype configuration before the pack or after it.
 
 </details>
 
