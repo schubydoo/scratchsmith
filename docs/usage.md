@@ -553,7 +553,8 @@ directly, with no `sh -c`.
 
 **The program starts, then stops with its own error**
 
-If `pack` warned that a program loads another library than the one it found, the warning names the fix.
+If `pack` warned that a program, or a library that it opens, loads another library than the one it found,
+the warning names the fix.
 
 A plugin, a configuration file or a data file is probably missing. If the error names a path, add that file. If
 it does not, list the files that the program opens on the host, as in

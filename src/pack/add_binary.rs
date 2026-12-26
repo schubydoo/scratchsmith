@@ -11,16 +11,31 @@ use crate::resolver::{
 use crate::stager::{self, lexical_image_path, AddFile, SymlinkMode};
 use anyhow::{anyhow, bail, Context, Result};
 use goblin::elf::header::ET_DYN;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+
+/// What `add_binary_libs` adds.
+#[derive(Debug)]
+pub(super) struct AddedLibs {
+    /// Each name of an added shared library.
+    pub(super) names: Vec<String>,
+    /// The one read of each added file.
+    pub(super) files: Vec<StartFile>,
+    /// For each added file of a glibc image, the programs that find all that it needs, and whose copies
+    /// the image has, with what they find: 0 is the packed binary, and `n + 1` the added file `n`.
+    pub(super) openers: Vec<Vec<(usize, Finds)>>,
+}
+
+/// Each need of a walk, with the file that meets it.
+pub(super) type Finds = HashSet<(PathBuf, String, Option<PathBuf>)>;
 
 // `--add-binary`: each added ELF has its own walk, a program by its own loader's rules and a library
 // by the `dlopen` rules of the packed binary's libc, with `$ORIGIN` naming the added file's own
 // directory. Its libraries join the resolution. So a library both need stages once, and everything
 // that reads the resolution covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
 // records. One image has one loader, so an ELF for another loader or machine is refused.
-// Returns the names of each added shared library, for `--deny`/`--require`: the resolver keeps
+// Returns the names of each added shared library for `--deny`/`--require`: the resolver keeps
 // the added file itself out of `libs`, so the policy would not see it (TASK-385). And the one
 // read of each added file, in order, for its version check and its copy (TASK-614).
 pub(super) fn add_binary_libs(
@@ -28,7 +43,7 @@ pub(super) fn add_binary_libs(
     program: &StartFile,
     resolution: &mut resolver::Resolution,
     opts: &PackOptions,
-) -> Result<(Vec<String>, Vec<StartFile>)> {
+) -> Result<AddedLibs> {
     let main = &program.object.info;
     let (added, sysroot) = (&opts.add_binaries, &opts.sysroot());
     let root = sysroot.root().path();
@@ -87,6 +102,8 @@ pub(super) fn add_binary_libs(
     let shipped = library_names(resolution).into_iter();
     let shipped = shipped.chain(own_names.iter().cloned()).collect();
     keep_required(&mut walks, &shipped, added, &opts.require);
+    let shipped: Vec<_> = walks.iter().map(|((_, walk), _)| finds(walk)).collect();
+    let openers = openers.of_each(&shipped);
     let mut starts = Vec::new();
     for ((add, (start, _)), ((needs_host_dir, mut theirs), _)) in added.iter().zip(files).zip(walks)
     {
@@ -107,7 +124,11 @@ pub(super) fn add_binary_libs(
             ..start
         });
     }
-    Ok((own_names, starts))
+    Ok(AddedLibs {
+        names: own_names,
+        files: starts,
+        openers,
+    })
 }
 
 // The one read of each added file, and how the image can use it.
@@ -288,9 +309,9 @@ fn without_placed(
     let opened = opened.filter(|(path, to)| !is_itself(path, to));
     taken.extend(opened.map(|(path, to)| (path, Some(to))));
     let is_default = |dir: &PathBuf| MUSL_DEFAULT_DIRS.iter().any(|d| Path::new(d) == dir);
-    let musl = walk.musl.iter();
-    let lists = musl.filter(|search| !search.system_dirs.iter().all(is_default));
-    taken.extend(lists.map(|search| (search.path_file.clone(), None)));
+    let lists = walk.musl.iter().flat_map(resolver::MuslSearch::path_files);
+    let lists = lists.filter(|(_, dirs)| !dirs.iter().all(is_default));
+    taken.extend(lists.map(|(path_file, _)| (path_file.to_path_buf(), None)));
     let clash = |file: &&Placed| {
         // `Added::copies` leaves out an `--add-binary` file that the image holds there as a library.
         let is_file = |(at, real): &&(PathBuf, Option<&Path>)| {
@@ -359,11 +380,7 @@ pub(super) fn link_ways_back(root: &Path, dst: &Path, ways: &[PathBuf]) -> Resul
         };
         if link.symlink_metadata().is_err() {
             // Neither path goes through a link, so the value leads there on the host too.
-            let (Ok(from), Ok(to)) = (link.strip_prefix(root), file.strip_prefix(root)) else {
-                continue;
-            };
-            let ups = from.components().skip(1).map(|_| "..");
-            let value = ups.collect::<PathBuf>().join(to);
+            let value = stager::relative_link_value(link.parent().unwrap_or(root), &file);
             std::os::unix::fs::symlink(&value, &link)
                 .with_context(|| format!("linking {}", display::printable(way)))?;
             crate::verbose::line(|| format!("linked {} to {}", way.display(), dst.display()));
@@ -426,12 +443,16 @@ struct Openers<'a> {
     // The packed binary first.
     programs: Vec<Program<'a>>,
     sysroot: &'a Sysroot,
+    // The index of an added glibc library, the `Program::added` of a program that finds all that the
+    // library needs, and what it finds. Not of a program that is a library too.
+    complete: RefCell<Vec<(usize, Option<usize>, Finds)>>,
 }
 
 struct Program<'a> {
     // The index of an added file.
     added: Option<usize>,
     start: &'a StartFile,
+    kind: Kind,
     // Whether the image has it in its directory of the host, less the root.
     keeps_place: bool,
     // Walked for the first library that needs it: `opener` for a glibc program, else `musl`.
@@ -471,6 +492,7 @@ impl<'a> Openers<'a> {
         let packed = Program {
             added: None,
             start: packed,
+            kind: Kind::Program,
             // It is in the image before the search of the cache's names.
             keeps_place: false,
             opener: OnceCell::new(),
@@ -478,11 +500,12 @@ impl<'a> Openers<'a> {
         };
         let files = added.iter().zip(files).enumerate();
         let programs = files.filter(|(_, (_, (_, kind)))| *kind != Kind::Library);
-        let programs = programs.map(|(i, (add, (start, _)))| {
+        let programs = programs.map(|(i, (add, (start, kind)))| {
             let place = start.path.strip_prefix(root).unwrap_or(&start.path);
             Program {
                 added: Some(i),
                 start,
+                kind: *kind,
                 keeps_place: add.dst.parent() == Path::new("/").join(place).parent(),
                 opener: OnceCell::new(),
                 musl: OnceCell::new(),
@@ -491,7 +514,25 @@ impl<'a> Openers<'a> {
         Self {
             programs: std::iter::once(packed).chain(programs).collect(),
             sysroot,
+            complete: RefCell::default(),
         }
+    }
+
+    // See `AddedLibs::openers`. `shipped` has what the image's walk of each added file finds.
+    fn of_each(
+        &self,
+        shipped: &[HashSet<(&Path, &str, Option<&Path>)>],
+    ) -> Vec<Vec<(usize, Finds)>> {
+        let mut openers = vec![Vec::new(); shipped.len()];
+        for (i, program, finds) in self.complete.take() {
+            if finds
+                .iter()
+                .all(|(from, name, to)| shipped[i].contains(&(from, name, to.as_deref())))
+            {
+                openers[i].push((program.map_or(0, |added| added + 1), finds));
+            }
+        }
+        openers
     }
 
     // The libraries of the added file `i`. If each program leads it to what a search for the file alone
@@ -513,6 +554,14 @@ impl<'a> Openers<'a> {
         let walks = programs.map(|p| {
             let walk = p.open(file, self.sysroot)?;
             if found_all(&walk) {
+                if p.kind == Kind::Program {
+                    let found = finds(&walk).into_iter();
+                    let found = found.map(|(from, name, to)| {
+                        (from.into(), name.into(), to.map(Path::to_path_buf))
+                    });
+                    let mut complete = self.complete.borrow_mut();
+                    complete.push((i, p.added, found.collect()));
+                }
                 accept(walk)
             } else {
                 Ok(walk)

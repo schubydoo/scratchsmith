@@ -1502,21 +1502,27 @@ impl Resolution {
             }
         }
         self.pins.merge(pins);
-        // One loader, so one path file: the added program's system dirs join the packed one's.
+        // One loader, which reads one path file for each name that a program gives it: the added
+        // program's system dirs join those for the same name.
         // Its found-path links join too, or musl cannot open those libraries in the image.
         // With no musl loader of ours, theirs is dropped: no loader in the image reads a path
         // file, and `pack` refuses an added program that loads through musl when ours does not.
         if let (Some(ours), Some(theirs)) = (&mut self.musl, musl) {
             let MuslSearch {
-                // A function of the loader and arch alone, and theirs runs through our loader
-                // (an added program shares our PT_INTERP, an added library walks with it).
-                path_file: _,
+                path_file,
                 system_dirs,
                 links,
+                other_path_files,
             } = theirs;
-            for dir in system_dirs {
-                if !ours.system_dirs.contains(&dir) {
-                    ours.system_dirs.push(dir);
+            for (path_file, dirs) in [(path_file, system_dirs)]
+                .into_iter()
+                .chain(other_path_files)
+            {
+                let known = ours.dirs_of(path_file);
+                for dir in dirs {
+                    if !known.contains(&dir) {
+                        known.push(dir);
+                    }
                 }
             }
             for link in links {

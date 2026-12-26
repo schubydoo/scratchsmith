@@ -2273,10 +2273,75 @@ fn a_sysroot_pack_warns_of_what_a_library_does_not_find_in_the_image() {
     let link = [&*host_lib, "-Wl,--enable-new-dtags,-rpath,$ORIGIN/lib"];
     build(Path::new(&z), "z.so", calls_f, &link);
     let args = ["--add-binary".into(), format!("{z}:{z}"), bin.into()];
-    let effect = format!("a program cannot open {z}");
+    let effect = format!("{bin} cannot open {z}");
     let add = format!("{host_lib}:{host_lib}");
     let want = unfound_warning(&z, "f.so", lib, &effect, &add);
     assert_eq!(unfound(&base, &args, bin).0, [want]);
+}
+
+// TASK-972. Each program in the image can open an added library, and the RPATH of one can find what that
+// of another does not. ld.so.cache has no `f.so`.
+#[test]
+fn a_sysroot_pack_warns_of_each_program_that_cannot_open_an_added_library() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    mirror_libraries(Path::new(bin), &base.join("root"));
+    let r = base.join("root").display().to_string();
+    let (f, z) = (format!("{r}/own/f.so"), format!("{r}/plug/z.so"));
+    build(Path::new(&f), "f.so", "int f(void){return 7;}", &[]);
+    let calls_f = "int f(void);int g(void){return f();}";
+    build(Path::new(&z), "z.so", calls_f, &[&f]);
+    let main = "#include <dlfcn.h>\nint main(void){void*z=dlopen(\"/plug/z.so\",RTLD_NOW);\
+                return z?((int(*)(void))dlsym(z,\"g\"))():3;}";
+    // The image has no directory with the prefix of the root.
+    let prefix = format!("{r}/own");
+    for (name, dir) in [("led", "/own"), ("plain", "/none"), ("prefix", &prefix)] {
+        let rpath = format!("-Wl,--disable-new-dtags,-rpath,{dir}");
+        build(
+            Path::new(&format!("{r}/bin/{name}")),
+            "",
+            main,
+            &[&rpath, "-ldl"],
+        );
+    }
+    let warning = unfound_warning(
+        "/plug/z.so",
+        "f.so",
+        "/own/f.so",
+        "/bin/prefix cannot open /plug/z.so",
+        &format!("{f}:{prefix}/f.so"),
+    );
+    // `plain` does not find it in the root either.
+    for (packed, added, status, warnings) in [
+        ("led", "plain", 7, vec![]),
+        ("plain", "led", 3, vec![]),
+        ("led", "prefix", 7, vec![&warning]),
+        ("prefix", "led", 3, vec![&warning]),
+    ] {
+        let args = [
+            "--add-binary".into(),
+            format!("{z}:/plug/z.so"),
+            "--add-binary".into(),
+            format!("{r}/bin/{added}:/bin/{added}"),
+            format!("{r}/bin/{packed}"),
+        ];
+        let (said, ran) = unfound(&base, &args, &format!("/bin/{packed}"));
+        assert_eq!(ran, Some(status), "{packed} {added}: {said:?}");
+        assert_eq!(
+            said.iter().collect::<Vec<_>>(),
+            warnings,
+            "{packed} {added}"
+        );
+    }
 }
 
 // The names and paths that the check reads as the loader does: one text that names two files, a
@@ -2313,7 +2378,7 @@ fn a_sysroot_pack_reads_the_names_of_a_library_as_the_images_loader_does() {
     );
     build(Path::new(&z), "z.so", calls_f, &[&f]);
     let args = ["--add-binary".into(), format!("{z}:{z}"), prog];
-    let effect = format!("a program cannot open {z}");
+    let effect = format!("/opt/two/prog cannot open {z}");
     let add = format!("{f}:{f}");
     let want = unfound_warning(&z, "$ORIGIN/f.so", "/opt/two/f.so", &effect, &add);
     assert_eq!(

@@ -12,7 +12,7 @@ mod target;
 mod unfound;
 mod view;
 
-use self::add_binary::{add_binary_libs, link_ways_back, loadable_dsts, ways_back};
+use self::add_binary::{add_binary_libs, link_ways_back, loadable_dsts, ways_back, AddedLibs};
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
@@ -362,12 +362,12 @@ fn build_rootfs(
     } else {
         None
     };
-    let (mut resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
+    let (mut resolution, joined) = resolve_libraries(binary, &start, opts)?;
     // The stager copies the binary from its real path, which `place_at` can have replaced.
     let pin = Some(start.pin.clone());
     resolution.pins.insert(real.clone(), pin);
-    let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
-    let added = added_files(&start, added, &resolution, opts);
+    let will_not_start = version_gaps(binary, &start, &joined.files, &resolution, opts);
+    let added = added_files(&start, joined.files, &resolution, opts);
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -392,7 +392,7 @@ fn build_rootfs(
     check_lib_policy(
         &resolution,
         &default_includes.staged,
-        &added_libs,
+        &joined.names,
         LibPolicy::of(opts),
     )?;
     let sizes = stager::strip_and_measure_with(
@@ -415,7 +415,7 @@ fn build_rootfs(
         will_not_start,
         relative_needs: relative_needs(&resolution),
         token_needs: token_needs(&resolution),
-        loads: Loads::new(&start, &added.binaries, &resolution, opts),
+        loads: Loads::new(&start, (&added.binaries, joined.openers), &resolution, opts),
         interpreter: resolution.interpreter_path(),
         libc: resolution.libc(),
         bundled,
@@ -635,17 +635,16 @@ fn binary_caveats(info: &resolver::ElfInfo, opts: &PackOptions) -> Vec<String> {
     warnings
 }
 
-// The resolved libraries, `--add-binary`'s included, and the names of each added file that is
-// itself a shared library, for `--deny`/`--require`, and the one read of each added file. A
-// library that was not found fails the pack.
+// The resolved libraries, `--add-binary`'s included, and what is known of each added file. A library
+// that was not found fails the pack.
 fn resolve_libraries(
     binary: &Path,
     start: &StartFile,
     opts: &PackOptions,
-) -> Result<(resolver::Resolution, Vec<String>, Vec<StartFile>)> {
+) -> Result<(resolver::Resolution, AddedLibs)> {
     let sysroot = opts.sysroot();
     let mut resolution = resolver::resolve_start(start, &sysroot, &opts.includes)?;
-    let (added_libs, added) = add_binary_libs(binary, start, &mut resolution, opts)?;
+    let added = add_binary_libs(binary, start, &mut resolution, opts)?;
     resolution.print_deprecations();
     resolution.print_notes();
     resolution.print_other_loads();
@@ -662,7 +661,7 @@ fn resolve_libraries(
             resolution.missing_for_display()
         );
     }
-    Ok((resolution, added_libs, added))
+    Ok((resolution, added))
 }
 
 // Where the libraries of a program from a source come from, for a pack that misses one.
@@ -2613,6 +2612,7 @@ mod tests {
             path_file: PathBuf::from("/etc/ld-musl-x86_64.path"),
             system_dirs: dirs.iter().map(PathBuf::from).collect(),
             links,
+            other_path_files: Vec::new(),
         };
         let shared = link("/usr/lib64/libz.so.1", "/usr/lib/libz.so.1");
         let mut into = resolver::Resolution {

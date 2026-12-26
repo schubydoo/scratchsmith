@@ -3,6 +3,7 @@
 //! Under a root, a search entry can also lead elsewhere: the root's prefix in it is no directory in the
 //! image, and `$ORIGIN` follows the place of an added file.
 
+use super::add_binary::Finds;
 use super::{prose, shell_pair, PackOptions};
 use crate::display::{escape_for_display, printable};
 use crate::ldcache;
@@ -21,11 +22,13 @@ use std::rc::Rc;
 pub(super) struct Loads {
     // The real path and the image path of the packed binary, then of each `--add-binary` file.
     files: Vec<(PathBuf, PathBuf)>,
+    // For each `--add-binary` file, the indexes in `files` of `AddedLibs::openers`.
+    openers: Vec<Vec<(usize, Finds)>>,
     // By real path.
     objects: BTreeMap<PathBuf, ElfInfo>,
     // The edges of each object, by its real path, each with the image path of the library.
     edges: HashMap<PathBuf, Vec<(DepEdge, PathBuf)>>,
-    // The names that the loader itself answers to.
+    // The names that the loader itself answers to, but for the one that each program gives it.
     loader: HashSet<PathBuf>,
     // The value of `$LIB`.
     lib: String,
@@ -39,9 +42,11 @@ pub(super) struct Loads {
     is_musl: bool,
 }
 
-// See `Loads::whole_dirs`. `lib` is the value of `$LIB`.
+// See `Loads::whole_dirs`. `lib` is the value of `$LIB`, and `libraries` has the `DST` of each added
+// library.
 fn whole_dirs(
     resolution: &resolver::Resolution,
+    libraries: &HashSet<PathBuf>,
     root: &Path,
     lib: &str,
 ) -> HashSet<(PathBuf, String)> {
@@ -61,10 +66,10 @@ fn whole_dirs(
     }
     let edges = resolution.edges.iter().filter(|e| e.searched.is_none());
     let unsure = edges.filter(|e| {
-        // A library inherits the RPATH of its program.
-        let mut dirs = found
-            .iter()
-            .filter(|(real, at, _)| **real == e.from || *at == e.program);
+        // A library inherits the RPATH of its program, and an added one that of any program.
+        let mut dirs = found.iter().filter(|(real, at, _)| {
+            **real == e.from || *at == e.program || libraries.contains(&e.program)
+        });
         dirs.any(|(.., dir)| stager::opens_file(root, &dir.join(&e.soname)))
     });
     unsure
@@ -118,9 +123,11 @@ type Lists<'b> = (&'b [Rc<Dirs<'b>>], &'b [PathBuf], &'b Dirs<'b>);
 
 // One process: what it has loaded, and its LD_LIBRARY_PATH.
 #[derive(Clone)]
-struct Process {
+struct Process<'a> {
     // The `program` of its edges.
     program: PathBuf,
+    // The program, if its edges are those of an added library that it opens, and which of them.
+    opener: Option<(&'a Path, &'a Finds)>,
     // The names that need no search, each with its tokens expanded.
     names: HashSet<PathBuf>,
     // The files, so that a library that names itself by ever longer paths is loaded once: the staged
@@ -173,7 +180,7 @@ impl Loads {
     /// `None` for a musl program of the host, which this does not check.
     pub(super) fn new(
         program: &StartFile,
-        added: &[StartFile],
+        (added, openers): (&[StartFile], Vec<Vec<(usize, Finds)>>),
         resolution: &resolver::Resolution,
         opts: &PackOptions,
     ) -> Option<Self> {
@@ -199,12 +206,15 @@ impl Loads {
             own.map(PathBuf::from)
                 .into_iter()
                 .chain([interp.image_path.clone()])
-                .chain(program.object.info.loader_name.as_ref().map(PathBuf::from))
         });
         let lib = resolver::lib_value(&sysroot, &program.object.info);
-        let whole_dirs = whole_dirs(resolution, sysroot.root().path(), &lib);
+        let libraries = opts.add_binaries.iter().zip(&openers);
+        let libraries = libraries.filter(|(_, openers)| !openers.is_empty());
+        let libraries = libraries.map(|(add, _)| add.dst.clone()).collect();
+        let whole_dirs = whole_dirs(resolution, &libraries, sysroot.root().path(), &lib);
         Some(Self {
             files: std::iter::once(packed).chain(added).collect(),
+            openers,
             objects: objects
                 .map(|(real, object)| (real.clone(), object.info.clone()))
                 .collect(),
@@ -242,6 +252,13 @@ impl Loads {
             warnings: Vec::new(),
         };
         let (main, rpath) = search.program(packed);
+        let mut programs = HashMap::from([(0, (main.clone(), rpath.clone()))]);
+        for (i, program) in self.files.iter().enumerate().skip(1) {
+            let info = self.objects.get(&program.0);
+            if info.is_some_and(|info| info.interpreter.is_some()) {
+                programs.insert(i, search.program(program));
+            }
+        }
         // The packed program opens an `--include` library, or an added one, after its start.
         let edges = self.edges.get(&packed.0).into_iter().flatten();
         let includes = edges.filter(|(edge, _)| !edge.declared);
@@ -249,17 +266,35 @@ impl Loads {
             search.include(packed, include, &main, &rpath);
         }
         let includes = includes.filter_map(|(e, at)| Some((e.to.clone()?, at.clone())));
-        let (programs, libraries): (Vec<_>, Vec<_>) = added.iter().partition(|(real, _)| {
-            let info = self.objects.get(real);
-            info.is_some_and(|info| info.interpreter.is_some())
+        // No program finds all that such a library needs, or the image has other copies.
+        let unopened = added.iter().enumerate().filter(|(i, _)| {
+            let is_program = programs.contains_key(&(i + 1));
+            !is_program && self.openers.get(*i).is_none_or(Vec::is_empty)
         });
-        for (real, at) in includes.chain(libraries.into_iter().cloned()) {
+        for (real, at) in includes.chain(unopened.map(|(_, file)| file.clone())) {
             let effect = format!("a program cannot open {}", prose(&at));
             let rpath = rpath.clone();
             search.walk(Opened { real, at, rpath }, &mut main.clone(), &effect);
         }
-        for program in programs {
-            search.program(program);
+        for ((real, at), openers) in added.iter().zip(&self.openers) {
+            for (opener, finds) in openers {
+                let Some((process, rpath)) = programs.get(opener) else {
+                    continue;
+                };
+                let program = &self.files[*opener].1;
+                let effect = format!("{} cannot open {}", prose(program), prose(at));
+                let mut process = Process {
+                    program: at.clone(),
+                    opener: Some((program, finds)),
+                    ..process.clone()
+                };
+                let library = Opened {
+                    real: real.clone(),
+                    at: at.clone(),
+                    rpath: rpath.clone(),
+                };
+                search.walk(library, &mut process, &effect);
+            }
         }
         search.warnings
     }
@@ -319,14 +354,17 @@ struct Hit {
 
 impl<'a> Search<'a> {
     // Walk a program from its start. Returns the process then, and its RPATH.
-    fn program(&mut self, (real, at): &(PathBuf, PathBuf)) -> (Process, Rc<[Rc<Dirs<'a>>]>) {
+    fn program(&mut self, (real, at): &(PathBuf, PathBuf)) -> (Process<'a>, Rc<[Rc<Dirs<'a>>]>) {
         let info = self.loads.objects.get(real);
         let library_path = info.map_or(Vec::new(), |info| {
             self.image.library_path(at, info, &self.loads.lib)
         });
+        let own = info.and_then(|info| info.loader_name.as_ref());
+        let names = self.loads.loader.iter().cloned();
         let mut process = Process {
             program: at.clone(),
-            names: self.loads.loader.clone(),
+            opener: None,
+            names: names.chain(own.map(PathBuf::from)).collect(),
             files: HashSet::new(),
             library_path: library_path.into(),
         };
@@ -409,7 +447,15 @@ impl<'a> Search<'a> {
             .all(|name| resolver::is_bare(&name.to_string_lossy()));
         let tried = || self.paths(object, lists, names, bare);
         if let Some(hit) = self.open(tried(), names, bare) {
-            let own = edges.iter().find(|(e, _)| e.program == process.program);
+            // Two programs can lead an added library to two files.
+            let finds = |e: &DepEdge| {
+                let find = || (e.from.clone(), e.soname.clone(), e.to.clone());
+                process
+                    .opener
+                    .is_none_or(|(_, finds)| finds.contains(&find()))
+            };
+            let mut own = edges.iter();
+            let own = own.find(|(e, _)| e.program == process.program && finds(e));
             let warning = own.and_then(|(edge, staged)| {
                 self.other_library(edge, staged, &hit, tried(), process)
             });
@@ -649,9 +695,16 @@ impl<'a> Search<'a> {
             );
             (staged, why)
         };
+        let what = match &process.opener {
+            None => format!("{} loads", printable(&edge.program)),
+            Some((program, _)) => format!(
+                "if {} opens {}, it loads",
+                printable(program),
+                printable(&edge.program)
+            ),
+        };
         Some(format!(
-            "in the image, {} loads {} for `{}`, not {}, which `pack` found for it, {why}",
-            printable(&edge.program),
+            "in the image, {what} {} for `{}`, not {}, which `pack` found for it, {why}",
             printable(at),
             escape_for_display(&edge.soname),
             printable(found),
