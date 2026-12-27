@@ -1733,7 +1733,8 @@ the same between releases. Four of its rules matter for a script:</p>
   with <code>identity</code>, <code>identity_is_regexp</code> (<code>true</code> if <code>identity</code> is a pattern) and <code>issuer</code>, as you gave
   them. Also from 2.8: <code>cgo</code> (<code>true</code> or <code>false</code>, whether the build had cgo
   on, or null for <code>github</code>) and <code>confinement</code>: null, or with <code>--cgo-confine</code> an object with <code>landlock</code>,
-  the version of the Landlock rules that confined the build, such as <code>4</code>.</li>
+  the version of the Landlock rules that confined the build, such as <code>4</code>, and <code>extra_read</code>, the real
+  paths of the <code>--cgo-confine-read</code> folders.</li>
 <li><code>timings</code>: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.</li>
 </ul>

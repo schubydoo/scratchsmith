@@ -1061,6 +1061,11 @@ have none), and <strong>a command-line value overrides the file</strong>. For a 
 <td>For <code>go</code>: confine the <code>fetch.cgo</code> build with Landlock. See <a href="../pack-go/#build-with-cgo">Go and GitHub sources</a>.</td>
 </tr>
 <tr>
+<td><code>fetch.cgo-confine-read</code></td>
+<td><code>--cgo-confine-read</code></td>
+<td>For <code>go</code>: folders that the confined build can read too (list). See <a href="../pack-go/#a-compiler-outside-the-system-folders">Go and GitHub sources</a>.</td>
+</tr>
+<tr>
 <td><code>fetch.asset</code></td>
 <td><code>--asset</code></td>
 <td>For <code>github</code>: the release file's exact name. Required. See <a href="../pack-go/#fetch-and-pack-a-github-release-file">Go and GitHub sources</a>.</td>
@@ -1358,10 +1363,12 @@ command line replaces whichever of the two the file sets:</p>
 <a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github.com/owner/repo/cmd/tool@v1.4.2"</span>
 <a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># cgo = true                    # build with cgo on: a dynamic program on the host's libc</span>
 <a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># cgo-confine = true            # confine that build (Linux 6.7 or later)</span>
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1"># cgo-confine-read = ["/opt/llvm"]  # let it read this folder too</span>
 </code></pre></div>
 <p>A source on the command line replaces the whole <code>[fetch]</code> table. If the table sets <code>cgo</code> and you
-still want it, pass <code>--cgo</code>, and <code>--cgo-confine</code> to confine the build. With only <code>--cgo</code>, the build
-is not confined, and the pack warns if the table sets <code>cgo-confine</code>.</p>
+still want it, pass <code>--cgo</code>, and <code>--cgo-confine</code> to confine the build, with each <code>--cgo-confine-read</code>
+folder. With only <code>--cgo</code>, the build is not confined, and the pack warns if the table sets
+<code>cgo-confine</code>.</p>
 <h2 id="pack-a-service">Pack a service<a class="headerlink" href="#pack-a-service" title="Permanent link">&para;</a></h2>
 <p>This file packs a server that listens on port 8080:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># scratchsmith.toml</span>
