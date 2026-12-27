@@ -4566,6 +4566,30 @@ fn a_dotdot_behind_a_link_is_judged_by_where_it_leads_in_the_image() {
     }
 }
 
+// Each link in a tree of its own, in which it leads to a file that can be copied. All but `/data`.
+fn add_entries(tmp: &Path, entries: &[(&str, &str)]) -> Vec<AddFile> {
+    let plain = make_file(&tmp.join("plain"), b"plain");
+    let add = |(n, (at, value)): (usize, &(&str, &str))| {
+        let mut src = plain.clone();
+        if !value.is_empty() {
+            assert!(!value.starts_with('/'), "{value} leads out of the tree");
+            let dir = tmp.join(format!("{n}/a/b"));
+            fs::create_dir_all(dir.join(value).parent().unwrap()).unwrap();
+            src = dir.join("link");
+            std::os::unix::fs::symlink(value, &src).unwrap();
+            if *at != "/data" {
+                make_file(&lexical_image_path(&dir, Path::new(value)), b"host");
+            }
+        }
+        AddFile {
+            src,
+            dst: at.into(),
+            bare: false,
+        }
+    };
+    entries.iter().enumerate().map(add).collect()
+}
+
 // TASK-947: a link can go through another one that the text of its value misjudges.
 #[test]
 fn a_link_behind_a_corrected_link_is_judged_with_it() {
@@ -4584,8 +4608,28 @@ fn a_link_behind_a_corrected_link_is_judged_with_it() {
         // Its target comes later, so it is still none.
         ("/etc/late", "g/late"),
         ("/opt/g/late", ""),
+        // Only the link before it makes its directory. The second one has only itself there.
+        ("/opt/new/a", "../../etc/d/../g/h"),
+        ("/etc/z", "../opt/new"),
+        ("/own/a", "../own"),
+        // `skip-unsafe` finds a directory at `/data`, and `copy-unsafe` the link.
+        ("/data", "etc/d/../g"),
+        ("/data/x", ""),
+        ("/k/y", ""),
+        ("/etc/e", "../k"),
+        ("/etc/q", "e/../data/x"),
     ];
-    let good = ["/etc/a", "/etc/b", "/etc/g", "/etc/gh", "/new/n", "/new/nh"];
+    let good = [
+        "/etc/a",
+        "/etc/b",
+        "/etc/g",
+        "/etc/gh",
+        "/new/n",
+        "/new/nh",
+        "/opt/new/a",
+        "/etc/z",
+        "/etc/q",
+    ];
     let behind_g = ["/etc/gh", "/new/n", "/new/nh"];
     for mode in [SymlinkMode::CopyUnsafe, SymlinkMode::SkipUnsafe] {
         for g_is_taken in [false, true] {
@@ -4595,24 +4639,12 @@ fn a_link_behind_a_corrected_link_is_judged_with_it() {
             }
             let tmp = tempfile::tempdir().unwrap();
             let dest = tmp.path().join("dest");
-            let plain = make_file(&tmp.path().join("plain"), b"plain");
-            let mut files = Vec::new();
-            for (n, (at, value)) in entries.iter().enumerate() {
-                let mut src = plain.clone();
-                if !value.is_empty() {
-                    // Each in a tree of its own, in which it leads to a file that can be copied.
-                    let dir = tmp.path().join(format!("{n}/a/b"));
-                    fs::create_dir_all(dir.join("d")).unwrap();
-                    src = dir.join("link");
-                    std::os::unix::fs::symlink(value, &src).unwrap();
-                    make_file(&lexical_image_path(&dir, Path::new(value)), b"host");
-                }
-                files.push(AddFile {
-                    src,
-                    dst: at.into(),
-                    bare: false,
-                });
+            let mut entries = entries.to_vec();
+            if skips {
+                // A link can take the path too.
+                entries.extend([("/l", "etc/d/../g"), ("/l", "k"), ("/etc/l", "e/../l/y")]);
             }
+            let files = add_entries(tmp.path(), &entries);
             let host = Path::new("/");
             let (mut said, misjudged) =
                 stage_added_files_in(&dest, &files, mode, "--add-file", host).unwrap();
@@ -4635,7 +4667,11 @@ fn a_link_behind_a_corrected_link_is_judged_with_it() {
                     "--add-file: skipped {at}: it is a symlink to {value}, which is not in the image"
                 )
             };
-            let mut want: Vec<_> = skips.then(|| skipped("/etc/late")).into_iter().collect();
+            let mut want: Vec<_> = if skips {
+                vec![skipped("/etc/late"), skipped("/own/a")]
+            } else {
+                Vec::new()
+            };
             if g_is_taken {
                 want.push(
                     "--add-file: cannot keep /etc/g as a symlink to d/../g: the package records need \
@@ -4644,10 +4680,63 @@ fn a_link_behind_a_corrected_link_is_judged_with_it() {
                 );
                 want.extend(behind_g.map(skipped));
             }
+            if skips {
+                assert!(under(&dest, Path::new("/etc/l")).is_symlink());
+                want.extend(["/data", "/l"].map(|at| {
+                    format!(
+                        "--add-file: cannot keep {at} as a symlink to etc/d/../g: the image has \
+                         something else at that path"
+                    )
+                }));
+            }
             assert_eq!(said, want, "{mode:?}");
             let late = fs::read(dest.join("etc/late")).ok();
             assert_eq!(late, (!skips).then(|| b"host".to_vec()));
         }
+    }
+}
+
+// TASK-947: the kernel follows 40 links in one lookup, those of all directories on the way included.
+#[test]
+fn a_link_that_the_kernel_finds_too_long_is_not_made() {
+    let chain: Vec<_> = (2..=25)
+        .map(|n| (format!("/n{n}"), format!("n{}", n - 1)))
+        .collect();
+    let mut entries = vec![("/opt/x/y", ""), ("/opt/f", ""), ("/n1", "opt/x")];
+    entries.extend(
+        chain
+            .iter()
+            .map(|(at, value)| (at.as_str(), value.as_str())),
+    );
+    let too_long = "../n14/../m";
+    // With `/opt/m` and the links to it, 40 and 41 links.
+    entries.extend([
+        ("/opt/m", "../n25/../f"),
+        ("/etc/most", "../n13/../m"),
+        ("/etc/more", too_long),
+    ]);
+    for mode in [SymlinkMode::CopyUnsafe, SymlinkMode::SkipUnsafe] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = fs::canonicalize(tmp.path()).unwrap().join("dest");
+        stage_added_files_as(
+            &dest,
+            &add_entries(tmp.path(), &entries),
+            mode,
+            "--add-file",
+        )
+        .unwrap();
+        assert!(dest.join("etc/most").is_symlink(), "{mode:?}");
+        assert_eq!(fs::read(dest.join("etc/most")).unwrap(), b"plain");
+        let more = fs::read(dest.join("etc/more")).ok();
+        let copy = (mode == SymlinkMode::CopyUnsafe).then(|| b"host".to_vec());
+        assert_eq!(more, copy, "{mode:?}");
+        assert!(!dest.join("etc/more").is_symlink());
+        std::os::unix::fs::symlink(too_long, dest.join("etc/kernel")).unwrap();
+        let err = fs::read(dest.join("etc/kernel")).unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::LOOP.raw_os_error())
+        );
     }
 }
 

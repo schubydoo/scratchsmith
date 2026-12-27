@@ -1506,7 +1506,9 @@ fn stage_requested_files(
     // Last, so that each step above finds the tree of 2.7.7 and cannot fail or lose its path to a link.
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let records = opts.packages.image || opts.packages.sbom && reads_tree;
-    let taken = |at: &Path| records && packages::blocks_records(dest, from.root, at);
+    // This can run the host's rpm.
+    let dirs = std::cell::LazyCell::new(|| packages::record_dirs(dest, from.root));
+    let taken = |at: &Path| records && packages::blocks_records(dest, &dirs, at);
     warnings.extend(stager::correct_links(dest, mode, flag, &misjudged, taken));
     Ok((extras, warnings))
 }

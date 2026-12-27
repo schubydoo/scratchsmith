@@ -393,13 +393,19 @@ fn tool_runs(tool: &str) -> bool {
 // Where an rpm database sits: the old path, and the one rpm 4.16 and later default to.
 const RPM_DB_DIRS: [&str; 2] = ["var/lib/rpm", "usr/lib/sysimage/rpm"];
 
-/// Whether a link at `at` in the image would be in the way of a record that [`stage_records_in`] can
-/// write.
-pub(crate) fn blocks_records(rootfs: &Path, root: &Path, at: &Path) -> bool {
-    let at = rootfs.join(at.strip_prefix("/").unwrap_or(at));
+/// The directories in which [`stage_records_in`] can write a record.
+pub(crate) fn record_dirs(rootfs: &Path, root: &Path) -> Vec<PathBuf> {
     let rpm = rpm_records_dir(rootfs, root).map(|(dir, _)| dir);
-    let mut dirs = rpm.into_iter().chain([rootfs.join(STATUS_D)]);
-    dirs.any(|dir| dir.starts_with(&at) || at.starts_with(&dir)) || at == rootfs.join("etc")
+    rpm.into_iter().chain([rootfs.join(STATUS_D)]).collect()
+}
+
+/// Whether a link at `at` in the image would be in the way of a record in one of the [`record_dirs`],
+/// or of `/etc/os-release`.
+pub(crate) fn blocks_records(rootfs: &Path, dirs: &[PathBuf], at: &Path) -> bool {
+    let at = rootfs.join(at.strip_prefix("/").unwrap_or(at));
+    dirs.iter()
+        .any(|dir| dir.starts_with(&at) || at.starts_with(dir))
+        || at == rootfs.join("etc")
 }
 
 const STATUS_D: &str = "var/lib/dpkg/status.d";

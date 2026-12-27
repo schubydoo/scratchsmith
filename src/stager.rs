@@ -751,7 +751,7 @@ fn skipped_link(flag: &str, file: &AddFile, value: &Path) -> String {
 /// Make each entry of `misjudged` the link that it should be (TASK-947). Returns a warning for each one
 /// that stays skipped, or a copy although its link would work. Call it once all files are staged: a
 /// later one can lie at or below its path, so a link there before it could fail a pack that 2.7.7
-/// accepts. No link goes to a place that `taken` names.
+/// accepts. A skipped link does not go to a place that `taken` names. A copy there becomes its link.
 pub(crate) fn correct_links(
     dest: &Path,
     mode: SymlinkMode,
@@ -897,7 +897,7 @@ fn would_lead(dest: &Path, image: &Path, value: &Path, later: &mut Links) -> boo
     let (Some(dir), Some(name)) = (image.parent(), image.file_name()) else {
         return false;
     };
-    let Ok(dir) = image_dir_with(dest, dir, false, later) else {
+    let Ok(dir) = image_dir_with(dest, dir, false, later, &mut 0) else {
         return false;
     };
     let at = dir.join(name);
@@ -2468,11 +2468,25 @@ fn interp_target(dest: &Path, pt_interp: &Path) -> Result<PathBuf> {
 // path. The result holds no link, so a host call under it stays inside `dest`. `create` makes
 // each missing directory; without it, `..` out of a missing one fails, as the host's walk did.
 fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
-    image_dir_with(dest, dir, create, &Links::new())
+    image_dir_with(dest, dir, create, &Links::new(), &mut 0)
 }
 
-// `image_dir`, with `later` and their directories in the tree too.
-fn image_dir_with(dest: &Path, dir: &Path, create: bool, later: &Links) -> Result<PathBuf> {
+// The value in `later` of the link at `place`, if a later entry did not take its path.
+fn later_value(dest: &Path, later: &Links, place: &Path) -> Option<PathBuf> {
+    let value = later.get(place)?;
+    let meta = under(dest, place).symlink_metadata();
+    meta.map_or(true, |meta| meta.is_file())
+        .then(|| value.clone())
+}
+
+// `image_dir`, with `later` and their directories in the tree too. `links` counts the links on the way.
+fn image_dir_with(
+    dest: &Path,
+    dir: &Path,
+    create: bool,
+    later: &Links,
+    links: &mut usize,
+) -> Result<PathBuf> {
     use std::path::Component;
     // The kernel's own limit before ELOOP.
     const MAX_LINKS: usize = 40;
@@ -2498,7 +2512,7 @@ fn image_dir_with(dest: &Path, dir: &Path, create: bool, later: &Links) -> Resul
     let mut todo = Vec::new();
     push(&mut todo, dir);
     let mut at = PathBuf::from("/");
-    let (mut links, mut missing) = (0, false);
+    let mut missing = false;
     while let Some(step) = todo.pop() {
         match step {
             Step::Root => (at, missing) = (PathBuf::from("/"), false),
@@ -2513,17 +2527,17 @@ fn image_dir_with(dest: &Path, dir: &Path, create: bool, later: &Links) -> Resul
                     at = next;
                     continue;
                 }
-                let value = later.get(&next);
+                let value = later_value(dest, later, &next);
                 match host.symlink_metadata() {
                     meta if value.is_some()
                         || meta.as_ref().is_ok_and(std::fs::Metadata::is_symlink) =>
                     {
-                        links += 1;
-                        if links > MAX_LINKS {
+                        *links += 1;
+                        if *links > MAX_LINKS {
                             bail!("{}: too many levels of links", shown(&next));
                         }
                         let value = value
-                            .map_or_else(|| std::fs::read_link(&host), |value| Ok(value.clone()))
+                            .map_or_else(|| std::fs::read_link(&host), Ok)
                             .with_context(|| format!("reading the link {}", printable(&host)))?;
                         // A relative value resolves against `at`, the link's own directory.
                         push(&mut todo, &value);
@@ -2800,26 +2814,33 @@ fn leads_somewhere(dest: &Path, image: &Path, later: &Links) -> bool {
     walk_links(dest, image, later).is_some_and(|(end, needs_dir)| {
         end.symlink_metadata()
             .is_ok_and(|meta| meta.is_dir() || !needs_dir)
+            // A directory that only the link itself makes is nothing.
+            || later.keys().any(|at| at != image && under(dest, at).starts_with(&end))
     })
 }
 
 // `end_of_links`, and whether the kernel needs a directory there: the value of a link on the way ends in
 // a `/` or `/.`, which `Path` drops.
 fn walk_links(dest: &Path, image: &Path, later: &Links) -> Option<(PathBuf, bool)> {
-    let (mut at, mut needs_dir) = (image.to_path_buf(), false);
+    let (mut at, mut needs_dir, mut links) = (image.to_path_buf(), false, 0);
     // The kernel's own limit before ELOOP.
     for _ in 0..40 {
+        // The kernel has one count for all. Without `later`, each directory has its own, as in 2.7.7.
+        if later.is_empty() {
+            links = 0;
+        }
         let place = match at.file_name() {
-            Some(name) => image_dir_with(dest, at.parent()?, false, later)
+            Some(name) => image_dir_with(dest, at.parent()?, false, later, &mut links)
                 .ok()?
                 .join(name),
-            None => image_dir_with(dest, &at, false, later).ok()?,
+            None => image_dir_with(dest, &at, false, later, &mut links).ok()?,
         };
         let host = under(dest, &place);
-        let value = later.get(&place).cloned();
+        let value = later_value(dest, later, &place);
         let Some(value) = value.or_else(|| std::fs::read_link(&host).ok()) else {
-            return Some((host, needs_dir));
+            return (links <= 40).then_some((host, needs_dir));
         };
+        links += 1;
         let text = value.as_os_str().as_encoded_bytes();
         needs_dir |= text.ends_with(b"/") || text.ends_with(b"/.");
         // A relative value starts at the link's own directory, which the walk resolved.
