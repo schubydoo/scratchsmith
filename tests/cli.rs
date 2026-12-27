@@ -7865,39 +7865,82 @@ fn a_dpkg_lookup_that_exits_1_with_its_own_error_is_a_failed_lookup() {
 
 const BLIND_GATE: &str = "warning: the scan gate does not see the packages: ";
 const NO_FINDINGS: &str = r#"echo '{"matches":[]}'"#;
+// Reports the limit of its own configuration as grype does: the variable, or else the file. The file is
+// one line. `OLD_GRYPE` leaves the field out.
+const GRYPE_WITH_LIMIT: &str = r#"[ -z "$OLD_GRYPE" ] || { echo '{"matches":[]}'; exit; }
+limit=$GRYPE_FAIL_ON_SEVERITY
+file=${GRYPE_CONFIG:-$HOME/.grype.yaml}
+[ -n "$limit" ] || [ ! -f "$file" ] || read -r _ limit < "$file"
+echo "{\"matches\":[],\"descriptor\":{\"configuration\":{\"fail-on-severity\":\"$limit\"}}}""#;
 
 // Pack with a scan in `dir`, with only the fakes of `tools` on the `PATH`, once for each way to select
-// the packages. A gate goes on without the package records and names 3.0, if it is the default
-// selection that has none (TASK-914). Each run exits 0 and prints a JSON report.
+// the packages. A gate, or a limit of grype's own (TASK-1061), goes on without the package records and
+// names 3.0, if it is the default selection that has none (TASK-914). Each run exits 0 and prints a JSON
+// report. The grype of `tools` is `GRYPE_WITH_LIMIT`.
 fn check_blind_gate(dir: &std::path::Path, tools: &std::path::Path, extra: &[&str], why: &str) {
     let project = dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join(".grype.yaml"), "fail-on-severity: high\n").unwrap();
-    let gate = ["--scan-fail-on", "high"];
-    for (n, (cwd, flags, warns)) in [
-        (dir, &gate[..], true),
+    let home = project.to_str().unwrap();
+    let file = &*format!("{home}/.grype.yaml");
+    let variable = ("GRYPE_FAIL_ON_SEVERITY", "high");
+    // An empty variable also turns off the limit of the project's grype file.
+    let empty = ("GRYPE_FAIL_ON_SEVERITY", "");
+    let none = ("HOME", dir.to_str().unwrap());
+    for (n, (cwd, flags, own_limit, warns)) in [
+        (dir, "--no-build --scan-fail-on high", none, true),
         // The gate of a project's grype file.
-        (&*project, &["--scan"], true),
-        (dir, &["--scan"], false),
-        (dir, &["--sbom", "--scan"], false),
-        (dir, &[gate[0], gate[1], "--packages", "report"], false),
-        (dir, &[gate[0], gate[1], "--packages", "none"], false),
+        (&*project, "--no-build --scan", none, true),
+        (dir, "--no-build --scan", none, false),
+        (dir, "--no-build --sbom --scan", none, false),
+        (
+            dir,
+            "--no-build --scan-fail-on high --packages report",
+            none,
+            false,
+        ),
+        (
+            dir,
+            "--no-build --scan-fail-on high --packages none",
+            none,
+            false,
+        ),
+        (dir, "--no-build --scan", variable, true),
+        (dir, "--no-build --scan", ("GRYPE_CONFIG", file), true),
+        (dir, "--no-build --scan", ("HOME", home), true),
+        (dir, "--no-build --sbom --scan", variable, true),
+        (dir, "--scan", variable, true),
+        // Both kinds of limit.
+        (dir, "--no-build --scan-fail-on high", variable, true),
+        (&*project, "--no-build --scan", ("GRYPE_CONFIG", file), true),
+        (dir, "--no-build --scan --packages report", variable, false),
+        (dir, "--no-build --scan --packages none", variable, false),
+        (&*project, "--no-build --scan", empty, false),
+        // A grype that does not tell.
+        (dir, "--no-build --scan", ("OLD_GRYPE", "1"), false),
     ]
     .into_iter()
     .enumerate()
     {
         let out = tempfile::tempdir_in(dir).unwrap();
+        let sink = if flags.contains("--no-build") {
+            "-o"
+        } else {
+            "--oci-archive"
+        };
         let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "--no-build", "--format", "json", "-o"])
+            .args(["pack", "--format", "json", sink])
             .arg(out.path().join("out"))
-            .args(flags)
+            .args(flags.split(' '))
             .args(extra)
             .arg(small_fixture().unwrap())
             .current_dir(cwd)
             .env("PATH", tools)
             .env("FAKE_DB", dir.join("db"))
+            .env("HOME", dir)
             .env_remove("GRYPE_CONFIG")
             .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .env(own_limit.0, own_limit.1)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&packed.stderr);
@@ -7960,7 +8003,7 @@ fn a_scan_gate_without_the_dpkg_records_warns_of_3_0() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let query = query.map(|body| ("dpkg-query", body));
-        let fakes = [("grype", NO_FINDINGS), ("syft", FAKE_SYFT)];
+        let fakes = [("grype", GRYPE_WITH_LIMIT), ("syft", FAKE_SYFT)];
         let fakes: Vec<_> = fakes.into_iter().chain(query).collect();
         let tools = fake_tools_dir(tmp.path(), &fakes);
         check_blind_gate(tmp.path(), &tools, extra, why);
@@ -7986,7 +8029,7 @@ esac"#;
     let fakes = [
         ("rpm", rpm),
         ("rpmdb", rpmdb),
-        ("grype", NO_FINDINGS),
+        ("grype", GRYPE_WITH_LIMIT),
         ("syft", FAKE_SYFT),
     ];
     let tools = fake_tools_dir(tmp.path(), &fakes);
@@ -8107,7 +8150,7 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
         // For a root, the call starts with `--root`.
         let export = r#"/bin/cat "$FAKE_HEADERS""#;
         rpm.exportdb(&format!("{export} ;;\n  --root) {export}"));
-        fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+        fake_tools_dir(&base, &[("grype", GRYPE_WITH_LIMIT)]);
         let root = base.join("root");
         let program = root.join("program");
         let root_db = root.join("var/lib/rpm");
@@ -8137,8 +8180,9 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
             rpm.answer(&format!(
                 "  --version) ;;\n  *\"--whatprovides rpm\") {provider} ;;\n  *\"-qa \"*) ;;\n  *\"-qf \"*) {owner} ;;"
             ));
-            let pack = |extra: &[&str]| {
+            let pack = |extra: &[&str], own_limit: &str| {
                 let mut command = rpm.command();
+                command.env("GRYPE_FAIL_ON_SEVERITY", own_limit);
                 if in_root {
                     command.env("FAKE_DB", "/var/lib/rpm");
                     let of_root = [&["--sysroot", root.to_str().unwrap()], extra].concat();
@@ -8157,13 +8201,17 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
             );
             let warning = damaged.then(|| format!("--packages: {why}"));
             let gate = ["--scan-fail-on", "high"];
-            for (flags, packages, announces) in [
-                (&gate[..], None, true),
-                (&gate, Some("sbom"), true),
-                (&gate, Some("image"), true),
-                (&gate, Some("report"), false),
-                (&["--scan"], None, false),
-                (&["--scan"], Some("sbom"), false),
+            for (flags, packages, own_limit, announces) in [
+                (&gate[..], None, "", true),
+                (&gate, Some("sbom"), "", true),
+                (&gate, Some("image"), "", true),
+                (&gate, Some("report"), "", false),
+                (&["--scan"], None, "", false),
+                (&["--scan"], Some("sbom"), "", false),
+                (&["--scan"], None, "high", true),
+                (&["--scan"], Some("sbom"), "high", true),
+                (&["--scan"], Some("image"), "high", true),
+                (&["--scan"], Some("report"), "high", false),
             ] {
                 // An explicit `sbom` or `image` fails on an empty database.
                 if name == "empty" && matches!(packages, Some("sbom" | "image")) {
@@ -8171,13 +8219,13 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
                 }
                 let selection = packages.map(|value| ["--packages", value]);
                 let extra = [flags, selection.as_ref().map_or(&[], |s| &s[..])].concat();
-                let (stderr, said) = pack(&extra);
+                let (stderr, said) = pack(&extra, own_limit);
                 let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
                 let want: Vec<_> = (announced && announces)
                     .then_some(&*line)
                     .into_iter()
                     .collect();
-                assert_eq!(named, want, "{in_root} {name} {extra:?}");
+                assert_eq!(named, want, "{in_root} {name} {extra:?} {own_limit}");
                 assert_eq!(
                     said,
                     Vec::from_iter(warning.clone()),
@@ -8198,17 +8246,30 @@ fn check_apk_gate(whose: &str, pack: impl Fn() -> Command, args: &[&str]) {
         "--packages: {whose} uses apk, which `--packages` does not read yet, so the report names \
          no packages"
     );
-    for (flags, want) in [
-        (&["--scan-fail-on", "high"][..], vec![gate]),
-        (&["--scan"], vec![]),
+    for (flags, own_limit, want) in [
+        (&["--scan-fail-on", "high"][..], "", vec![&gate]),
+        (&["--scan-fail-on", "high"], "high", vec![&gate]),
+        (&["--scan"], "", vec![]),
+        (&["--scan"], "high", vec![&gate]),
         (
             &["--scan-fail-on", "high", "--packages", "report"],
-            vec![report],
+            "",
+            vec![&report],
         ),
-        (&["--scan-fail-on", "high", "--packages", "none"], vec![]),
+        (
+            &["--scan-fail-on", "high", "--packages", "none"],
+            "",
+            vec![],
+        ),
     ] {
-        let (stderr, said) = scan_warnings(pack(), &[flags, args].concat(), "apk");
-        assert_eq!(said, want, "{flags:?}");
+        let mut pack = pack();
+        pack.env("GRYPE_FAIL_ON_SEVERITY", own_limit);
+        let (stderr, said) = scan_warnings(pack, &[flags, args].concat(), "apk");
+        assert_eq!(
+            said.iter().collect::<Vec<_>>(),
+            want,
+            "{flags:?} {own_limit}"
+        );
         assert!(
             !stderr.contains("3.0") && !stderr.contains(BLIND_GATE),
             "{stderr}"
@@ -8225,7 +8286,7 @@ fn a_scan_gate_on_a_root_with_an_apk_database_warns() {
     std::fs::write(root.join("lib/apk/db/installed"), "P:musl\n").unwrap();
     let program = root.join("program");
     std::fs::write(&program, tiny_static_elf()).unwrap();
-    let tools = fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+    let tools = fake_tools_dir(&base, &[("grype", GRYPE_WITH_LIMIT)]);
     let pack = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
         command.env("PATH", &tools);
@@ -8259,7 +8320,7 @@ fn a_scan_gate_on_a_host_with_an_apk_database_warns() {
     std::fs::write(over.join("apk/db/installed"), "P:musl\n").unwrap();
     let program = base.join("program");
     std::fs::write(&program, tiny_static_elf()).unwrap();
-    let tools = fake_tools_dir(&base, &[("grype", NO_FINDINGS)]);
+    let tools = fake_tools_dir(&base, &[("grype", GRYPE_WITH_LIMIT)]);
     let lib = std::fs::canonicalize("/lib").unwrap();
     let script = format!(
         "mount -t overlay overlay -o 'lowerdir={}:{lib}' '{lib}' && PATH='{}' && exec \"$0\" \"$@\"",
