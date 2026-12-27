@@ -357,22 +357,20 @@ scratchsmith pack github sigstore/gitsign@v0.18.0 \
 
 - `--asset-certificate-identity` is the exact signer: an email, or the URL of a workflow. For a pattern,
   use `--asset-certificate-identity-regexp` instead. It must start with `^`, and it matches only from the
-  start of the identity. End it with `$` if nothing may follow.
+  start of the identity. End it with `$` if nothing may follow. An invalid pattern, or one without `^`,
+  exits `2`, and `\Q...\E` is not taken.
 - `--asset-certificate-oidc-issuer` is the issuer that the signer's certificate must name.
 - `--asset-bundle` is the release file that holds the signature, by its exact name: a Sigstore bundle, as
-  `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`). A bundle of up to
-  1 MB is read.
+  `cosign sign-blob --bundle` writes it (in cosign 2, with `--new-bundle-format`).
 
 These three go together, and `--sha256` is still required. If one is missing, the pack exits `2`. If the
-check fails or cannot run, it exits `1`, and nothing is unpacked or packed. That includes a missing cosign,
-which the pack looks for before the download, and a bundle that is not in the release.
+check fails or cannot run, it exits `1`, and nothing is unpacked or packed.
 
 The signature must be of the `--asset` file itself. A signature of a checksum file, an attestation, such as
 one from GitHub, and the older bundle form of cosign 2 all exit `1`.
 
-The check proves who signed these bytes, not who built them or that they are safe. In the
-[JSON report](reference.md#the-pack-json-report), `source.verified` then has `cosign-identity`, and
-`source.signer` names the signer that you asked for.
+The check proves who signed these bytes, not who built them or that they are safe. The
+[JSON report](reference.md#the-pack-json-report) shows it too.
 
 The `COSIGN_*` variables that would replace the signer, the certificate, the signature or the key do not
 apply. Those for cosign's trusted roots and its transparency log do.

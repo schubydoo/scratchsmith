@@ -1022,7 +1022,7 @@ fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
                 sha256: None,
                 ..full.clone()
             },
-            "Pass --sha256 <HEX>",
+            "a GitHub source needs the SHA-256 of the release file. Pass --sha256 <HEX>",
         ),
         (
             pattern("https://github"),
@@ -1041,10 +1041,7 @@ fn a_signature_check_needs_one_signer_an_issuer_and_a_bundle() {
     ] {
         for named_in in [NamedIn::CommandLine, NamedIn::Config] {
             let err = Request::new("o/r@v1", options.clone(), named_in).unwrap_err();
-            assert!(
-                err.contains(says) || says == "Pass --sha256 <HEX>",
-                "{options:?}: {err}"
-            );
+            assert!(err.contains(says), "{options:?}: {err}");
             assert!(!err.chars().any(crate::display::breaks_a_line), "{err:?}");
         }
         let err = Request::new("o/r@v1", options.clone(), NamedIn::CommandLine).unwrap_err();
@@ -1346,4 +1343,119 @@ fn a_missing_cosign_fails_before_the_download() {
     assert_eq!(sent(&fake.api).len(), 0);
     // Without the check, no cosign is needed.
     fake.fetch(&request("tool", None, sha256(PROGRAM))).unwrap();
+}
+
+// cosign has Go's regexp. Go 1.24 refuses each pattern of the first list but the marked ones, which
+// it reads in another way than Rust does. The parser alone takes them all.
+#[test]
+fn only_a_pattern_that_cosign_can_read_is_taken() {
+    let checked = |pattern: &str| {
+        let options = Options {
+            certificate_identity: None,
+            certificate_identity_regexp: Some(pattern.to_string()),
+            ..signed_options()
+        };
+        Request::new("o/r@v1", options, NamedIn::CommandLine).map(|_| ())
+    };
+    for (pattern, part) in [
+        ("^https{1001}", "{1001}"),
+        ("^a{1,1001}", "{1,1001}"),
+        ("^a{1001,}?", "{1001,}?"),
+        ("^(a{100}){11}", "{100}"),
+        ("^((a{1000})*|b){2}", "{1000}"),
+        ("^a**", "*"),
+        ("^a{2}{3}", "{3}"),
+        ("^a{02}", "{02}"),     // Go: plain text
+        ("^a{2, 3}", "{2, 3}"), // Go: plain text
+        ("^(?x)", "(?x)"),
+        ("^(?i-u:a)", "(?i-u:a)"),
+        ("^(?R)a", "(?R)"),
+        (r"^https\p{Foo}", r"\p{Foo}"),
+        (r"^\PX", r"\PX"),
+        (r"^[a\p{Letter}]", r"\p{Letter}"),
+        (r"^a\b{start}", r"\b{start}"), // Go: a boundary, then plain text
+        (r"^a\>", r"\>"),               // Go: a plain `>`
+        (r"^\u0041", r"\u0041"),
+        (r"^\U{41}", r"\U{41}"),
+        (r"^[\u0041]", r"\u0041"),
+        (r"^[a-\u007a]", r"a-\u007a"),
+        ("^[a--b]", "[a--b]"),
+        ("^[a&&b]", "[a&&b]"), // Go: plain characters
+        ("^[[:foo:]]", "[:foo:]"),
+        ("^[--a]", "[--a]"),   // Go: a range
+        ("^[^]-a]", "[^]-a]"), // Go: a range
+        ("^(?P<n.m>a)", "(?P<n.m>a)"),
+        ("^(?<n>a)", "(?<n>a)"), // Go: from 1.22 on
+    ] {
+        let want = format!("cosign may not read {part} there, or may read it in another way");
+        let err = checked(pattern).unwrap_err();
+        assert!(err.ends_with(&want), "{pattern}: {err}");
+    }
+    let long = |length: usize| format!("^{}", "a".repeat(length - 1));
+    let err = checked(&long(1001)).unwrap_err();
+    assert!(err.ends_with(": it is longer than 1000 bytes"), "{err}");
+    // Go takes each of these.
+    for pattern in [
+        &long(1000),
+        r"^[\w.%+-]+@example\.(com|org)$",
+        r"^(?i)https://(?:a|b)/[^/]*?/\x41\x{42}\t(?ms-U:.)",
+        "^((a{10}){10}){10}(a{0}){1000}b{2,}?c{2,3}",
+        "^(a*)*",
+        r"\A?\b\B[[:alpha:]\d-][]a][-a][a-z\n]\/|\z",
+        "^()||a",
+    ] {
+        // `check_anchored` wants a `^` first, which is not the subject here.
+        super::pattern::check(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+    }
+}
+
+// The child half of the test below. The fake cosign does not end, so the signal ends the fetch.
+#[test]
+fn is_ended_while_cosign_runs() {
+    if std::env::var_os(COSIGN_PID).is_some() {
+        let _ = signed_release(PROGRAM, &bundle().to_string()).fetch(&signed_request());
+        panic!("the check ended");
+    }
+}
+
+const COSIGN_PID: &str = "SCRATCHSMITH_TEST_GITHUB_COSIGN_PID";
+
+// The copy of the release file for cosign has a name, and it can be large.
+#[test]
+fn a_signal_removes_the_copy_for_cosign() {
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    std::fs::create_dir(at("bin")).unwrap();
+    std::fs::create_dir(at("tmp")).unwrap();
+    let cosign = format!(
+        "#!/bin/sh\n[ \"$1\" = verify-blob ] || exit 0\necho $$ > \"${COSIGN_PID}.new\"\n\
+         /bin/mv \"${COSIGN_PID}.new\" \"${COSIGN_PID}\"\nexec /bin/sleep 60\n"
+    );
+    crate::test_support::write_program(&at("bin/cosign"), cosign);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "fetch::github::tests::is_ended_while_cosign_runs",
+            "--exact",
+        ])
+        .env(COSIGN_PID, at("pid"))
+        .env("PATH", at("bin"))
+        .env("TMPDIR", at("tmp"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !at("pid").exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = || std::fs::read_dir(at("tmp")).unwrap().count();
+    let (asked, before) = (std::fs::read_to_string(at("pid")), left());
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(before, 1, "no copy to remove");
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert_eq!(left(), 0, "the copy stayed");
+    let asked = asked.unwrap().trim().parse().unwrap();
+    assert!(crate::test_support::ended(asked), "cosign runs on");
 }

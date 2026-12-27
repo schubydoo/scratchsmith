@@ -3,6 +3,7 @@
 //! anything reads the file's content. The spec, the release's JSON and the archive are untrusted
 //! input, so each has a fuzz target. With a signer named, cosign checks the file too, in `signature`.
 
+mod pattern;
 mod signature;
 
 pub use signature::{require_file_signature, Signer};
@@ -422,7 +423,8 @@ fn fetch_from(
     }
     let (token, warnings) = token(var)?;
     let client = client()?;
-    // It has no name, so nothing stays behind however this process ends.
+    // It has no name, so it is gone however this process ends. The copy for cosign has one, see
+    // `signature::Check::run`.
     let mut file = tempfile::tempfile().context("creating a temporary file for the download")?;
     crate::stderr::line(format_args!(
         "downloading {} from the release {}",
@@ -463,8 +465,9 @@ fn fetch_from(
         );
     }
     let mut verified = vec!["user-sha256".to_string()];
-    let signer = match request.signature.as_ref().zip(bundle) {
-        Some((check, bundle)) => {
+    let signer = match &request.signature {
+        Some(check) => {
+            let bundle = bundle.context("the signature bundle was not downloaded")?;
             let signer = check.run(asset, &mut file, &bundle)?;
             verified.push("cosign-identity".to_string());
             Some(signer)

@@ -3,7 +3,8 @@
 //!
 //! Signing/attestation act on a registry image reference (cosign works by digest in a
 //! registry), so `pack --push --sign` runs them against the digest the push returns.
-//! SBOM runs against the staged rootfs and is usable on its own.
+//! SBOM runs against the staged rootfs and is usable on its own. `pack github` has cosign check
+//! the signature of a release file.
 
 use crate::error::{tool_failed, ToolFailed, ToolMissing};
 use anyhow::{anyhow, bail, Context, Result};
@@ -236,12 +237,15 @@ fn cosign_attest_args(image_ref: &str, sbom: &Path, predicate_type: &str) -> Vec
     ]
 }
 
-/// The signer identity that `verify` asks cosign to match: an exact value, or a pattern.
+/// The signer identity that `verify` and `pack github` ask cosign to match: an exact value, or a
+/// pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CertificateIdentity {
-    /// `--certificate-identity`: the identity must equal this value.
+    /// `--certificate-identity`, or `--asset-certificate-identity` of `pack github`: the identity
+    /// must equal this value.
     Exact(String),
-    /// `--certificate-identity-regexp`: the identity must match this pattern.
+    /// `--certificate-identity-regexp`, or `--asset-certificate-identity-regexp` of `pack github`:
+    /// the identity must match this pattern.
     Regexp(String),
 }
 

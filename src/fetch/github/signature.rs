@@ -98,14 +98,12 @@ impl Check {
         crate::verify::check_anchored(&given, REGEXP).map_err(|e| e.to_string())?;
         let identity = crate::verify::anchor_whole(&given).map_err(|e| e.to_string())?;
         if let CertificateIdentity::Regexp(pattern) = &given {
-            // cosign reads the pattern as Go does, and only after the download. This is the syntax
-            // of Rust, which refuses a few patterns that Go accepts, such as one with `\Q`.
-            if let Err(e) = regex_syntax::ast::parse::Parser::new().parse(pattern) {
+            if let Err(reason) = super::pattern::check(pattern) {
                 return Err(format!(
                     "{} does not take the pattern {}: {}",
                     named(REGEXP),
                     escape_if_line_breaking(pattern),
-                    escape_if_line_breaking(&e.kind().to_string())
+                    escape_if_line_breaking(&reason)
                 ));
             }
         }
@@ -123,9 +121,12 @@ impl Check {
     /// Have cosign check that the signer signed the content of `file`, which is the release file
     /// `asset`. `bundle` is the content of the bundle, which passed `require_file_signature`.
     pub(super) fn run(&self, asset: &str, file: &mut File, bundle: &[u8]) -> Result<Signer> {
-        // cosign gets copies under names of our own, which are gone before anything is unpacked.
-        let dir = crate::tempdir::private_tempdir("scratchsmith-signature-")
-            .context("creating a directory for the signature check")?;
+        // cosign gets copies under names of our own, which are gone before anything is unpacked, and
+        // also when a signal ends scratchsmith.
+        let dir = crate::proc::DirAtSignal::new(|| {
+            crate::tempdir::private_tempdir("scratchsmith-signature-")
+        })
+        .context("creating a directory for the signature check")?;
         let blob = dir.path().join("file");
         file.rewind().context("reading the download")?;
         File::create(&blob)
