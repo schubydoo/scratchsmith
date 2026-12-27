@@ -45,8 +45,6 @@ pub(super) struct Loads {
     twins: Vec<Option<PathBuf>>,
     // See `Resolution::start_refused`.
     start_refused: bool,
-    // The place in 3.0 of each `--add-binary` file with no `DST` that is under the `--sysroot` root.
-    moves: Vec<Option<PathBuf>>,
 }
 
 // See `Loads::whole_dirs`. `lib` is the value of `$LIB`, and `libraries` has the `DST` of each added
@@ -262,11 +260,6 @@ impl Loads {
         let libraries = libraries.filter(|(_, openers)| !openers.is_empty());
         let libraries = libraries.map(|(add, _)| add.dst.clone()).collect();
         let whole_dirs = whole_dirs(resolution, &libraries, root, &lib);
-        let moves = opts.add_binaries.iter().map(|add| {
-            let src = resolver::under_root(root, &add.src).filter(|_| add.bare && !is_host)?;
-            let place = Path::new("/").join(src.strip_prefix(root).ok()?);
-            (place != add.dst).then_some(place)
-        });
         Some(Self {
             files: std::iter::once(packed).chain(added).collect(),
             openers,
@@ -286,7 +279,6 @@ impl Loads {
             is_musl,
             twins,
             start_refused: resolution.start_refused,
-            moves: moves.collect(),
         })
     }
 
@@ -320,9 +312,7 @@ impl Loads {
         for (i, program) in self.files.iter().enumerate().skip(1) {
             let info = self.objects.get(&program.0);
             if info.is_some_and(|info| info.interpreter.is_some()) {
-                let place = self.moves[i - 1].as_ref();
-                let in_3_0 = place.is_none_or(|at| search.cannot_start_at(&program.0, at));
-                programs.insert(i, search.program(program, in_3_0));
+                programs.insert(i, search.program(program, true));
             }
         }
         let packed_at = &packed.1;
@@ -481,15 +471,6 @@ struct Hit {
 }
 
 impl<'a> Search<'a> {
-    // Whether the program at `real` misses a library also at another place in the image.
-    fn cannot_start_at(&mut self, real: &Path, at: &Path) -> bool {
-        let warnings = std::mem::take(&mut self.warnings);
-        let no_start = std::mem::take(&mut self.no_start);
-        self.program(&(real.into(), at.into()), true);
-        self.warnings = warnings;
-        !std::mem::replace(&mut self.no_start, no_start).is_empty()
-    }
-
     // Walk a program from its start. Returns the process then, and its RPATH. `no_start` is that of its
     // `Effect`.
     fn program(
