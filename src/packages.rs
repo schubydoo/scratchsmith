@@ -67,8 +67,9 @@ pub struct PackagesSelection {
     pub report: bool,
     pub sbom: bool,
     pub image: bool,
-    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm;
-    /// an explicit one warns, or fails when it asked for records (`requires_records`).
+    /// The user named the outputs. A default selection stays quiet on a host with no dpkg or rpm,
+    /// except with a scan gate and an apk database. An explicit one warns, or fails when it asked
+    /// for records (`requires_records`).
     pub explicit: bool,
 }
 
@@ -233,8 +234,9 @@ pub struct Database {
     // The root keeps it at another path than this host's rpm does. Through 2.7.6, such a root had no
     // records, so a pack of it must not fail because the default selection cannot place them.
     elsewhere: bool,
-    /// What is wrong with a database that rpm still answers for.
-    pub warning: Option<String>,
+    /// What is wrong with a database that rpm still answers for: rpm finds a package there and can
+    /// name none. An empty database never sets it.
+    pub damaged: Option<String>,
 }
 
 impl Database {
@@ -262,7 +264,7 @@ impl Database {
             deadline,
             confined,
             elsewhere: false,
-            warning: None,
+            damaged: None,
         }
     }
 
@@ -327,8 +329,8 @@ fn rpm_database_in(root: &Path, spare: &[PathBuf], confined: bool) -> Option<Dat
     let why = match crate::rpm::contents(tools) {
         Ok(Contents::Packages) => return Some(db),
         Ok(Contents::Unnamed) => {
-            db.warning = Some(format!(
-                "--packages: rpm names no package from the database in {}, which can be damaged",
+            db.damaged = Some(format!(
+                "rpm names no package from the database in {}, which can be damaged",
                 crate::display::printable(&dir)
             ));
             return Some(db);
@@ -455,7 +457,7 @@ pub fn owners(
         deadline: None,
         confined: false,
         elsewhere: false,
-        warning: None,
+        damaged: None,
     };
     owners_in(&host, Path::new("/"), files, conventions, want_records)
 }
