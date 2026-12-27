@@ -150,7 +150,7 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     let connects = "connecting to api.github.com";
     let signer =
         "asset-certificate-identity-regexp = \"^me@\"\nasset-certificate-oidc-issuer = \"i\"\n";
-    let cases: [(String, &[&str], i32, &str); 16] = [
+    let cases: [(String, &[&str], i32, &str); 17] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -173,7 +173,14 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
             format!("{pinned}cgo-confine = true\n"),
             &[],
             2,
-            "has `ecosystem = \"github\"`, and `cgo` and `cgo-confine` are for `go`. Remove them",
+            "has `ecosystem = \"github\"`, and `cgo`, `cgo-confine` and `cgo-confine-read` are for \
+             `go`. Remove them",
+        ),
+        (
+            format!("{pinned}cgo-confine-read = [\"/usr\"]\n"),
+            &[],
+            2,
+            "`cgo-confine-read` are for `go`",
         ),
         (
             pinned.clone(),
