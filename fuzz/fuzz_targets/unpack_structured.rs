@@ -329,6 +329,8 @@ impl Extra {
             1 => ".wh..",
             2 => ".wh...",
             3..=6 => ".wh..wh..opq",
+            // It deletes a file with the name of the marker above.
+            15 => ".wh..wh..wh..opq",
             n => one(&[".wh.a", ".wh.b", ".wh.d", ".wh.f"], n),
         };
         match (self.to % 4, self.form()) {
@@ -2503,6 +2505,7 @@ fn only(extras: Vec<Extra>) -> Spec {
 fn layers_that_unpack() {
     whiteouts_over_a_lower_layer_unpack();
     a_whiteout_beneath_a_replaced_link_unpacks();
+    a_whiteout_of_the_name_of_another_unpacks();
     a_long_path_unpacks();
 }
 
@@ -2693,6 +2696,18 @@ fn a_whiteout_beneath_a_replaced_link_unpacks() {
     let want = want.map(|(path, node)| (PathBuf::from(path), node));
     assert_eq!(tree, Tree::from(want));
     assert_eq!(run(&spec).expect("the target's own files"), Ok(3));
+}
+
+// An opaque marker in `a`, and the marker that deletes a file of that name. Both make `a`, which `run` checks.
+fn a_whiteout_of_the_name_of_another_unpacks() {
+    let marker = |to| Extra {
+        what: 8,
+        at: 0,
+        to,
+        how: 0,
+    };
+    let spec = only(vec![marker(3 << 2), marker(15 << 2)]);
+    assert_eq!(run(&spec).expect("the target's own files"), Ok(0));
 }
 
 // Without this, an `unpack` that refuses every PAX header with a newline in a value could pass a short

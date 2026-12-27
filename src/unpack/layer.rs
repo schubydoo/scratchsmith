@@ -168,7 +168,8 @@ pub(super) struct Applied {
     aufs_files: HashSet<DirId>,
     // Whether an entry landed in an AUFS directory (see `AUFS_DIRS`).
     aufs_dirs: bool,
-    // The directories that whiteouts alone make, also those that another one deletes, against MAX_MARKER_DIRS, and whether a layer passed it.
+    // The directories that whiteouts alone make, also those that another one deletes, against
+    // MAX_MARKER_DIRS, and whether a layer passed it.
     marker_dirs: u64,
     marker_dirs_lost: bool,
     // The first such directory that the file system cannot hold, as a message shows it.

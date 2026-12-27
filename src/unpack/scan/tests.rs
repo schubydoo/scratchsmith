@@ -1197,6 +1197,26 @@ fn a_marker_deletes_a_directory_that_only_other_markers_make() {
             &["n/.wh..wh..opq", "n/.wh..opq/.wh.q"],
             &["d/", "d/f", "low", "n/", "n/.wh..opq/"],
         ),
+        // The path of another marker is no such directory either.
+        (&["n/.wh.-x", "n/.wh..wh.-x"], &["d/", "d/f", "low", "n/"]),
+        (
+            &["n/.wh.-x", "n/.wh.-x", "n/.wh..wh.-x"],
+            &["d/", "d/f", "low", "n/"],
+        ),
+        (
+            &["n/.wh..wh..opq", "n/.wh..wh..wh..opq"],
+            &["d/", "d/f", "low", "n/"],
+        ),
+        (&["low/.wh.-x", "low/.wh..wh.-x"], &["d/", "d/f", "low/"]),
+        (
+            &["n/a/.wh.-x", "n/a/.wh..wh.-x", "n/.wh.z"],
+            &["d/", "d/f", "low", "n/", "n/a/"],
+        ),
+        // A directory can have the name of a marker, with another marker of that path beside it.
+        (
+            &["n/.wh.x", "n/.wh.x", "n/.wh.x/k/.wh.q", "n/.wh..wh.x"],
+            &["d/", "d/f", "low", "n/"],
+        ),
     ] {
         let mut markers: Vec<String> = markers.iter().map(ToString::to_string).collect();
         for _ in 0..2 {
@@ -1259,6 +1279,13 @@ fn the_directory_of_a_marker_counts_and_drops_the_record_of_a_file() {
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
     assert!(applied.setid.is_empty());
     assert_eq!(tree_of(tmp.path()), ["n/", "n/a/", "n/b/", "n/b/f", "s/"]);
+
+    // One that another marker deletes counts too, but is not made.
+    let layer = layer_of(&["n/.wh.m", "n/m/k/.wh.q"].map(String::from));
+    let scan = scan_layer(Cursor::new(&layer)).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = read_paths_two_ways(tmp.path(), &scan, &scan.markers).unwrap();
+    assert_eq!((plan.marker_dirs_new, plan.marker_dirs.len()), (3, 1));
 }
 
 // 101 whiteouts, each beneath 1,000 directories of its own. 2.7.6 unpacked such an image.

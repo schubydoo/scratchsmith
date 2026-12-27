@@ -787,8 +787,10 @@ fn in_deleted_dir(markers: &[PathBuf], by_path: &[usize]) -> Vec<bool> {
         let target = marker.with_file_name(OsStr::from_bytes(name));
         let mut inside = Beneath::new(by_path, |at| markers[*at].as_os_str().as_bytes());
         inside.enter(target.as_os_str().as_bytes());
-        if let Some(&first) = inside.first() {
-            beneath[first] = inside.len().max(beneath[first]);
+        // A marker can have the path of the target itself, as `.wh.x` has for `.wh..wh.x`. Its directory
+        // is the one above.
+        if let [first, ..] = inside.below() {
+            beneath[*first] = inside.below().len().max(beneath[*first]);
         }
     }
     // Two such directories lie apart, or one holds the other.
