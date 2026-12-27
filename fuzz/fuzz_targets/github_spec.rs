@@ -5,10 +5,10 @@ use scratchsmith::fetch::github::{parse_release_spec, release_url, NamedIn, Opti
 const HASH: &str = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b";
 
 // Fuzz the checks of what the user names for `pack github`, on the command line or in the
-// `[fetch]` table of a config file: the source spec, the release file, the program in it and the
-// hash. NULs split the input into these four. An accepted spec becomes the address that the GitHub
-// token is sent to, the image labels and lines of the report, so its parts must stay where they
-// belong.
+// `[fetch]` table of a config file: the source spec, the release file, the program in it, the hash,
+// and the pattern for its signer with the bundle. NULs split the input into these six. An accepted
+// spec becomes the address that the GitHub token is sent to, the image labels and lines of the
+// report, so its parts must stay where they belong.
 fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);
     let mut parts = text.split('\0');
@@ -19,10 +19,16 @@ fuzz_target!(|data: &[u8]| {
     let member = parts.next().filter(|member| !member.is_empty());
     // An empty hash is a good one: 64 hex digits are hard to find, and end every other check.
     let sha256 = parts.next().filter(|hash| !hash.is_empty()).unwrap_or(HASH);
+    let pattern = parts.next().filter(|pattern| !pattern.is_empty());
+    let bundle = parts.next().unwrap_or("tool.sigstore.json");
     let options = Options {
         asset: Some(asset.to_string()),
         member: member.map(Into::into),
         sha256: Some(sha256.to_string()),
+        certificate_identity_regexp: pattern.map(Into::into),
+        certificate_oidc_issuer: pattern.map(|_| "https://issuer.example".into()),
+        bundle: pattern.map(|_| bundle.to_string()),
+        ..Options::default()
     };
     // The longer messages, which name the keys of `[fetch]` too.
     match Request::new(spec, options, NamedIn::Config) {
@@ -30,6 +36,10 @@ fuzz_target!(|data: &[u8]| {
             assert!(parse_release_spec(spec).is_ok(), "{spec:?}");
             let hex = sha256.strip_prefix("sha256:").unwrap_or(sha256);
             assert!(hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+            if let Some(pattern) = pattern {
+                assert!(pattern.starts_with('^'), "{pattern:?}");
+                assert_plain_name(bundle);
+            }
             let archive = [".tar.gz", ".tgz"].iter().any(|end| asset.ends_with(end));
             match member {
                 Some(member) => {

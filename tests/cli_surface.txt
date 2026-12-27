@@ -31,6 +31,10 @@
   --add-binary  value=true  multiple=true  required=false
   --add-file  value=true  multiple=true  required=false
   --asset  value=true  multiple=false  required=false
+  --asset-bundle  value=true  multiple=false  required=false
+  --asset-certificate-identity  value=true  multiple=false  required=false
+  --asset-certificate-identity-regexp  value=true  multiple=false  required=false
+  --asset-certificate-oidc-issuer  value=true  multiple=false  required=false
   --asset-member  value=true  multiple=false  required=false
   <binary>  value=true  multiple=false  required=false
   --ca-certs  value=false  multiple=false  required=false
