@@ -12,7 +12,7 @@ Renovate bumps the version through the ``# renovate:`` annotation, but it cannot
 the ``github-releases`` datasource exposes the git-tag commit, not the asset's file hash.
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
 script reads that digest and compares it with the pin. For zig it reads ``ZIG_INDEX``, because
-zig's releases are not on GitHub.
+the zig tarballs are not GitHub release assets.
 
 The comment after a hash (``# for 1.2.3``) names the version that the hash was taken for. It tells
 a version bump from a hash that is wrong for its own version: if the pinned version is still that
@@ -199,7 +199,7 @@ def zig_release(index: dict, version: str) -> dict:
     assets = [
         {
             "name": f["tarball"].rsplit("/", 1)[-1],
-            "digest": f"sha256:{f.get('shasum')}",
+            "digest": f"sha256:{f['shasum']}" if f.get("shasum") else None,
             "updated_at": entry.get("date"),
         }
         for f in files
@@ -240,7 +240,7 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
         return (
             "error",
             f"no sha256 is published for {asset_name}; set the *_SHA256 by hand "
-            "from the release's checksums file",
+            "from the project's own checksums",
             current,
         )
     published = digest.removeprefix("sha256:")
@@ -277,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     fixes: list[tuple[WorkflowPin, str]] = []
     for pin in PINS:
         status, detail, current = resolve(pin, root)
-        where = f"{pin.path} ({pin.owner}/{pin.repo})"
+        where = f"{pin.path} ({pin.owner}/{pin.repo}, {pin.sha_re.pattern.split(':')[0]})"
         if status == "ok":
             print(f"OK   {where}: sha256 matches the published digest")
         elif status == "error":

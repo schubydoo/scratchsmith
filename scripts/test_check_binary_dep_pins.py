@@ -96,14 +96,29 @@ class Check(unittest.TestCase):
         self.assertEqual(release["assets"], [expected])
         fixed = self.check(pinned("1.1", A, "1.0"), "--fix", assets=release["assets"])
         self.assertEqual(fixed[::2], (0, pinned("1.1", B, "1.1")))
+        del file["shasum"]
+        self.assertIsNone(pins.zig_release(index, "1.1")["assets"][0]["digest"])
         with self.assertRaisesRegex(ValueError, "has no version 1.2"):
             pins.zig_release(index, "1.2")
 
+    def test_the_zig_index_is_read_without_the_github_token(self):
+        answer = io.BytesIO(b'{"1.1": {}}')
+        with (
+            mock.patch.dict(pins.os.environ, {"GITHUB_TOKEN": "t"}),
+            mock.patch.object(pins.urllib.request, "urlopen", return_value=answer) as get,
+        ):
+            self.assertEqual(pins.fetch_release("ziglang", "zig", "1.1"), {"assets": []})
+        # A bare URL, so no header goes with it.
+        get.assert_called_once_with(pins.ZIG_INDEX, timeout=30)
+
     def test_each_zig_pin_finds_its_own_hash(self):
-        action = pathlib.Path(pins.__file__).parent.parent / ".github/actions/install-zig/action.yml"
+        root = pathlib.Path(pins.__file__).parent.parent
         zig = [pin for pin in pins.PINS if pin.repo == "zig"]
         self.assertEqual([pin.path for pin in zig], [".github/actions/install-zig/action.yml"] * 2)
-        found = [pin.sha_re.findall(action.read_text()) for pin in zig]
+        names = [pin.asset("1.1") for pin in zig]
+        self.assertEqual(names, ["zig-x86_64-linux-1.1.tar.xz", "zig-aarch64-linux-1.1.tar.xz"])
+        self.assertIn("X86_64", zig[0].sha_re.pattern)
+        found = [pin.sha_re.findall((root / pin.path).read_text()) for pin in zig]
         self.assertEqual([len(f) for f in found], [1, 1])
         self.assertNotEqual(*found)
 
