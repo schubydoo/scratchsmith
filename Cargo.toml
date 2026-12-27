@@ -127,5 +127,5 @@ strip = true
 panic = "abort"
 codegen-units = 1
 # A wrong size or offset must stop the run, not go on into an image. With panic = "abort" that is
-# exit 134.
+# usually exit 134.
 overflow-checks = true

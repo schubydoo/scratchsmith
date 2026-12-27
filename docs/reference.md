@@ -217,8 +217,11 @@ container, the kernel drops that signal. There, scratchsmith exits `128` plus th
 
 A crash of scratchsmith's own, such as an abort by SIGABRT, is not such a run. It is not an exit code
 that the contract promises. From 2.8.0, a release binary also aborts if a calculation overflows an
-integer, so that it never goes on with a wrong number. A shell reports the abort as `134`. It is a bug
-in scratchsmith, so please [report it](https://github.com/schubydoo/scratchsmith/issues).
+integer, so that it does not go on with the wrapped number. A shell reports the abort as `134`. In a
+container where scratchsmith is the main process, the code can be another one, such as `139`. An overflow
+is a bug in scratchsmith, so please [report it](https://github.com/schubydoo/scratchsmith/issues), or
+[privately](https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md) if a file that you do not trust
+causes it.
 
 [How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
 says what the running tool gets.
