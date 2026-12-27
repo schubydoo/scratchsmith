@@ -966,8 +966,8 @@ fn said_no(stdout: &str, stderr: &str, args: &[&str]) -> bool {
 }
 
 // One key for each spelling of a path that dpkg can print, for `said_no`: a row has one `/` at the
-// start, however many were asked (`--add-file //etc/x` keeps both), and up to 1.17 the sentence has
-// no `/` or `/.` at the end. A path with a line break counts by its first line. Not `lines`, which
+// start, however many were asked (the callers ask canonical paths, with one), and up to 1.17 the
+// sentence has no `/` or `/.` at the end. A path with a line break counts by its first line. Not `lines`, which
 // cuts a `\r` that is part of the name.
 fn path_key(name: &str) -> &str {
     let mut name = name.split('\n').next().unwrap_or_default();
