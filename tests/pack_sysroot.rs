@@ -4280,11 +4280,15 @@ fn init_adds_nothing_over_the_files_of_the_image() {
     let own_only = ["--add-file", &add_own];
     root.adds_nothing("dynamic", "app/dynamic", &own_only, "");
     for (name, at, why) in [
-        ("library", own.as_str(), "another file named libown.so.1"),
+        (
+            "library",
+            own.as_str(),
+            "another file or folder named libown.so.1",
+        ),
         (
             "elsewhere",
             "/srv/libown.so",
-            "another file named libown.so",
+            "another file or folder named libown.so",
         ),
         ("loader", loader, "the path of one of its files"),
         ("blocked", &loader_dir, "is not a directory in the image"),
@@ -4320,6 +4324,18 @@ fn init_adds_nothing_over_the_files_of_the_image() {
         "app/prog",
         &real,
         "where the loader does not look for it",
+    );
+
+    // It has the user's copy of `libown.so.1`, but another file where the loader looks.
+    let (copy, beside) = (
+        format!("{}:/srv/a", root.at(own)),
+        over("/opt/own/libown.so"),
+    );
+    root.adds_nothing(
+        "beside",
+        "app/prog",
+        &["--add-file", &copy, "--add-file", &beside],
+        "another file or folder named libown.so",
     );
 
     // The image keeps a cache of the user. A tini without a RUNPATH needs it for this directory.
@@ -4395,7 +4411,7 @@ fn beside_links(root: &TiniRoot, own: &str, kinds: usize) {
         dirs.push(chain(at, &libc_dir));
         copied.extend(host.iter().map(|to| one(at, to)));
     }
-    // No `/srv` in the image, so these paths lead to what is in `/alt` only once tini's files made it.
+    // No `/srv` in the image, so these paths lead to what is in `/alt` only once tini's files made `/srv`.
     // An empty target stands for a text file.
     for file in [&loader[..], libc, own] {
         let name = file.rsplit('/').next().unwrap();
@@ -4446,7 +4462,7 @@ fn beside_links(root: &TiniRoot, own: &str, kinds: usize) {
                     "is not a directory in the image",
                 ];
                 if has_text {
-                    expected = ["something else at", "another file named"];
+                    expected = ["something else at", "another file or folder named"];
                 }
                 let is_expected = expected.iter().any(|text| why.contains(text));
                 assert!(kind != 0 || is_expected, "{links:?}: {why}");
@@ -4461,6 +4477,73 @@ fn beside_links(root: &TiniRoot, own: &str, kinds: usize) {
             assert_eq!(run.status.code(), Some(7), "{links:?}: {}", text(&run));
         }
     }
+}
+
+// TASK-706. The kernel and the loader open `/x/../lib64/ld.so` as it is written, so what `/x` is in the
+// image counts. The same for a RUNPATH and for a needed path.
+#[test]
+fn init_checks_the_paths_of_tini_as_they_are_written() {
+    let Some(root) = TiniRoot::new() else {
+        return;
+    };
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let [loader, ..] = &root.libs;
+    std::fs::create_dir(root.at("x")).unwrap();
+    let link = root.base.join("link");
+    std::os::unix::fs::symlink("/alt/deep", &link).unwrap();
+    let to_alt = format!("{}:/x", link.display());
+    let to_alt = ["--symlinks", "preserve", "--add-file", &to_alt];
+    let a_dir = format!("{}:/x/note", root.source("note", "of the user"));
+    let a_dir = ["--add-file", &a_dir];
+    let other = |at: &str| format!("{}:/alt{at}", root.at("app/prog"));
+    let (other_loader, other_own) = (other(loader), other("/opt/own/libown.so"));
+    let beside = |other| [&to_alt[..], &["--add-file", other]].concat();
+    let (other_loader, other_own) = (beside(&other_loader), beside(&other_own));
+
+    let starts = |name: &str, prog: &str, args: &[&str]| {
+        let (staged, _, warning) = root.rootfs(name, prog, &[&["--init"], args].concat());
+        assert_eq!(warning, "", "{name}");
+        std::fs::create_dir_all(staged.join("proc")).unwrap();
+        let mut run = in_rootfs(&staged, Path::new("/tini"));
+        let run = run.args(["--", &format!("/{prog}")]).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "{name}: {}", text(&run));
+    };
+    let runpath = "-Wl,--enable-new-dtags,-rpath,/opt/own";
+    let raw = format!("-Wl,--dynamic-linker=/x/..{loader}");
+    root.tini("cc", &[runpath, &raw]);
+    starts("loader", "app/prog", &[]);
+    starts("loader-link", "app/prog", &to_alt);
+    let why = format!("something else at /x/..{loader}");
+    root.adds_nothing("loader-other", "app/prog", &other_loader, &why);
+    // The image has the loader before: that of the program, or a copy of the user.
+    let main = root.source("raw.c", "int main(void){return 7;}");
+    cc(&[&raw, "-o", &root.at("app/raw"), &main]);
+    starts("held", "app/raw", &[]);
+    let copy = format!("{}:{loader}", root.at(loader));
+    let copy = ["--add-file", &copy];
+    starts("copy", "app/prog", &[&copy[..], &a_dir].concat());
+    let both = [&copy[..], &other_loader].concat();
+    root.adds_nothing("copy-other", "app/prog", &both, "something else at");
+
+    root.tini("cc", &["-Wl,--enable-new-dtags,-rpath,/x/../opt/own"]);
+    starts("runpath", "app/prog", &a_dir);
+    let named = "another file or folder named libown.so";
+    root.adds_nothing("runpath-other", "app/prog", &other_own, named);
+    // The cache lists the directory too.
+    starts("runpath-none", "app/prog", &[]);
+    starts("runpath-link", "app/prog", &to_alt);
+
+    root.own_library(&["-Wl,-soname,/x/../opt/own/libown.so"]);
+    root.tini("cc", &[]);
+    // The library that ships has a plain soname. `pack` refuses the other one.
+    root.own_library(&[]);
+    starts("needed", "app/prog", &a_dir);
+    let why = "The loader opens it as /x/../opt/own/libown.so";
+    root.adds_nothing("needed-none", "app/prog", &[], why);
+    root.adds_nothing("needed-link", "app/prog", &to_alt, why);
+    root.adds_nothing("needed-other", "app/prog", &other_own, named);
 }
 
 // TASK-706. A bit of a source that the staged library lacks is named, as for the libraries of the
@@ -4532,7 +4615,7 @@ fn init_warns_of_a_dynamic_tini_that_it_cannot_complete() {
         "second-taken",
         "app/prog",
         &other,
-        "file named libsecond.so",
+        "file or folder named libsecond.so",
     );
 
     root.tini("cc", &["-Wl,-rpath,/opt/own"]);
@@ -4575,8 +4658,13 @@ fn init_adds_what_a_musl_tini_loads() {
         "hidden",
         "app/prog",
         &hidden,
-        "does not search the directory of",
+        "in the directories that it searches",
     );
+
+    // The image has the library, but not where musl looks.
+    let copy = format!("{}:/srv/a", root.at("opt/own/libown.so.1"));
+    let why = "in the directories that it searches";
+    root.adds_nothing("elsewhere", "app/prog", &["--add-file", &copy], why);
 
     // The loader answers to musl's names for libc, and the image has it only because of tini.
     let run = root.pack(

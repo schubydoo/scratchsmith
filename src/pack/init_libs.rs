@@ -8,14 +8,15 @@ use super::glibc::symbol_version_warnings;
 use super::output::shown_temp_dir;
 use super::unfound::cache_error;
 use super::{
-    check_lib_policy, library_names, library_warnings, loader_warning, object_of, relative_needs,
-    token_needs, token_warnings, workdir_warnings, LibPolicy, Loads, PackOptions,
+    check_lib_policy, library_names, library_warnings, object_of, relative_needs, token_needs,
+    token_warnings, workdir_warnings, LibPolicy, Loads, PackOptions,
 };
 use crate::display::{escape_if_line_breaking, printable};
 use crate::resolver::{self, ElfInfo, Resolution, ResolvedLib, StartFile};
 use crate::stager::{self, SizeEntry};
 use anyhow::{bail, Context, Result};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 const TINI: &str = "/tini";
@@ -90,7 +91,9 @@ fn add(
             config.extend(search.path_files().map(|(file, _)| file));
         }
         *before = Some(stager::entries_of(dest)?);
-        stager::stage_absent(work.path(), dest, &config)?;
+        let interp = absent.interpreter.as_ref();
+        let interp = interp.map(|loader| loader.image_path.as_path());
+        stager::stage_absent(work.path(), dest, interp, &config)?;
     }
     check_starts(dest, opts, &tini, &walk)?;
     crate::verbose::line(|| {
@@ -136,33 +139,34 @@ fn resolve_tini(
     Ok((tini, walk))
 }
 
-// The part of `walk` that the image lacks. An error if the image has another file with the name of a
-// library: that one stays, and a second one could change what a program loads.
+// The part of `walk` that the image lacks. An error if the image has something else with the name of a
+// library: that stays, and tini or a program could load it in place of the right one.
 fn absent_from(
     dest: &Path,
     walk: &Resolution,
     bundled: &[(PathBuf, PathBuf)],
 ) -> Result<Resolution> {
     let mut absent = walk.clone();
+    // Whether the image opens a copy of `real` at `at`.
+    let is_copy = |at: &Path, real: &Path| {
+        let opened = stager::opened_file(dest, at);
+        let mut copies = bundled.iter().filter(|(source, _)| source == real);
+        opened.is_some() && copies.any(|(_, copy)| stager::opened_file(dest, copy) == opened)
+    };
     let loader = walk.interpreter.as_ref();
-    let has_loader = loader.is_some_and(|loader| {
-        let mut files = bundled.iter();
-        files.any(|(real, at)| *real == loader.source && *at == loader.image_path)
-    });
-    if has_loader {
+    if loader.is_some_and(|loader| is_copy(&loader.image_path, &loader.source)) {
         absent.interpreter = None;
     }
-    let mut names = HashSet::new();
+    let mut entries: HashMap<_, Vec<_>> = HashMap::new();
     for entry in crate::walk(dest) {
         let entry = entry.map_err(crate::walk_error)?;
-        if !entry.file_type().is_dir() {
-            names.insert(entry.file_name().to_os_string());
-        }
+        let at = Path::new("/").join(entry.path().strip_prefix(dest)?);
+        let name = entry.file_name().to_os_string();
+        entries.entry(name).or_default().push(at);
     }
     let mut libs = Vec::new();
     for lib in std::mem::take(&mut absent.libs) {
-        let is_there = bundled.iter().any(|(real, _)| *real == lib.path);
-        if is_there || is_loader(walk, &lib) {
+        if is_loader(walk, &lib) {
             continue;
         }
         let own = object_of(walk, &lib.path).and_then(|object| object.info.soname.as_deref());
@@ -171,18 +175,19 @@ fn absent_from(
         let edges = walk.edges.iter();
         let edges = edges.filter(|edge| edge.to.as_ref() == Some(&lib.path));
         let asked = edges.filter_map(|edge| Path::new(&edge.soname).file_name());
-        if let Some(name) = known
-            .into_iter()
-            .flatten()
-            .chain(asked)
-            .find(|name| names.contains(*name))
-        {
+        let is_other = |name: &&OsStr| {
+            let mut found = entries.get(*name).into_iter().flatten();
+            found.any(|at| !is_copy(at, &lib.path))
+        };
+        if let Some(name) = known.into_iter().flatten().chain(asked).find(is_other) {
             bail!(
-                "the image has another file named {}",
+                "the image has another file or folder named {}",
                 printable(Path::new(name))
             );
         }
-        libs.push(lib);
+        if !bundled.iter().any(|(real, _)| *real == lib.path) {
+            libs.push(lib);
+        }
     }
     let is_absent = |to: &Path| libs.iter().any(|lib| lib.path == to);
     absent
@@ -205,11 +210,13 @@ fn check_starts(
     if walk.musl.is_some() {
         // `Loads` is not for this: `pack` takes no musl program from a root.
         let dirs = resolver::musl_image_dirs(dest, info);
-        let is_found = |at: &Path| at.parent().is_some_and(|dir| dirs.iter().any(|d| d == dir));
-        let mut libs = walk.libs.iter().filter(|lib| !is_loader(walk, lib));
-        if let Some(lib) = libs.find(|lib| !is_found(&walk.image_path(&lib.path))) {
-            let at = printable(&lib.path);
-            bail!("musl's loader does not search the directory of {at}");
+        let is_found = |name: &str| dirs.iter().any(|d| stager::opens_file(dest, &d.join(name)));
+        for lib in walk.libs.iter().filter(|lib| !is_loader(walk, lib)) {
+            let mut edges = walk.edges.iter();
+            if edges.any(|edge| edge.to.as_ref() == Some(&lib.path) && !is_found(&edge.soname)) {
+                let at = printable(&lib.path);
+                bail!("musl's loader does not find {at} in the directories that it searches");
+            }
         }
     } else {
         if let Some(why) = cache_error(dest) {
@@ -223,11 +230,21 @@ fn check_starts(
     let tokens = token_warnings(&token_needs(walk), dest, workdir);
     unfound.extend(tokens.into_iter().map(|(why, _)| why));
     unfound.extend(workdir_warnings(&relative_needs(walk), dest, workdir));
-    unfound.extend(loader_warning(info.interpreter.as_deref(), dest, workdir));
+    unfound.extend(kernel_warning(info.interpreter.as_deref(), dest, workdir));
     match unfound.first() {
         Some(why) => bail!("{why}"),
         None => Ok(()),
     }
+}
+
+// A warning if the kernel, which opens a relative PT_INTERP from the working directory, does not get the
+// loader that the image has at `interp`.
+fn kernel_warning(interp: Option<&str>, dest: &Path, workdir: Option<&str>) -> Option<String> {
+    let interp = interp?;
+    let at = Path::new("/").join(workdir.unwrap_or("/")).join(interp);
+    let opened = stager::opened_file(dest, &at);
+    let is_loader = opened.is_some() && opened == stager::opened_file(dest, Path::new(interp));
+    (!is_loader).then(|| format!("{} does not lead to its loader", printable(&at)))
 }
 
 // Whether `lib` is the loader, found again by a name that libc needs. The loader answers to that name.
@@ -255,4 +272,29 @@ fn sources(resolution: &Resolution) -> impl Iterator<Item = (PathBuf, PathBuf)> 
     let loader = loader.map(|i| (i.source.clone(), i.image_path.clone()));
     let libs = resolution.libs.iter();
     loader.chain(libs.map(|lib| (lib.path.clone(), resolution.image_path(&lib.path))))
+}
+
+#[cfg(test)]
+// The fixtures need no owner-only dir.
+#[allow(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_loader_path_must_lead_to_the_loader_from_the_working_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["lib", "app/lib"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            std::fs::write(tmp.path().join(dir).join("ld.so"), dir).unwrap();
+        }
+        let warning = |interp, workdir| kernel_warning(Some(interp), tmp.path(), workdir);
+        for (interp, workdir) in [("lib/ld.so", None), ("/lib/ld.so", Some("/app"))] {
+            assert_eq!(warning(interp, workdir), None);
+        }
+        // Another file, and none.
+        for (workdir, at) in [("/app", "/app/lib/ld.so"), ("/srv", "/srv/lib/ld.so")] {
+            let want = format!("{at} does not lead to its loader");
+            assert_eq!(warning("lib/ld.so", Some(workdir)), Some(want));
+        }
+    }
 }

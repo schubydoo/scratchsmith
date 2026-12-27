@@ -2106,9 +2106,14 @@ pub(crate) fn entries_of(dest: &Path) -> Result<HashSet<PathBuf>> {
 
 /// Put each file and link of the tree `from` in the tree `dest`, and replace nothing. This makes the
 /// missing directories on the way, which can change where a link of the user leads. So it checks the
-/// result: each path must lead to the file that this put there, or it is an error. Only a file that
-/// `config` names can be in the image already.
-pub(crate) fn stage_absent(from: &Path, dest: &Path, config: &[&Path]) -> Result<()> {
+/// result. Each path but those of `config` must then lead to the file that this put there. A file of
+/// `config` that is there stays. The kernel opens the loader at `interp`, which can have a `..`.
+pub(crate) fn stage_absent(
+    from: &Path,
+    dest: &Path,
+    interp: Option<&Path>,
+    config: &[&Path],
+) -> Result<()> {
     let (mut added, mut links) = (BTreeMap::new(), Vec::new());
     // Sorted, so an error names the same path each time.
     for entry in crate::walk(from).sort_by_file_name() {
@@ -2134,10 +2139,13 @@ pub(crate) fn stage_absent(from: &Path, dest: &Path, config: &[&Path]) -> Result
             added.insert(image, is_free.then_some(at));
         }
     }
+    links.extend(interp.map(Path::to_path_buf));
     // After each file that one can lead to. A directory of `dest` can be a link, so the value is new.
     for image in links {
         let real = end_of_links(from, &image).context("a staged link leads nowhere")?;
         let real = Path::new("/").join(real.strip_prefix(from)?);
+        // With its directories there, a `..` shows what the image has at it.
+        staged_path(dest, &image, true)?;
         link_found_path(dest, &image, &real)?;
         let at = added.get(&real).cloned().flatten();
         added.insert(image, at);
