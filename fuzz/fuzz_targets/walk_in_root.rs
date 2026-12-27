@@ -3,7 +3,7 @@
 // mode. The allow also covers escape_debug, which no fuzz target calls.
 #![allow(clippy::disallowed_methods)]
 //! Differential fuzz of the walk that stands in for openat2 under `--sysroot`
-//! (`resolver::walk_in_root`, for a kernel without openat2 or with it blocked). A crafted root
+//! (`resolver::root::walk_in_root`, for a kernel without openat2 or with it blocked). A crafted root
 //! of directories, files and links must open the same file both ways, or fail with the same
 //! errno. Links may point at the host tree beside the root, so a walk that leaves the root
 //! opens a host file the kernel does not. The 40-link limit is left to the unit test
