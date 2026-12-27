@@ -657,10 +657,12 @@ pub(super) fn read_paths_two_ways<'a>(
     let mut refused: Option<(usize, anyhow::Error)> = None;
     let mut honored = vec![false; markers.len()];
     let mut marker_dirs: Vec<MarkerDir> = Vec::new();
+    // The marker of each of them.
+    let mut made_for = Vec::new();
     let (mut marker_dirs_new, mut shared_dirs_new) = (0, 0);
     let opaque = opaque_dirs(markers);
     let mut differs = runtimes_differ(scan, markers, &opaque);
-    for at in by_path {
+    for &at in &by_path {
         if refused.as_ref().is_none_or(|(first, _)| at < *first) {
             let before = scan.entries_before[at];
             let last = marker_dirs.last().map_or(Path::new(""), |last| last.dir);
@@ -682,11 +684,17 @@ pub(super) fn read_paths_two_ways<'a>(
             shared_dirs_new += new.shared;
             if last != new.dir {
                 marker_dirs.push(new);
+                made_for.push(at);
             }
         }
     }
     if let Some((_, err)) = refused {
         return Err(err);
+    }
+    if !marker_dirs.is_empty() {
+        let deleted = in_deleted_dir(markers, &by_path);
+        let mut made_for = made_for.into_iter();
+        marker_dirs.retain(|_| made_for.next().is_none_or(|at| !deleted[at]));
     }
     let sure_to_make = entries_two_ways(&scan.entries, &mut lower)?;
     let honored = markers.iter().zip(honored);
@@ -711,8 +719,9 @@ pub(super) struct LayerPlan<'a> {
     pub(super) sure_to_make: u64,
     // The markers that can delete something, in the order of the tar.
     pub(super) honored: Vec<&'a Path>,
+    // Without those that another marker deletes.
     pub(super) marker_dirs: Vec<MarkerDir<'a>>,
-    // How many directories only `marker_dirs` make, each counted once.
+    // How many directories only markers make, each counted once, also one that another marker deletes.
     pub(super) marker_dirs_new: u64,
     // How many they make that entries of the layer lie in, but that have no entry of their own, each
     // counted once. The entries then find them, so do not count them.
@@ -764,6 +773,33 @@ impl MarkerDir<'_> {
         (self.file == Some(self.from) && is_opaque(&markers[at]))
             .then(|| format!("the opaque whiteout {marker} lies beneath a file of a lower layer"))
     }
+}
+
+// Whether each marker lies in a directory that another marker of the layer deletes, or beneath it. unpack
+// does not make its directory, wherever the two stand in the tar: overlay storage shows none, or cannot load
+// the layer (TASK-1081). The other marker makes the directory above, if that is absent. `by_path` has the places of the markers,
+// sorted by path.
+fn in_deleted_dir(markers: &[PathBuf], by_path: &[usize]) -> Vec<bool> {
+    // For the first marker beneath a deleted directory, how many lie there.
+    let mut beneath = vec![0; markers.len()];
+    for marker in markers.iter().filter(|marker| !is_opaque(marker)) {
+        let Ok(name) = named_by(marker) else { continue };
+        let target = marker.with_file_name(OsStr::from_bytes(name));
+        let mut inside = Beneath::new(by_path, |at| markers[*at].as_os_str().as_bytes());
+        inside.enter(target.as_os_str().as_bytes());
+        if let Some(&first) = inside.first() {
+            beneath[first] = inside.len().max(beneath[first]);
+        }
+    }
+    // Two such directories lie apart, or one holds the other.
+    let mut left = 0_usize;
+    let mut deleted = vec![false; markers.len()];
+    for &at in by_path {
+        left = left.max(beneath[at]);
+        deleted[at] = left > 0;
+        left = left.saturating_sub(1);
+    }
+    deleted
 }
 
 // The directory of each opaque marker, with the place of that marker, sorted. The last marker of a

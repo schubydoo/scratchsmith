@@ -114,6 +114,14 @@ impl<'a, T, F: Fn(&T) -> &'a [u8]> Beneath<'a, T, F> {
         ((self.path)(first).len() == self.end).then_some(first)
     }
 
+    pub(super) fn first(&self) -> Option<&'a T> {
+        self.inside.first()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.inside.len()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.inside.is_empty()
     }

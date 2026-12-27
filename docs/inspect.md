@@ -618,8 +618,8 @@ These cases are fine or need care:
   [lacks an entry](security-changes.md#a-whiteout-or-entry-that-runtimes-place-differently), or if any
   entry of the layer lies beneath a file or link of the layer itself.
 - A whiteout whose directory the image lacks makes that directory, up to
-  [the limit](#the-limits-of-unpack). If a lower layer has a file there, the directory replaces it. Both
-  are as in overlay storage.
+  [the limit](#the-limits-of-unpack), unless another whiteout of the layer deletes it. If a lower layer has
+  a file there, the directory replaces it. All of this is as in overlay storage.
 - A directory over a lower directory, such as `var/` above `var/run`, merges with it and
   replaces nothing.
 - A symlink that the same layer adds is followed only while it leads through no symlink from a
