@@ -1669,8 +1669,8 @@ program, and fails if it does not accept them. If no copies are complete, the pa
 it needs to start, and the pack fails if a search for the library alone does not find all of that. A
 position-independent program without the flag <code>DF_1_PIE</code> counts as such a library too.</p>
 <p><code>--smoke</code> starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
-it. To check the library, run the image on a path that loads it.</p>
+that the library will not or cannot start, the smoke run passes with a deprecation warning, and 3.0
+fails it. To check the library, run the image on a path that loads it.</p>
 </details>
 <h2 id="add-a-library-loaded-with-dlopen">Add a library loaded with dlopen<a class="headerlink" href="#add-a-library-loaded-with-dlopen" title="Permanent link">&para;</a></h2>
 <p>Some programs open a library while they run, for example a plugin. The call for that is <code>dlopen</code>.

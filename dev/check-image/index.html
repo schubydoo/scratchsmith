@@ -2044,7 +2044,8 @@ another architecture runs under an emulator, as
   program that starts and exits 125 itself passes with no warning.</li>
 <li>The pack already warned that the binary, an <code>--add-binary</code> file or a staged library will not
   start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
-  name with a <code>$</code> token. The program can start, but that object will not.</li>
+  name with a <code>$</code> token. Since 2.8.0, a warning that a program cannot start because the image's loader
+  does not find a library counts too. The program can start, but that object will not.</li>
 </ul>
 <h2 id="check-the-hardening-of-a-binary">Check the hardening of a binary<a class="headerlink" href="#check-the-hardening-of-a-binary" title="Permanent link">&para;</a></h2>
 <p><code>lint</code> reports the ELF hardening of a binary. With <code>--fail-on</code>, it is a gate for CI:</p>
