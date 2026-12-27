@@ -581,7 +581,9 @@ docker stop test-registry
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
 - The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
   the files themselves. For `id` that is nothing on Debian. Read
-  [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate.
+  [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate. If the
+  host keeps an rpm database in `/usr/lib/sysimage/rpm`, as Fedora does, add `--packages report`, because
+  such a gate is [deprecated](deprecations.md#gate-without-package-records).
 - The push packs again and does not scan. To gate it, add `--scan-fail-on high`, the cache mount and
   `-e XDG_CACHE_HOME=/cache` there too.
 - `--network container:test-registry` makes `localhost` the registry's own. For a real registry, leave it

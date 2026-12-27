@@ -1268,7 +1268,7 @@ enum Goes<'a> {
 }
 
 // The end of a deprecation whose case fails the pack in 3.0.
-const WILL_FAIL: &str = "This is deprecated, and 3.0 will fail the pack";
+const WILL_FAIL: &str = "A pack that goes on like this is deprecated, and 3.0 will fail it";
 
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
 // added files, locales, the locale warning, the package lookup, the `--packages image`

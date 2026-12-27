@@ -5552,7 +5552,7 @@ fn with_no_view_a_dotdot_in_a_kept_link_fails_the_gate_of_a_project() {
         }
         // TASK-906: a pack that goes on names 3.0 once, and a gate that fails does not.
         let goes_on = code == 0 && at == deep;
-        let notice = "This is deprecated, and 3.0 will fail the pack";
+        let notice = "A pack that goes on like this is deprecated, and 3.0 will fail it";
         let mut lines = err.lines().filter(|line| line.contains(notice));
         let start = "warning: cannot make a tree for grype";
         assert_eq!(
@@ -7860,8 +7860,9 @@ fn check_blind_gate(dir: &std::path::Path, tools: &std::path::Path, extra: &[&st
         assert_eq!(named.len(), usize::from(warns), "{n} {why}: {stderr}");
         for line in named {
             let start = format!("{BLIND_GATE}{why}");
-            let end = ". This is deprecated, and 3.0 will fail the pack. Fix the cause, or set \
-                       --packages report to scan without them";
+            let end =
+                ". A pack that goes on like this is deprecated, and 3.0 will fail it. Fix the \
+                       cause, or set --packages report to scan without them";
             assert!(line.starts_with(&start) && line.ends_with(end), "{line}");
         }
     }

@@ -509,7 +509,8 @@ mod tests {
             let named: Vec<_> = err.lines().filter(|l| l.contains(LEFT_OUT)).collect();
             assert!(named.len() == 1 && named[0].starts_with(&start), "{err}");
             let notice =
-                "This is deprecated, and 3.0 will fail the pack. Give the owner read access";
+                "A pack that goes on like this is deprecated, and 3.0 will fail it. Give the \
+                 owner read access";
             assert!(named[0].contains(notice), "{err}");
         }
     }
