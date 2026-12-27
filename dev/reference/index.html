@@ -1674,7 +1674,9 @@ the same between releases. Four of its rules matter for a script:</p>
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix a wrong exit <code>0</code></a>
   (the run then exits <code>1</code>) or to
   <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">close a security hole</a>
-  (<code>1</code> or <code>2</code>). <code>pack go --cgo-confine</code> can also stop more in a minor release.
+  (<code>1</code> or <code>2</code>). <code>pack go --cgo-confine</code> can also stop more in a minor release. A bug fix can correct what
+  the image holds or what <code>pack</code> finds in it, and then a gate on it, such as <code>--max-size</code> or
+  <code>--scan-fail-on</code>, can give another result.
   <a href="../deprecations/#upgrade-within-2x">Upgrade within 2.x</a> lists the likely cases.</li>
 <li>A minor release can add a field to a report. Ignore a field that you do not know.</li>
 <li>A minor release can add a new value to a field that these pages mark as <strong>open to new values</strong>. There,
