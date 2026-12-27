@@ -777,8 +777,8 @@ impl MarkerDir<'_> {
 
 // Whether each marker lies in a directory that another marker of the layer deletes, or beneath it. unpack
 // does not make its directory, wherever the two stand in the tar: overlay storage shows none, or cannot load
-// the layer (TASK-1081). The other marker makes the directory above, if that is absent. `by_path` has the places of the markers,
-// sorted by path.
+// the layer (TASK-1081). The other marker makes the directory above, if that is absent. `by_path` has the
+// places of the markers, sorted by path.
 fn in_deleted_dir(markers: &[PathBuf], by_path: &[usize]) -> Vec<bool> {
     // For the first marker beneath a deleted directory, how many lie there.
     let mut beneath = vec![0; markers.len()];
