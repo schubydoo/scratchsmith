@@ -89,9 +89,9 @@ carries a character that breaks a line.
   `the_token_realm_must_be_https_except_on_loopback_for_a_local_registry` holds the cases.
 - `registry::redirected` and `follow`: a redirect to another origin drops the login. The only input
   is the status and the `Location`, which the `url` crate parses. `redirected` then compares the two
-  origins, and a unit test in `src/registry.rs` holds the cases with another scheme, host or port.
-  `follow` needs a server that answers. A unit test runs it against two mock servers, with a way back
-  to the first one.
+  origins, and a unit test in `src/registry/tests.rs` holds the cases with another scheme, host or
+  port. `follow` needs a server that answers. A unit test runs it against two mock servers, with a
+  way back to the first one.
 - `Openers::resolve_musl` in `src/pack/add_binary.rs`: `--sysroot` refuses a musl binary, so a target
   would need a musl loader on the host. `resolve_graph` covers the walk of an added musl library. For the
   same reason, no target reaches the musl half of the check in `src/pack/unfound.rs` for a second copy of

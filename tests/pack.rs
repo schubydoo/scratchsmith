@@ -3444,7 +3444,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
 
     // Push a per-arch image, then assemble it into an index. One child here: the full
     // pull -> assemble -> push path is what this exercises end-to-end; multi-child assembly
-    // is unit-tested in registry.rs (a second real arch needs cross-arch hardware).
+    // is unit-tested in registry/tests.rs (a second real arch needs cross-arch hardware).
     let child = &*format!("localhost:{port}/scratchsmith/idx:host");
     scratchsmith::pack::pack(
         bin,
