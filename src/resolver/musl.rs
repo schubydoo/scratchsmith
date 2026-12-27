@@ -1,6 +1,6 @@
 //! Emulate the musl loader's search (musl 1.2.5, `ldso/dynlink.c`). Chosen only when the
 //! binary's `PT_INTERP` is musl's loader, or for an `--add-binary` library beside such a binary
-//! (`MuslOpener`), so the glibc walk in `resolver.rs` runs as before.
+//! (`MuslOpener`), so the glibc walk in `glibc.rs` runs as before.
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
