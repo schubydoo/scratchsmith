@@ -1910,7 +1910,8 @@ has all of them.</p>
 </ul>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
-standard error, and exits with the same code as before. The table says what 3.0 does instead.</p>
+standard error, and exits with the same code as before. The table says what 3.0 does instead. The
+<code>--packages-confine</code> row is a changed default, which gives no warning.</p>
 <table>
 <thead>
 <tr>
@@ -2046,6 +2047,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>2.8.0</td>
 <td>The gate fails</td>
 <td>A build with that protection and without that symbol, or no such gate</td>
+</tr>
+<tr>
+<td><a id="packages-confine-default"></a><code>--sysroot</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>
+<td>Not warned, because <code>auto</code> only warns where the limit is not possible</td>
+<td>The default becomes <code>auto</code>, not <code>off</code>. A package tool that is a script can fail under it</td>
+<td><code>--packages-confine off</code> to keep the 2.x result, or <code>auto</code> to get the 3.0 result now</td>
 </tr>
 </tbody>
 </table>
