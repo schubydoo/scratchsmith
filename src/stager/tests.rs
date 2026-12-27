@@ -3620,8 +3620,8 @@ fn two_files_of_tini_at_one_path_are_an_error() {
         }
         std::os::unix::fs::symlink("b", dest.join("a")).unwrap();
         let before = entries_of(&dest).unwrap();
-        let err = stage_absent(&from, &dest, &before).unwrap_err().to_string();
-        assert!(err.contains("two of its files are at"), "{err}");
+        let err = stage_absent(&from, &dest, &[]).unwrap_err().to_string();
+        assert!(err.contains("something else at /b/x"), "{err}");
         remove_added(&dest, &before).unwrap();
         assert_eq!(entries_of(&dest).unwrap(), before);
     }

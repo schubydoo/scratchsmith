@@ -4142,7 +4142,7 @@ impl TiniRoot {
 
     // `init` has tini and nothing else that `without` lacks, and the warning gives the reason `why`.
     fn adds_nothing(&self, name: &str, prog: &str, args: &[&str], why: &str) {
-        let (without, ..) = self.rootfs(&format!("{name}-without"), prog, args);
+        let (without, before, _) = self.rootfs(&format!("{name}-without"), prog, args);
         let args = [&["--init"], args].concat();
         let (with, report, warning) = self.rootfs(name, prog, &args);
         let mut with = tree(&with);
@@ -4156,9 +4156,12 @@ impl TiniRoot {
             let said = said.unwrap_or_else(|| panic!("{name}: {warning}")).1;
             assert!(said.contains(why), "{name}: {said}");
         }
-        let entries = report["size"]["entries"].as_array().unwrap();
-        let names_own = entries.iter().any(|e| e["path"] == *self.libs[2]);
-        assert!(!names_own, "{name}: {entries:?}");
+        let paths = |report: &serde_json::Value| {
+            let entries = report["size"]["entries"].as_array().unwrap().iter();
+            let paths = entries.map(|e| e["path"].as_str().unwrap().to_string());
+            paths.filter(|path| path != "/tini").collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&report), paths(&before), "{name}");
     }
 }
 
@@ -4283,7 +4286,7 @@ fn init_adds_nothing_over_the_files_of_the_image() {
             "/srv/libown.so",
             "another file named libown.so",
         ),
-        ("loader", loader, "the path of its loader"),
+        ("loader", loader, "the path of one of its files"),
         ("blocked", &loader_dir, "is not a directory in the image"),
         ("late", "/opt/own", "/opt/own"),
     ] {
@@ -4392,6 +4395,15 @@ fn beside_links(root: &TiniRoot, own: &str, kinds: usize) {
         dirs.push(chain(at, &libc_dir));
         copied.extend(host.iter().map(|to| one(at, to)));
     }
+    // No `/srv` in the image, so these paths lead to what is in `/alt` only once tini's files made it.
+    // An empty target stands for a text file.
+    for file in [&loader[..], libc, own] {
+        let name = file.rsplit('/').next().unwrap();
+        for held in [format!("/alt/{name}"), format!("/alt/{name}/note")] {
+            let link = (dir(file), "/srv/../alt".to_string());
+            dirs.push(vec![link, (held, String::new())]);
+        }
+    }
     let config = ["/etc/ld.so.cache", "/etc/ld.so.conf"];
     for at in [&loader[..], libc, own].into_iter().chain(config) {
         for to in ["/srv/missing", own, at] {
@@ -4411,29 +4423,38 @@ fn beside_links(root: &TiniRoot, own: &str, kinds: usize) {
             let mut args = vec!["--symlinks".to_string(), mode.to_string()];
             for (j, (at, to)) in links.iter().enumerate() {
                 let link = root.base.join(format!("link{name}-{j}"));
-                std::os::unix::fs::symlink(to, &link).unwrap();
+                match to.as_str() {
+                    "" => std::fs::write(&link, "of the user").unwrap(),
+                    _ => std::os::unix::fs::symlink(to, &link).unwrap(),
+                }
                 args.extend(["--add-file".into(), format!("{}:{at}", link.display())]);
             }
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             let out = format!("out{name}");
             let with = [&["--init"], &args[..]].concat();
             let (staged, _, warning) = root.rootfs(&out, "app/prog", &with);
-            for (at, to) in links.iter().filter(|_| mode == "preserve") {
+            let has_text = links.iter().any(|(_, to)| to.is_empty());
+            let kept = links.iter().filter(|(_, to)| !to.is_empty());
+            for (at, to) in kept.filter(|_| mode == "preserve") {
                 let link = std::fs::read_link(staged.join(&at[1..]));
                 assert_eq!(link.unwrap(), Path::new(to), "{at}");
             }
             if let Some((_, why)) = warning.split_once("add them: ") {
-                // Only a loop or a file in the place of a directory keeps the files out.
-                let expected = [
+                // Else only a loop or a file in the place of a directory keeps the files out.
+                let mut expected = [
                     "too many levels of links",
                     "is not a directory in the image",
                 ];
+                if has_text {
+                    expected = ["something else at", "another file named"];
+                }
                 let is_expected = expected.iter().any(|text| why.contains(text));
                 assert!(kind != 0 || is_expected, "{links:?}: {why}");
                 root.adds_nothing(&format!("{out}-kept"), "app/prog", &args, why);
                 continue;
             }
             assert_eq!(warning, "");
+            assert!(!has_text, "{links:?}");
             std::fs::create_dir_all(staged.join("proc")).unwrap();
             let mut run = in_rootfs(&staged, Path::new("/tini"));
             let run = run.args(["--", "/app/prog"]).output().unwrap();

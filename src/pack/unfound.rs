@@ -1057,7 +1057,8 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Why the image's ld.so.cache cannot be read, if it has such a one. The warnings are silent then.
+/// Why the image's ld.so.cache cannot be read, or `None` if it can or there is none. The
+/// warnings are silent if it cannot.
 pub(super) fn cache_error(dest: &Path) -> Option<anyhow::Error> {
     match read_cache(dest) {
         Ok(bytes) => ldcache::index(&bytes?).err(),

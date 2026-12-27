@@ -65,7 +65,8 @@ pub(super) fn add_init_libs(
     }
 }
 
-// `before` gets the paths in `dest` before the first change. Returns what it added, with the names of an added loader. An error is the reason why tini does not start.
+// `before` gets the paths in `dest` before the first change. Returns what it added, with the names of
+// an added loader. An error is the reason why tini does not start.
 fn add(
     dest: &Path,
     opts: &PackOptions,
@@ -84,8 +85,12 @@ fn add(
         })?;
         let (strip, machine) = (packed.strip.as_deref(), tini.object.info.machine);
         sizes = stager::stage_without_program(&absent, machine, work.path(), dest, strip)?;
-        let before = before.insert(stager::entries_of(dest)?);
-        stager::stage_absent(work.path(), dest, before)?;
+        let mut config = vec![Path::new("/etc/ld.so.conf"), Path::new("/etc/ld.so.cache")];
+        if let Some(search) = &absent.musl {
+            config.extend(search.path_files().map(|(file, _)| file));
+        }
+        *before = Some(stager::entries_of(dest)?);
+        stager::stage_absent(work.path(), dest, &config)?;
     }
     check_starts(dest, opts, &tini, &walk)?;
     crate::verbose::line(|| {
@@ -131,17 +136,14 @@ fn resolve_tini(
     Ok((tini, walk))
 }
 
-// The part of `walk` that the image lacks. An error if the image has another file with the path of the
-// loader or the name of a library: that one stays, and a second one could change what a program loads.
+// The part of `walk` that the image lacks. An error if the image has another file with the name of a
+// library: that one stays, and a second one could change what a program loads.
 fn absent_from(
     dest: &Path,
     walk: &Resolution,
     bundled: &[(PathBuf, PathBuf)],
 ) -> Result<Resolution> {
     let mut absent = walk.clone();
-    let taken = |at: &Path| {
-        stager::staged_path(dest, at, false).is_ok_and(|p| p.exists() || p.is_symlink())
-    };
     let loader = walk.interpreter.as_ref();
     let has_loader = loader.is_some_and(|loader| {
         let mut files = bundled.iter();
@@ -149,9 +151,6 @@ fn absent_from(
     });
     if has_loader {
         absent.interpreter = None;
-    } else if let Some(loader) = loader.filter(|loader| taken(&loader.image_path)) {
-        let at = printable(&loader.image_path);
-        bail!("the image has another file or link at {at}, the path of its loader");
     }
     let mut names = HashSet::new();
     for entry in crate::walk(dest) {

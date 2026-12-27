@@ -6,7 +6,7 @@ use crate::display::printable;
 use crate::error::{tool_failed, ToolMissing};
 use crate::resolver::{DepEdge, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2104,12 +2104,14 @@ pub(crate) fn entries_of(dest: &Path) -> Result<HashSet<PathBuf>> {
     paths.collect()
 }
 
-/// Put each file and link of the tree `from` in the tree `dest`, which held `before`. What was at its
-/// path stays. A link of the user can lead anywhere in the image, so this makes the missing directories
-/// on the way, and the order of the files does not count. Two of them at one path is an error.
-pub(crate) fn stage_absent(from: &Path, dest: &Path, before: &HashSet<PathBuf>) -> Result<()> {
-    let mut links = Vec::new();
-    for entry in crate::walk(from) {
+/// Put each file and link of the tree `from` in the tree `dest`, and replace nothing. This makes the
+/// missing directories on the way, which can change where a link of the user leads. So it checks the
+/// result: each path must lead to the file that this put there, or it is an error. Only a file that
+/// `config` names can be in the image already.
+pub(crate) fn stage_absent(from: &Path, dest: &Path, config: &[&Path]) -> Result<()> {
+    let (mut added, mut links) = (BTreeMap::new(), Vec::new());
+    // Sorted, so an error names the same path each time.
+    for entry in crate::walk(from).sort_by_file_name() {
         let entry = entry.map_err(crate::walk_error)?;
         let kind = entry.file_type();
         if kind.is_dir() {
@@ -2121,25 +2123,29 @@ pub(crate) fn stage_absent(from: &Path, dest: &Path, before: &HashSet<PathBuf>) 
             continue;
         }
         let at = staged_path(dest, &image, true)?;
-        if before.contains(&at) {
-            continue;
+        let is_free = at.symlink_metadata().is_err();
+        if is_free {
+            copy_into(entry.path(), from, dest, &image)?;
+            // This copy has the cleared mode. The first one, in `from`, read the source.
+            let cleared = CLEARED.with_borrow(|modes| modes.get(entry.path()).copied());
+            note_cleared(&at, cleared.unwrap_or(0));
         }
-        if at.symlink_metadata().is_ok() {
-            bail!("two of its files are at {} in the image", printable(&image));
+        if !config.contains(&image.as_path()) {
+            added.insert(image, is_free.then_some(at));
         }
-        copy_into(entry.path(), from, dest, &image)?;
-        // This copy has the cleared mode. The first one, in `from`, read the source.
-        let cleared = CLEARED.with_borrow(|modes| modes.get(entry.path()).copied());
-        note_cleared(&at, cleared.unwrap_or(0));
     }
     // After each file that one can lead to. A directory of `dest` can be a link, so the value is new.
     for image in links {
         let real = end_of_links(from, &image).context("a staged link leads nowhere")?;
         let real = Path::new("/").join(real.strip_prefix(from)?);
         link_found_path(dest, &image, &real)?;
-        let at = staged_path(dest, &image, false)?;
-        if !before.contains(&at) && !same_file(&at, &staged_path(dest, &real, false)?) {
-            bail!("two of its files are at {} in the image", printable(&image));
+        let at = added.get(&real).cloned().flatten();
+        added.insert(image, at);
+    }
+    for (image, at) in added {
+        if at.is_none() || opened_file(dest, &image) != at {
+            let image = printable(&image);
+            bail!("the image has something else at {image}, the path of one of its files");
         }
     }
     Ok(())
