@@ -160,15 +160,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
   to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
-  can send the tool to another file. A link that leads nowhere is left out. The tool still runs as
-  your user, and reads the data of the database.
-- On Linux 6.7 or later with Landlock on, `dpkg-query`, `rpm` and `rpmdb` can write only in that private
-  directory, which is also their `TMPDIR`, and to `/dev/null`. They can still read every file that you
-  can, and they cannot connect over plain TCP. If your `rpm` is a script, it cannot use `sudo` or mount
-  anything here. The tools run without this limit, and the lookup gives the same packages:
-    - on an older kernel, or one without Landlock
-    - in a container that refuses it
-    - if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, whose library needs more
+  can send the tool to another file. A link that leads nowhere is left out. The copy protects only
+  this: the tool still runs as your user, and reads the data of the database.
+  [`--packages-confine`](#limit-where-the-package-tools-can-write) also limits where it can write.
 - The lookup and the root's `os-release` have
   [limits](security-changes.md#sysroot-package-lookup-past-its-limit), such as 5 minutes for the lookup. Past a
   limit, the lookup or the records fail.
@@ -198,6 +192,28 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   [on a host](check-image.md#hosts-with-no-package-database).
 
 </details>
+
+### Limit where the package tools can write
+
+With `--packages-confine auto` or `on`, `dpkg-query`, `rpm` and `rpmdb` can write only in their
+[private directory](#packages-from-the-database-of-the-root) and to `/dev/null`. The kernel's Landlock
+holds them to that. It needs Linux 6.7 or later, and some containers refuse it.
+
+| Value | What it does |
+|---|---|
+| `off` | No such limit. The default until 3.0, which [changes it to `auto`](deprecations.md#packages-confine-default) |
+| `auto` | The limit where it is possible. Elsewhere, `pack` warns with the reason and goes on without it |
+| `on` | The limit, or exit `1` before the lookup if it is not possible |
+
+- Both values need a `--sysroot` other than `/`. Without one, they exit `2`. With `--packages none`, or
+  if nothing reads the packages, no tool runs, so they do nothing.
+- The packages in the report, the SBOM and the image stay the same.
+- The tools can still read every file that you can. Their `TMPDIR` is the private directory, and they
+  cannot connect over plain TCP.
+- The limit is not possible if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, because that library
+  can need more.
+- If your `rpm` or `dpkg-query` is a script, it can fail under the limit, for example if it uses `sudo`,
+  mounts something or writes a log. Then use `--packages-confine off`.
 
 ### A root from a distro image
 

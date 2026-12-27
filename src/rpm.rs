@@ -455,7 +455,7 @@ fn spawn_export(from: Source) -> Result<(std::process::Child, tool::Cap)> {
     // Ctrl-C, which no longer reaches a group of its own, is passed on to the group. A private copy
     // has no lock that matters.
     if from.deadline.is_some() {
-        tool::confine(&mut command, from.root);
+        tool::confine(&mut command, from)?;
     } else {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
@@ -1078,10 +1078,11 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// # Errors
 ///
 /// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails,
-/// writes no database or runs past `deadline`.
+/// writes no database or runs past `deadline`. With one, `confined` is that of [`Source`].
 pub(crate) fn build_database(
     headers: &[u8],
     deadline: Option<Deadline>,
+    confined: bool,
 ) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
     let tmp = crate::proc::DirAtSignal::new(|| crate::tempdir::private_tempdir(".tmp"))
         .context("creating a directory to build the rpm database in")?;
@@ -1105,6 +1106,7 @@ pub(crate) fn build_database(
     let to = Source {
         root: &root,
         deadline,
+        confined,
     };
     let (out, fed) = tool::feed(&mut command, "rpmdb --importdb", headers, to)?;
     if !out.status.success() {

@@ -2,6 +2,6 @@
 default: minor
 ---
 
-#### With `--sysroot`, the package tools can write only in their private directory
+#### Limit where the package tools can write with `--sysroot`
 
-`rpm`, `rpmdb` and `dpkg-query` read a private copy of the root's package database. On Linux 6.7 or later with Landlock on, the kernel now also stops them from writing anywhere else. On other kernels, and in a container that refuses Landlock, they run as before. The packages in the report, the SBOM and the image stay the same. [Which cases run without this limit](https://schubydoo.github.io/scratchsmith/latest/platforms/#packages-from-the-database-of-the-root) is in the docs.
+`pack --packages-confine auto` (or the `packages-confine` key) lets `rpm`, `rpmdb` and `dpkg-query` write only in their private copy of the root's package database. This needs Linux 6.7 or later. Where it is not possible, `auto` warns and goes on, and `on` exits `1`. The default is `off`, and [3.0 changes it to `auto`](https://schubydoo.github.io/scratchsmith/latest/deprecations/#packages-confine-default).

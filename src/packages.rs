@@ -41,6 +41,22 @@ pub enum PackagesOutput {
     None,
 }
 
+/// Whether the kernel limits where the package tools can write under `--sysroot`
+/// (`--packages-confine`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive] // may gain values in a minor; not a stable exhaustive library API
+pub enum PackagesConfine {
+    /// No such limit.
+    #[default]
+    Off,
+    /// The limit where this host can give it, or else a warning.
+    Auto,
+    /// The limit, or a failed pack.
+    On,
+}
+
 /// Where the package data goes. Built from `--packages`; the default is `report,sbom`.
 ///
 /// A default output runs only where it has a reader: the text report drops `report`, and a
@@ -166,6 +182,8 @@ pub struct Owners {
     pub missed: Vec<String>,
     // `Database::elsewhere`.
     elsewhere: bool,
+    // `Database::confined`.
+    confined: bool,
     records: Records,
 }
 
@@ -210,6 +228,8 @@ pub struct Database {
     copy: Result<Option<db_copy::DbCopy>, String>,
     // For a private copy. A database that comes from anywhere can keep a tool busy for good.
     deadline: Option<Deadline>,
+    // For a private copy: the tools can write only there.
+    confined: bool,
     // The root keeps it at another path than this host's rpm does. Through 2.7.6, such a root had no
     // records, so a pack of it must not fail because the default selection cannot place them.
     elsewhere: bool,
@@ -218,7 +238,7 @@ pub struct Database {
 }
 
 impl Database {
-    fn open(manager: Manager, root: &Path, dir: &Path, spare: &[PathBuf]) -> Self {
+    fn open(manager: Manager, root: &Path, dir: &Path, spare: &[PathBuf], confined: bool) -> Self {
         let copy = if crate::resolver::is_host(root) {
             Ok(None)
         } else {
@@ -240,6 +260,7 @@ impl Database {
             manager,
             copy,
             deadline,
+            confined,
             elsewhere: false,
             warning: None,
         }
@@ -255,6 +276,7 @@ impl Database {
         Ok(Source {
             root,
             deadline: self.deadline,
+            confined: self.confined,
         })
     }
 }
@@ -263,7 +285,7 @@ impl Database {
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
 #[must_use]
 pub fn manager() -> Option<Manager> {
-    database_in(Path::new("/"), &[]).map(|db| db.manager)
+    database_in(Path::new("/"), &[], false).map(|db| db.manager)
 }
 
 /// The database under `root`, the host's `/` or a `--sysroot` root, that this host's tools can
@@ -271,10 +293,10 @@ pub fn manager() -> Option<Manager> {
 /// lookup gives the reason. So does one that rpm fails on, or whose format it does not know. One
 /// that rpm reads as empty does not count, and some damaged ones read as empty. `spare` lists
 /// directories for the private copy when `$TMPDIR` cannot take it, where no other user can swap an
-/// entry of this one.
+/// entry of this one. `confined` lets the tools write only in that copy.
 #[must_use]
-pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
-    let dpkg = || Database::open(Manager::Dpkg, root, &admin_dir(root), spare);
+pub fn database_in(root: &Path, spare: &[PathBuf], confined: bool) -> Option<Database> {
+    let dpkg = || Database::open(Manager::Dpkg, root, &admin_dir(root), spare, confined);
     if dpkg_available_in(root) {
         return Some(dpkg());
     }
@@ -286,13 +308,13 @@ pub fn database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
                 .is_some_and(|status| !status.is_file())
             && tool_runs("dpkg-query")
     };
-    rpm_database_in(root, spare).or_else(|| odd_status().then(dpkg))
+    rpm_database_in(root, spare, confined).or_else(|| odd_status().then(dpkg))
 }
 
-fn rpm_database_in(root: &Path, spare: &[PathBuf]) -> Option<Database> {
+fn rpm_database_in(root: &Path, spare: &[PathBuf], confined: bool) -> Option<Database> {
     use crate::rpm::Contents;
     let dir = rpm_dir_in(root)?;
-    let mut db = Database::open(Manager::Rpm, root, &dir, spare);
+    let mut db = Database::open(Manager::Rpm, root, &dir, spare, confined);
     db.elsewhere = crate::rpm::db_dir_in(root).is_some_and(|host_path| host_path != dir);
     let Ok(tools) = db.source() else {
         return Some(db);
@@ -431,6 +453,7 @@ pub fn owners(
         manager,
         copy: Ok(None),
         deadline: None,
+        confined: false,
         elsewhere: false,
         warning: None,
     };
@@ -473,6 +496,7 @@ pub fn owners_in(
                 unasked: Vec::new(),
                 missed: found.missed,
                 elsewhere: db.elsewhere,
+                confined: db.confined,
                 records: Records::Rpm(headers),
             };
             match found.headers {
@@ -697,6 +721,7 @@ fn dpkg_owners(
         unasked,
         missed: left_out(&refused, &rowless),
         elsewhere: false,
+        confined: false,
         records: Records::Dpkg(records),
     })
 }
@@ -1278,7 +1303,8 @@ pub fn stage_records_in(
             // Headers from a `--sysroot` root can be anything, so their import has the limits of a
             // lookup, with a time of its own: other work of the pack comes between the two.
             let deadline = (!crate::resolver::is_host(root)).then(Deadline::start);
-            let files = crate::rpm::build_database(headers, deadline).map_err(skipped)?;
+            let files =
+                crate::rpm::build_database(headers, deadline, owners.confined).map_err(skipped)?;
             let db_dir = crate::rpm::db_dir_in(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
@@ -1534,7 +1560,7 @@ mod tests {
         assert!(err.is::<RecordsSkipped>(), "{err:#}");
         assert!(err.to_string().contains("did not finish within"), "{err:#}");
         let rootfs = dir.join("b");
-        let files = crate::rpm::build_database(b"headers", None).unwrap();
+        let files = crate::rpm::build_database(b"headers", None, false).unwrap();
         assert_eq!(files[0].1, b"headers");
         // A host with no os-release fails after the import.
         if let Err(err) = stage_records(&rootfs, &owners, &[]) {
@@ -1661,7 +1687,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         assert_eq!(db.manager, Manager::Dpkg);
         let image = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
         let files = vec![
@@ -1726,7 +1752,7 @@ mod tests {
             std::fs::rename(info("libfake1:arm64"), info(list)).unwrap();
             let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
             let files = [(root.join(lib), Path::new("/").join(lib))];
-            let db = database_in(&root, &[]).unwrap();
+            let db = database_in(&root, &[], false).unwrap();
             for records in [false, true] {
                 let owners = owners_in(&db, &root, &files, &[], records).unwrap();
                 assert!(owners.packages.is_empty(), "{:?}", owners.packages);
@@ -1952,7 +1978,7 @@ mod tests {
         let root = fresh("owners");
         std::fs::remove_file(root.join(admin).join("status")).unwrap();
         symlink(host.join("status"), root.join(admin).join("status")).unwrap();
-        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root), &[]);
+        let db = Database::open(Manager::Dpkg, &root, &admin_dir(&root), &[], false);
         let err = owners_in(&db, &root, &[], &[], true).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing the package database"),
@@ -1973,7 +1999,7 @@ mod tests {
             root.join("usr/lib/aarch64-linux-gnu/libfake.so.1"),
             PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1"),
         )];
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         let records = |want| match owners_in(&db, &root, &files, &[], want).unwrap().records {
             Records::Dpkg(r) => r.len(),
             Records::Rpm(_) => unreachable!(),
@@ -2004,7 +2030,7 @@ mod tests {
             rustix::fs::mknodat(rustix::fs::CWD, &at, fifo, mode, 0).unwrap();
             let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
             let files = [(root.join(lib), Path::new("/").join(lib))];
-            let db = database_in(&root, &[]).unwrap();
+            let db = database_in(&root, &[], false).unwrap();
             match owners_in(&db, &root, &files, &[], true) {
                 Ok(owners) => assert!(!refused && owners.packages.len() == 1, "{name}"),
                 Err(e) => {
@@ -2032,7 +2058,7 @@ mod tests {
         std::fs::write(info.join("format"), "99\n").unwrap();
         let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
         let files = [(root.join(lib), Path::new("/").join(lib))];
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         let err = owners_in(&db, &root, &files, &[], false).err().unwrap();
         let err = format!("{err:#}");
         assert!(err.contains("format"), "{err}");
@@ -2042,7 +2068,7 @@ mod tests {
     #[test]
     fn a_root_without_a_database_has_no_manager_and_no_os_release() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(database_in(tmp.path(), &[]).is_none());
+        assert!(database_in(tmp.path(), &[], false).is_none());
         let owners = Owners {
             records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
             ..Owners::default()
@@ -2669,7 +2695,7 @@ mod tests {
             root.join("usr/lib/libold.so.1"),
             PathBuf::from("/usr/lib/libold.so.1"),
         )];
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         let owners = owners_in(&db, &root, &files, &[], false).unwrap();
         assert!(
             owners
@@ -2745,6 +2771,7 @@ mod tests {
         let tools = Source {
             root: &root,
             deadline: None,
+            confined: false,
         };
         let (alone, _) = search(&root, tools, std::slice::from_ref(&owned)).unwrap();
         assert_eq!(
@@ -2791,7 +2818,7 @@ mod tests {
         }));
         let bytes: usize = files.iter().map(|(_, image)| image.as_os_str().len()).sum();
         assert!(bytes > crate::proc::STDERR_KEPT, "{bytes} bytes fit");
-        let db = database_in(&root, &[]).unwrap();
+        let db = database_in(&root, &[], false).unwrap();
         assert!(db.source().unwrap().deadline.is_some());
         let owners = owners_in(&db, &root, &files, &[], true).unwrap();
         assert_eq!(owners.packages.len(), 1, "{:?}", owners.packages);

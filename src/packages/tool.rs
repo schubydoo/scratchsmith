@@ -1,10 +1,11 @@
 //! Runs of dpkg-query, rpm and rpmdb for a lookup. The database of a `--sysroot` root can come
 //! from anywhere, so a tool that reads its private copy, or imports its headers, gets a time limit
-//! and a memory limit, writes only in its private directory if the kernel can hold it to that
+//! and a memory limit, writes only in its private directory if `--packages-confine` asks for that
 //! (`crate::confine`), and ends with scratchsmith. The host's own database has no such limit, and
 //! its `rpm` and `dpkg-query` get no SIGKILL: one can leave stale Berkeley DB locks (see
 //! `crate::rpm`). In a private directory those harm nobody.
 
+use super::PackagesConfine;
 use crate::rpm::{until_sent, Unsent};
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
@@ -167,6 +168,8 @@ fn limit() -> Duration {
 pub(crate) struct Source<'a> {
     pub(crate) root: &'a Path,
     pub(crate) deadline: Option<Deadline>,
+    /// With a deadline, the tools write only in `root` ([`limits_writes`]).
+    pub(crate) confined: bool,
 }
 
 impl Source<'static> {
@@ -174,33 +177,60 @@ impl Source<'static> {
         Source {
             root: Path::new("/"),
             deadline: None,
+            confined: false,
         }
     }
 }
 
-/// Put `command` in a group of its own that ends with scratchsmith, cap its memory, and let it write
-/// only in `root`, its private directory.
-pub(crate) fn confine(command: &mut Command, root: &Path) {
-    crate::proc::own_group(command);
-    cap_memory(command);
-    write_only_in(command, root);
-}
-
-// Best effort: without Landlock, `command` runs as it is.
-fn write_only_in(command: &mut Command, root: &Path) {
+/// Whether the tools on a private copy get the write limit that `mode` asks for. If this host cannot
+/// give it, `auto` warns and `on` fails.
+pub(crate) fn limits_writes(mode: PackagesConfine) -> Result<bool> {
+    if mode == PackagesConfine::Off {
+        return Ok(false);
+    }
     // A library that the user preloads into each program, such as that of fakeroot or faketime, can
     // need a connection or a file of its own, and ends the tool without it.
-    if std::env::var_os("LD_PRELOAD").is_some_and(|libraries| !libraries.is_empty()) {
-        return;
+    let preloads = std::env::var_os("LD_PRELOAD").is_some_and(|libraries| !libraries.is_empty());
+    let why = if preloads {
+        "LD_PRELOAD is set, and the library that it names can need more".to_string()
+    } else {
+        match crate::confine::probe() {
+            Ok(()) => return Ok(true),
+            Err(why) => format!("{why:#}"),
+        }
+    };
+    if mode == PackagesConfine::On {
+        bail!(
+            "--packages-confine on cannot limit where the package tools write: {why}. To run them \
+             without that limit, use --packages-confine off"
+        );
     }
+    crate::stderr::once(format_args!(
+        "warning: --packages-confine auto does not limit where the package tools write: {why}"
+    ));
+    Ok(false)
+}
+
+/// Put `command` in a group of its own that ends with scratchsmith, cap its memory, and let it write
+/// only in the private directory of `from` if that is confined.
+pub(crate) fn confine(command: &mut Command, from: Source) -> Result<()> {
+    crate::proc::own_group(command);
+    cap_memory(command);
+    if from.confined {
+        write_only_in(command, from.root)?;
+    }
+    Ok(())
+}
+
+fn write_only_in(command: &mut Command, root: &Path) -> Result<()> {
     // It can read everything. rpm's macros can name a file at any path, and so can a tool that is a
     // script or is installed outside /usr. A macro file that rpm cannot read gives no error, only
     // another answer, such as another place of the database.
     let read = Path::new("/");
-    if crate::confine::confine_if_able(command, &[read], &[root, Path::new("/dev/null")]) {
-        // SQLite, and a tool that is a shell script, can need a temporary file.
-        command.env("TMPDIR", root).env_remove("SQLITE_TMPDIR");
-    }
+    crate::confine::confine(command, &[read], &[root, Path::new("/dev/null")])?;
+    // SQLite, and a tool that is a shell script, can need a temporary file.
+    command.env("TMPDIR", root).env_remove("SQLITE_TMPDIR");
+    Ok(())
 }
 
 fn cap_memory(command: &mut Command) {
@@ -269,8 +299,9 @@ fn run(
     command: &mut Command,
     tool: &str,
     input: Option<Vec<u8>>,
-    Source { root, deadline }: Source,
+    from: Source,
 ) -> Result<(Ran, std::io::Result<()>)> {
+    let deadline = from.deadline;
     let late = |deadline: Deadline| -> anyhow::Error {
         PastLimit(format!("{tool} was stopped, because {}", deadline.error())).into()
     };
@@ -278,7 +309,7 @@ fn run(
         return Err(late(deadline));
     }
     if deadline.is_some() {
-        confine(command, root);
+        confine(command, from)?;
     } else {
         crate::proc::own_group(command);
     }
@@ -394,7 +425,7 @@ fn on_thread<T: Send + 'static>(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::test_support::{ended, required, rerun};
+    use crate::test_support::{ended, required};
     use std::os::unix::process::CommandExt;
 
     fn sh(script: &str) -> Command {
@@ -410,7 +441,11 @@ mod tests {
     // A private directory as the root of a run with the limits.
     fn limited(root: &Path, deadline: Deadline) -> Source<'_> {
         let deadline = Some(deadline);
-        Source { root, deadline }
+        Source {
+            root,
+            deadline,
+            confined: false,
+        }
     }
 
     // The tool and what it started, which both would run on, are gone at the deadline. After it,
@@ -472,6 +507,7 @@ mod tests {
         let from = Source {
             root: dir.path(),
             deadline: limit,
+            confined: false,
         };
         let tool = dir.path().join("tool");
         let script =
@@ -570,64 +606,30 @@ mod tests {
         { echo x > "$DIR/beside"; } 2> /dev/null && echo out
         read -r x < "$DIR/readable" && echo "$x ${TMPDIR-none} ${SQLITE_TMPDIR-none}""#;
 
-    // The answer of `WRITES`, run in `dir`, with a deadline or on the host's own database.
-    fn writes(dir: &Path, with_limit: bool, change: impl FnOnce(&mut Command)) -> String {
-        let private = dir.join("private");
-        std::fs::create_dir_all(&private).unwrap();
-        std::fs::write(dir.join("readable"), "read\n").unwrap();
-        let mut command = sh(WRITES);
-        command.env("DIR", dir).env("TMPDIR", "/t");
-        command.env("SQLITE_TMPDIR", "/s");
-        change(&mut command);
-        let minute = Deadline::after(Duration::from_mins(1));
-        let from = if with_limit {
-            limited(&private, minute)
-        } else {
-            Source::host()
-        };
-        let out = output(&mut command, from).unwrap();
-        let said = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(said.contains("out\n"), dir.join("beside").exists());
-        said
-    }
-
-    const ANYWHERE: &str = "in\nout\nread /t /s\n";
-
     #[test]
-    fn a_run_on_a_private_copy_writes_only_there() {
+    fn only_a_confined_run_is_held_to_its_private_directory() {
         required!(crate::confine::check().ok(), "no Landlock with TCP rules");
         let dir = tempfile::tempdir().unwrap();
-        let private = dir.path().join("private");
-        assert_eq!(
-            writes(dir.path(), true, |_| ()),
-            format!("in\nread {} none\n", private.display())
-        );
-        assert_eq!(writes(dir.path(), false, |_| ()), ANYWHERE);
-    }
-
-    const WITHOUT: &str = "SCRATCHSMITH_TEST_WITHOUT_LANDLOCK";
-
-    // The child half of the test below.
-    #[test]
-    fn a_run_that_nothing_confines() {
-        if std::env::var_os(WITHOUT).is_some() {
-            let dir = tempfile::tempdir().unwrap();
-            assert_eq!(writes(dir.path(), true, |_| ()), ANYWHERE);
-        }
-    }
-
-    // A kernel without Landlock, one with an older version, and a library that the user preloads.
-    #[test]
-    fn a_run_goes_on_where_it_cannot_be_confined() {
-        use crate::confine::TEST_VERSION;
-        for (name, value) in [
-            (TEST_VERSION, "0"),
-            (TEST_VERSION, "3"),
-            ("LD_PRELOAD", " "),
-        ] {
-            let test = "packages::tool::tests::a_run_that_nothing_confines";
-            rerun(test, [(WITHOUT, "1"), (name, value)])
-                .unwrap_or_else(|out| panic!("{name}={value}: {out:?}"));
+        let (private, beside) = (dir.path().join("private"), dir.path().join("beside"));
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(dir.path().join("readable"), "read\n").unwrap();
+        let minute = Deadline::after(Duration::from_mins(1));
+        for confined in [true, false] {
+            let mut command = sh(WRITES);
+            command.env("DIR", dir.path()).env("TMPDIR", "/t");
+            command.env("SQLITE_TMPDIR", "/s");
+            let from = Source {
+                confined,
+                ..limited(&private, minute)
+            };
+            let out = output(&mut command, from).unwrap();
+            let expected = if confined {
+                format!("in\nread {} none\n", private.display())
+            } else {
+                "in\nout\nread /t /s\n".to_string()
+            };
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+            assert_eq!(beside.exists(), !confined);
         }
     }
 

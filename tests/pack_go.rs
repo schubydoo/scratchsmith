@@ -1543,6 +1543,32 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
     assert!(!ran.exists(), "go ran past `go env`");
 }
 
+// The same for `--packages-confine on`, whose limit the pack would find missing only after the build.
+#[test]
+fn a_write_limit_that_is_not_possible_fails_before_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let go = format!("echo \"$1\" >> {}; exit 1", ran.display());
+    let path = fake_tools(tmp.path(), &[("go", &go)]);
+    for (mode, reaches_go) in [("on", false), ("auto", true)] {
+        let mut pack = scratchsmith();
+        pack.args(["pack", "go", "example.com/m@v1.0.0", "--format", "json"])
+            .args(["--packages-confine", mode, "--sysroot"])
+            .arg(tmp.path())
+            .env("PATH", &path);
+        refuse_system_call(&mut pack, libc::SYS_landlock_create_ruleset, libc::ENOSYS);
+        let out = pack.output().unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let names_it = said.contains("--packages-confine on cannot limit");
+        assert_eq!(
+            (names_it, ran.exists()),
+            (!reaches_go, reaches_go),
+            "{said}"
+        );
+    }
+}
+
 // `pack go example.com/m@v1.0.0 --cgo` with a Go root whose `go` is this shell script. The `go` on
 // PATH answers `go env` and the dry run, and leaves the rest to that one. Not under Actions, unless
 // the test says so.

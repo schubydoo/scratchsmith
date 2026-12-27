@@ -332,11 +332,9 @@ pub struct FakeRpm {
 }
 
 // One `<field>` per value, so a merged or split argument logs a different line. The line is
-// appended in one write: rpm queries run side by side, and two writes could interleave. A call on the
-// copy of a `--sysroot` root's database can write only in that copy, so it logs nothing if this kernel
-// has Landlock.
+// appended in one write: rpm queries run side by side, and two writes could interleave.
 const LOG: &str = r#"line=$(printf '<%s>' "$LC_ALL" "${0##*/}" "$@")
-{ printf '%s\n' "$line" >> "$FAKE_LOG"; } 2> /dev/null"#;
+printf '%s\n' "$line" >> "$FAKE_LOG""#;
 
 // The fake `rpm`, with `arms` (shell `case` arms on "$*") tried before its own.
 fn rpm_script(arms: &str) -> String {
@@ -425,7 +423,7 @@ impl FakeRpm {
         fake_tools_dir(self.tools.parent().unwrap(), &[(name, body)]);
     }
 
-    /// Every rpm and rpmdb call on this host's own database so far, each as `[LC_ALL value, program, args...]`.
+    /// Every rpm and rpmdb call so far, each as `[LC_ALL value, program, args...]`.
     pub fn calls(&self) -> Vec<Vec<String>> {
         std::fs::read_to_string(&self.log)
             .unwrap()
