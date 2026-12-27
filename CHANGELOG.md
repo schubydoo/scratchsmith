@@ -5,6 +5,124 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.8.0 (2026-12-27)
+
+### Features
+
+#### Keep an added link that works in the image ([#1274](https://github.com/schubydoo/scratchsmith/pull/1274))
+
+`--symlinks copy-unsafe` and `skip-unsafe` judged a link of `--add-file` by the text of its target, so a link that works in the image could become a copy, be left out, or fail the pack, mostly with a `..` after another link. Now `pack` keeps such a link, or warns if it cannot. The program can then open another file, and `--scan-fail-on` or `--smoke` can fail a pack that passed before (exit `1`). In each mode that keeps links, `pack` now also warns about a kept link that leads to nothing because of a `/` after a file.
+
+#### Warnings for what 3.0 refuses ([#1248](https://github.com/schubydoo/scratchsmith/pull/1248))
+
+Some inputs that `pack`, `graph` and `lint` accept will fail in 3.0. They now say so on standard error, with the same exit code as before. Through 2.7.7, some of them gave a warning that did not name 3.0, and others gave none. The entries under Deprecated name each one.
+
+#### Pack on when the package records have no place in the image ([#1258](https://github.com/schubydoo/scratchsmith/pull/1258))
+
+If an `--add-file` or a kept link puts a file or a link at `/etc` or at a directory of the package records, such as `/var`, a pack with the default `--packages` and `--sbom` or `--scan` exited `1`. Now it warns, goes on without the package records and exits `0`, as it already did for some `--sysroot` roots. A pack that exited `1` still does with `--packages sbom` or `image`, and with a scan gate: `--scan-fail-on`, a limit in a project's grype file, or one of grype's own, such as `GRYPE_FAIL_ON_SEVERITY`. If grype does not report whether it has a limit, the pack exits `1` too.
+
+#### Stop more in a confined cgo build on a newer kernel ([#1273](https://github.com/schubydoo/scratchsmith/pull/1273))
+
+`pack go --cgo --cgo-confine` now uses the newer Landlock rules that the kernel has. From Linux 6.10 the build cannot send commands to devices other than `/dev/null`, from 6.12 it cannot send signals to your other processes or connect to their abstract Unix sockets, from 7.1 it cannot connect to other Unix sockets such as Docker's, and from 7.2 it cannot use UDP. A build that needs one of these, such as a compiler wrapper with a server on the host, now exits `1` where it exited `0`: set `CC` to the compiler itself. Before Linux 6.10 nothing changes.
+
+#### Confine a cgo build whose compiler is outside the system folders ([#1266](https://github.com/schubydoo/scratchsmith/pull/1266))
+
+`pack go --cgo --cgo-confine` has a new option, `--cgo-confine-read DIR` (repeatable, or the `cgo-confine-read` list in `[fetch]`). The confined build can also read that folder and run programs from it, such as a compiler in `/opt`, but cannot write there. The code that is built can copy anything in the folder into the image, so name the smallest one: `/`, `/dev`, `/proc` and the folder in `HOME`, or one above it, are refused with exit code 2.
+
+#### Tell two paths with the same text apart in the `diff` report ([#1245](https://github.com/schubydoo/scratchsmith/pull/1245))
+
+`diff` escapes a file name that is not valid UTF-8, so the byte `0xff` reads as `\xff`. A file whose real name has that text then got the same `path`. `diff --format json` has a new list, `escaped_paths`, that names each escaped path by its list (`field`) and its place there (`index`). A path that it does not name is the file name itself. The paths and the text output do not change.
+
+#### Warn when a scan gate cannot see the packages of an apk database ([#1257](https://github.com/schubydoo/scratchsmith/pull/1257))
+
+`--packages` cannot read the apk database of Alpine or Wolfi yet, so a scan gate such as `--scan-fail-on` passed there without a word about the packages that it did not see. With the default `--packages`, the report now has a warning for that, also for a `--sysroot` root. The exit code is the same. Set `--packages none` to pack without the warning.
+
+#### Read the notes of `graph` in its JSON report ([#1245](https://github.com/schubydoo/scratchsmith/pull/1245))
+
+`graph --format json` has a new list, `notes`, with the notes about the library search, such as one for a search path entry that the loader does not search. In 2.7.7, they were only on standard error, where `graph` still prints them. The list is empty when there are none, and the notes are not in `warnings`.
+
+#### Start an image whose init is a dynamic tini ([#1269](https://github.com/schubydoo/scratchsmith/pull/1269))
+
+If only a dynamic tini is found, `pack --init` now also stages the loader and the libraries of tini that the image lacks. In 2.7.7, such an image did not start if the program was static. The image grows by these files, so `--max-size`, `--deny` or `--scan-fail-on` can fail a pack that passed before. If `pack` cannot stage all of them, it adds none, and the warning now says why.
+
+#### Read a `--sysroot` package database behind a link inside the root ([#1262](https://github.com/schubydoo/scratchsmith/pull/1262))
+
+If the root's dpkg or rpm database, or a file of it, was behind an absolute link such as `/var/lib/dpkg/status -> /srv/status`, `pack` refused it. With an explicit `sbom` or `image` in `--packages` it exited `1`, and now it exits `0`. The default only warned and named no packages. Now it names them, so a scan gate such as `--scan-fail-on` can see more packages and fail.
+
+#### Stop on an integer overflow in place of a wrong result ([#1246](https://github.com/schubydoo/scratchsmith/pull/1246))
+
+If a calculation in scratchsmith overflowed an integer, the release binary went on with the wrong number. Now it stops with an error message that names the place in the code, and a shell usually reports exit code `134`. No input is known that causes this. If you see it, please report it as a bug.
+
+#### Check who signed a GitHub release file before packing it ([#1256](https://github.com/schubydoo/scratchsmith/pull/1256))
+
+`pack github` can check with cosign that a release file has a signature by the signer you expect. Name the signer with `--asset-certificate-identity` or `--asset-certificate-identity-regexp`, the issuer with `--asset-certificate-oidc-issuer`, and the signature file of the same release with `--asset-bundle`. If the check fails, the pack exits `1` before it unpacks anything. The JSON report names the signer in `source.signer`, and `source.verified` then also has `cosign-identity`.
+
+#### See in the `pack` report if a cgo build was confined ([#1245](https://github.com/schubydoo/scratchsmith/pull/1245))
+
+The `source` object of `pack --format json` has two new fields. `cgo` says if `pack go` built with cgo on, and is null for `pack github`. `confinement` is an object such as `{"landlock": 6, "extra_read": []}`, with the version of the Landlock rules in use, after a build with `--cgo-confine`, and null after any other. So a later step can refuse an image whose C code was compiled without the confinement. Such a build also happens with `--cgo` alone, when a source on the command line replaces a `[fetch]` table with `cgo-confine = true`.
+
+#### Limit where the package tools can write with `--sysroot` ([#1255](https://github.com/schubydoo/scratchsmith/pull/1255))
+
+`pack --packages-confine auto` (or the `packages-confine` key) limits `rpm`, `rpmdb` and `dpkg-query` when they read the root's package database: they can create, write or delete files only in a private directory. [The docs](https://schubydoo.github.io/scratchsmith/latest/platforms/#limit-where-the-package-tools-can-write) say what it does not stop. This needs Linux 6.7 or later. Where it is not possible, `auto` warns and goes on, and `on` exits `1`. A later minor release can stop more. The default is `off`, and [3.0 changes it to `auto`](https://schubydoo.github.io/scratchsmith/latest/deprecations/#packages-confine-default).
+
+#### See the file capabilities of an image that you `unpack` ([#1259](https://github.com/schubydoo/scratchsmith/pull/1259))
+
+`unpack` now prints a warning for each file in the final image that carries file capabilities, which can give a program root's rights without a setuid bit. The new `file_capabilities` list in its JSON report names each file with its capabilities, such as `cap_net_raw`, and `file_capabilities_complete` is `false` if that list can be wrong or incomplete. 2.7.7 said nothing about them. The exit code does not change.
+
+### Fixes
+
+#### Report a dpkg lookup that failed with exit code 1 ([#1251](https://github.com/schubydoo/scratchsmith/pull/1251))
+
+If `dpkg-query` failed with exit code 1 and an error of its own, `pack` read that as "no package owns these files". It exited `0` with an empty package list and no warning. Now `--packages image`, or `--packages sbom` with `--sbom` or `--scan`, exits `1` with dpkg's message, where it exited `0`. The default selection and `--packages report` warn and still exit `0`.
+
+#### Name the right library in the warning on another library ([#1282](https://github.com/schubydoo/scratchsmith/pull/1282))
+
+If a library of `--add-binary` has a `DST` other than its own path, another library can take that path in the image through a soname link. `pack` could then warn that a program loads a library, "not" the same library, and only in some runs. Now each run gives the same warnings, and a warning on a program that really gets another library there names the `DST`. With `--sysroot`, a library of the host and one of the root with the same path in the image had the same fault, and there the warning gives the path of the lost one "on this machine". The image and the exit code are the same.
+
+#### Leave no empty directories behind for a deleted one ([#1283](https://github.com/schubydoo/scratchsmith/pull/1283))
+
+A layer can delete a directory that only its other whiteouts make, such as `a/.wh.b` with `a/b/c/.wh.x`. If the image had no directory `a`, `unpack` left the empty directories `a/b` and `a/b/c` behind. Now it does not make them, whichever of the two whiteouts comes first. No file was ever wrong, and we know of no tool that writes such a layer.
+
+### Performance
+
+#### Resolve a program with very many search paths or missing libraries faster ([#1249](https://github.com/schubydoo/scratchsmith/pull/1249))
+
+`graph` and `pack` can take much less time for a program with very many search paths or missing libraries. The result is the same.
+
+#### Resolve a program whose search paths go through many links faster ([#1260](https://github.com/schubydoo/scratchsmith/pull/1260))
+
+`graph` and `pack` can take much less time for a program whose search paths, or needed names with a `/`, go through many symbolic links. The result is the same.
+
+### Deprecated
+
+#### A scan gate that cannot see the packages ([#1248](https://github.com/schubydoo/scratchsmith/pull/1248))
+
+With the default `--packages` and a scan gate such as `--scan-fail-on`, 3.0 fails the pack if the package lookup or the package records fail, or if the tool that reads the package database is missing. It also fails the pack if `rpm` names no package from a damaged database, and then for `--packages sbom` and `image` too. Fix the cause that the warning names, or set `--packages report`. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#gate-without-package-records).
+
+#### An SBOM or a scan that can miss files or list files of the host ([#1248](https://github.com/schubydoo/scratchsmith/pull/1248))
+
+With `--sbom` or `--scan`, 3.0 fails the pack if it [cannot make a file readable](https://schubydoo.github.io/scratchsmith/latest/check-image/#files-without-owner-read-access), or [cannot make the tree that syft and grype read](https://schubydoo.github.io/scratchsmith/latest/check-image/#links-in-the-sbom-and-the-scan) for a kept link. Give the owner read access to the source file. For a kept link, do what the warning says.
+
+#### A library that the loader cannot load or find ([#1248](https://github.com/schubydoo/scratchsmith/pull/1248))
+
+3.0 refuses [a library of another architecture](https://schubydoo.github.io/scratchsmith/latest/deprecations/#library-of-another-architecture), a program that cannot start because [only an `--include` library finds](https://schubydoo.github.io/scratchsmith/latest/deprecations/#start-library-of-an-include) one of its libraries, and [a library directory whose name holds a line break](https://schubydoo.github.io/scratchsmith/latest/security-changes/#library-directory-with-a-line-break). It also follows [musl's own search](https://schubydoo.github.io/scratchsmith/latest/architecture/#the-search-rules-of-musls-loader) for a musl program. Each warning says what to change.
+
+#### A `lint` gate that can pass without the protection ([#1248](https://github.com/schubydoo/scratchsmith/pull/1248))
+
+In 3.0, `--fail-on no-canary` and `--fail-on no-fortify` count only a symbol that the program takes from a library. If the program defines such a symbol itself, rename or remove it and build with that protection, or drop the gate. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#lint-gate-own-symbol).
+
+#### A `lint` RELRO gate for a static musl program ([#1270](https://github.com/schubydoo/scratchsmith/pull/1270))
+
+Nothing makes the RELRO range of a static musl program read-only, but `--fail-on no-relro` and `--fail-on partial-relro` can pass for it. They now print a warning, with the same exit code. In 3.0, `lint` reports no RELRO for a static program without glibc or Android's libc, so these gates fail. Drop them, link the program dynamically, or link it statically with glibc 2.31 or later. For `partial-relro`, also link with `-z now`, and a static program as a static PIE. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#lint-gate-static-relro).
+
+#### A limit of grype's own when the scan cannot see the packages ([#1261](https://github.com/schubydoo/scratchsmith/pull/1261))
+
+If grype reports a `fail-on-severity` of its own configuration, 3.0 also fails a `--scan` that cannot see the packages, as for [`--scan-fail-on`](https://schubydoo.github.io/scratchsmith/latest/deprecations/#gate-without-package-records). That is a limit such as one in `GRYPE_FAIL_ON_SEVERITY`, in a file named in `GRYPE_CONFIG`, or in `~/.grype.yaml`. The pack now prints a warning, with the same exit code. Fix the cause that the warning names, or set `--packages report`.
+
+#### `--smoke` after a warning that a program cannot start ([#1253](https://github.com/schubydoo/scratchsmith/pull/1253))
+
+`pack` warns that a program, such as an `--add-binary` one, cannot start when the image's loader does not find one of its libraries. With `--smoke`, the pack still passes if the run itself passes, but it now says on standard error that [3.0 will fail it](https://schubydoo.github.io/scratchsmith/latest/deprecations/#smoke-version-gap). To fix it, do what the warning says. A warning that a program cannot open a file does not count.
+
 ## 2.7.7 (2026-12-26)
 
 ### Fixes
