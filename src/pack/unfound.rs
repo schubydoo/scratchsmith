@@ -43,6 +43,8 @@ pub(super) struct Loads {
     // The place of each `--add-binary` library as a library of the image, if its `DST` leads to that
     // file through a link of the host.
     twins: Vec<Option<PathBuf>>,
+    // See `Resolution::start_refused`.
+    start_refused: bool,
 }
 
 // See `Loads::whole_dirs`. `lib` is the value of `$LIB`, and `libraries` has the `DST` of each added
@@ -276,6 +278,7 @@ impl Loads {
             is_host,
             is_musl,
             twins,
+            start_refused: resolution.start_refused,
         })
     }
 
@@ -283,9 +286,12 @@ impl Loads {
     /// `--add-file` that puts it where the loader looks, for each one in whose place it opens another
     /// library of the image, and for each added one that a program can load twice because its `DST` leads
     /// to the library through a link of the host. For a musl program of the host, only the last kind.
-    pub(super) fn warnings(&self, image: &Image) -> Vec<String> {
+    ///
+    /// Then those that say that a program cannot start, but for a need that another line tells 3.0
+    /// refuses.
+    pub(super) fn warnings(&self, image: &Image) -> (Vec<String>, Vec<String>) {
         let Some((packed, added)) = self.files.split_first() else {
-            return Vec::new();
+            return Default::default();
         };
         // Each look at a path starts at this folder.
         let _held = resolver::hold_root(image.dest);
@@ -298,14 +304,15 @@ impl Loads {
             staged: self.staged(image.dest),
             quiet: self.is_host && self.is_musl,
             warnings: Vec::new(),
+            no_start: Vec::new(),
             joined: Vec::new(),
         };
-        let (main, rpath) = search.program(packed);
+        let (main, rpath) = search.program(packed, !self.start_refused);
         let mut programs = BTreeMap::from([(0, (main.clone(), rpath.clone()))]);
         for (i, program) in self.files.iter().enumerate().skip(1) {
             let info = self.objects.get(&program.0);
             if info.is_some_and(|info| info.interpreter.is_some()) {
-                programs.insert(i, search.program(program));
+                programs.insert(i, search.program(program, true));
             }
         }
         let packed_at = &packed.1;
@@ -355,6 +362,7 @@ impl Loads {
                 let effect = Effect {
                     program: Some(prose(program)),
                     what: format!(" cannot open {}", prose(at)),
+                    no_start: false,
                 };
                 let mut process = Process {
                     program: at.clone(),
@@ -372,7 +380,8 @@ impl Loads {
         }
         let joined = search.joined.into_iter();
         let joined = joined.map(|(head, programs, tail)| head + &some_of(&programs) + &tail);
-        search.warnings.into_iter().chain(joined).collect()
+        let warnings = search.warnings.into_iter().chain(joined).collect();
+        (warnings, search.no_start)
     }
 
     // The real path of the library that the resolver found, by its file in the staged image.
@@ -419,6 +428,8 @@ struct Search<'a> {
     // Whether to drop what the loader misses.
     quiet: bool,
     warnings: Vec<String>,
+    // Those of `warnings` that `--smoke` names 3.0 for.
+    no_start: Vec<String>,
     // The warnings that can hold for many programs: the text before them, they, and the text after.
     joined: Vec<(String, Vec<String>, String)>,
 }
@@ -427,12 +438,17 @@ struct Search<'a> {
 struct Effect {
     program: Option<String>,
     what: String,
+    // Whether it goes to `Search::no_start`.
+    no_start: bool,
 }
 
 impl Effect {
     fn of(what: String) -> Self {
-        let program = None;
-        Self { program, what }
+        Self {
+            program: None,
+            what,
+            no_start: false,
+        }
     }
 }
 
@@ -455,8 +471,13 @@ struct Hit {
 }
 
 impl<'a> Search<'a> {
-    // Walk a program from its start. Returns the process then, and its RPATH.
-    fn program(&mut self, (real, at): &(PathBuf, PathBuf)) -> (Process<'a>, Rc<[Rc<Dirs<'a>>]>) {
+    // Walk a program from its start. Returns the process then, and its RPATH. `no_start` is that of its
+    // `Effect`.
+    fn program(
+        &mut self,
+        (real, at): &(PathBuf, PathBuf),
+        no_start: bool,
+    ) -> (Process<'a>, Rc<[Rc<Dirs<'a>>]>) {
         let info = self.loads.objects.get(real);
         let library_path = info.map_or(Vec::new(), |info| {
             self.image.library_path(at, info, &self.loads.lib)
@@ -475,7 +496,10 @@ impl<'a> Search<'a> {
             opens: false,
         };
         let at = self.image.program_at(at);
-        let effect = Effect::of(format!("{} cannot start", prose(&at)));
+        let effect = Effect {
+            no_start,
+            ..Effect::of(format!("{} cannot start", prose(&at)))
+        };
         let rpath = info.map_or(Rc::default(), |info| {
             self.rpath_below(info, &at, &Rc::default())
         });
@@ -660,6 +684,7 @@ impl<'a> Search<'a> {
         if edge.as_written || Path::new(name).is_relative() && !bare && edge.opened.is_none() {
             return None;
         }
+        let known = self.is_refused(&object.real, &to, staged);
         let needs = format!("{} needs `{}`", prose(&object.at), prose(Path::new(name)));
         if self.is_blocked(staged) {
             let place = prose(staged);
@@ -667,6 +692,7 @@ impl<'a> Search<'a> {
                 format!("{needs}. Another file or link is in the way of {place}, so "),
                 effect,
                 ". Leave that one out, or give it another DST",
+                known,
             );
             return Some((to.clone(), staged.clone(), to));
         }
@@ -705,8 +731,25 @@ impl<'a> Search<'a> {
             ),
             effect,
             &format!(". Put it where the loader looks: {fix}"),
+            known,
         );
         Some((to.clone(), at, to))
+    }
+
+    // Whether another line says that 3.0 refuses the library at `to`, or `from`, which needs it: one of
+    // another architecture (`Resolution::arch_warnings`), or one in a directory that the image's
+    // ld.so.conf leaves out (`stager::left_out_warnings`).
+    fn is_refused(&self, from: &Path, to: &Path, staged: &Path) -> bool {
+        let arch = |real: &Path| {
+            let info = self.loads.objects.get(real)?;
+            Some((info.is_64, info.machine))
+        };
+        let own = arch(&self.loads.files[0].0);
+        let is_foreign = |real| arch(real).is_some_and(|arch| Some(arch) != own);
+        let dir = staged.parent().unwrap_or(staged).as_os_str();
+        let left_out = dir.as_bytes().contains(&b'\n')
+            && own.is_some_and(|(_, machine)| machine == resolver::host_machine());
+        left_out || is_foreign(from) || is_foreign(to)
     }
 
     // Once for each warning.
@@ -718,9 +761,14 @@ impl<'a> Search<'a> {
         self.warnings.extend(warning);
     }
 
-    fn warn_of(&mut self, head: String, effect: &Effect, tail: &str) {
+    // `known` is that of `is_refused`.
+    fn warn_of(&mut self, head: String, effect: &Effect, tail: &str, known: bool) {
         let Some(program) = &effect.program else {
-            return self.warn(Some(head + &effect.what + tail));
+            let warning = head + &effect.what + tail;
+            if effect.no_start && !known && !self.quiet && !self.no_start.contains(&warning) {
+                self.no_start.push(warning.clone());
+            }
+            return self.warn(Some(warning));
         };
         if !self.quiet {
             self.join_warning(head, program.clone(), effect.what.clone() + tail);

@@ -310,8 +310,8 @@ it needs to start, and the pack fails if a search for the library alone does not
 position-independent program without the flag `DF_1_PIE` counts as such a library too.
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
-it. To check the library, run the image on a path that loads it.
+that the library will not or cannot start, the smoke run passes with a deprecation warning, and 3.0
+fails it. To check the library, run the image on a path that loads it.
 
 </details>
 
