@@ -2471,7 +2471,9 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
     image_dir_with(dest, dir, create, &Links::new(), &mut 0)
 }
 
-// The value in `later` of the link at `place`, if a later entry did not take its path.
+// The value in `later` of the link at `place`, unless a later entry put a directory or a link there. A
+// regular file there is the link's own copy. With `SkipUnsafe` it is a later entry's, and the walk still
+// takes the link: a third link through that path can stay skipped, as in 2.7.7.
 fn later_value(dest: &Path, later: &Links, place: &Path) -> Option<PathBuf> {
     let value = later.get(place)?;
     let meta = under(dest, place).symlink_metadata();

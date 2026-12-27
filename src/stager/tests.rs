@@ -4608,7 +4608,8 @@ fn a_link_behind_a_corrected_link_is_judged_with_it() {
         // Its target comes later, so it is still none.
         ("/etc/late", "g/late"),
         ("/opt/g/late", ""),
-        // Only the link before it makes its directory. The second one has only itself there.
+        // `/etc/z` leads to a directory that only the link before it makes. `/own/a` has only itself in
+        // its directory.
         ("/opt/new/a", "../../etc/d/../g/h"),
         ("/etc/z", "../opt/new"),
         ("/own/a", "../own"),
