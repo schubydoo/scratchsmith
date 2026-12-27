@@ -565,8 +565,9 @@ fn go_install(
         let hint =
             ". With --cgo-confine the build reads little more than the system's folders such \
                     as /usr, the Go root, the module cache and the folders that --cgo-confine-read \
-                    names, so it finds no compiler, header or library elsewhere. It also gets few of your environment variables: --verbose \
-                    names those that it does not get, or gets with another value";
+                    names, so it finds no compiler, header or library elsewhere. It also gets few \
+                    of your environment variables: --verbose names those that it does not get, or \
+                    gets with another value";
         (command, hint)
     } else {
         (go_command(), "")

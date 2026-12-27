@@ -1551,7 +1551,7 @@ fn the_folders_of_a_confined_build_are_checked_before_the_build() {
         "cannot open the folder missing: No such file or directory",
     );
     let no_folder = (2, "cannot open the folder file: Not a directory");
-    let root = (2, "names the root folder");
+    let root = (2, "it is the root folder");
     let on = "cgo = true\ncgo-confine = true\n";
     let key = |folder: &str| format!("{on}cgo-confine-read = [\"{folder}\"]\n");
     let source = ["go", "a.com/b@v1.0.0"];
@@ -1606,11 +1606,73 @@ fn the_folders_of_a_confined_build_are_checked_before_the_build() {
             .args(&args)
             .current_dir(&tmp)
             .env("PATH", "")
+            .env_remove("HOME")
             .output()
             .unwrap();
         let said = stderr(&out);
         assert_eq!(out.status.code(), Some(code), "{keys} {args:?}: {said}");
         assert!(said.contains(says), "{keys} {args:?}: {said}");
+    }
+}
+
+// TASK-761. The folders that would give a confined build almost as much as `/`. `homes` is a link to
+// `real`, as `/home` can be.
+#[test]
+fn a_confined_build_cannot_be_given_dev_proc_or_the_home_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_string();
+    std::fs::create_dir_all(at("real/me/tools")).unwrap();
+    std::fs::create_dir(at("real/you")).unwrap();
+    std::fs::write(at("file"), "").unwrap();
+    std::os::unix::fs::symlink("real", at("homes")).unwrap();
+    std::os::unix::fs::symlink("homes/me", at("link")).unwrap();
+    let me = at("homes/me");
+    let home = format!("(HOME is {me}), and you can only name a folder below your home");
+    let (home, me) = (Some(home.as_str()), Some(me.as_str()));
+    let (dev, proc) = (Some("it is /dev, "), Some("it is in /proc, "));
+    let (file, missing, link) = (at("file"), at("missing"), at("link"));
+    for (var, folder, refused) in [
+        (None, "/dev", dev),
+        (None, "/dev/shm", None),
+        (None, "/proc", proc),
+        (None, "/proc/self", proc),
+        (None, "/proc/1", proc),
+        (None, "/proc/self/cwd", None),
+        (me, "real/me", home),
+        (me, "link", home),
+        (me, "real", home),
+        (me, "homes", home),
+        (me, ".", home),
+        (me, "/proc/self/cwd", home),
+        // The folder above the real home, not above the link.
+        (
+            Some(&link),
+            "real",
+            Some("it is your home folder or one above it"),
+        ),
+        (me, "real/me/tools", None),
+        (me, "real/you", None),
+        // No home to check.
+        (None, "real/me", None),
+        (Some(""), "real/me", None),
+        (Some("real/me"), "real/me", None),
+        (Some(&missing), ".", None),
+        (Some(&file), ".", None),
+        (Some("/"), "real/me", None),
+        (Some("/"), "/", Some("it is the root folder, ")),
+    ] {
+        let mut pack = scratchsmith();
+        pack.args(["pack", "go", "a.com/b@v1.0.0", "--cgo", "--cgo-confine"])
+            .args(["--cgo-confine-read", folder])
+            .current_dir(&tmp)
+            .env("PATH", "")
+            .env_remove("HOME");
+        let out = pack.envs(var.map(|var| ("HOME", var))).output().unwrap();
+        let said = stderr(&out);
+        let code = if refused.is_some() { 2 } else { 1 };
+        assert_eq!(out.status.code(), Some(code), "{var:?} {folder}: {said}");
+        let says = refused.unwrap_or("go not found");
+        assert!(said.contains(says), "{var:?} {folder}: {said}");
     }
 }
 

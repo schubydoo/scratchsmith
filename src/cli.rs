@@ -71,7 +71,11 @@ impl CgoFlags {
             )));
         }
         let cgo = self.mode(replaces_table)?;
-        let folders = self.read.iter().map(|path| Folder::open(path));
+        let home = std::env::var_os("HOME");
+        let folders = self
+            .read
+            .iter()
+            .map(|path| Folder::open(path, home.as_deref()));
         Ok((cgo, folders.collect::<Result<_>>()?))
     }
 
@@ -536,7 +540,8 @@ pub struct PackArgs {
     pub cgo_confine: bool,
     /// Let the --cgo-confine build also read this folder, and run programs from it, e.g. for a
     /// compiler in /opt; repeatable. The code that is built can copy any file in it into the image,
-    /// so name the smallest folder. Not `/`.
+    /// so name the smallest folder. Not `/`, /dev, a folder in /proc, or your home folder or one
+    /// above it.
     #[arg(long, value_name = "DIR")]
     pub cgo_confine_read: Vec<PathBuf>,
     /// The release file to download, by its exact name: the program itself, or a .tar.gz or

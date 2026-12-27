@@ -8,6 +8,7 @@
 
 use crate::error::UsageError;
 use anyhow::{bail, Context, Result};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -77,18 +78,17 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// Open the folder at `path`. `/` is told by its inode, whatever path leads there: a rule on it
-    /// allows every file, also through a bind mount.
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    /// Open the folder at `path`, unless it would give the build almost every file. `home` is the
+    /// value of `HOME`.
+    pub(crate) fn open(path: &Path, home: Option<&OsStr>) -> Result<Self> {
         const OPTION: &str = "--cgo-confine-read (or `cgo-confine-read` in [fetch])";
         let shown = crate::display::printable(path);
         let dir = open(path, libc::O_DIRECTORY)
             .map_err(|e| UsageError(format!("{OPTION} cannot open the folder {shown}: {e}")))?;
-        let inode = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
-        if inode(dir.metadata()?) == inode(std::fs::metadata("/")?) {
+        if let Some(why) = refused(&dir, home)? {
             bail!(UsageError(format!(
-                "{OPTION} names the root folder with {shown}, so the build could read every file. \
-                 Name the smallest folder that holds the compiler, header or library"
+                "{OPTION} cannot allow {shown}: {why}. Name the smallest folder that holds the \
+                 compiler, header or library. The option repeats"
             )));
         }
         let path = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))
@@ -100,6 +100,38 @@ impl Folder {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+}
+
+// Why a confined build may not read `dir`, or `None`. A folder is told by its inode, because a rule
+// on it allows the same files by every path, also through a link or a bind mount.
+fn refused(dir: &File, home: Option<&OsStr>) -> Result<Option<String>> {
+    let meta = dir.metadata()?;
+    let is = |other: &std::fs::Metadata| (other.dev(), other.ino()) == (meta.dev(), meta.ino());
+    let is_at = |path: &Path| std::fs::metadata(path).is_ok_and(|other| is(&other));
+    let why = if is(&std::fs::metadata("/")?) {
+        "it is the root folder, so the build could read every file"
+    } else if rustix::fs::fstatfs(dir)?.f_type == rustix::fs::PROC_SUPER_MAGIC {
+        "it is in /proc, where the build could read about your other processes"
+    } else if is_at(Path::new("/dev")) {
+        "it is /dev, where the build could read disks and terminals"
+    } else if meta.nlink() == 0 {
+        "it is deleted"
+    } else {
+        // No usable HOME, no check: a guess could refuse a folder that is no home.
+        let home = home.map(Path::new).filter(|home| home.is_absolute());
+        let real = home.and_then(|home| home.canonicalize().ok());
+        let real = real.filter(|real| real.is_dir());
+        return Ok(home.zip(real).and_then(|(home, real)| {
+            real.ancestors().any(is_at).then(|| {
+                format!(
+                    "it is your home folder or one above it (HOME is {}), and you can only name a \
+                     folder below your home",
+                    crate::display::printable(home)
+                )
+            })
+        }));
+    };
+    Ok(Some(why.into()))
 }
 
 /// Fail unless this kernel can give the whole confinement.
@@ -361,7 +393,7 @@ mod tests {
         }
         crate::test_support::write_program(&dir.join("cc/tool"), "#!/bin/sh\nexit 7\n");
         std::os::unix::fs::symlink("cc", dir.join("link")).unwrap();
-        let folders = [Folder::open(&dir.join("link/../link")).unwrap()];
+        let folders = [Folder::open(&dir.join("link/../link"), None).unwrap()];
         assert_eq!(folders[0].path(), dir.canonicalize().unwrap().join("cc"));
         assert_ne!(run("cat cc/f", dir), Some(0));
         assert_eq!(run_with("cat cc/f && ls cc", dir, &folders), Some(0));
@@ -380,6 +412,20 @@ mod tests {
         std::fs::rename(dir.join("secret"), dir.join("cc")).unwrap();
         assert_ne!(run_with("cat cc/f", dir, &folders), Some(0));
         assert_eq!(run_with("cat moved/f", dir, &folders), Some(0));
+    }
+
+    #[test]
+    fn a_deleted_folder_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        let held = File::open(&dir).unwrap();
+        let path = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        assert!(Folder::open(&path, None).is_ok());
+        std::fs::remove_dir(&dir).unwrap();
+        let said = Folder::open(&path, None).unwrap_err();
+        assert!(crate::error::is_usage(&said));
+        assert!(said.to_string().contains("it is deleted"), "{said}");
     }
 
     #[test]
