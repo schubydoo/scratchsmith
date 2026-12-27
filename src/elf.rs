@@ -570,6 +570,35 @@ impl<'a> Elf<'a> {
         runs
     }
 
+    /// The vendor name, with its NUL, and the type of each note in the `PT_NOTE` segments, which are
+    /// still there after `strip`.
+    pub(crate) fn notes(&self) -> impl Iterator<Item = (&'a [u8], u64)> + '_ {
+        // Thousands of segments can hold the same bytes, so a cap keeps the time linear.
+        const NOTES_MAX: usize = 0x1_0000;
+        let le = Endian::from(self.little_endian);
+        self.program_headers
+            .iter()
+            .filter(|ph| ph.p_type == program_header::PT_NOTE)
+            .filter_map(|ph| part(self.bytes, ph.p_offset, ph.p_filesz))
+            // A linker can put notes padded to 4 and to 8 bytes in one segment, so its own alignment
+            // does not settle how to step through it.
+            .flat_map(|notes| [(notes, 4), (notes, 8)])
+            .flat_map(move |(mut rest, align)| {
+                std::iter::from_fn(move || {
+                    // Each is a 32-bit word in both classes, so the sums fit a `u64`.
+                    let word = |offset| part(rest, offset, 4).map(|raw| number(raw, le));
+                    let (name, text, kind) = (word(0)?, word(4)?, word(8)?);
+                    let start = (12 + name).next_multiple_of(align);
+                    part(rest, start, text)?;
+                    let name = part(rest, 12, name)?;
+                    let next = (start + text).next_multiple_of(align);
+                    rest = rest.get(at(next)..).unwrap_or_default();
+                    Some((name, kind))
+                })
+            })
+            .take(NOTES_MAX)
+    }
+
     /// The strings that the dynamic entries of type `tag` name, such as `DT_NEEDED`, in order. An
     /// entry that names no string of the table is left out.
     pub fn dynamic_strings(&self, tag: u64) -> impl Iterator<Item = &'a str> + '_ {

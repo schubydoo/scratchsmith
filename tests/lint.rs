@@ -172,6 +172,213 @@ fn a_gate_that_only_an_own_symbol_passes_warns_of_3_0() {
     assert_eq!(lint(&own, &["no-relro"], &["no-relro"]), [""; 0]);
 }
 
+const PT_LOAD: u32 = 1;
+const PT_NOTE: u32 = 4;
+const PT_GNU_RELRO: u32 = 0x6474_e552;
+
+// A note as a 64-bit little-endian file holds it, padded to `align`.
+fn note(name: &[u8], kind: u32, text: &[u8], align: usize) -> Vec<u8> {
+    let mut b = Vec::new();
+    for word in [name.len(), text.len()] {
+        b.extend(u32::try_from(word).unwrap().to_le_bytes());
+    }
+    b.extend(kind.to_le_bytes());
+    for part in [name, text] {
+        b.extend(part);
+        b.resize(b.len().next_multiple_of(align), 0);
+    }
+    b
+}
+
+// A program with a RELRO range, a PT_NOTE of `notes` and these entries more: ET_EXEC with partial
+// RELRO, or ET_DYN with full RELRO and this DT_FLAGS_1.
+fn program(flags_1: Option<u64>, notes: &[u8], more: &[(u32, [u64; 4])]) -> Vec<u8> {
+    const NOTES: usize = 0x4000;
+    let size = notes.len() as u64;
+    let mut list = vec![
+        (PT_LOAD, [0, 0, 0x1_4000, 0x1_4000]),
+        (PT_GNU_RELRO, [0x2000, 0x2000, 0x1000, 0x1000]),
+        (PT_NOTE, [NOTES as u64, NOTES as u64, size, size]),
+    ];
+    list.extend(flags_1.map(|_| (PT_DYNAMIC, [0x2100, 0x2100, 32, 32])));
+    list.extend(more);
+    let mut b = segments(62, &list);
+    b[NOTES..][..notes.len()].copy_from_slice(notes);
+    if let Some(flags) = flags_1 {
+        b[0x2100..][..8].copy_from_slice(&0x6fff_fffb_u64.to_le_bytes()); // DT_FLAGS_1
+        b[0x2108..][..8].copy_from_slice(&flags.to_le_bytes());
+    } else {
+        b[16] = 2; // ET_EXEC
+    }
+    b
+}
+
+const NOW: u64 = 1;
+const PIE: u64 = 0x0800_0000;
+const PROPERTY: u32 = 5;
+
+// The lines that start with `warning: ` for the file `name`, whose report and exit code are those of
+// 2.7: the violations are `failed`.
+fn relro_warnings(path: &Path, gates: &[&str], relro: &str, failed: &[&str]) -> Vec<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["lint", "--format", "json"])
+        .args(gates.iter().flat_map(|gate| ["--fail-on", gate]))
+        .arg(path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let code = i32::from(!failed.is_empty());
+    let name = path.display();
+    assert_eq!(out.status.code(), Some(code), "{name} {gates:?}: {stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["hardening"]["relro"], relro, "{name}: {report}");
+    assert_eq!(report["violations"], serde_json::json!(failed), "{name}");
+    let warnings = stderr.lines().filter(|l| l.starts_with("warning: "));
+    warnings.map(ToString::to_string).collect()
+}
+
+// TASK-1066. Until 3.0, a RELRO gate passes on the headers of a static program without glibc, whose
+// start code leaves the range writable, with a warning.
+#[test]
+fn a_relro_gate_that_a_static_program_without_glibc_passes_warns_of_3_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    let want = |path: &Path, gates: &str| {
+        format!(
+            "warning: {} passes --fail-on {gates}, but it is a static program without glibc, such \
+             as a musl one, which seldom protects its RELRO range. This is deprecated, and 3.0 will \
+             report no RELRO for it, so the gate will fail. Drop the gate, or link the program \
+             dynamically, or statically with glibc 2.31 or later",
+            path.display()
+        )
+    };
+    let build_id = note(b"GNU\0", 3, &[7; 20], 4);
+    let path = tmp.path().join("static-pie");
+    std::fs::write(&path, program(Some(NOW | PIE), &build_id, &[])).unwrap();
+    let both = ["partial-relro", "no-pie", "no-relro", "no-relro"];
+    for (gates, named) in [
+        (&["no-relro"][..], "no-relro"),
+        (&["partial-relro"], "partial-relro"),
+        (&both, "partial-relro and no-relro"),
+    ] {
+        let lines = relro_warnings(&path, gates, "full", &[]);
+        assert_eq!(lines, [want(&path, named)]);
+    }
+    assert_eq!(relro_warnings(&path, &[], "full", &[]), [""; 0]);
+    assert_eq!(relro_warnings(&path, &["no-pie"], "full", &[]), [""; 0]);
+
+    let path = tmp.path().join("static");
+    std::fs::write(&path, program(None, &build_id, &[])).unwrap();
+    let partial = ["partial-relro"];
+    // This gate fails today already.
+    assert_eq!(
+        relro_warnings(&path, &partial, "partial", &partial),
+        [""; 0]
+    );
+    let lines = relro_warnings(&path, &["no-relro", "partial-relro"], "partial", &partial);
+    assert_eq!(lines, [want(&path, "no-relro")]);
+}
+
+#[test]
+fn a_relro_gate_warns_only_for_a_static_program_without_glibc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let count = |name: &str, bytes: &[u8]| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let relro = if bytes[16] == 2 { "partial" } else { "full" };
+        relro_warnings(&path, &["no-relro"], relro, &[]).len()
+    };
+    let pie = Some(NOW | PIE);
+    let tag = note(b"GNU\0", 1, &[0; 16], 4);
+    // The two before it in glibc's file, and both paddings in one segment.
+    let property = note(b"GNU\0", PROPERTY, &[1; 16], 8);
+    let build_id = note(b"GNU\0", 3, &[7; 20], 4);
+    let odd = note(b"stapsdt\0", 3, &[7; 20], 8);
+    let interp = (PT_INTERP, [0x5000, 0x5000, 25, 25]);
+    let mut dynamic = program(pie, &build_id, &[interp]);
+    dynamic[0x5000..][..25].copy_from_slice(b"/lib/ld-musl-x86_64.so.1\0");
+    let second = (PT_NOTE, [0x6000, 0x6000, 32, 32]);
+    let mut later = program(pie, &property, &[second]);
+    later[0x6000..][..32].copy_from_slice(&tag);
+    for (name, bytes) in [
+        ("shared-library", program(Some(NOW), &build_id, &[])),
+        ("static-glibc", program(None, &tag, &[])),
+        ("static-pie-glibc", program(pie, &tag, &[])),
+        (
+            "padded-to-4",
+            program(pie, &[&build_id[..], &tag].concat(), &[]),
+        ),
+        ("padded-to-8", program(pie, &[&odd[..], &tag].concat(), &[])),
+        ("later-segment", later),
+        (
+            "android",
+            program(None, &note(b"Android\0", 1, &[35; 4], 4), &[]),
+        ),
+        ("dynamic-musl", dynamic),
+    ] {
+        assert_eq!(count(name, &bytes), 0, "{name}");
+    }
+
+    // Notes that are cut or that lie about their sizes. None of them holds the tag.
+    let word = |at: usize, value: u32| {
+        let mut notes = tag.clone();
+        notes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        notes
+    };
+    for (name, notes) in [
+        ("none", vec![]),
+        ("cut-header", tag[..11].to_vec()),
+        ("cut-name", tag[..14].to_vec()),
+        ("cut-text", tag[..31].to_vec()),
+        ("large-name", word(0, u32::MAX)),
+        ("large-text", word(4, u32::MAX)),
+        ("other-type", word(8, 2)),
+        ("other-name", note(b"GNUX", 1, &[0; 16], 4)),
+        ("zeros", vec![0; 4096]),
+    ] {
+        assert_eq!(count(name, &program(pie, &notes, &[])), 1, "{name}");
+    }
+    // A segment that lies outside the file, or whose end overflows.
+    for (name, place) in [
+        ("outside", [0x1_4000, 0x1_4000, 32, 32]),
+        ("overflow", [u64::MAX - 8, 0, 32, 32]),
+        ("huge", [0x4000, 0x4000, u64::MAX, u64::MAX]),
+    ] {
+        let bytes = program(pie, &build_id, &[(PT_NOTE, place)]);
+        assert_eq!(count(name, &bytes), 1, "{name}");
+    }
+
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let app = compile(tmp.path(), "app", &["-pie", "-fPIE", "-Wl,-z,relro,-z,now"]);
+    assert_eq!(count("dynamic-glibc", &std::fs::read(app).unwrap()), 0);
+}
+
+// Each segment holds the same small notes. Without a limit, this takes over a minute in a debug build.
+#[test]
+fn notes_that_share_their_bytes_take_no_long_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("many");
+    let mut bytes = program(Some(NOW | PIE), &[], &[]);
+    let table = bytes.len();
+    let old = bytes[64..64 + 4 * 56].to_vec();
+    bytes.extend(old);
+    let size = 0xf000;
+    for _ in 4..0xffff_u32 {
+        let at = bytes.len();
+        bytes.resize(at + 56, 0);
+        put_entry(&mut bytes, at, PT_NOTE, 0x4000, size);
+    }
+    bytes[32..40].copy_from_slice(&(table as u64).to_le_bytes());
+    bytes[56..58].copy_from_slice(&0xffff_u16.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    let start = std::time::Instant::now();
+    let lines = relro_warnings(&path, &["no-relro"], "full", &[]);
+    assert_eq!(lines.len(), 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 #[test]
 fn lint_names_the_read_or_parse_that_failed() {
     let tmp = tempfile::tempdir().unwrap();
