@@ -1809,6 +1809,11 @@ fn assert_whiteout_dirs(spec: &Spec, out: &Path) {
 }
 
 // Unpack into the first folder of `to`, and with a platform into the second.
+// No entry of a `Spec` has file capabilities.
+fn assert_no_capabilities(report: &scratchsmith::report::UnpackReport) {
+    assert!(report.file_capabilities.is_empty() && report.file_capabilities_complete);
+}
+
 fn unpack_and_check(
     spec: &Spec,
     expect: &Expect,
@@ -1843,6 +1848,7 @@ fn unpack_and_check(
                  manifest, or the config names no layers"
             );
             report.warnings.iter().for_each(|w| assert_one_line(w));
+            assert_no_capabilities(&report);
             assert_whiteout_dirs(spec, to[0]);
             assert_deep(expect, &report.warnings, to[0]);
             assert_tree(expect, &report.warnings, to[0]);
@@ -1882,6 +1888,7 @@ fn unpack_and_check(
                 !expect.layout_refused,
                 "unpack --platform accepted a refused archive"
             );
+            assert_no_capabilities(&report);
             match expected {
                 Pick::First => {
                     assert!(
@@ -2139,6 +2146,21 @@ fn is_plain_path(path: &[u8]) -> bool {
         && path.split(|&b| b == b'/').next() != Some(b"a")
 }
 
+// Relative to the root, without `.` and `..` parts.
+fn inside(path: &[u8]) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for part in Path::new(OsStr::from_bytes(path)).components() {
+        match part {
+            Component::Normal(name) => clean.push(name),
+            Component::ParentDir => {
+                clean.pop();
+            }
+            _ => {}
+        }
+    }
+    clean
+}
+
 fn has_parent_part(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(|part| part == b"..")
 }
@@ -2243,11 +2265,74 @@ impl PaxEntry {
             && sound_id("gid")
     }
 
+    // The names of the regular file that the entry makes or links. None if it makes no such file.
+    fn file_names(&self, records: &Records) -> Vec<PathBuf> {
+        let raw = last(records, "path").unwrap_or(b"own");
+        let name = inside(raw);
+        if self.kind() == tar::EntryType::Symlink
+            || is_marker(OsStr::from_bytes(raw))
+            || name.as_os_str().is_empty()
+        {
+            return Vec::new();
+        }
+        let mut names = vec![name];
+        if self.kind() == tar::EntryType::Link {
+            names.push(inside(last(records, "linkpath").unwrap_or(b"a")));
+        }
+        names.sort();
+        names
+    }
+
+    // The report must give the capabilities of the last record of the attribute to each name of the
+    // file, and must not call the list complete if, and only if, that value does not decode.
+    fn assert_capabilities(&self, records: &Records, report: &scratchsmith::report::UnpackReport) {
+        let names = self.file_names(records);
+        let key = format!("{XATTR}security.capability");
+        let value = records.iter().rfind(|(k, _)| *k == key.as_bytes());
+        let value = value.map(|(_, value)| *value).filter(|_| !names.is_empty());
+        let want = value.and_then(|value| {
+            // The kernel takes one length for each version, which is in the fourth byte.
+            let version = *value.get(3)?;
+            if ![(1, 12), (2, 20), (3, 24)].contains(&(version, value.len())) {
+                return None;
+            }
+            let word = |at: usize| {
+                let bytes = value.iter().skip(4 * at).take(4).rev();
+                bytes.fold(0, |word, byte| word << 8 | u64::from(*byte))
+            };
+            let root = u32::try_from(word(5)).ok().filter(|_| version == 3);
+            let (permitted, inheritable) = (word(1) | word(3) << 32, word(2) | word(4) << 32);
+            Some((permitted, inheritable, value[0] & 1 == 1, root))
+        });
+        let files = report.file_capabilities.iter().map(|file| {
+            let sets = (
+                file.permitted,
+                file.inheritable,
+                file.effective,
+                file.root_id,
+            );
+            (inside(file.path.as_os_str().as_bytes()), sets)
+        });
+        let wanted = names.into_iter().filter_map(|name| Some((name, want?)));
+        assert_eq!(
+            files.collect::<Vec<_>>(),
+            wanted.collect::<Vec<_>>(),
+            "other file capabilities"
+        );
+        assert_eq!(
+            report.file_capabilities_complete,
+            value.is_none() || want.is_some(),
+            "file_capabilities_complete is wrong for {value:?}"
+        );
+    }
+
     // What unpack wrote to `out` must be what Go makes of the entry.
     fn check(&self, out: &Path, report: &scratchsmith::report::UnpackReport) {
         let body = self.body();
         let by_tar = tar_records(&body);
-        let Some(records) = go_records(&body) else {
+        let by_go = go_records(&body);
+        self.assert_capabilities(by_go.as_ref().unwrap_or(&by_tar), report);
+        let Some(records) = by_go else {
             // A runtime fails on the header, so only what tar reads can be checked.
             let split = tar::PaxExtensions::new(&body).all(|record| record.is_ok());
             assert!(split, "unpack accepted a header that no reader can split");
@@ -2274,20 +2359,6 @@ impl PaxEntry {
             self.kind() != tar::EntryType::Link || !leaves_root(&String::from_utf8_lossy(link)),
             "unpack accepted a hard link that leaves the root"
         );
-        // Relative to the root, without `.` and `..` parts.
-        let inside = |path: &[u8]| {
-            let mut clean = PathBuf::new();
-            for part in Path::new(OsStr::from_bytes(path)).components() {
-                match part {
-                    Component::Normal(name) => clean.push(name),
-                    Component::ParentDir => {
-                        clean.pop();
-                    }
-                    _ => {}
-                }
-            }
-            clean
-        };
         let name = inside(name);
         // The root itself, for which unpack writes nothing.
         if name.as_os_str().is_empty() {
@@ -2341,27 +2412,7 @@ impl PaxEntry {
             let sure = last(&records, key).is_some() || !seen(&records) && !seen(&by_tar);
             assert!(!sure || reported == id, "{key}: {id:?} is not reported");
         }
-        let mut files = report.file_capabilities.iter();
-        let file = files.find(|file| inside(file.path.as_os_str().as_bytes()) == name);
-        assert_capabilities(&records, file.map(|file| file.permitted));
     }
-}
-
-// The `permitted` set in the report must be the one that Go sets on the file.
-fn assert_capabilities(records: &Records, permitted: Option<u64>) {
-    let key = format!("{XATTR}security.capability");
-    let value = records.iter().rfind(|(k, _)| *k == key.as_bytes());
-    // The kernel takes one length for each version, which is in the fourth byte.
-    let value = value.map(|(_, value)| *value).filter(|value| {
-        [(12, 1), (20, 2), (24, 3)]
-            .iter()
-            .any(|(len, version)| value.len() == *len && value[3] == *version)
-    });
-    assert_eq!(
-        permitted.map(|set| set.to_le_bytes()[..4].to_vec()),
-        value.map(|value| value[4..8].to_vec()),
-        "other file capabilities"
-    );
 }
 
 // The records as the tar crate finds them, one a line up to an empty one.
@@ -2661,9 +2712,14 @@ fn a_sound_pax_entry_unpacks() {
         ],
         // Only tar sees an owner.
         vec![record(b"comment", b"a\n8 uid=5")],
+        // Version 3 with a number in each field, and version 2 cut short.
         vec![record(
             b"SCHILY.xattr.security.capability",
-            b"\x01\0\0\x02\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            b"\x01\0\0\x03\x01\0\0\0\x02\0\0\0\x03\0\0\0\x04\0\0\0\x05\0\0\0",
+        )],
+        vec![record(
+            b"SCHILY.xattr.security.capability",
+            b"\x01\0\0\x02\x01\0\0\0",
         )],
     ];
     for records in headers {

@@ -161,8 +161,8 @@ and `tool` was setuid already but now belongs to root:
 > {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
 ```
 
-This does not compare file capabilities, which can also give a program root's rights. Compare the
-`file_capabilities` lists in the same way.
+File capabilities can also give a program root's rights. Compare the `file_capabilities` lists too. Equal
+lists prove nothing unless `file_capabilities_complete` is `true` in both reports.
 
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
@@ -304,8 +304,7 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 `unpack` does not set file capabilities (the attribute `security.capability`) either. It prints one
 warning line for each regular file in the final image that has them, and lists it in the
 `file_capabilities` field. A hard link entry gives its capabilities, or none, to every name of its file.
-A file whose value cannot be decoded, or that is past [the limit](#the-limits-of-unpack), is missing from
-the list, with a warning. To require an image without file capabilities, run
+To require an image without file capabilities, run
 `jq -e '.file_capabilities_complete and .file_capabilities == []'` on the report.
 
 `unpack` writes an empty file in place of a device or FIFO, and prints one warning line on standard
@@ -468,7 +467,7 @@ tool does, so `/index.json` counts as a second `index.json`. It also refuses the
 | The paths of one layer's entries and whiteouts, and the names of its PAX global headers, in all | 256 MiB |
 | Parent directories that one entry makes, or that the path of an entry, whiteout or PAX global header in a layer names | 1,024 |
 | The setuid, setgid, restricted directory, device, FIFO and AUFS file paths, the hard link names, and the names of PAX global headers to warn about, with their directories and 160 bytes for each, that `unpack` records, in all | 64 MiB |
-| The paths of files with capabilities, 128 bytes for each, and 32 for each capability. Past it, `unpack` leaves files out, and warns | 64 MiB |
+| The paths of files with capabilities, 128 bytes for each, and 32 for each capability | 64 MiB |
 | The names of the links that the archive itself stores, and 80 bytes for each link, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry, in the archive or in a layer | 1 MiB |
 | Every byte of the first read of the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
@@ -496,7 +495,7 @@ need `chmod -R u+w` before `rm -rf`.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
-bits and owners. To pack against the root of a distro image, see
+bits, owners and file capabilities. To pack against the root of a distro image, see
 [A root from a distro image](platforms.md#a-root-from-a-distro-image).
 
 <details markdown="1">
@@ -516,8 +515,8 @@ bits and owners. To pack against the root of a distro image, see
 | `files` | How many entries of the layers were written: files, directories and links. An entry that a later layer replaces or deletes counts too |
 | `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
 | `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
-| `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective` (`true` or `false`), and `root_id`, which is `null` before version 3 of the attribute. A capability that scratchsmith has no name for yet shows its number, such as `"cap_41"` |
-| `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false` if a value cannot be decoded, or `unpack` left a file out at the limit, also when a later layer deletes that file |
+| `file_capabilities` | The regular files in the final image with file capabilities. Each has its `path`, escaped as in `privileged_paths`, `permitted` and `inheritable` (lists such as `["cap_net_raw"]`), `effective`, and `root_id`, which is `null` before version 3 of the attribute. An unnamed capability shows its number, such as `"cap_41"` |
+| `file_capabilities_complete` | `true` if `file_capabilities` names every such file. `false`, with a warning, if a value cannot be decoded, [the limit](#the-limits-of-unpack) left a file out, or container runtimes can disagree about a file |
 
 </details>
 

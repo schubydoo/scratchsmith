@@ -1754,7 +1754,12 @@ fn an_entry_drops_the_link_record_of_its_inode_number() {
     std::fs::create_dir(&dir).unwrap();
     let id = DirId::of(&rustix::fs::stat(&dir).unwrap());
     let mut applied = Applied::default();
-    applied.linked.insert(id, (None, None));
+    let linked = Linked {
+        setid: None,
+        capability: None,
+        layer: 1,
+    };
+    applied.linked.insert(id, linked);
     applied.aufs_files.insert(id);
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
@@ -2583,5 +2588,73 @@ fn the_record_of_file_capabilities_has_a_limit() {
         assert!(applied.capabilities.is_empty(), "{left}");
         assert_eq!(applied.capability_bytes, MAX_RECORD_BYTES - left);
         assert_eq!(applied.capabilities_complete(), held == 2, "{left}");
+    }
+}
+
+// The capabilities of each file that `layers` leave, when runtimes can disagree about `file`.
+fn unsure_capabilities(layers: Vec<Vec<(tar::Header, Vec<u8>)>>, file: &str) -> Vec<String> {
+    let report = report_of(layers);
+    let warning = format!(
+        "container runtimes can disagree about the file capabilities of \"{file}\" or of another name \
+         of that file, so the report can lack some"
+    );
+    assert!(report.warnings.contains(&warning), "{:?}", report.warnings);
+    assert!(!report.file_capabilities_complete);
+    let files = report.file_capabilities.into_iter();
+    files.map(|file| file.path.display().to_string()).collect()
+}
+
+// Docker's code for storage without overlay gives the link the attributes of the kept file, and
+// containerd those of the link's entry.
+#[test]
+fn a_link_with_other_capabilities_than_its_aufs_file_leaves_the_list_unsure() {
+    const FILE: &str = ".wh..wh.plnk/1.2";
+    let kept = || kept(FILE, b"x", 0o755, 0);
+    let link = |name| link_to(name, FILE, 0o755, 0);
+    let has = |entry| capable(&permits(1 << 21), entry);
+    let only_kept = [has(kept()), vec![link("tool")]].concat();
+    assert_eq!(
+        unsure_capabilities(vec![only_kept.clone()], "/tool"),
+        [""; 0]
+    );
+    let only_link = [vec![kept()], has(link("tool"))].concat();
+    assert_eq!(
+        unsure_capabilities(vec![only_link], "/tool"),
+        ["/.wh..wh.plnk/1.2", "/tool"]
+    );
+    // The first of two is named, also if it goes.
+    let both = [only_kept, vec![link("two")]].concat();
+    let gone = vec![file(".wh.tool", b"")];
+    assert_eq!(unsure_capabilities(vec![both, gone], "/tool"), [""; 0]);
+    // An honest layer.
+    let report = report_of(vec![[has(kept()), has(link("tool"))].concat()]);
+    assert_eq!(report.file_capabilities.len(), 2);
+    assert!(report.file_capabilities_complete);
+}
+
+#[test]
+fn a_link_that_changes_the_capabilities_of_a_lower_name_leaves_the_list_unsure() {
+    let link = |target, name| link_as(target, name, tar::EntryType::Link);
+    let has = |entry| capable(&permits(1), entry);
+    let two = || [has(file("a", b"x")), has(link("a", "c"))].concat();
+    assert_eq!(
+        unsure_capabilities(vec![two(), vec![link("a", "b")]], "/b"),
+        [""; 0]
+    );
+    let plain = vec![file("a", b"x"), link("a", "c")];
+    assert_eq!(
+        unsure_capabilities(vec![plain, has(link("a", "b"))], "/b"),
+        ["/a", "/b", "/c"]
+    );
+    // After a link that changes nothing.
+    let last = [has(link("a", "b")), vec![link("a", "d")]].concat();
+    assert_eq!(unsure_capabilities(vec![two(), last], "/d"), [""; 0]);
+    // `capabilities_of` wants a complete list: nothing changes, no other name, and all in one layer.
+    for (layers, files) in [
+        (vec![two(), has(link("a", "b"))], 3),
+        (vec![has(file("a", b"x")), vec![link("a", "b")]], 0),
+        (vec![[two(), vec![link("a", "b")]].concat()], 0),
+    ] {
+        assert_eq!(capabilities_of(layers).len(), files);
     }
 }
