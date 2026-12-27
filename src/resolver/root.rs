@@ -2,8 +2,9 @@
 //! in the root may lead to a host file. `open_in` and `lstat_in` hold that at the open itself, through
 //! openat2 or `walk_in_root`, also when an entry was swapped after a check. `canonical_in` and
 //! `locate` give a real path by name, which a swap can change, so a read of it needs `open_in`.
-//! With `root` at `/`, all of them read the host. So they do for a path outside the root, but
-//! `canonical_in` and `locate` go on in the root from the first link in it that leads out again.
+//! With `root` at `/`, all of them read the host. For an absolute path outside the root, `open_in`
+//! and `lstat_in` read the host too. `canonical_in` and `locate` can still walk such a path in the
+//! root, by the rules in the docs of `canonical_in` and `under_root`.
 
 #[cfg(test)]
 use super::tests;
