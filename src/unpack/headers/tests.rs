@@ -1,3 +1,4 @@
+use super::{capability_sets, CapabilitySets};
 use crate::unpack::fixtures::{
     append_sparse, assert_escaped, ended, file, pax, raw_layer, raw_name, tar_of, tar_raw,
 };
@@ -561,4 +562,56 @@ fn an_overlay_attribute_that_is_not_refused_unpacks() {
     let (mut global, body) = pax(&acts);
     global.set_entry_type(tar::EntryType::XGlobalHeader);
     unpacks(&raw_layer(vec![(global, body)]), "a global header");
+}
+
+// The words of a `security.capability` value.
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+#[test]
+fn each_version_of_a_capability_value_decodes() {
+    let sets = |permitted, inheritable, effective, root_id| {
+        Some(CapabilitySets {
+            permitted,
+            inheritable,
+            effective,
+            root_id,
+        })
+    };
+    for (value, want) in [
+        (
+            &[0x0100_0001, 1 << 13, 1 << 10][..],
+            sets(1 << 13, 1 << 10, true, None),
+        ),
+        (
+            &[0x0200_0000, 1 << 13, 2, 1 << 8, 4],
+            sets(1 << 40 | 1 << 13, 4 << 32 | 2, false, None),
+        ),
+        (
+            &[0x0300_0001, 1, 0, 0, 0, 1000],
+            sets(1, 0, true, Some(1000)),
+        ),
+        (&[0x0300_0000, 0, 0, 0, 0, 0], sets(0, 0, false, Some(0))),
+        // No capability has the number 63 yet.
+        (
+            &[0x0200_0001, 0, 0, 1 << 31, 0],
+            sets(1 << 63, 0, true, None),
+        ),
+        // The kernel reads a value with an unknown flag too.
+        (&[0x0200_0002, 1, 0, 0, 0], sets(1, 0, false, None)),
+        // The length of another version, or no known version.
+        (&[0x0100_0001, 1, 0, 0, 0], None),
+        (&[0x0200_0001, 1, 0], None),
+        (&[0x0200_0001, 1, 0, 0, 0, 0], None),
+        (&[0x0300_0001, 1, 0, 0, 0], None),
+        (&[0x0400_0001, 1, 0, 0, 0, 0], None),
+        (&[0, 1, 0, 0, 0], None),
+        (&[], None),
+    ] {
+        assert_eq!(capability_sets(&words(value)), want, "{value:x?}");
+    }
+    let whole = words(&[0x0200_0001, 1, 0, 0, 0]);
+    assert_eq!(capability_sets(&whole[..19]), None);
+    assert_eq!(capability_sets(&[&whole[..], b"\0"].concat()), None);
 }

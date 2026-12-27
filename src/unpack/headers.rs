@@ -507,14 +507,65 @@ pub(super) fn overlay_attribute(read: &Described) -> Option<&'static str> {
 // was, with a zero byte at the end. It opens that path in the layers below, so a longer one than the
 // kernel takes does nothing, nor does an empty one.
 pub(super) fn fuse_origin(read: &Described) -> Option<PathBuf> {
-    let body = read.pax.as_deref()?;
-    let records = pax_records(body).unwrap_or_else(|| tar_records(body).collect());
-    let key = b"SCHILY.xattr.user.fuseoverlayfs.origin";
-    let (_, value) = records.iter().rev().find(|(k, _)| k == key)?;
-    let path = value.split(|&b| b == 0).next().unwrap_or_default();
+    let path = last_record(read, b"SCHILY.xattr.user.fuseoverlayfs.origin")?;
+    let path = path.split(|&b| b == 0).next().unwrap_or_default();
     (1..4096)
         .contains(&path.len())
         .then(|| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+// The value of the last PAX record of `key`, which is the one that Go keeps, also if it is empty.
+fn last_record<'a>(read: &'a Described, key: &[u8]) -> Option<&'a [u8]> {
+    let body = read.pax.as_deref()?;
+    let records = pax_records(body).unwrap_or_else(|| tar_records(body).collect());
+    let (_, value) = records.into_iter().rev().find(|(k, _)| *k == key)?;
+    Some(value)
+}
+
+// What the attribute `security.capability` of a file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Capability {
+    Sets(CapabilitySets),
+    // The kernel does not run a file with such a value.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CapabilitySets {
+    // A bit for each capability, by its number in linux/capability.h.
+    pub(super) permitted: u64,
+    pub(super) inheritable: u64,
+    pub(super) effective: bool,
+    // Only version 3 has one.
+    pub(super) root_id: Option<u32>,
+}
+
+// The attribute `security.capability` that a runtime sets on the entry's file, from the bytes `read`
+// that stand before the entry.
+pub(super) fn file_capability(read: &Described) -> Option<Capability> {
+    let value = last_record(read, b"SCHILY.xattr.security.capability")?;
+    Some(capability_sets(value).map_or(Capability::Unreadable, Capability::Sets))
+}
+
+// Read as `get_vfs_caps_from_disk` of the kernel does, which ignores the flags that it does not know.
+// Little-endian words: the version and flags, the low half of the permitted and of the inheritable set,
+// their high halves from version 2 on, and the root ID.
+fn capability_sets(value: &[u8]) -> Option<CapabilitySets> {
+    let (words, []) = value.as_chunks::<4>() else {
+        return None;
+    };
+    let word = |at: usize| words.get(at).map_or(0, |word| u32::from_le_bytes(*word));
+    let version = word(0) >> 24;
+    if !matches!((version, words.len()), (1, 3) | (2, 5) | (3, 6)) {
+        return None;
+    }
+    let set = |low, high| u64::from(word(low)) | u64::from(word(high)) << 32;
+    Some(CapabilitySets {
+        permitted: set(1, 3),
+        inheritable: set(2, 4),
+        effective: word(0) & 1 != 0,
+        root_id: (version == 3).then(|| word(5)),
+    })
 }
 
 // A GNU sparse entry of a layer, or a PAX one (formats 0.x and 1.0 mark a regular entry with

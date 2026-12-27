@@ -840,6 +840,9 @@ fn run_command(command: Command) -> Result<()> {
             for path in &report.privileged_paths {
                 crate::stderr::line(format_args!("warning: {}", path.warning()));
             }
+            for file in &report.file_capabilities {
+                crate::stderr::line(format_args!("warning: {}", file.warning()));
+            }
             emit(&report, format)?;
             Ok(())
         }

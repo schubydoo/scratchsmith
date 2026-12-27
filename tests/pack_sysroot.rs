@@ -1462,7 +1462,9 @@ esac"#;
                         Some(want) => (1, &stderr, want),
                         None => (0, &stdout, "the SBOM and the scan see no package records"),
                     };
-                    let named = said.contains(want) && said.contains(at.to_str().unwrap());
+                    // The path in the image, not the one in the temporary tree.
+                    let place = format!("cannot record packages: {} is a ", at.display());
+                    let named = said.contains(want) && said.contains(&place);
                     if packed.status.code() != Some(code) || !named || stderr.contains("3.0") {
                         wrong.push(format!(
                             "{manager} in_root={in_root} {kind} at {}: {flags:?} [{own_limit}] want \

@@ -4,21 +4,23 @@
 
 use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, is_host, keep_new, last_list, load_interpreter, loaded_at_start,
-    locate, lookups_max, names_of, names_token, open_dir, open_flags_in, open_in, push_unique,
-    refuse_unless_library, refuse_unless_regular, reroot, started, with_start, DepEdge, ElfInfo,
-    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView,
-    StartFile, Sysroot, WalkItem, REFUSED_LIBRARY,
+    find_lib, from_build, is_bare, is_host, is_kept, keep_new, last_list, load_interpreter,
+    loaded_at_start, locate, lookups_max, names_of, names_token, open_dir, open_flags_in, open_in,
+    push_unique, refuse_unless_library, refuse_unless_regular, reroot, started, surely_lacks,
+    walk_real, with_start, DepEdge, ElfInfo, Folders, GoblinSource, Hit, Libc, LinkInfoSource,
+    OnceSource, Order, RealDir, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem,
+    Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasher, RandomState};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// The system search path musl uses when its path file does not exist (`dynlink.c`, `load_library`).
 pub const MUSL_DEFAULT_DIRS: [&str; 3] = ["/lib", "/usr/local/lib", "/usr/lib"];
@@ -331,7 +333,10 @@ impl Origin {
 // under its first path, as a second one finds nothing new.
 #[derive(Clone)]
 struct Dirs<P> {
-    places: Vec<P>,
+    // Each with its real path, if `Folders` gives it.
+    places: Vec<(P, Option<Rc<Path>>)>,
+    // The `known_real` of each other one, made once there were as many look-ups as directories.
+    real: OnceCell<Vec<Option<Rc<Path>>>>,
     lookups: Cell<usize>,
     names: OnceCell<Names>,
 }
@@ -356,17 +361,21 @@ impl<P: Copy> Dirs<P> {
     ) -> Self {
         // The length of the shortest path of each directory so far.
         let mut shortest = HashMap::new();
-        let mut is_new = |place: &P| {
-            let Some(dir) = dir_of(*place) else {
-                return false;
+        let (mut folders, mut bytes) = (Folders::default(), 0);
+        let new = |place: P| {
+            let dir = dir_of(place)?;
+            let real = match folders.dir(root, &dir) {
+                RealDir::Missing => return None,
+                RealDir::At(real) => Some(real),
+                RealDir::Unsure => None,
             };
-            let id = match found_dir(root, &dir) {
+            let id = match found_dir(root, real.as_deref().unwrap_or(&dir)) {
                 FoundDir::Known(id) => id,
-                FoundDir::Unknown => return true,
-                FoundDir::Missing => return false,
+                FoundDir::Unknown => return Some((place, None)),
+                FoundDir::Missing => return None,
             };
             let len = dir.as_os_str().len();
-            match shortest.entry(id) {
+            let is_new = match shortest.entry(id) {
                 Entry::Vacant(entry) => {
                     entry.insert(len);
                     true
@@ -375,10 +384,12 @@ impl<P: Copy> Dirs<P> {
                     let before = entry.insert(len.min(*entry.get()));
                     len < before && before + NAME_MAX >= ENTRY_MAX
                 }
-            }
+            };
+            is_new.then(|| (place, real.filter(|real| is_kept(&dir, real, &mut bytes))))
         };
         Self {
-            places: places.filter(|place| is_new(place)).collect(),
+            places: places.filter_map(new).collect(),
+            real: OnceCell::new(),
             lookups: Cell::new(0),
             names: OnceCell::new(),
         }
@@ -392,14 +403,29 @@ impl<P: Copy> Dirs<P> {
         name: &str,
         dir_of: impl Fn(P) -> Option<PathBuf>,
     ) -> Option<(P, PathBuf)> {
-        let look = |place: P| {
-            let candidate = dir_of(place)?.join(name);
-            exists_in(root, &candidate).then_some((place, candidate))
+        let real = (self.lookups.get() >= self.places.len()).then(|| {
+            self.real.get_or_init(|| {
+                let (mut way, mut bytes) = (Way::default(), 0);
+                let real = |(place, known): &(P, Option<_>)| match known {
+                    Some(_) => None,
+                    None => walk_real(root, &dir_of(*place)?, &mut way, &mut bytes),
+                };
+                self.places.iter().map(real).collect()
+            })
+        });
+        let look = |i: usize| {
+            let (place, known) = &self.places[i];
+            let real = known.as_ref().or_else(|| real?[i].as_ref());
+            if real.is_some_and(|real| surely_lacks(root, real, name)) {
+                return None;
+            }
+            let candidate = dir_of(*place)?.join(name);
+            exists_in(root, &candidate).then_some((*place, candidate))
         };
         // An empty name finds the directory itself, which no list holds.
         if self.lookups.get() < lookups_max(self.places.len()) || name.is_empty() {
-            let mut places = self.places.iter();
-            let hit = places.find_map(|place| look(*place));
+            let mut places = 0..self.places.len();
+            let hit = places.find_map(look);
             let looked = self.places.len() - places.len();
             self.lookups.set(self.lookups.get() + looked);
             return hit;
@@ -413,15 +439,17 @@ impl<P: Copy> Dirs<P> {
         places.extend(others.flatten().copied().collect::<Vec<_>>());
         places.extend(&names.unlisted);
         places.sort_unstable();
-        places.into_iter().find_map(|i| look(self.places[i]))
+        places.into_iter().find_map(look)
     }
 
     fn list(&self, root: &Path, dir_of: impl Fn(P) -> Option<PathBuf>) -> Names {
         let hasher = RandomState::new();
         let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
         let (mut first, mut others) = (HashMap::new(), HashMap::<_, Vec<_>>::new());
-        for (i, place) in self.places.iter().enumerate() {
-            let Some(dir) = dir_of(*place).and_then(|dir| open_dir(root, &dir).ok()) else {
+        for (i, (place, real)) in self.places.iter().enumerate() {
+            let dir = real.as_deref().map(Path::to_path_buf);
+            let dir = dir.or_else(|| dir_of(*place));
+            let Some(dir) = dir.and_then(|dir| open_dir(root, &dir).ok()) else {
                 unlisted.push(i);
                 continue;
             };
@@ -1046,6 +1074,7 @@ pub(super) fn resolve_musl(
         dlopened,
         order,
         queue: VecDeque::new(),
+        named: RefCell::default(),
     };
     walk.program(WalkItem {
         obj_path: root_path.to_path_buf(),
@@ -1108,6 +1137,7 @@ struct MuslWalk<'a> {
     order: Order,
     // Each with `opened` as in `musl_object_dirs`.
     queue: VecDeque<(WalkItem<MuslView>, PathBuf)>,
+    named: RefCell<Folders>,
 }
 
 // The search path that an object's children inherit.
@@ -1370,7 +1400,8 @@ impl<'a> MuslWalk<'a> {
     fn find<'o>(&self, object: &'o MuslObject, name: &str) -> Option<(PathBuf, Via<'o>)> {
         let root = self.root();
         if !is_bare(name) {
-            return find_lib(name, &[], object.obj_dir(), root).map(|hit| (hit, Via::Path));
+            let hit = find_lib(name, &[], object.obj_dir(), root, &self.named);
+            return hit.map(|hit| (hit, Via::Path));
         }
         for path in object.for_children.lists() {
             if let Some((place, hit)) = path.find(root, name) {

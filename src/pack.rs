@@ -39,7 +39,7 @@ use crate::stager::{
     self, AddFile, NssSelection, RuntimeExtras, SizeEntry, SizeReport, StagedTree,
 };
 use crate::supplychain::{
-    self, Loss, Nix, NixDatabases, SbomRequest, ScanRequest, ScanSummary, Tool, Unwritten,
+    self, Loss, Nix, NixDatabases, OwnLimit, SbomRequest, ScanRequest, ScanSummary, Tool, Unwritten,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
@@ -81,16 +81,18 @@ fn maybe_sbom(
 // before anything is delivered. A gate must not pass what grype did not see, so a
 // file that it left out is an error too, and else a warning (TASK-781, decision-155). An update
 // of its database that it could not write is only a warning, if grype can go on without it.
-// `blocked` is why the package records have no place in the image. `sbom_records` failed the gates that
-// it knows for that, and only grype's report tells of a limit in grype's own configuration.
+// Only grype's report tells of a limit in grype's own configuration. So a pack whose package records
+// have no place in the image (`Readers::blocked`) fails here for one, and `readers` says only here what
+// it held back.
 fn maybe_scan(
     rootfs: &Path,
     databases: &NixDatabases,
     scan: Option<&ScanRequest>,
-    blocked: Option<&str>,
-) -> Result<(Option<ScanSummary>, Option<String>)> {
+    readers: Readers,
+    warnings: &mut Vec<String>,
+) -> Result<Option<ScanSummary>> {
     let Some(req) = scan else {
-        return Ok((None, None));
+        return Ok(None);
     };
     // TASK-790: low room alone never fails, but here grype would miss each Nix package unseen.
     let without_copy = req.gate().and_then(|_| databases.without_copy());
@@ -110,7 +112,11 @@ fn maybe_scan(
         );
     }
     let (summary, own_limit, loss) = supplychain::run_grype(rootfs)?;
-    if let Some(why) = blocked.filter(|_| own_limit) {
+    if let Some(why) = readers
+        .blocked
+        .as_ref()
+        .filter(|_| own_limit != OwnLimit::Unset)
+    {
         bail!(
             "the scan cannot pass this pack: grype's own configuration sets fail-on-severity, or this \
              grype does not report it, and the scan did not see the packages. {why}. Set --packages \
@@ -137,7 +143,12 @@ fn maybe_scan(
     if let Some(why) = warning.as_ref().filter(|_| gated) {
         bail!("--scan-fail-on cannot pass this pack: {why}");
     }
-    Ok((Some(summary), warning))
+    // Not for a grype that does not report its limit: most users of one have none.
+    if own_limit == OwnLimit::Set {
+        readers.warn_of_own_limit(warnings);
+    }
+    warnings.extend(warning);
+    Ok(Some(summary))
 }
 
 fn loss_warning(tool: &str, output: &str, loss: Loss) -> String {
@@ -1355,14 +1366,14 @@ fn finish_staging(
         Goes::To(output) => Some(output),
         Goes::Stays { within, .. } => within,
     };
-    let readers = Readers::of(opts);
+    let mut readers = Readers::of(opts);
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
         selection,
         &db_root,
         || packages::database_in(&db_root, &output::spare_dirs(near), confined),
-        readers,
+        &mut readers,
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -1385,14 +1396,13 @@ fn finish_staging(
     // must not carry them, so they are in the tree only while those two run. The guard
     // removes them on every path out of this function, a failed SBOM included.
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
-    let (_records, blocked) = match owners {
+    let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            let (records, warning, blocked) =
-                sbom_records(stage_records(owners), selection, readers)?;
+            let (records, warning) = sbom_records(stage_records(owners), selection, &mut readers)?;
             warnings.extend(warning);
-            (records, blocked)
+            records
         }
-        _ => (None, None),
+        _ => None,
     };
     // After the copy into the output directory and before the image layer, so both have the own
     // mode of each file. Only a pack in the output directory itself changes a delivered file.
@@ -1401,7 +1411,7 @@ fn finish_staging(
         .as_ref()
         .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
     if let Some(why) = unread {
-        warnings.push(accept_unread(why, readers)?);
+        warnings.push(accept_unread(why, &readers)?);
     }
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
@@ -1415,10 +1425,8 @@ fn finish_staging(
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let ((scan, warning), ms) =
-        timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), blocked.as_deref()))?;
+    let (scan, ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), readers, warnings))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
-    warnings.extend(warning);
     warnings.extend(view.and_then(View::close));
     readable.map_or(Ok(()), Readable::restore)?;
     Ok(Finished {
@@ -1433,7 +1441,7 @@ fn finish_staging(
 
 // The warning for a file that syft and grype cannot read, with its deprecation, or the error of a scan
 // gate: as in `maybe_scan`, a gate must not pass what grype did not see.
-fn accept_unread(why: String, readers: Readers) -> Result<String> {
+fn accept_unread(why: String, readers: &Readers) -> Result<String> {
     if readers.gate {
         bail!("--scan-fail-on cannot pass this pack: {why}");
     }
@@ -1665,38 +1673,34 @@ fn keep_image_records(
 }
 
 // The guard on the `--packages sbom` records, which the caller holds while they are read, or
-// `None` and the warning when the default selection goes on without them. Last comes the cause for
-// `maybe_scan` if they have no place in the image.
+// `None` and the warning when the default selection goes on without them.
 fn sbom_records(
     staged: Result<packages::StagedRecords>,
     selection: PackagesSelection,
-    readers: Readers,
-) -> Result<(
-    Option<packages::StagedRecords>,
-    Option<String>,
-    Option<String>,
-)> {
+    readers: &mut Readers,
+) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
     match staged {
-        Ok(records) => Ok((Some(records), None, None)),
+        Ok(records) => Ok((Some(records), None)),
         // 1.9 never staged records for the default, so records it cannot make do not
         // fail the pack. A file the user added wins over a record they did not ask
         // for. A write error in the tree still fails: the rest of the pack writes there.
         Err(err) if !selection.explicit && is_without_records(&err) => {
             let cause = display::escape_for_display(&format!("{err:#}"));
-            let blocked = err.is::<packages::RecordsBlocked>();
-            if !blocked {
+            if !err.is::<packages::RecordsBlocked>() {
                 readers.warn_of_blind_gate(&cause);
             } else if readers.gate {
                 bail!(
                     "--scan-fail-on cannot pass this pack: the scan would not see the packages. \
                      {cause}. Set --packages report to scan without them"
                 );
+            } else {
+                readers.blocked = Some(cause.clone());
             }
             let warning = format!(
                 "--packages: the SBOM and the scan see no package records. {cause}. Set \
                  --packages report to pack without them and without this warning"
             );
-            Ok((None, Some(warning), blocked.then_some(cause)))
+            Ok((None, Some(warning)))
         }
         Err(err) => Err(records_refused(err, selection.records_label())),
     }
