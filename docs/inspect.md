@@ -303,7 +303,9 @@ names, and a plain link to a setuid file makes the file plain, so neither name i
 
 `unpack` does not set file capabilities (the attribute `security.capability`) either. It prints one
 warning line for each regular file in the final image that has them, and lists it in the
-`file_capabilities` field. A hard link entry gives its capabilities, or none, to every name of its file.
+`file_capabilities` field. If that list can be wrong or incomplete, it warns, and
+`file_capabilities_complete` is `false`. A hard link entry gives its capabilities, or none, to every
+name of its file.
 To require an image without file capabilities, run
 `jq -e '.file_capabilities_complete and .file_capabilities == []'` on the report.
 

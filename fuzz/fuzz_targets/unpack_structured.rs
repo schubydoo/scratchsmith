@@ -1808,12 +1808,12 @@ fn assert_whiteout_dirs(spec: &Spec, out: &Path) {
     }
 }
 
-// Unpack into the first folder of `to`, and with a platform into the second.
 // No entry of a `Spec` has file capabilities.
 fn assert_no_capabilities(report: &scratchsmith::report::UnpackReport) {
     assert!(report.file_capabilities.is_empty() && report.file_capabilities_complete);
 }
 
+// Unpack into the first folder of `to`, and with a platform into the second.
 fn unpack_and_check(
     spec: &Spec,
     expect: &Expect,
