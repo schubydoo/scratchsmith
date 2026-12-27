@@ -1,7 +1,7 @@
 //! The `--packages` lookup: which root's database is asked, what a host that cannot answer
 //! means for each selection, and the errors and warnings that say so.
 
-use super::PackOptions;
+use super::{PackOptions, WILL_FAIL};
 use crate::display;
 use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::resolver;
@@ -60,6 +60,51 @@ fn database_owner(root: &Path) -> String {
     }
 }
 
+/// What reads the package records of a pack.
+#[derive(Clone, Copy)]
+pub(super) struct Readers {
+    /// `--sbom`.
+    pub(super) sbom: bool,
+    /// `--scan`.
+    pub(super) scan: bool,
+    /// A severity that fails the pack, of `--scan-fail-on` or of a project's grype file.
+    pub(super) gate: bool,
+}
+
+impl Readers {
+    pub(super) fn of(opts: &PackOptions) -> Self {
+        Self {
+            sbom: opts.sbom.is_some(),
+            scan: opts.scan.is_some(),
+            gate: opts.scan.is_some_and(|scan| scan.gate().is_some()),
+        }
+    }
+
+    /// The deprecation of a scan gate that goes on when the default selection has no records
+    /// (decision-184). An explicit `sbom` or `image` fails there already.
+    pub(super) fn warn_of_blind_gate(self, why: &str) {
+        if self.gate {
+            crate::stderr::once(format_args!(
+                "warning: the scan gate does not see the packages: {}. {WILL_FAIL}. Fix the cause, or \
+                 set --packages report to scan without them",
+                why.trim_end_matches('.')
+            ));
+        }
+    }
+
+    // The same for a database in `root` that no `tool` here reads.
+    fn warn_of_no_tool(self, db: &str, tool: &str, root: &Path) {
+        let of = if resolver::is_host(root) {
+            String::new()
+        } else {
+            format!(" of {}", database_owner(root))
+        };
+        self.warn_of_blind_gate(&format!(
+            "this host has no working `{tool}` to read the {db} database{of}"
+        ));
+    }
+}
+
 fn no_database_warning(apk: bool, whose: &str) -> String {
     if apk {
         format!(
@@ -77,13 +122,15 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // How a host that cannot answer is treated depends on what was asked:
 // - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
 //   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm;
+//   neither dpkg nor rpm. With a scan gate, a missing tool, a failed lookup and failed or blocked
+//   records print a deprecation. An apk host and an rpm database that names no package do not;
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
-//   rpm 4.11 goes quietly; any other cause warns, since the SBOM and the scan see no packages.
+//   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and
+//   the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
 //   same reason. A write error in the output tree still fails the pack.
@@ -101,8 +148,7 @@ pub(super) fn lookup_owners(
     selection: PackagesSelection,
     root: &Path,
     database: impl FnOnce() -> Option<packages::Database>,
-    // (--sbom, --scan): whether each reader of the records is on.
-    readers: (bool, bool),
+    readers: Readers,
     warnings: &mut Vec<String>,
 ) -> Result<(PackagesSelection, Option<Owners>)> {
     if !selection.any() {
@@ -119,6 +165,10 @@ pub(super) fn lookup_owners(
                 format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
             if selection.requires_records() {
                 bail!("{}", missing_tool_error(asked, &why, tool));
+            }
+            // The empty directory of an rpm database hides no package.
+            if !selection.explicit && selection.sbom && packages::holds_database(root) {
+                readers.warn_of_no_tool(db, tool, root);
             }
             if selection.explicit {
                 warnings.push(format!(
@@ -145,7 +195,7 @@ pub(super) fn lookup_owners(
     // the records, also when the text report has no `report`. When only the rpm records failed,
     // the owners are kept. Any other failure, dpkg's failed `-s` included, retries once without
     // the records. Both warn, also for a `-S` that fails only the first time, and only rpm 4.11
-    // stays quiet. A failure that repeats warns below.
+    // stays out of the report. A failure that repeats warns below.
     let (selection, found) = match found {
         Err(err) if selection.sbom && !selection.explicit => {
             let without = PackagesSelection {
@@ -162,11 +212,14 @@ pub(super) fn lookup_owners(
                 }
                 Err(_) => owners(false),
             };
-            if found.is_ok() && !old_rpm {
-                // One line: the text report escapes a whole warning that holds a break.
-                warnings.push(format!(
-                    "--packages: the package records failed, so {missed}: {cause}"
-                ));
+            if found.is_ok() {
+                readers.warn_of_blind_gate(&format!("the package records failed: {cause}"));
+                if !old_rpm {
+                    // One line: the text report escapes a whole warning that holds a break.
+                    warnings.push(format!(
+                        "--packages: the package records failed, so {missed}: {cause}"
+                    ));
+                }
             }
             (without, found)
         }
@@ -199,6 +252,9 @@ pub(super) fn lookup_owners(
             );
         }
         Err(err) => {
+            if wanted_records {
+                readers.warn_of_blind_gate(&failed_lookup(&err, None));
+            }
             warnings.push(failed_lookup(&err, wanted_records.then_some(missed)));
             None
         }
@@ -206,9 +262,9 @@ pub(super) fn lookup_owners(
     Ok((selection, owners))
 }
 
-// What a pack misses without the package records. `readers` is as in `lookup_owners`.
-fn without_records(readers: (bool, bool)) -> &'static str {
-    match readers {
+// What a pack misses without the package records.
+fn without_records(readers: Readers) -> &'static str {
+    match (readers.sbom, readers.scan) {
         (true, true) => "the SBOM has no package records, and the scan did not see the packages",
         (false, true) => "the scan did not see the packages",
         _ => "the SBOM has no package records",
@@ -281,6 +337,21 @@ pub(super) fn report_packages(
 mod tests {
     use super::*;
 
+    const NO_READERS: Readers = Readers {
+        sbom: false,
+        scan: false,
+        gate: false,
+    };
+    const SBOM: Readers = Readers {
+        sbom: true,
+        ..NO_READERS
+    };
+    const SCAN: Readers = Readers {
+        scan: true,
+        ..NO_READERS
+    };
+    const SBOM_AND_SCAN: Readers = Readers { sbom: true, ..SCAN };
+
     #[test]
     fn a_lookup_cause_escapes_a_raw_line_once_and_keeps_a_quoted_one() {
         // A tool quote is escaped already; a raw cause above it is not.
@@ -304,11 +375,11 @@ mod tests {
         let err = anyhow::anyhow!("no answer");
         for (readers, so) in [
             (
-                (true, true),
+                SBOM_AND_SCAN,
                 ", so the SBOM has no package records, and the scan did not see the packages",
             ),
-            ((false, true), ", so the scan did not see the packages"),
-            ((true, false), ", so the SBOM has no package records"),
+            (SCAN, ", so the scan did not see the packages"),
+            (SBOM, ", so the SBOM has no package records"),
         ] {
             let said = failed_lookup(&err, Some(without_records(readers)));
             assert_eq!(said, format!("package lookup failed{so}: no answer"));
@@ -333,7 +404,7 @@ mod tests {
         let files = [(root.join("usr/lib/libc.so.6"), PathBuf::from("/x"))];
         let ask = |selection, warnings: &mut Vec<String>| {
             let database = || packages::database_in(&root, &[]);
-            let readers = (true, true);
+            let readers = SBOM_AND_SCAN;
             lookup_owners(&files, &[], selection, &root, database, readers, warnings)
         };
         let mut warnings = Vec::new();
@@ -427,16 +498,7 @@ esac"#;
         let root = Path::new("/srv/root");
         let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap();
+        lookup_owners(&[], &[], report, root, || None, NO_READERS, &mut warnings).unwrap();
         assert_eq!(
             warnings,
             [
@@ -445,16 +507,8 @@ esac"#;
             ]
         );
         let image = PackagesSelection::from_outputs(&[Image]).unwrap();
-        let err = lookup_owners(
-            &[],
-            &[],
-            image,
-            root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap_err();
+        let err =
+            lookup_owners(&[], &[], image, root, || None, NO_READERS, &mut warnings).unwrap_err();
         assert!(
             err.to_string()
                 .contains("and --sysroot /srv/root has neither"),
@@ -518,7 +572,7 @@ esac"#;
                 *selection,
                 Path::new("/"),
                 || None,
-                (false, false),
+                NO_READERS,
                 &mut warnings,
             );
             (result.map(|(_, owners)| owners), warnings)
@@ -544,7 +598,7 @@ esac"#;
             select(&[Off]),
             Path::new("/"),
             probe,
-            (false, false),
+            NO_READERS,
             &mut warnings,
         );
         assert!(matches!(result, Ok((_, None))) && warnings.is_empty());
@@ -629,16 +683,7 @@ esac"#;
         std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
         let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            &root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap();
+        lookup_owners(&[], &[], report, &root, || None, NO_READERS, &mut warnings).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("no dpkg or rpm database"),
@@ -649,16 +694,7 @@ esac"#;
         std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
         std::fs::write(root.join("lib/apk/db/installed"), b"").unwrap();
         let mut warnings = Vec::new();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            &root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap();
+        lookup_owners(&[], &[], report, &root, || None, NO_READERS, &mut warnings).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("uses apk"), "{warnings:?}");
     }

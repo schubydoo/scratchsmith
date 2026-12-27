@@ -477,8 +477,9 @@ upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a
 Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
 image has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field
 is `null`. An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output
-that you set fails too. The default stays quiet. The toolbox has no Go either, so `pack go`
-exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
+that you set fails too. The default stays quiet, except with a scan gate and
+[a `--sysroot` with a database](deprecations.md#gate-without-package-records). The toolbox has no Go
+either, so `pack go` exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
 path, or run `pack go` on that host.
 
 The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
@@ -506,7 +507,8 @@ docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:
 
 The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
-packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. The
+packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. With a scan
+gate, that is [deprecated](deprecations.md#gate-without-package-records), so set `--packages report`. The
 mount lets the container read every file on the host, so run only an image that you trust this way, or
 mount less, as in [Run it with as few rights as possible](#run-it-with-as-few-rights-as-possible).
 
@@ -579,7 +581,9 @@ docker stop test-registry
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
 - The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
   the files themselves. For `id` that is nothing on Debian. Read
-  [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate.
+  [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate. If the
+  host keeps an rpm database in `/usr/lib/sysimage/rpm`, as Fedora does, add `--packages report`, because
+  such a gate is [deprecated](deprecations.md#gate-without-package-records).
 - The push packs again and does not scan. To gate it, add `--scan-fail-on high`, the cache mount and
   `-e XDG_CACHE_HOME=/cache` there too.
 - `--network container:test-registry` makes `localhost` the registry's own. For a real registry, leave it

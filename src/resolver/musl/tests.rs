@@ -1860,7 +1860,7 @@ fn arch_warning(
     };
     format!(
         "`{name}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64{effect}. \
-         Put a 64-bit X86_64 copy {place}.",
+         This is deprecated, and 3.0 will refuse the library. Put a 64-bit X86_64 copy {place}.",
         file.display(),
         exe.display()
     )
@@ -1901,6 +1901,7 @@ fn a_wrong_arch_library_warns_by_how_it_loads() {
             arch_warning("libdep.so", &dep, arch, &exe, SEARCHED, opened),
         ];
         assert_eq!(res.arch_warnings, want);
+        assert_eq!(res.deprecated, want);
     }
 }
 
