@@ -81,8 +81,8 @@ impl Readers {
     }
 
     /// The deprecation of a scan gate that goes on when the default selection has no records
-    /// (decision-184), or no package from a damaged rpm database (decision-242). An explicit `sbom`
-    /// or `image` fails already without records, and only warns for the damaged database.
+    /// (decision-184), where an explicit `sbom` or `image` fails already. Also for each of these
+    /// selections that gets no package from a damaged rpm database (decision-242).
     pub(super) fn warn_of_blind_gate(self, why: &str) {
         if self.gate {
             crate::stderr::once(format_args!(
@@ -96,7 +96,7 @@ impl Readers {
     // The same for a damaged rpm database. rpm can still name the owner of a file there, and then the
     // scan sees that package.
     fn warn_of_damage(self, damaged: Option<&str>, selection: PackagesSelection, owners: &Owners) {
-        let blind = selection.sbom && !selection.explicit && owners.packages.is_empty();
+        let blind = selection.needs_records() && owners.packages.is_empty();
         if let Some(why) = damaged.filter(|_| blind) {
             self.warn_of_blind_gate(why);
         }
@@ -150,7 +150,8 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 //   a plain warning, because no tool here can read it, so 3.0 does not fail it (decision-243);
 // - an explicit `report` gets a warning, and the report says `null`;
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
-//   carries the package data, and shipping one without it would look the same from outside;
+//   carries the package data, and shipping one without it would look the same from outside. A
+//   damaged rpm database that names no package only warns, with the same deprecation under a gate;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
 //   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
 //   rpm 4.11 goes quietly, if there is no scan gate; any other cause warns, since the SBOM and

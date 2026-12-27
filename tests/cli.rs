@@ -8145,35 +8145,38 @@ fn a_scan_gate_that_gets_no_package_from_a_damaged_rpm_database_warns_of_3_0() {
                 "rpm names no package from the database in {}, which can be damaged",
                 db.display()
             );
-            let (stderr, said) = pack(&["--scan-fail-on", "high"]);
             let line = format!(
                 "{BLIND_GATE}{why}. A pack that goes on like this is deprecated, and 3.0 will fail it. \
                  Fix the cause, or set --packages report to scan without them"
             );
-            let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
-            let want = if announced { vec![&*line] } else { vec![] };
-            assert_eq!(named, want, "{in_root} {name}");
-            let want = if damaged {
-                vec![format!("--packages: {why}")]
-            } else {
-                vec![]
-            };
-            assert_eq!(said, want, "{in_root} {name}");
-            // No gate, or a selection of the user. An explicit `sbom` cannot use an empty database.
-            let gate = ["--scan-fail-on", "high", "--packages"];
-            let explicit = [&gate[..], &["sbom"]].concat();
-            let report = [&gate[..], &["report"]].concat();
-            let mut quiet = vec![&["--scan"][..], &report];
-            if name != "empty" {
-                quiet.push(&explicit);
-            }
-            for extra in quiet {
-                let (stderr, said) = pack(extra);
-                assert!(
-                    !stderr.contains("3.0"),
-                    "{in_root} {name} {extra:?}: {stderr}"
+            let warning = damaged.then(|| format!("--packages: {why}"));
+            let gate = ["--scan-fail-on", "high"];
+            for (flags, packages, announces) in [
+                (&gate[..], None, true),
+                (&gate, Some("sbom"), true),
+                (&gate, Some("image"), true),
+                (&gate, Some("report"), false),
+                (&["--scan"], None, false),
+                (&["--scan"], Some("sbom"), false),
+            ] {
+                // An explicit `sbom` or `image` fails on an empty database.
+                if name == "empty" && matches!(packages, Some("sbom" | "image")) {
+                    continue;
+                }
+                let selection = packages.map(|value| ["--packages", value]);
+                let extra = [flags, selection.as_ref().map_or(&[], |s| &s[..])].concat();
+                let (stderr, said) = pack(&extra);
+                let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+                let want: Vec<_> = (announced && announces)
+                    .then_some(&*line)
+                    .into_iter()
+                    .collect();
+                assert_eq!(named, want, "{in_root} {name} {extra:?}");
+                assert_eq!(
+                    said,
+                    Vec::from_iter(warning.clone()),
+                    "{in_root} {name} {extra:?}"
                 );
-                assert_eq!(said, want, "{in_root} {name} {extra:?}");
             }
         }
     }

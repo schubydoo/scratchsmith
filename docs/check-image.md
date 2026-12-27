@@ -558,7 +558,8 @@ An rpm database can be damaged, or in a format that this host's `rpm` does not k
 
 - If `rpm` finds the package that provides `rpm` but can name no package, the pack warns, also for an
   explicit `sbom` or `image`, and goes on with what `rpm` answers for each file. If it then names no
-  package, the default with a scan gate also prints a [deprecation](deprecations.md#gate-without-package-records).
+  package, a pack with a scan gate also prints a [deprecation](deprecations.md#gate-without-package-records),
+  except with `--packages report`.
 - Otherwise, if `rpm` ends with an error and names no package, or makes a new database beside the old
   one because it does not know the format, the lookup fails. The default and `report` then warn, and
   an explicit `sbom` or `image` fails as above.
