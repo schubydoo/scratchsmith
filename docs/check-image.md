@@ -89,7 +89,7 @@ A Go program built with `CGO_ENABLED=0 go build` is not PIE and has no RELRO, so
 A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
 Use only `no-nx`, and `no-pie` for a static PIE: the RELRO gates
 [will fail in 3.0](deprecations.md#lint-gate-static-relro). For RELRO, link dynamically, or statically with
-glibc 2.31 or later.
+glibc 2.31 or later. For `partial-relro`, also link with `-z now`, and a static program as a static PIE.
 
 - **A failed gate exits `1`.** The gates of `pack`, except `--smoke`, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. `--smoke` runs after the load, so the image

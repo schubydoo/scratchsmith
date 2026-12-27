@@ -247,7 +247,8 @@ fn a_relro_gate_that_a_static_program_without_glibc_passes_warns_of_3_0() {
             "warning: {} passes --fail-on {gates}, but it is a static program without glibc, such \
              as a musl one, which seldom protects its RELRO range. This is deprecated, and 3.0 will \
              report no RELRO for it, so the gate will fail. Drop the gate, or link the program \
-             dynamically, or statically with glibc 2.31 or later",
+             dynamically, or statically with glibc 2.31 or later. For partial-relro, also link with \
+             -z now, and a static program as a static PIE",
             path.display()
         )
     };
