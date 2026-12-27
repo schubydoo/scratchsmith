@@ -243,6 +243,24 @@ fn a_rootfs_holds_no_setuid_setgid_or_sticky_file() {
     assert!(!said.contains("cleared the"), "{said}");
 }
 
+// TASK-1039, on the root's own database.
+#[test]
+fn a_dpkg_lookup_under_a_sysroot_that_exits_1_with_its_own_error_is_a_failed_lookup() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    mirror_libraries(bin, &root);
+    let admin = root.join("var/lib/dpkg");
+    std::fs::create_dir_all(admin.join("info")).unwrap();
+    std::fs::write(admin.join("status"), "Package: libc6\n").unwrap();
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=fakeroot\n").unwrap();
+    let base = ["--sysroot".as_ref(), root.as_os_str()];
+    common::check_locked_dpkg_lookup(tmp.path(), &base, bin);
+}
+
 // An absolute link under `--sysroot` whose target the root lacks is missing, even when the
 // host has a file there: the host's copy would ship without a word, and for an NSS module it
 // would not match the staged libc.

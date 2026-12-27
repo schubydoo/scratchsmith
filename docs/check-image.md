@@ -537,6 +537,15 @@ happens without one depends on what you asked for:
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
 | `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
 
+A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. An explicit
+`sbom` or `image` fails as above. `dpkg-query` exits with code 1 both for a file that no package owns and
+for some errors, so scratchsmith reads its messages:
+
+- If dpkg's own message says that no package owns the file, or that the package is not there, that is an
+  answer, and the lookup goes on.
+- With any other message, the lookup fails, and the warning or the error quotes the message.
+- With no message at all, as from a wrapper script that hides them, it counts as an answer.
+
 An rpm database can be damaged, or in a format that this host's `rpm` does not know:
 
 - If `rpm` finds the package that provides `rpm` but can name no package, the pack warns, also for an
