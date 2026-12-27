@@ -75,7 +75,7 @@ To try the gates with no registry, replace the whole `--push ... --sign \` line 
 | [`lint --fail-on`](#check-the-hardening-of-a-binary) | the program lacks a hardening feature that you name |
 | [`pack --scan-fail-on high`](#scan-for-vulnerabilities) | grype finds a vulnerability of severity high or critical |
 | [`pack --deny`](#gate-on-libraries) | the image holds that library, under any of its names |
-| [`pack --require`](#gate-on-libraries) | the image does not hold that library |
+| [`pack --require`](#gate-on-libraries) | the image does not hold that library, or only a dynamic tini needs it |
 | [`pack --max-size`](configure-image.md#limit-the-size-of-the-image) | the image is larger |
 | [`pack --smoke`](#smoke-run-the-image) | the program does not start. It exits `2` with `--push`, `--oci-archive` or `--no-build`, so run a pack with `--smoke` and without `--push` first |
 
@@ -709,8 +709,9 @@ scratchsmith pack --require libseccomp.so.2 ./app  # fail if seccomp is missing
 ```
 
 Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
-shared libraries added with `--add-binary` are all in scope. A library matches by every name it
-has in the image:
+shared libraries added with `--add-binary` are all in scope. `--deny` also covers the files that come
+with [a dynamic tini](configure-image.md#add-an-init), and `--require` does not. A library matches by
+every name it has in the image:
 
 - each soname it was asked for
 - the last part of a soname that is a path
@@ -718,6 +719,6 @@ has in the image:
 - its file name
 
 So a binary that names `libssl.so.3` by a path or by another link is still caught by
-`--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The NSS modules and the
-libraries of an `--add-binary` program are not in `graph`, so read those from the pack report. The
-same keys work in `scratchsmith.toml` as `deny` and `require`.
+`--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The NSS modules, the
+libraries of an `--add-binary` program and the files of a dynamic tini are not in `graph`, so read
+those from the pack report. The same keys work in `scratchsmith.toml` as `deny` and `require`.

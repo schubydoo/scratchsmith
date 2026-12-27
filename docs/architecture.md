@@ -28,7 +28,8 @@ Optional work runs at two points:
     3. Extra files, from flags such as
        [`--ca-certs`, `--tz`](configure-image.md#add-ca-certificates-or-the-time-zone),
        [`--init`](configure-image.md#add-an-init), [`--add-file`](configure-image.md#add-a-host-file) and
-       [`--locale`](configure-image.md#stage-a-locale).
+       [`--locale`](configure-image.md#stage-a-locale). Then what a dynamic tini loads, with
+       `--strip` and `--deny` for these files.
     4. The [package lookup](check-image.md#name-the-packages-behind-the-bundled-files), `--packages`.
     5. The [size gate](configure-image.md#limit-the-size-of-the-image), `--max-size`.
     6. The [SBOM](check-image.md), then the
@@ -248,8 +249,8 @@ only. With no such `libc.so.6`, the old value is the only one.
   library there. [3.0 refuses it](deprecations.md#deprecated-input-shapes). The cache that
   Scratchsmith writes for another architecture still holds it.
 - **No loader cache.** A musl binary gets no cache and no NSS. A static binary has no loader to read a
-  cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
-  an `--add-binary` library that brings libraries of its own.
+  cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, an
+  `--add-binary` library that brings libraries of its own, and a dynamic glibc tini from `--init`.
 - **Soname links.** For a glibc image, Scratchsmith makes a link named for each library's soname
   next to the library, but not for a file that only `--add-file` or `--add-binary` brings.
   An `--add-binary` library that no other file in the image needs gets a link only where a library that

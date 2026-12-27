@@ -1268,7 +1268,7 @@ fn added_libs_fit(
     Ok(())
 }
 
-fn added_binary_fits(
+pub(super) fn added_binary_fits(
     binary: &Path,
     main: &resolver::ElfInfo,
     added: &resolver::ElfInfo,

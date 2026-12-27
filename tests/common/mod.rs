@@ -114,6 +114,17 @@ pub fn cc_available() -> bool {
     tool_available("cc")
 }
 
+/// Can `cc` link a static program? That needs a static libc (`libc.a`), which some hosts lack.
+pub fn static_cc_available() -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.c");
+    std::fs::write(&source, "int main(void){return 0;}").unwrap();
+    let mut cc = Command::new("cc");
+    cc.args(["-static", "-o"])
+        .args([dir.path().join("main"), source]);
+    cc.output().is_ok_and(|out| out.status.success())
+}
+
 /// Is `strip` on PATH? `stage`'s strip pass needs it.
 pub fn strip_available() -> bool {
     tool_available("strip")
