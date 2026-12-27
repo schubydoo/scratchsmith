@@ -150,6 +150,14 @@ inputs:
       keep the 1.x result.
     required: false
     default: ""
+  packages-confine:
+    description: >-
+      With `sysroot`, let the tools that read the root's package database write only in a private
+      directory (`off`, `auto`, or `on`). If the runner cannot do that, `on` fails the pack, and
+      `auto` warns and goes on without the limit. Both fail the pack without a `sysroot` other than
+      `/`. Empty keeps the default (`off`). Needs scratchsmith v2.8.0 or later.
+    required: false
+    default: ""
   entrypoint:
     description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks. In 3.0, the default for a link that `pack` warns about becomes the path you name.
     required: false
@@ -349,6 +357,7 @@ runs:
         IN_MAX_SIZE: ${{ inputs.max-size }}
         IN_NSS: ${{ inputs.nss }}
         IN_PACKAGES: ${{ inputs.packages }}
+        IN_PACKAGES_CONFINE: ${{ inputs.packages-confine }}
         IN_DENY: ${{ inputs.deny }}
         IN_REQUIRE: ${{ inputs.require }}
       run: |
@@ -401,6 +410,7 @@ runs:
         [ -n "$IN_NSS" ] && args+=("--nss" "$IN_NSS")
         # --packages takes a comma-separated value too, and clap rejects a bad one.
         [ -n "$IN_PACKAGES" ] && args+=("--packages" "$IN_PACKAGES")
+        [ -n "$IN_PACKAGES_CONFINE" ] && args+=("--packages-confine" "$IN_PACKAGES_CONFINE")
         # --symlinks takes one enum value. Pass it verbatim so clap, not this script, is what
         # rejects a bad mode — a check here would drift from the enum on the next mode added.
         [ -n "$IN_SYMLINKS" ] && args+=("--symlinks" "$IN_SYMLINKS")
