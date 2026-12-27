@@ -570,6 +570,8 @@ jobs:
           binary: ${{ runner.temp }}/hello-arm64
           output: ./staged-sysroot
           sysroot: ${{ runner.temp }}/arm64 root
+          # auto and not on, because the limit needs Landlock on the runner.
+          packages-confine: auto
       - name: Assert the pack read the arm64 root
         if: steps.sysroot-gate.outputs.run == 'true'
         env:
@@ -583,6 +585,23 @@ jobs:
           test -e "$ROOTFS/lib/ld-linux-aarch64.so.1" || { echo "::error::no arm64 loader in the rootfs, so the libraries did not come from the root"; exit 1; }
           test -s "$ROOTFS/etc/ld.so.cache" || { echo "::error::no ld.so.cache in the rootfs"; exit 1; }
           echo "sysroot input wired"
+      # The pack above shows that the CLI knows the flag. This one shows that the input reaches it: without a
+      # sysroot, only a flag that arrives fails the pack.
+      - name: Pack with packages-confine and no sysroot (must fail)
+        id: confinefail
+        continue-on-error: true
+        uses: $/
+        with:
+          binary: /usr/bin/id
+          output: ./staged-confine
+          packages-confine: auto
+      - name: Assert packages-confine reached the pack
+        env:
+          OUTCOME: ${{ steps.confinefail.outcome }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::packages-confine without a sysroot should have failed the pack but it was '$OUTCOME' — is --packages-confine wired in action.yml?"; exit 1; }
+          echo "packages-confine input wired"
       # args is the verbatim escape hatch. A label is the cheapest flag to observe from outside.
       - name: Pack with a raw flag through args → image
         id: rawargs
