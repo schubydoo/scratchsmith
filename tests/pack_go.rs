@@ -1046,7 +1046,7 @@ fn the_room_that_the_warning_names_is_enough_for_the_next_run() {
     let path = fake_tools(tmp.path(), &[("grype", grype)]);
     let packed = |size: u64, flags: &str| {
         let pack = format!(
-            r#"GOPROXY={proxy} GOSUMDB=off GOFLAGS=-modcacherw GOMODCACHE="$PWD/modcache" \
+            r#"GOPROXY={proxy} GOSUMDB=off GOMODCACHE="$PWD/modcache" \
             GOCACHE="$PWD/gocache" "$0" pack go example.com/hello@v1.0.0 --packages none {flags}"#
         );
         let out = with_small_tmpdir(tmp.path(), &size.to_string(), &path, &pack, "")?;
@@ -1072,6 +1072,10 @@ fn the_room_that_the_warning_names_is_enough_for_the_next_run() {
         let said = packed(room, next).unwrap();
         assert!(!said.contains("TMPDIR"), "{next}: {said}");
     }
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", tmp.path().join("modcache"))
+        .status();
 }
 
 // What the build leaves in `$TMPDIR` takes room from the pack.
@@ -1226,7 +1230,7 @@ fn a_confined_cgo_build_gives_the_same_program() {
             report["source"]["confinement"].clone(),
         )
     };
-    let landlock = serde_json::json!({"landlock": 4});
+    let landlock = serde_json::json!({"landlock": 4, "extra_read": []});
     assert_eq!(source(&confined), (true.into(), landlock));
     let ran = Command::new(&program).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 7\n");
@@ -1483,6 +1487,198 @@ fn a_confined_build_runs_the_go_behind_a_script_on_the_path() {
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 42\n");
 }
 
+// TASK-761. A compiler outside the system folders, with a program and a file of its own beside it.
+#[test]
+fn a_confined_build_runs_a_compiler_from_a_folder_that_the_user_names() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    std::fs::write(tmp.path().join("goenv"), format!("GOPROXY={proxy}\n")).unwrap();
+    let toolchain = tmp.path().canonicalize().unwrap().join("toolchain");
+    let tools = common::fake_tools_dir(
+        &toolchain,
+        &[
+            ("cc", "exec \"${0%/*}/driver\" \"$@\""),
+            ("driver", "exec gcc $(cat \"${0%/*}/../flags\") \"$@\""),
+        ],
+    );
+    std::fs::write(toolchain.join("flags"), "-DANSWER=7\n").unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&toolchain, &link).unwrap();
+    let pack = |extra: &[&str], out_dir: &str| {
+        let cc = |pack: &mut Command| {
+            pack.env("CC", tools.join("cc"));
+        };
+        let flags = [&["--cgo-confine", "--format", "json"], extra].concat();
+        pack_cgo_with(
+            cc,
+            tmp.path(),
+            "example.com/hello/hellocgo",
+            &flags,
+            out_dir,
+        )
+    };
+    let (out, program) = pack(&[], "without");
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("the folders that --cgo-confine-read names"),
+        "{said}"
+    );
+    assert!(!program.exists());
+
+    let (out, program) = pack(&["--cgo-confine-read", link.to_str().unwrap()], "with");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let ran = Command::new(&program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 7\n");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["source"]["confinement"],
+        serde_json::json!({"landlock": 4, "extra_read": [toolchain]})
+    );
+}
+
+// TASK-761. With no Go on PATH, a pack that passes the checks of the option ends with "go not
+// found". The current directory holds the folder `cc`, the file `file` and the link `root` to `/`.
+#[test]
+fn the_folders_of_a_confined_build_are_checked_before_the_build() {
+    const PASSED: (i32, &str) = (1, "go not found");
+    const NOT_CONFINED: (i32, &str) = (2, "--cgo-confine is off. Add --cgo and --cgo-confine");
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("cc")).unwrap();
+    std::fs::write(tmp.path().join("file"), "").unwrap();
+    std::os::unix::fs::symlink("/", tmp.path().join("root")).unwrap();
+    let missing = (
+        2,
+        "cannot open the folder missing: No such file or directory",
+    );
+    let no_folder = (2, "cannot open the folder file: Not a directory");
+    let root = (2, "it is the root folder");
+    let on = "cgo = true\ncgo-confine = true\n";
+    let key = |folder: &str| format!("{on}cgo-confine-read = [\"{folder}\"]\n");
+    let source = ["go", "a.com/b@v1.0.0"];
+    let flag = |folder| ["--cgo-confine-read", folder];
+    let confined = [&source[..], &["--cgo", "--cgo-confine"]].concat();
+    let cases: Vec<(String, Vec<&str>, (i32, &str))> = vec![
+        (on.into(), flag("cc").into(), PASSED),
+        (on.into(), flag("missing").into(), missing),
+        (on.into(), flag("file").into(), no_folder),
+        (on.into(), flag("/").into(), root),
+        (on.into(), flag("root").into(), root),
+        (on.into(), flag("cc/../root").into(), root),
+        (on.into(), flag("/usr/..").into(), root),
+        // Each folder is checked.
+        (on.into(), [flag("cc"), flag("missing")].concat(), missing),
+        // The key, read from the current directory. A flag replaces its list.
+        (key("cc"), vec![], PASSED),
+        (key("missing"), vec![], missing),
+        (key("missing"), flag("cc").into(), PASSED),
+        (key("cc"), flag("missing").into(), missing),
+        // Not confined.
+        ("cgo-confine-read = [\"cc\"]".into(), vec![], NOT_CONFINED),
+        ("cgo = true".into(), flag("cc").into(), NOT_CONFINED),
+        ("cgo-confine-read = []".into(), vec![], PASSED),
+        // A source on the command line drops the whole table.
+        (key("missing"), confined.clone(), PASSED),
+        (
+            on.into(),
+            [&source[..], &["--cgo"], &flag("cc")].concat(),
+            (2, "a `cgo-confine = true` in it included. Add --cgo and"),
+        ),
+        // Nothing to build.
+        (
+            on.into(),
+            [&["./app"][..], &flag("cc")].concat(),
+            (
+                2,
+                "Drop --cgo-confine-read, or build from the module: pack go",
+            ),
+        ),
+        (
+            on.into(),
+            [&["./app", "--cgo", "--cgo-confine"][..], &flag("cc")].concat(),
+            (2, "Drop --cgo --cgo-confine --cgo-confine-read, or"),
+        ),
+    ];
+    for (keys, args, (code, says)) in cases {
+        let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"";
+        std::fs::write(tmp.path().join("c.toml"), format!("{fetch}\n{keys}\n")).unwrap();
+        let out = scratchsmith()
+            .args(["pack", "--config", "c.toml"])
+            .args(&args)
+            .current_dir(&tmp)
+            .env("PATH", "")
+            .env_remove("HOME")
+            .output()
+            .unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(code), "{keys} {args:?}: {said}");
+        assert!(said.contains(says), "{keys} {args:?}: {said}");
+    }
+}
+
+// TASK-761. The folders that would give a confined build almost as much as `/`. `homes` is a link to
+// `real`, as `/home` can be.
+#[test]
+fn a_confined_build_cannot_be_given_dev_proc_or_the_home_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_string();
+    std::fs::create_dir_all(at("real/me/tools")).unwrap();
+    std::fs::create_dir(at("real/you")).unwrap();
+    std::fs::write(at("file"), "").unwrap();
+    std::os::unix::fs::symlink("real", at("homes")).unwrap();
+    std::os::unix::fs::symlink("homes/me", at("link")).unwrap();
+    let me = at("homes/me");
+    let home = format!("(HOME is {me}), and you can only name a folder below your home");
+    let (home, me) = (Some(home.as_str()), Some(me.as_str()));
+    let (dev, proc) = (Some("it is /dev, "), Some("it is in /proc, "));
+    let (file, missing, link) = (at("file"), at("missing"), at("link"));
+    for (var, folder, refused) in [
+        (None, "/dev", dev),
+        (None, "/dev/shm", None),
+        (None, "/proc", proc),
+        (None, "/proc/self", proc),
+        (None, "/proc/self/cwd", None),
+        (me, "real/me", home),
+        (me, "link", home),
+        (me, "real", home),
+        (me, "homes", home),
+        (me, ".", home),
+        (me, "/proc/self/cwd", home),
+        // The folder above the real home, not above the link.
+        (
+            Some(&link),
+            "real",
+            Some("it is your home folder or one above it"),
+        ),
+        (me, "real/me/tools", None),
+        (me, "real/you", None),
+        // No home to check.
+        (None, "real/me", None),
+        (Some(""), "real/me", None),
+        (Some("real/me"), "real/me", None),
+        (Some(&missing), ".", None),
+        (Some(&file), ".", None),
+        (Some("/"), "real/me", None),
+        (Some("/"), "/", Some("it is the root folder, ")),
+    ] {
+        let mut pack = scratchsmith();
+        pack.args(["pack", "go", "a.com/b@v1.0.0", "--cgo", "--cgo-confine"])
+            .args(["--cgo-confine-read", folder])
+            .current_dir(&tmp)
+            .env("PATH", "")
+            .env_remove("HOME");
+        let out = pack.envs(var.map(|var| ("HOME", var))).output().unwrap();
+        let said = stderr(&out);
+        let code = if refused.is_some() { 2 } else { 1 };
+        assert_eq!(out.status.code(), Some(code), "{var:?} {folder}: {said}");
+        let says = refused.unwrap_or("go not found");
+        assert!(said.contains(says), "{var:?} {folder}: {said}");
+    }
+}
+
 // A Go root with no `go` in it: no other `go` may take its place, so nothing is downloaded.
 #[test]
 fn a_confined_build_without_a_go_in_the_go_root_fails_before_the_download() {
@@ -1602,10 +1798,13 @@ fn a_build_cannot_read_what_scratchsmiths_stderr_holds() {
     if !can_confine() {
         return;
     }
+    // Both reads come before the first line: a read also takes what the script itself wrote out of
+    // its pipe, if scratchsmith has not copied that yet.
     let script = "exec 3>&1 4>&2\n\
-                  for n in 3 4; do\n\
-                  echo \"fd $n: $(dd if=/proc/self/fd/$n iflag=nonblock bs=64 count=1 2>/dev/null)\"\n\
-                  done\n\
+                  held() { dd if=/proc/self/fd/$1 iflag=nonblock bs=64 count=1 2>/dev/null; }\n\
+                  out=$(held 3) err=$(held 4)\n\
+                  echo \"fd 3: $out\"\n\
+                  echo \"fd 4: $err\"\n\
                   seq 1 30000\n\
                   printf 'the last words'\n\
                   exit 1";
@@ -1704,6 +1903,8 @@ fn started_with_a_small_stderr(
     // The flag belongs to the write end alone.
     rustix::io::ioctl_fionbio(&writer, how.non_blocking).unwrap();
     let mut command = pack_with_go_root(tmp, script);
+    // A signal leaves `scratchsmith-go-*` behind, so it goes with the folder of the test.
+    command.env("TMPDIR", tmp);
     if how.actions {
         command.env("GITHUB_ACTIONS", "true");
     }
@@ -1958,6 +2159,8 @@ fn a_killed_pack_stops_the_build() {
     let pack = scratchsmith()
         .args(["pack", "go", "example.com/m@v1.0.0"])
         .env("PATH", &path)
+        // A SIGKILL leaves `scratchsmith-go-*` behind, so it goes with the folder of the test.
+        .env("TMPDIR", dir.path())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();

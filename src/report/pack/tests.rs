@@ -14,7 +14,10 @@ fn sample_source() -> crate::fetch::SourceReport {
         verified: vec!["go-sumdb".into()],
         signer: None,
         cgo: Some(true),
-        confinement: Some(crate::fetch::Confinement { landlock: 4 }),
+        confinement: Some(crate::fetch::Confinement {
+            landlock: 4,
+            extra_read: Vec::new(),
+        }),
     }
 }
 
@@ -163,7 +166,8 @@ fn json_report_schema_is_stable() {
     assert_eq!(source["ecosystem"], "go");
     assert_eq!(source["verified"], serde_json::json!(["go-sumdb"]));
     assert_eq!(source["cgo"], true);
-    assert_eq!(source["confinement"], serde_json::json!({"landlock": 4}));
+    let confinement = serde_json::json!({"landlock": 4, "extra_read": []});
+    assert_eq!(source["confinement"], confinement);
     assert_eq!(
         sorted_keys(&json["timings"]),
         [

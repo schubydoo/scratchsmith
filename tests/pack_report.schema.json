@@ -2,6 +2,12 @@
   "$defs": {
     "Confinement": {
       "properties": {
+        "extra_read": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "landlock": {
           "format": "uint32",
           "minimum": 0,
@@ -9,6 +15,7 @@
         }
       },
       "required": [
+        "extra_read",
         "landlock"
       ],
       "type": "object"
