@@ -210,9 +210,9 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
   if nothing reads the packages, no tool runs, so they do nothing.
 - The packages in the report, the SBOM and the image stay the same.
 - Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
-- **What it does not stop.** The tools can still read every file that you can, change a file's metadata,
-  such as its permissions, and use Unix sockets, such as Docker's. The other gaps of
-  [`--cgo-confine`](pack-go.md#build-with-cgo) apply too.
+- **What it does not stop.** The tools still get all your environment variables. They can read every file
+  that you can, change a file's metadata, such as its permissions, and use Unix sockets, such as Docker's.
+  The other gaps of [`--cgo-confine`](pack-go.md#build-with-cgo) apply too.
 - If a tool cannot start under the limit after all, the lookup fails. It never runs without the limit.
   As without the option, a failed lookup fails the pack only if you asked for `sbom` or `image`.
 - The limit is not possible if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, because that library
