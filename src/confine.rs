@@ -1,10 +1,11 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
-//! connection out over plain TCP. Landlock version 4, which this uses, has no rule for `listen`,
-//! Multipath TCP, UDP or Unix sockets, and a kernel without "landlock: Fix TCP Fast Open
-//! connection bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler
-//! runs on code from other people's modules, and for `pack --packages-confine`, whose package tools
-//! read the database of a `--sysroot` root (`packages::tool`). `libc` has the numbers of these system
-//! calls but no wrappers for them.
+//! connection out over plain TCP. A kernel with a later Landlock version than 4 also stops UDP, and
+//! Unix sockets and signals to other processes (`RIGHTS`). No version has a rule for `listen` or
+//! Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection bypass" lets
+//! `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
+//! people's modules, and for `pack --packages-confine`, whose package tools read the database of a
+//! `--sysroot` root (`packages::tool`). `libc` has the numbers of these system calls but no wrappers
+//! for them.
 
 use crate::error::UsageError;
 use anyhow::{bail, Context, Result};
@@ -34,8 +35,14 @@ const FS_MAKE_BLOCK: u64 = 1 << 11;
 const FS_MAKE_SYM: u64 = 1 << 12;
 const FS_REFER: u64 = 1 << 13;
 const FS_TRUNCATE: u64 = 1 << 14;
+const FS_IOCTL_DEV: u64 = 1 << 15;
+const FS_RESOLVE_UNIX: u64 = 1 << 16;
 const NET_BIND_TCP: u64 = 1 << 0;
 const NET_CONNECT_TCP: u64 = 1 << 1;
+const NET_BIND_UDP: u64 = 1 << 2;
+const NET_CONNECT_SEND_UDP: u64 = 1 << 3;
+const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+const SCOPE_SIGNAL: u64 = 1 << 1;
 
 const READ: u64 = FS_READ_FILE | FS_READ_DIR;
 const WRITE: u64 = READ
@@ -54,13 +61,52 @@ const HANDLED: u64 = WRITE | FS_MAKE_CHAR | FS_MAKE_SOCK | FS_MAKE_FIFO | FS_MAK
 // The rights that a rule on a file, not a directory, can hold.
 const ON_A_FILE: u64 = FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE;
 
-// The first Landlock version with every right above: TCP came last, in Linux 6.7.
-pub(crate) const NEEDED_VERSION: u8 = 4;
+// The first Landlock version with every right in `HANDLED`, and with TCP, in Linux 6.7.
+const NEEDED_VERSION: u32 = 4;
 
+// Each Landlock version whose rights this uses, and what it adds to those before it. No rule grants
+// what the later ones add, except device ioctls on an allowed device. The versions in between add
+// no right, only flags for logs and threads. Version 12 (Linux 7.4) can also refuse capabilities and
+// namespaces, which is not used: a build as root can need its capabilities.
+const RIGHTS: [(u32, RulesetAttr); 5] = [
+    (
+        NEEDED_VERSION,
+        RulesetAttr::new(HANDLED, NET_BIND_TCP | NET_CONNECT_TCP, 0),
+    ),
+    // Linux 6.10. A device opened with the access mode 3 needs no right to read or write it, and
+    // takes ioctls.
+    (5, RulesetAttr::new(FS_IOCTL_DEV, 0, 0)),
+    // Linux 6.12.
+    (
+        6,
+        RulesetAttr::new(0, 0, SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL),
+    ),
+    // Linux 7.1. Like the scopes, it leaves out a socket that the confined processes made.
+    (9, RulesetAttr::new(FS_RESOLVE_UNIX, 0, 0)),
+    // Linux 7.2.
+    (
+        10,
+        RulesetAttr::new(0, NET_BIND_UDP | NET_CONNECT_SEND_UDP, 0),
+    ),
+];
+
+// A kernel before version 6 does not know `scoped`, and takes the longer struct if that is 0.
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct RulesetAttr {
     handled_access_fs: u64,
     handled_access_net: u64,
+    scoped: u64,
+}
+
+impl RulesetAttr {
+    const fn new(handled_access_fs: u64, handled_access_net: u64, scoped: u64) -> Self {
+        Self {
+            handled_access_fs,
+            handled_access_net,
+            scoped,
+        }
+    }
 }
 
 #[repr(C, packed)]
@@ -131,26 +177,45 @@ fn refused(dir: &File, home: Option<&OsStr>) -> Result<Option<String>> {
     Ok(Some(why.into()))
 }
 
-/// Fail unless this kernel can give the whole confinement.
-pub(crate) fn check() -> Result<()> {
+/// The Landlock version whose rules [`confine`] uses on this kernel, which can have a later one.
+/// Fail if the kernel has none that is new enough.
+pub(crate) fn check() -> Result<u32> {
     check_version(version())
 }
 
-fn version() -> std::io::Result<libc::c_long> {
+// The newest version in `RIGHTS` that a kernel with version `kernel` has, and all rights up to it.
+fn rights(kernel: u32) -> (u32, RulesetAttr) {
+    let known = RIGHTS.into_iter().filter(|(version, _)| *version <= kernel);
+    known.fold(
+        (0, RulesetAttr::new(0, 0, 0)),
+        |(_, all), (version, new)| {
+            let all = RulesetAttr {
+                handled_access_fs: all.handled_access_fs | new.handled_access_fs,
+                handled_access_net: all.handled_access_net | new.handled_access_net,
+                scoped: all.scoped | new.scoped,
+            };
+            (version, all)
+        },
+    )
+}
+
+fn version() -> std::io::Result<u32> {
     // SAFETY: with a null attribute, a size of 0 and this flag, the call only returns a number.
-    checked(unsafe {
+    let version = checked(unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<RulesetAttr>(),
             0_usize,
             CREATE_RULESET_VERSION,
         )
-    })
+    })?;
+    u32::try_from(version).map_err(std::io::Error::other)
 }
 
-fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
-    let Some(found) = too_old(version) else {
-        return Ok(());
+fn check_version(version: std::io::Result<u32>) -> Result<u32> {
+    let found = match new_enough(version) {
+        Ok(version) => return Ok(rights(version).0),
+        Err(found) => found,
     };
     bail!(
         "--cgo-confine (or `cgo-confine = true` in [fetch]) needs Landlock version \
@@ -159,19 +224,19 @@ fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
     )
 }
 
-// What this kernel has in place of `NEEDED_VERSION`, or `None` if it has that.
-fn too_old(version: std::io::Result<libc::c_long>) -> Option<String> {
+// The version, or what this kernel has in place of `NEEDED_VERSION`.
+fn new_enough(version: std::io::Result<u32>) -> Result<u32, String> {
     match version {
-        Ok(version) if version >= NEEDED_VERSION.into() => None,
-        Ok(version) => Some(format!("this kernel has version {version}")),
-        Err(e) => Some(format!("this kernel or container offers none: {e}")),
+        Ok(version) if version >= NEEDED_VERSION => Ok(version),
+        Ok(version) => Err(format!("this kernel has version {version}")),
+        Err(e) => Err(format!("this kernel or container offers none: {e}")),
     }
 }
 
 /// Fail with the reason if [`confine`] cannot work here. A thread that then ends takes the whole
 /// confinement on itself, because a container can refuse any one of its system calls.
 pub(crate) fn probe() -> Result<()> {
-    if let Some(found) = too_old(version()) {
+    if let Err(found) = new_enough(version()) {
         bail!("it needs Landlock version {NEEDED_VERSION}, from Linux 6.7, and {found}");
     }
     let ruleset = rules(&[Path::new("/")], &[], &[Path::new("/dev/null")])?;
@@ -187,7 +252,8 @@ pub(crate) fn probe() -> Result<()> {
 
 /// Confine `command`'s child, and all that it starts, to these paths and what is under them: it
 /// can read `read` and `folders`, and read and write `write`. It cannot connect out over plain
-/// TCP, and gets no open file but its standard streams. It can read what a pipe or a memfd there
+/// TCP, or do what a later Landlock version of this kernel can stop (`RIGHTS`), and gets no open file
+/// but its standard streams. It can read what a pipe or a memfd there
 /// holds, so give it streams of its own (`proc::Output::Step`). A path that does not exist gets no
 /// rule.
 pub(crate) fn confine(
@@ -204,10 +270,9 @@ pub(crate) fn confine(
 }
 
 fn rules(read: &[&Path], folders: &[Folder], write: &[&Path]) -> Result<OwnedFd> {
-    let attr = RulesetAttr {
-        handled_access_fs: HANDLED,
-        handled_access_net: NET_BIND_TCP | NET_CONNECT_TCP,
-    };
+    let kernel = version().context("asking for the Landlock version")?;
+    let (_, attr) = rights(kernel);
+    let ioctl = attr.handled_access_fs & FS_IOCTL_DEV;
     // SAFETY: `attr` is a valid landlock_ruleset_attr of the size given.
     let fd = unsafe {
         libc::syscall(
@@ -227,10 +292,10 @@ fn rules(read: &[&Path], folders: &[Folder], write: &[&Path]) -> Result<OwnedFd>
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             opened => opened.with_context(|| allowing(path))?,
         };
-        add_rule(&ruleset, &file, access).with_context(|| allowing(path))?;
+        add_rule(&ruleset, &file, access, ioctl).with_context(|| allowing(path))?;
     }
     for Folder { dir, path } in folders {
-        add_rule(&ruleset, dir, READ).with_context(|| allowing(path))?;
+        add_rule(&ruleset, dir, READ, ioctl).with_context(|| allowing(path))?;
     }
     Ok(ruleset)
 }
@@ -267,10 +332,16 @@ fn open(path: &Path, flags: libc::c_int) -> std::io::Result<File> {
         .open(path)
 }
 
-fn add_rule(ruleset: &OwnedFd, file: &File, access: u64) -> Result<()> {
+// `ioctl` is the right to device ioctls, or 0 on a kernel without it. Only a file gets it: a program
+// can ask /dev/null if it is a terminal.
+fn add_rule(ruleset: &OwnedFd, file: &File, access: u64, ioctl: u64) -> Result<()> {
     let is_dir = file.metadata()?.is_dir();
     let attr = PathBeneathAttr {
-        allowed_access: if is_dir { access } else { access & ON_A_FILE },
+        allowed_access: if is_dir {
+            access
+        } else {
+            (access & ON_A_FILE) | ioctl
+        },
         parent_fd: file.as_raw_fd(),
     };
     // SAFETY: `attr` is a valid landlock_path_beneath_attr, and both descriptors are open.
@@ -304,15 +375,34 @@ mod tests {
     use std::io::Write as _;
 
     #[test]
-    fn only_a_kernel_with_every_right_passes() {
-        assert!(check_version(Ok(4)).is_ok());
-        assert!(check_version(Ok(7)).is_ok());
+    fn only_a_kernel_with_every_needed_right_passes() {
+        assert_eq!(check_version(Ok(4)).unwrap(), 4);
         let old = check_version(Ok(3)).unwrap_err().to_string();
         assert!(old.contains("this kernel has version 3"), "{old}");
         for errno in [libc::ENOSYS, libc::EOPNOTSUPP, libc::EPERM] {
             let none = check_version(Err(std::io::Error::from_raw_os_error(errno)));
             let none = none.unwrap_err().to_string();
             assert!(none.contains("offers none: "), "{none}");
+        }
+    }
+
+    // The numbers are those of linux/landlock.h, in Linux 7.4. A kernel refuses rules with a right
+    // that it does not know.
+    #[test]
+    fn each_kernel_gets_the_rights_that_it_knows() {
+        let (fs, tcp) = (0x7ffe, 0b11);
+        for (kernel, used, fs, net, scoped) in [
+            (4, 4, fs, tcp, 0),
+            (5, 5, fs | 1 << 15, tcp, 0),
+            (6, 6, fs | 1 << 15, tcp, 0b11),
+            (8, 6, fs | 1 << 15, tcp, 0b11),
+            (9, 9, fs | 0b11 << 15, tcp, 0b11),
+            (10, 10, fs | 0b11 << 15, 0b1111, 0b11),
+            (12, 10, fs | 0b11 << 15, 0b1111, 0b11),
+        ] {
+            let expected = (used, RulesetAttr::new(fs, net, scoped));
+            assert_eq!(rights(kernel), expected, "{kernel}");
+            assert_eq!(check_version(Ok(kernel)).unwrap(), used, "{kernel}");
         }
     }
 
@@ -440,37 +530,132 @@ mod tests {
         assert_eq!(confined.stdout, b"");
     }
 
-    // The child half of `a_confined_child_cannot_connect_over_tcp`.
+    // The child half of `a_confined_child_reaches_only_what_no_right_stops`. Exits 0 if it could do
+    // what the variable names, and 13 if that was refused.
     #[test]
-    fn a_connection_to_the_port_in_the_environment() {
-        if let Some(port) = std::env::var_os(PORT) {
-            let port = port.to_str().unwrap().parse().unwrap();
-            std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        }
+    fn what_the_environment_names() {
+        use std::os::linux::net::SocketAddrExt as _;
+        use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
+        let Ok(what) = std::env::var(WHAT) else {
+            return;
+        };
+        let (what, value) = what.split_once(' ').unwrap();
+        let port = || ("127.0.0.1", value.parse::<u16>().unwrap());
+        let connect_abstract = |name: &str| {
+            let address = SocketAddr::from_abstract_name(name)?;
+            UnixStream::connect_addr(&address).map(drop)
+        };
+        let done = match what {
+            "tcp" => std::net::TcpStream::connect(port()).map(drop),
+            "udp-bind" => std::net::UdpSocket::bind("127.0.0.1:0").map(drop),
+            // The kernel gives this socket a port when it connects.
+            "udp-connect" => {
+                // SAFETY: the call takes integers only, and nothing else owns the new socket.
+                let socket = unsafe {
+                    let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+                    std::net::UdpSocket::from_raw_fd(fd)
+                };
+                socket.connect(port())
+            }
+            "path" => UnixStream::connect(value).map(drop),
+            "path-datagram" => UnixDatagram::unbound()
+                .and_then(|socket| socket.send_to(b"x", value))
+                .map(drop),
+            "abstract" => connect_abstract(value),
+            "own-abstract" => {
+                let name = format!("{value}-{}", std::process::id());
+                let address = SocketAddr::from_abstract_name(&name).unwrap();
+                let _listener = UnixListener::bind_addr(&address).unwrap();
+                connect_abstract(&name)
+            }
+            // Signal 0 only asks if a signal may be sent.
+            "signal" => {
+                let pid = rustix::process::Pid::from_raw(value.parse().unwrap()).unwrap();
+                rustix::process::test_kill_process(pid).map_err(Into::into)
+            }
+            "own-signal" => {
+                let mut child = Command::new("/bin/sleep").arg(value).spawn().unwrap();
+                let killed = child.kill();
+                child.wait().unwrap();
+                killed
+            }
+            // The access mode 3 needs no right to read or write. No device here is a terminal.
+            "ioctl" => {
+                let mode = rustix::fs::OFlags::from_bits_retain(3);
+                let device = rustix::fs::open(value, mode, rustix::fs::Mode::empty()).unwrap();
+                // SAFETY: the descriptor is open, and the kernel writes one termios.
+                let asked = unsafe {
+                    let mut termios = std::mem::zeroed::<libc::termios>();
+                    libc::ioctl(device.as_raw_fd(), libc::TCGETS, &raw mut termios)
+                };
+                match checked(asked.into()) {
+                    Err(e) if e.raw_os_error() == Some(libc::ENOTTY) => Ok(()),
+                    other => other.map(drop),
+                }
+            }
+            _ => unreachable!("{what}"),
+        };
+        std::process::exit(match done.map_err(|e| (e.kind(), e)) {
+            Ok(()) => 0,
+            Err((ErrorKind::PermissionDenied, _)) => 13,
+            Err((_, e)) => panic!("{what}: {e}"),
+        });
     }
 
-    const PORT: &str = "SCRATCHSMITH_TEST_CONFINED_PORT";
+    const WHAT: &str = "SCRATCHSMITH_TEST_CONFINED";
 
     #[test]
-    fn a_confined_child_cannot_connect_over_tcp() {
-        required!(check().ok(), "no Landlock with TCP rules");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port().to_string();
-        let connect = |confined: bool| {
-            let mut command = Command::new(std::env::current_exe().unwrap());
-            command
-                .args(["a_connection_to_the_port_in_the_environment", "--nocapture"])
-                .env(PORT, &port);
-            if confined {
-                confine(&mut command, &[Path::new("/")], &[], &[]).unwrap();
+    fn a_confined_child_reaches_only_what_no_right_stops() {
+        use std::os::linux::net::SocketAddrExt as _;
+        use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
+        let used = required!(check().ok(), "no Landlock with TCP rules");
+        // In a folder that the child can write.
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+        let (path, datagram) = (at("stream"), at("datagram"));
+        let name = format!("scratchsmith-test-{}", std::process::id());
+        let address = SocketAddr::from_abstract_name(&name).unwrap();
+        let _unix = (
+            UnixListener::bind(&path).unwrap(),
+            UnixDatagram::bind(&datagram).unwrap(),
+            UnixListener::bind_addr(&address).unwrap(),
+        );
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let tcp_port = tcp.local_addr().unwrap().port();
+        let udp_port = udp.local_addr().unwrap().port();
+        // Each with the Landlock version that stops it.
+        for (what, stopped_by) in [
+            (format!("tcp {tcp_port}"), 4),
+            ("ioctl /dev/full".into(), 5),
+            (format!("signal {}", std::process::id()), 6),
+            (format!("abstract {name}"), 6),
+            (format!("path {path}"), 9),
+            (format!("path-datagram {datagram}"), 9),
+            (format!("udp-connect {udp_port}"), 10),
+            ("udp-bind 0".into(), 10),
+            ("ioctl /dev/null".into(), u32::MAX),
+            ("own-signal 60".into(), u32::MAX),
+            (format!("own-abstract {name}"), u32::MAX),
+        ] {
+            for confined in [false, true] {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args(["what_the_environment_names", "--nocapture"])
+                    .env(WHAT, &what);
+                if confined {
+                    let write = [tmp.path(), Path::new("/dev/null")];
+                    confine(&mut command, &[Path::new("/")], &[], &write).unwrap();
+                }
+                let out = command.output().unwrap();
+                let refused = confined && used >= stopped_by;
+                let expected = if refused { 13 } else { 0 };
+                assert_eq!(
+                    out.status.code(),
+                    Some(expected),
+                    "{what}, {confined}: {out:?}"
+                );
             }
-            command.output().unwrap()
-        };
-        let free = connect(false);
-        assert!(free.status.success(), "{free:?}");
-        let confined = connect(true);
-        let said = String::from_utf8_lossy(&confined.stderr);
-        assert!(!confined.status.success(), "{said}");
-        assert!(said.contains("PermissionDenied"), "{said}");
+        }
     }
 }

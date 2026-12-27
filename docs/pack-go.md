@@ -214,6 +214,7 @@ through Go's own resolver.
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
+    - [A newer kernel stops more](#what-the-kernel-adds), such as Unix sockets and UDP.
     - It gets only a part of your environment, so no token such as `GITHUB_TOKEN`. See
       [the lists below](#the-environment-of-a-confined-build).
 
@@ -223,11 +224,26 @@ through Go's own resolver.
     but a wrapper can still fail for lack of
     [an environment variable](#the-environment-of-a-confined-build).
 
-    With `--format json`, `source.confinement` is then `{"landlock": 4, "extra_read": []}`:
-    `landlock` is the version of the Landlock rules that it used, also on a kernel with a later one,
-    and `extra_read` lists the real paths of the `--cgo-confine-read` folders. It is null for a build
-    that was not confined, for example because a source on the command line replaced a `[fetch]` table
-    with `cgo-confine = true`. `source.cgo` says whether cgo was on.
+    With `--format json`, `source.confinement` is then an object such as
+    `{"landlock": 6, "extra_read": []}`: `landlock` is the version of the Landlock rules that it used,
+    one of those in [the table below](#what-the-kernel-adds), and `extra_read` lists the real paths of
+    the `--cgo-confine-read` folders. It is null for a build that was not confined, for example because
+    a source on the command line replaced a `[fetch]` table with `cgo-confine = true`. `source.cgo`
+    says whether cgo was on.
+
+- <a id="what-the-kernel-adds"></a>**What depends on the kernel.** Before 2.8, only the first row
+  applied, on every kernel. Now the build gets the rules of each row that the kernel has:
+
+    | Landlock version | Linux | What the build cannot do |
+    |---|---|---|
+    | 4 | 6.7 | Reach files outside [the folders above](#build-with-cgo), or connect out over plain TCP |
+    | 5 | 6.10 | Send commands (`ioctl`) to a device that it opens, except `/dev/null` |
+    | 6 | 6.12 | Send a signal to a process outside the build, or connect to its abstract Unix socket |
+    | 9 | 7.1 | Connect to any other Unix socket of such a process, such as Docker's |
+    | 10 | 7.2 | Use UDP |
+
+    The processes of the build can still send signals to each other. A compiler wrapper that needs a
+    server of its own on the host fails the build: set `CC` to the compiler itself.
 
 - <a id="a-compiler-outside-the-system-folders"></a>**A compiler outside the system folders.**
   `--cgo-confine-read DIR` (from 2.8, repeatable) lets the confined build also read a folder and run
@@ -250,9 +266,10 @@ through Go's own resolver.
   and runs, it can, among other things:
     - read the environment variables that the build gets, and see that a file exists
     - change a file's metadata, such as its permissions and times
-    - send signals to your other processes
     - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
-    - use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
+    - use Multipath TCP
+    - on a kernel without the rule in [the table above](#what-the-kernel-adds), send signals to your
+      other processes, use UDP and Unix sockets, and act outside the confinement through a socket
       such as Docker's
 
     A later minor release can stop more of these (see

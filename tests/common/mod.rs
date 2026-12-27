@@ -285,18 +285,28 @@ pub fn without_settings(command: &mut Command) -> &mut Command {
 /// The `--qf` format scratchsmith passes to `rpm -qf` and `rpm -q`, as rpm sees it.
 pub const RPM_ROW: &str = r"%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n";
 
-/// Whether this kernel has the Landlock version that scratchsmith confines a child with.
+/// Whether this kernel has the Landlock version that scratchsmith needs to confine a child.
 pub fn landlock_available() -> bool {
+    landlock_version() >= 4
+}
+
+/// The Landlock version that the report of a confined build names on this kernel.
+pub fn landlock_in_use() -> libc::c_long {
+    let kernel = landlock_version();
+    let used = [10, 9, 6, 5, 4].into_iter().find(|used| *used <= kernel);
+    used.unwrap()
+}
+
+fn landlock_version() -> libc::c_long {
     // SAFETY: with a null attribute, a size of 0 and flag 1, the call only returns the version.
-    let version = unsafe {
+    unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
             std::ptr::null::<libc::c_void>(),
             0_usize,
             1 as libc::c_uint,
         )
-    };
-    version >= 4
+    }
 }
 
 /// A seccomp filter for `command` that fails one system call.

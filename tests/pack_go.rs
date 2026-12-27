@@ -15,8 +15,8 @@ use std::process::{Command, Output};
 
 mod common;
 use common::{
-    cc_available, fake_tools, landlock_available, refuse_system_call, room_of, skip_required,
-    small_fixture, with_small_tmpdir,
+    cc_available, fake_tools, landlock_available, landlock_in_use, refuse_system_call, room_of,
+    skip_required, small_fixture, with_small_tmpdir,
 };
 
 fn scratchsmith() -> Command {
@@ -1226,7 +1226,7 @@ fn a_confined_cgo_build_gives_the_same_program() {
             report["source"]["confinement"].clone(),
         )
     };
-    let landlock = serde_json::json!({"landlock": 4, "extra_read": []});
+    let landlock = serde_json::json!({"landlock": landlock_in_use(), "extra_read": []});
     assert_eq!(source(&confined), (true.into(), landlock));
     let ran = Command::new(&program).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 7\n");
@@ -1532,7 +1532,7 @@ fn a_confined_build_runs_a_compiler_from_a_folder_that_the_user_names() {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         report["source"]["confinement"],
-        serde_json::json!({"landlock": 4, "extra_read": [toolchain]})
+        serde_json::json!({"landlock": landlock_in_use(), "extra_read": [toolchain]})
     );
 }
 
