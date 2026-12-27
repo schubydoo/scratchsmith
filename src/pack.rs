@@ -1463,18 +1463,17 @@ fn stage_requested_files(
     let mut warnings = std::mem::take(&mut extras.warnings);
     let sysroot = opts.sysroot();
     let root = sysroot.root().path();
-    warnings.extend(stager::stage_added_files_in(
-        dest,
-        &opts.add_files,
-        opts.symlinks,
-        "--add-file",
-        root,
-    )?);
+    let (files, mode, flag) = (&opts.add_files, opts.symlinks, "--add-file");
+    let (said, misjudged) = stager::stage_added_files_in(dest, files, mode, flag, root)?;
+    warnings.extend(said);
     for (add, read) in added.copies(dest, &opts.add_binaries) {
         let (add, read) = (std::slice::from_ref(add), std::slice::from_ref(read));
         stager::stage_added_binaries(dest, add, read, root)?;
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
+    warnings.extend(stager::correct_links(
+        dest, files, mode, flag, root, &misjudged,
+    ));
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.

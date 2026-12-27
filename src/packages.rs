@@ -393,6 +393,16 @@ fn tool_runs(tool: &str) -> bool {
 // Where an rpm database sits: the old path, and the one rpm 4.16 and later default to.
 const RPM_DB_DIRS: [&str; 2] = ["var/lib/rpm", "usr/lib/sysimage/rpm"];
 
+/// Whether something at `image` can be in the way of the records that [`stage_records`] writes. The rpm
+/// database is checked only at the paths where distributions keep it.
+pub(crate) fn meets_records(image: &Path) -> bool {
+    let image = image.strip_prefix("/").unwrap_or(image);
+    let dirs = RPM_DB_DIRS.into_iter().chain(["var/lib/dpkg/status.d"]);
+    dirs.map(Path::new)
+        .any(|dir| dir.starts_with(image) || image.starts_with(dir))
+        || Path::new("etc") == image
+}
+
 fn unread_database(
     root: &Path,
     runs: impl Fn(&str) -> bool,

@@ -1407,6 +1407,41 @@ fn symlinks_preserve_puts_the_named_binary_path_back() {
     );
 }
 
+// TASK-947: `/etc/a` leads to `/opt/g`, and by the text of its value to `/etc/g`, which is not there.
+// 2.7.7 skipped it, so a program could take a path below it, where `/opt/g` has a file. That pack must
+// not fail.
+#[test]
+fn a_link_that_skip_unsafe_now_keeps_does_not_fail_a_pack_with_a_program_below_it() {
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    let Some(fixture) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).display().to_string();
+    std::fs::write(at("f"), "f").unwrap();
+    std::os::unix::fs::symlink("../opt/x", at("d")).unwrap();
+    std::os::unix::fs::symlink("d/../g", at("a")).unwrap();
+    for (program, linked) in [("/srv/f", true), ("/etc/a/f", false)] {
+        let out = tmp.path().join(format!("out-{linked}"));
+        let done = Command::new(bin)
+            .args(["pack", "--packages=none", "--symlinks=skip-unsafe", "-n"])
+            .args(["-o", out.to_str().unwrap()])
+            .args(["--add-file", &format!("{}:/opt/x/y", at("f"))])
+            .args(["--add-file", &format!("{}:/opt/g/f", at("f"))])
+            .args(["--add-file", &format!("{}:/etc/d", at("d"))])
+            .args(["--add-file", &format!("{}:/etc/a", at("a"))])
+            .args(["--add-binary", &format!("{}:{program}", fixture.display())])
+            .arg(fixture)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", text(&done));
+        assert_eq!(out.join("etc/a").is_symlink(), linked, "{program}");
+        let warned = text(&done).contains("cannot keep /etc/a as a symlink to d/../g");
+        assert_eq!(warned, !linked, "{}", text(&done));
+    }
+}
+
 #[test]
 fn a_dotdot_binary_path_packs_in_every_symlinks_mode() {
     // `pack ../app` from a sibling directory: the `..` must not reach the image path. It

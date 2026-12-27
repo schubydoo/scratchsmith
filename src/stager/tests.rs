@@ -4420,6 +4420,13 @@ fn only_a_link_that_leads_nowhere_in_the_finished_tree_is_said_to_dangle() {
             "/etc/c",
             &[("/etc/a", chain), ("/etc/b", chain)],
         ),
+        // TASK-947: only a directory can have a slash or `/.` after its name.
+        (
+            &[("/etc/a", "b/"), ("/etc/c", "b/."), ("/etc/d", "a")],
+            "/etc/b",
+            &[("/etc/a", chain), ("/etc/c", chain), ("/etc/d", chain)],
+        ),
+        (&[("/etc/a", "../opt/"), ("/etc/b", "a/.")], "/opt/b", &[]),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("dest");
@@ -4445,6 +4452,135 @@ fn only_a_link_that_leads_nowhere_in_the_finished_tree_is_said_to_dangle() {
             })
             .collect();
         assert_eq!(dangling_links(&dest, &files), want, "{links:?}");
+    }
+}
+
+// TASK-947. What is at `/etc/a` with `copy-unsafe` and with `skip-unsafe`, and what is said of it. Each
+// entry is a link with its value, or a file. `HOST` is what the link leads to on the host, if it leads to
+// a file there.
+#[test]
+fn a_dotdot_behind_a_link_is_judged_by_where_it_leads_in_the_image() {
+    const FILE: &str = "";
+    const HOST: &str = "host file";
+    const LINK: (&str, &str) = ("link", "");
+    const SKIPPED: (&str, &str) = ("none", "skipped /etc/a: it is a symlink to ");
+    const DANGLES: (&str, &str) = ("link", "so it will dangle");
+    let x = ("/opt/x/y", FILE);
+    let d = ("/etc/d", "../opt/x");
+    let a = ("/etc/a", "d/../f");
+    let in_etc = ("/etc/f", FILE);
+    let in_opt = ("/opt/f", FILE);
+    let g = ("/opt/g/f", FILE);
+    for (entries, on_host, copy, skip) in [
+        // The text leads to /etc/f, and the image to /opt/f.
+        (&[x, d, in_etc, a][..], true, (HOST, ""), SKIPPED),
+        // With nothing to copy, the link stays, as in 2.7.7.
+        (&[x, d, in_etc, a], false, DANGLES, SKIPPED),
+        // A later file makes the kept link right.
+        (&[x, d, in_etc, a, in_opt], true, LINK, LINK),
+        (&[x, in_opt, d, a], true, LINK, LINK),
+        // 2.7.7 failed with `copy-unsafe`.
+        (&[x, in_opt, d, a], false, LINK, LINK),
+        // A target that comes later is still none.
+        (&[x, d, a, in_opt], true, (HOST, ""), SKIPPED),
+        // The directory of the link can be a link, or be missing.
+        (
+            &[
+                x,
+                in_opt,
+                ("/n", "opt/x"),
+                ("/etc", "n"),
+                ("/etc/a", "../f"),
+            ],
+            false,
+            LINK,
+            LINK,
+        ),
+        (
+            &[x, in_opt, ("/n", "opt/x"), ("/etc/a", "../n/../f")],
+            false,
+            LINK,
+            LINK,
+        ),
+        (&[in_etc, ("/etc/a", "f/")], false, DANGLES, SKIPPED),
+        // What a later entry put at the path stays. 2.7.7 failed with `copy-unsafe`.
+        (
+            &[x, g, d, ("/etc/a", "d/../g"), ("/etc/a/f", FILE)],
+            false,
+            ("", ""),
+            (
+                "dir",
+                "to d/../g: the image has something else at that path",
+            ),
+        ),
+    ] {
+        for (mode, (want, said)) in [
+            (SymlinkMode::CopyUnsafe, copy),
+            (SymlinkMode::SkipUnsafe, skip),
+        ] {
+            if want.is_empty() {
+                continue;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let (dest, src) = (tmp.path().join("dest"), tmp.path().join("src"));
+            fs::create_dir_all(src.join("etc")).unwrap();
+            fs::create_dir_all(src.join("opt/x")).unwrap();
+            if on_host {
+                let host = make_file(&src.join("opt/f"), HOST.as_bytes());
+                fs::set_permissions(host, fs::Permissions::from_mode(0o4755)).unwrap();
+            }
+            let plain = make_file(&tmp.path().join("plain"), b"plain");
+            let entry = |(at, value): &(&str, &str)| {
+                let mut from = plain.clone();
+                if *value != FILE {
+                    from = src.join("etc").join(Path::new(at).file_name().unwrap());
+                    std::os::unix::fs::symlink(value, &from).unwrap();
+                }
+                AddFile {
+                    src: from,
+                    dst: at.into(),
+                    bare: false,
+                }
+            };
+            let files: Vec<_> = entries.iter().map(entry).collect();
+            let mut warnings = stage_added_files(&dest, &files, mode).unwrap();
+            warnings.extend(dangling_links(&dest, &files));
+            let at = staged_path(&dest, Path::new("/etc/a"), false).unwrap();
+            let got = match at.symlink_metadata() {
+                Err(_) => "none".to_string(),
+                Ok(meta) if meta.is_symlink() => "link".to_string(),
+                Ok(meta) if meta.is_dir() => "dir".to_string(),
+                Ok(_) => fs::read_to_string(&at).unwrap(),
+            };
+            assert_eq!(got, want, "{mode:?} {entries:?}: {warnings:?}");
+            let is_said = match said {
+                "" => warnings.is_empty(),
+                _ => warnings.len() == 1 && warnings[0].contains(said),
+            };
+            assert!(is_said, "{mode:?} {entries:?}: {warnings:?}");
+            // Only a copy lost its setuid bit.
+            assert_eq!(take_cleared(&dest).len(), usize::from(want == HOST));
+        }
+    }
+}
+
+// TASK-947: `skip-unsafe` puts no link where the package records go, or `--packages` fails.
+#[test]
+fn a_link_skipped_by_its_text_stays_out_of_the_way_of_the_package_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    make_file(&tmp.path().join("opt/f"), b"");
+    for (at, free) in [
+        ("/var", false),
+        ("/var/lib/dpkg", false),
+        ("/var/lib/dpkg/status.d/x", false),
+        ("/usr/lib/sysimage/rpm", false),
+        ("/etc", false),
+        ("/etc/a", true),
+        ("/var/lib/app", true),
+    ] {
+        let placed = place_skipped_link(tmp.path(), Path::new(at), Path::new("/opt/f"));
+        assert_eq!(placed.is_ok(), free, "{at}: {placed:?}");
+        assert_eq!(under(tmp.path(), Path::new(at)).is_symlink(), free, "{at}");
     }
 }
 
