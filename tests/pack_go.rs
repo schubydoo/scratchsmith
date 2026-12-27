@@ -1046,7 +1046,7 @@ fn the_room_that_the_warning_names_is_enough_for_the_next_run() {
     let path = fake_tools(tmp.path(), &[("grype", grype)]);
     let packed = |size: u64, flags: &str| {
         let pack = format!(
-            r#"GOPROXY={proxy} GOSUMDB=off GOFLAGS=-modcacherw GOMODCACHE="$PWD/modcache" \
+            r#"GOPROXY={proxy} GOSUMDB=off GOMODCACHE="$PWD/modcache" \
             GOCACHE="$PWD/gocache" "$0" pack go example.com/hello@v1.0.0 --packages none {flags}"#
         );
         let out = with_small_tmpdir(tmp.path(), &size.to_string(), &path, &pack, "")?;
@@ -1072,6 +1072,10 @@ fn the_room_that_the_warning_names_is_enough_for_the_next_run() {
         let said = packed(room, next).unwrap();
         assert!(!said.contains("TMPDIR"), "{next}: {said}");
     }
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", tmp.path().join("modcache"))
+        .status();
 }
 
 // What the build leaves in `$TMPDIR` takes room from the pack.
@@ -1794,10 +1798,13 @@ fn a_build_cannot_read_what_scratchsmiths_stderr_holds() {
     if !can_confine() {
         return;
     }
+    // Both reads come before the first line: a read also takes what the script itself wrote out of
+    // its pipe, if scratchsmith has not copied that yet.
     let script = "exec 3>&1 4>&2\n\
-                  for n in 3 4; do\n\
-                  echo \"fd $n: $(dd if=/proc/self/fd/$n iflag=nonblock bs=64 count=1 2>/dev/null)\"\n\
-                  done\n\
+                  held() { dd if=/proc/self/fd/$1 iflag=nonblock bs=64 count=1 2>/dev/null; }\n\
+                  out=$(held 3) err=$(held 4)\n\
+                  echo \"fd 3: $out\"\n\
+                  echo \"fd 4: $err\"\n\
                   seq 1 30000\n\
                   printf 'the last words'\n\
                   exit 1";
@@ -1896,6 +1903,8 @@ fn started_with_a_small_stderr(
     // The flag belongs to the write end alone.
     rustix::io::ioctl_fionbio(&writer, how.non_blocking).unwrap();
     let mut command = pack_with_go_root(tmp, script);
+    // A signal leaves `scratchsmith-go-*` behind, so it goes with the folder of the test.
+    command.env("TMPDIR", tmp);
     if how.actions {
         command.env("GITHUB_ACTIONS", "true");
     }
@@ -2150,6 +2159,8 @@ fn a_killed_pack_stops_the_build() {
     let pack = scratchsmith()
         .args(["pack", "go", "example.com/m@v1.0.0"])
         .env("PATH", &path)
+        // A SIGKILL leaves `scratchsmith-go-*` behind, so it goes with the folder of the test.
+        .env("TMPDIR", dir.path())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
