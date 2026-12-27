@@ -109,6 +109,69 @@ fn fail_on_gate_controls_the_exit_code() {
     assert!(ungated.status.success());
 }
 
+// TASK-822. Until 3.0, a gate passes on a symbol that the program defines itself, with a warning. The
+// posture in the report does not change.
+#[test]
+fn a_gate_that_only_an_own_symbol_passes_warns_of_3_0() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, own) = (tmp.path().join("own.c"), tmp.path().join("own"));
+    let body = "int my_own_chk(void){return 0;}\nvoid __stack_chk_fail(void){for(;;);}\n\
+                int main(void){return my_own_chk();}";
+    std::fs::write(&src, body).unwrap();
+    let paths = [&src, Path::new("-o"), &own].map(|p| p.to_str().unwrap().to_string());
+    let flags = [
+        "-rdynamic",
+        "-U_FORTIFY_SOURCE",
+        "-fno-stack-protector",
+        "-Wl,-z,norelro",
+    ];
+    cc(&[&paths[..], &flags.map(ToString::to_string)].concat());
+    let hardened = ["-O2", "-D_FORTIFY_SOURCE=2", "-fstack-protector-all"];
+    let hardened = compile(tmp.path(), "hardened", &hardened);
+
+    let lint = |path: &Path, gates: &[&str], violations: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["lint", "--format", "json"])
+            .args(gates.iter().flat_map(|gate| ["--fail-on", gate]))
+            .arg(path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let code = i32::from(!violations.is_empty());
+        assert_eq!(out.status.code(), Some(code), "{gates:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["hardening"]["fortify"], true, "{report}");
+        assert_eq!(report["hardening"]["canary"], true, "{report}");
+        assert_eq!(report["violations"], serde_json::json!(violations));
+        let warnings = stderr.lines().filter(|l| l.starts_with("warning: "));
+        warnings.map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let both = ["no-canary", "no-fortify", "no-canary"];
+    for (gates, violations, named) in [
+        (&["no-fortify"][..], &[][..], "no-fortify"),
+        (&["no-canary"], &[], "no-canary"),
+        (&both, &[], "no-canary and no-fortify"),
+        (&["no-relro", "no-canary"], &["no-relro"], "no-canary"),
+    ] {
+        let want = format!(
+            "warning: {} passes --fail-on {named} only through a symbol that it defines itself. This \
+             is deprecated, and 3.0 will count only a symbol that it takes from a library, so the \
+             gate will fail. Rename or remove that symbol and build with the \
+             protection, or drop the gate",
+            own.display()
+        );
+        assert_eq!(lint(&own, gates, violations), [want]);
+    }
+    assert_eq!(lint(&hardened, &both, &[]), [""; 0]);
+    // No gate, or one that judges no symbol.
+    assert_eq!(lint(&own, &[], &[]), [""; 0]);
+    assert_eq!(lint(&own, &["no-relro"], &["no-relro"]), [""; 0]);
+}
+
 #[test]
 fn lint_names_the_read_or_parse_that_failed() {
     let tmp = tempfile::tempdir().unwrap();

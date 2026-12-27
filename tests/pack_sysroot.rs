@@ -1056,6 +1056,13 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
                 let report = String::from_utf8_lossy(&default.stdout);
                 let warned = report.contains("the SBOM and the scan see no package records");
                 assert!(warned && report.contains(at), "{kind} {at}: {report}");
+                // TASK-914: only a scan gate gets the deprecation.
+                let gated = flags[0] == "--scan-fail-on";
+                let named: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+                assert_eq!(named.len(), usize::from(gated), "{kind} {at}: {stderr}");
+                let start = "warning: the scan gate does not see the packages: ";
+                let is_notice = |l: &&str| l.starts_with(start) && l.contains(at);
+                assert!(named.iter().all(is_notice), "{kind} {at}: {stderr}");
             }
             for output in ["sbom", "image"] {
                 let flags = ["--sbom", "--packages", output];

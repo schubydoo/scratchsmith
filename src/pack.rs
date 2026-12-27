@@ -18,7 +18,9 @@ use self::add_binary::{
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::output::Output;
-use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
+use self::package_lookup::{
+    database_root, drop_unread_sbom, lookup_owners, report_packages, Readers,
+};
 use self::readable::Readable;
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
@@ -392,7 +394,7 @@ fn build_rootfs(
     // TASK-387 (F301, decision-079): the SBOM and the scan read the compressed program, and
     // syft and grype may not see a Go program's modules in it. Deprecated; 3.0 refuses it.
     if let Some(line) = upx_supplychain_deprecation(opts) {
-        crate::stderr::line(format_args!("warning: {line}"));
+        crate::stderr::once(format_args!("warning: {line}"));
     }
 
     if !opts.sysroot.is_host() {
@@ -1098,6 +1100,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::error::UsageError(conflict.to_string()));
     }
+    crate::stderr::new_run();
     // Here and not at the stage, which can run twice.
     if let Some(line) = opts.image.user.as_deref().and_then(uid_deprecation) {
         crate::stderr::line(format_args!("warning: {line}"));
@@ -1264,6 +1267,9 @@ enum Goes<'a> {
     },
 }
 
+// The end of a deprecation whose case fails the pack in 3.0.
+const WILL_FAIL: &str = "A pack that goes on like this is deprecated, and 3.0 will fail it";
+
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
 // added files, locales, the locale warning, the package lookup, the `--packages image`
 // records, the check for dangling links, the max-size gate, then the SBOM and the scan --
@@ -1317,13 +1323,14 @@ fn finish_staging(
         Goes::To(output) => Some(output),
         Goes::Stays { within, .. } => within,
     };
+    let readers = Readers::of(opts);
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
         selection,
         &db_root,
         || packages::database_in(&db_root, &output::spare_dirs(near)),
-        (opts.sbom.is_some(), opts.scan.is_some()),
+        readers,
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -1352,7 +1359,7 @@ fn finish_staging(
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
     let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            let (records, warning) = sbom_records(stage_records(owners), selection)?;
+            let (records, warning) = sbom_records(stage_records(owners), selection, readers)?;
             warnings.extend(warning);
             records
         }
@@ -1365,11 +1372,7 @@ fn finish_staging(
         .as_ref()
         .and_then(|tree| tree.warning(opts.sbom.is_some(), opts.scan.is_some()));
     if let Some(why) = unread {
-        // As in `maybe_scan`: a gate must not pass what grype did not see.
-        if opts.scan.is_some_and(|scan| scan.gate().is_some()) {
-            bail!("--scan-fail-on cannot pass this pack: {why}");
-        }
-        warnings.push(why);
+        warnings.push(accept_unread(why, readers)?);
     }
     // Last, so it has the records and files that can be read.
     let view = View::for_tools(dest, opts, goes, warnings)?;
@@ -1395,6 +1398,18 @@ fn finish_staging(
         sbom: sbom.map(|p| p.display().to_string()),
         scan,
     })
+}
+
+// The warning for a file that syft and grype cannot read, with its deprecation, or the error of a scan
+// gate: as in `maybe_scan`, a gate must not pass what grype did not see.
+fn accept_unread(why: String, readers: Readers) -> Result<String> {
+    if readers.gate {
+        bail!("--scan-fail-on cannot pass this pack: {why}");
+    }
+    crate::stderr::once(format_args!(
+        "warning: {why}. {WILL_FAIL}. Give the owner read access to the source of that file"
+    ));
+    Ok(why)
 }
 
 // Stage what the flags ask for beyond the binary: the runtime extras, the added files and the
@@ -1441,7 +1456,7 @@ fn stage_requested_files(
         };
         match sysroot_prefix_warning(dest, root, add, flag, keep) {
             // A deprecation, so on standard error like every other.
-            Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
+            Some(line) if add.bare => crate::stderr::once(format_args!("warning: {line}")),
             line => warnings.extend(line),
         }
     }
@@ -1623,6 +1638,7 @@ fn keep_image_records(
 fn sbom_records(
     staged: Result<packages::StagedRecords>,
     selection: PackagesSelection,
+    readers: Readers,
 ) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
     match staged {
         Ok(records) => Ok((Some(records), None)),
@@ -1633,6 +1649,7 @@ fn sbom_records(
             if !selection.explicit && err.downcast_ref::<packages::RecordsSkipped>().is_some() =>
         {
             let cause = format!("{err:#}");
+            readers.warn_of_blind_gate(&display::escape_for_display(&cause));
             let warning = format!(
                 "--packages: the SBOM and the scan see no package records. {}. Set \
                  --packages report to pack without them and without this warning",
@@ -2189,7 +2206,7 @@ fn warn_of_linked_name(
     };
     let warning = linked_name_warning(named, &tree.entrypoint, keep, builds_image)?;
     let line = linked_name_deprecation(named, &tree.entrypoint, builds_image);
-    crate::stderr::line(format_args!("warning: {line}"));
+    crate::stderr::once(format_args!("warning: {line}"));
     Some(warning)
 }
 
@@ -2435,6 +2452,8 @@ mod tests {
                 digest: None,
                 builder: "host:go1.24.7".into(),
                 verified: vec![],
+                cgo: None,
+                confinement: None,
             },
             fetch_ms: 7,
         };
@@ -3843,6 +3862,8 @@ mod tests {
                 digest: None,
                 builder: String::new(),
                 verified: vec![],
+                cgo: None,
+                confinement: None,
             },
             fetch_ms: 0,
         }

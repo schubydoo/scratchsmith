@@ -326,6 +326,8 @@ fn a_raw_program_is_fetched_and_the_token_goes_to_the_api_alone() {
             "digest": format!("sha256:{}", sha256(PROGRAM)),
             "builder": "none",
             "verified": ["user-sha256"],
+            "cgo": null,
+            "confinement": null,
         })
     );
     assert_eq!(

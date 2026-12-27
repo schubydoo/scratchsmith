@@ -4,9 +4,9 @@
 
 use crate::display;
 use crate::report::{DepGraphReport, DepNode};
-use crate::resolver::{self, push_unique, Resolution, Root, Sysroot};
+use crate::resolver::{self, keep_new, push_unique, Resolution, Root, Sysroot};
 use anyhow::{bail, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 /// Resolve `binary` against `root`, the host or the `--sysroot` (honoring `--include` like
@@ -29,7 +29,11 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_deprecations();
     resolution.print_hints();
-    // Not `print_arch_warnings`: the report has those.
+    // Not `print_arch_warnings`: the report has those. A deprecation goes to standard error too.
+    // The notes are in both.
+    for warning in &resolution.deprecated {
+        crate::stderr::line(format_args!("warning: {warning}"));
+    }
     resolution.print_notes();
     resolution.print_other_loads();
     Ok(report(&real, resolution))
@@ -73,9 +77,16 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
     for e in &resolution.edges {
         let from = e.from.display().to_string();
         match &e.to {
-            Some(to) => push_unique(needs.entry(from).or_default(), to.display().to_string()),
-            None => push_unique(missing_by.entry(from).or_default(), e.soname.clone()),
+            Some(to) => needs
+                .entry(from)
+                .or_default()
+                .push(to.display().to_string()),
+            None => missing_by.entry(from).or_default().push(e.soname.clone()),
         }
+    }
+    // A parent can list a soname twice.
+    for names in needs.values_mut().chain(missing_by.values_mut()) {
+        keep_new(names, 0, &mut HashSet::new());
     }
 
     let mut nodes: Vec<DepNode> = name_by_id
@@ -99,6 +110,7 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         warnings: warnings(&resolution),
         missing_shown: resolution.missing_for_display(),
         missing: resolution.missing,
+        notes: resolution.notes,
     }
 }
 
@@ -243,6 +255,31 @@ mod tests {
         assert_eq!(report.missing, [] as [String; 0]);
     }
 
+    #[test]
+    fn a_node_lists_each_need_once_in_order() {
+        let edge = |soname: &str, to: Option<&str>| resolver::DepEdge {
+            from: "/app".into(),
+            soname: soname.into(),
+            to: to.map(Into::into),
+            ..resolver::DepEdge::default()
+        };
+        let edges = vec![
+            edge("z", None),
+            edge("libb.so", Some("/b")),
+            edge("a", None),
+            edge("liba.so", Some("/a")),
+            edge("z", None),
+            edge("other", Some("/b")),
+        ];
+        let resolution = Resolution {
+            edges,
+            ..Resolution::default()
+        };
+        let graph = report(Path::new("/app"), resolution);
+        assert_eq!(graph.nodes[0].needs, ["/b", "/a"]);
+        assert_eq!(graph.nodes[0].missing, ["z", "a"]);
+    }
+
     // TASK-482. A host pack reports its sysroot as `/`, and a `--sysroot` pack as the root.
     #[test]
     fn the_report_names_the_host_root_as_slash() {
@@ -267,6 +304,7 @@ mod tests {
             nodes: vec![],
             missing: vec![],
             warnings: vec![],
+            notes: vec![],
             missing_shown: String::new(),
         };
         assert!(check_complete(&report).is_ok());

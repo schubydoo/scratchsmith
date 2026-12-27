@@ -33,6 +33,8 @@ report. With exit `1`, it depends on the command:
 - `pack --oci-archive /dev/stdout` writes the archive to standard output, and then the report.
 - The reports of `pack`, `graph` and `index` have a list `warnings`. The other commands print warnings
   only to standard error. A warning is text for people, so do not compare it with a fixed text.
+- The report of `graph` also has a list [`notes`](inspect.md#the-graph-json-report) (from 2.8). A note is
+  no warning, so a job that fails on any warning can leave the notes out.
 - A hook gets its data in [two variables](ci.md#the-variables-that-a-hook-gets).
 
 This section describes what the commands do now.
@@ -48,7 +50,7 @@ the same between releases. Four of its rules matter for a script:
 - A minor release can add a field to a report. Ignore a field that you do not know.
 - A minor release can add a new value to a field that these pages mark as **open to new values**. There,
   expect a value that you do not know. The marked fields are `libc` (`pack`, `graph` and `lint`), `kind`
-  (`verify`), and `source.ecosystem` and `source.verified` (`pack`).
+  (`verify`), `source.ecosystem` and `source.verified` (`pack`), and `field` in `escaped_paths` (`diff`).
 - If you use a flag value that a later release added, such as a new `--fail-on` gate, the report can name it,
   as in `violations`.
 
@@ -95,7 +97,9 @@ the same between releases. Four of its rules matter for a script:
   module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
   Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
   `["go-sumdb"]` when the Go checksum database checked the module you named, else empty,
-  **[open to new values](#for-scripts)**).
+  **[open to new values](#for-scripts)**). From 2.8 also `cgo` (`true` or `false`, whether the build had cgo
+  on, or null for `github`) and `confinement`: null, or with `--cgo-confine` an object with `landlock`,
+  the version of the Landlock rules that confined the build, such as `4`.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.
 
@@ -216,7 +220,12 @@ container, the kernel drops that signal. There, scratchsmith exits `128` plus th
 `143` for SIGTERM, once a tool or hook has started. This is outside the `0`/`1`/`2` contract.
 
 A crash of scratchsmith's own, such as an abort by SIGABRT, is not such a run. It is not an exit code
-that the contract promises.
+that the contract promises. From 2.8.0, a release binary also aborts if a calculation overflows an
+integer, so that it does not go on with the wrapped number. A shell reports the abort as `134`. In a
+container where scratchsmith is the main process, the code can be another one, such as `139`. An overflow
+is a bug in scratchsmith, so please [report it](https://github.com/schubydoo/scratchsmith/issues), or
+[privately](https://github.com/schubydoo/scratchsmith/blob/main/SECURITY.md) if a file that you do not trust
+causes it.
 
 [How scratchsmith passes a signal on to a running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool)
 says what the running tool gets.
