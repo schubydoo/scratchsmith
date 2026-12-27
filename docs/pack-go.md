@@ -242,9 +242,9 @@ through Go's own resolver.
     | 9 | 7.1 | Connect to any other Unix socket of such a process, such as Docker's |
     | 10 | 7.2 | Use UDP |
 
-    The processes of the build can still send signals to each other. A build whose compiler needs
-    something that your kernel stops, such as a wrapper with a server on the host, fails: set `CC` to
-    the compiler itself.
+    The processes of the build can still send signals to each other. A build fails if its compiler
+    needs something that your kernel stops. One example is a wrapper with a server on the host. Set
+    `CC` to the compiler itself.
 
 - <a id="a-compiler-outside-the-system-folders"></a>**A compiler outside the system folders.**
   `--cgo-confine-read DIR` (from 2.8, repeatable) lets the confined build also read a folder and run

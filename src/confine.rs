@@ -1,5 +1,5 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
-//! connection out over plain TCP. Later Landlock versions than 4 each stop more: device ioctls,
+//! connection out over plain TCP. Some later Landlock versions stop more: device ioctls,
 //! signals and Unix sockets to other processes, and UDP (`RIGHTS`). No version has a rule for
 //! `listen` or Multipath TCP, and a kernel without "landlock: Fix TCP Fast Open connection bypass"
 //! lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
