@@ -77,8 +77,8 @@ the same between releases. Four of its rules matter for a script:
   [`--sysroot`](platforms.md#pack-against-a-sysroot) is set.
 - `size`: `entries` (each with `path`, `before` and `after` in bytes), `total_before`,
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
-  the loader, the libraries and the NSS modules. An `--add-binary` program's libraries are
-  included, and the added program itself is not.
+  the loader, the libraries and the NSS modules. The libraries of an `--add-binary` program and of a
+  dynamic tini are included, and the added program itself is not.
 - `warnings`: a list of warning lines, empty when there are none. Paths in them are escaped, as
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
@@ -105,7 +105,8 @@ the same between releases. Four of its rules matter for a script:
   with `identity`, `identity_is_regexp` (`true` if `identity` is a pattern) and `issuer`, as you gave
   them. Also from 2.8: `cgo` (`true` or `false`, whether the build had cgo
   on, or null for `github`) and `confinement`: null, or with `--cgo-confine` an object with `landlock`,
-  the version of the Landlock rules that confined the build, such as `4`.
+  the version of the Landlock rules that confined the build, such as `4`, and `extra_read`, the real
+  paths of the `--cgo-confine-read` folders.
 - `timings`: the time that each phase of the pack took, in milliseconds. Use it to find the slow part of a
   pack in CI, or to turn the phases into the spans of a build trace.
 
@@ -430,7 +431,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | Loading the image (the default) and `--smoke` | Docker, podman or nerdctl, whichever `--runtime` names |
 | `--smoke` for another architecture | Also [an emulator](platforms.md#pack-for-another-architecture) |
 | A dynamic glibc program | `ldconfig`, but not for an image of another architecture |
-| A static program, if `--include` or `--add-binary` brings libraries | `ldconfig`, as above |
+| A static program, if `--include`, `--add-binary` or a dynamic glibc tini brings libraries | `ldconfig`, as above |
 | `--sbom` | syft |
 | `--scan`, `--scan-fail-on` | grype |
 | `--sign`, `verify` | cosign |
@@ -454,9 +455,11 @@ Landlock, a `strip` for another architecture or a compiler that `CC` names.
 
 syft, grype, cosign and ldconfig each have a time limit: syft 15 minutes, grype 30 minutes, cosign
 10 minutes, and ldconfig 5 minutes. A run past its limit is stopped, and the pack fails with an
-error that names the tool and the limit. For syft, grype, ldconfig and the cosign checks of
-`verify` and `pack github` (`cosign verify`, `cosign verify-attestation` and `cosign verify-blob`), the
-stop also ends every process in the tool's process group.
+error that names the tool and the limit. For the files of
+[a dynamic tini](configure-image.md#add-an-init), `ldconfig` past its limit only warns.
+For syft, grype, ldconfig and the cosign checks of `verify` and `pack github` (`cosign verify`,
+`cosign verify-attestation` and `cosign verify-blob`), the stop also ends every process in the tool's
+process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 

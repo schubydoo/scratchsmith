@@ -145,6 +145,9 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
     }
     flag --cgo
     flag --cgo-confine
+    flag --cgo-confine-read var=#true {
+        arg <DIR>… var=#true
+    }
     flag --asset {
         arg <NAME>
     }
