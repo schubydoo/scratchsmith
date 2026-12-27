@@ -9,7 +9,7 @@ name: Push auth smoke (live GHCR)
 # before `index --sign` must stop on a tag and on an unsigned child. This exercises the
 # username/password -> registry-token exchange path against real GHCR; the identity-token
 # refresh-grant path is covered deterministically by the unit tests in
-# src/registry/tests.rs (a live identity-token source isn't reproducible here).
+# src/registry/session/tests.rs (a live identity-token source isn't reproducible here).
 #
 # workflow_dispatch ONLY: a push creates a package in this account's GHCR namespace, so it must
 # never run unattended. It targets a dedicated throwaway package (`<repo>-authtest`) with
