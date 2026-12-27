@@ -184,6 +184,8 @@ scratchsmith step. For the gates alone, leave out the `args` line:
   `:toolbox` image, or with `--packages report` or `none`. The scan does not see glibc or OpenSSL as
   packages then, so the gate can pass. See
   [Name the packages behind the bundled files](#name-the-packages-behind-the-bundled-files).
+- Those packages too, if the host has a database but no tool to read it, or the lookup or the records fail.
+  That is [deprecated](deprecations.md#gate-without-package-records): 3.0 fails a pack with a gate.
 - A library that no package of the host owns, if grype does not know its file.
 - A program that `--upx` compressed. The gate refuses that for a Go program. For other programs, it is
   [deprecated](configure-image.md#compress-with-upx).
@@ -251,7 +253,7 @@ killed while a tool runs, the file keeps the added read access.
 
 If `pack` cannot make a file readable, as without a mounted `/proc`, a pack with `--scan-fail-on`
 fails with exit code 1. Without that gate, the report has a warning that names the first such file and
-counts the others.
+counts the others. That is deprecated since 2.8.0: 3.0 fails the pack.
 
 An image pack (an archive, a load into an engine or a push) by a user who is not root still fails on
 such a file when it builds the layer, so give the owner of the source file read access.
@@ -269,7 +271,8 @@ If no place can hold each file and link, because a path is too long or there is 
 tools read the staged files as they are. The report then warns that the SBOM and the scan can list
 files that the image does not hold. It names the first file or link that did not fit, or the directory
 that `pack` could not use, if there is one. A pack with `--scan-fail-on` goes on too, and its gate can
-count findings of the host.
+count findings of the host. That is deprecated since 2.8.0: 3.0 fails the pack, with or
+without a gate.
 
 If the value of a kept link has a `..` part, the tools can also miss files of the image, such as one
 behind `/x/l/../dpkg` where `/x/l` is another kept link. So a pack with `--scan-fail-on` then fails with
@@ -493,7 +496,9 @@ The records depend on the package manager of the build host, or of the root with
 - The records need an rpm that has `rpmdb --exportdb`. rpm 4.11, on CentOS 7 and Amazon
   Linux 2, does not have it. On those hosts `report` works and the `image` output fails. If
   `--sbom` or `--scan` is on, a `sbom` that you set fails too. The default `sbom` turns off
-  quietly there. The report still names the packages, and the SBOM and the scan see none.
+  quietly there, but with a scan gate it prints a
+  [deprecation](deprecations.md#gate-without-package-records), as for any other failure of the records. The
+  report still names the packages, and the SBOM and the scan see none.
 - If `rpmdb --exportdb` ends its output but has not exited 5 seconds later, scratchsmith stops
   it, and the records fail.
 - If `rpmdb --exportdb` exits but a process that it started keeps its output or its messages
@@ -536,6 +541,17 @@ happens without one depends on what you asked for:
 | `--packages` with `image` | The pack fails. Scratchsmith does not ship an image without the data that you asked for |
 | `--packages` with `sbom`, and `--sbom` or `--scan` | The pack fails. Scratchsmith does not ship an SBOM without the data that you asked for |
 | `--packages` with `sbom`, and neither `--sbom` nor `--scan` | The pack works and warns. Nothing reads the records, so scratchsmith does not ask for them |
+
+A dpkg lookup can fail too. The default and `report` then warn, and `packages` is `null`. With a scan
+gate, the default also prints a [deprecation](deprecations.md#gate-without-package-records). An explicit
+`sbom` or `image` fails as above. `dpkg-query` exits with code 1 if no package owns one of the files, and
+with code 2 for a fatal error. But a wrapper script, or another program named `dpkg-query`, can exit with
+code 1 for an error of its own. So at code 1, scratchsmith reads the messages:
+
+- If dpkg itself says that it found nothing for some of what was asked, and answers for the rest, the
+  lookup goes on, also with other messages beside it.
+- With no message at all, as from a wrapper that hides them, the lookup goes on.
+- Otherwise the lookup fails, and the warning or the error quotes the messages.
 
 An rpm database can be damaged, or in a format that this host's `rpm` does not know:
 
@@ -646,7 +662,8 @@ The report prints in full before a failing gate exits `1`. The six gates are:
 | `no-fortify` | it names no `*_chk` function |
 
 `lint` reads `canary` and `fortify` only from the names in the dynamic symbol table. Any name there that
-ends in `_chk` counts, and a static binary reads `false`.
+ends in `_chk` counts, and a static binary reads `false`. A gate that passes only through a symbol that the
+binary defines itself is [deprecated](deprecations.md#lint-gate-own-symbol).
 
 `lint` judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
 RELRO for a static musl program, where nothing applies it.
@@ -655,9 +672,10 @@ RELRO for a static musl program, where nothing applies it.
 way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.
 
 musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
-text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
-be checked there, so it fails every musl binary: `lint` warns on standard error that the gate
-cannot be checked, prints the report and exits `1`. The other gates work for musl as for glibc.
+text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` without such a symbol, and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
+be checked there, so it fails a musl binary that has no `*_chk` symbol: `lint` warns on standard error
+that the gate cannot be checked, prints the report and exits `1`. A `*_chk` symbol of the program itself
+still passes the gate, which is [deprecated](deprecations.md#lint-gate-own-symbol). The other gates work for musl as for glibc.
 
 ## Gate on libraries
 

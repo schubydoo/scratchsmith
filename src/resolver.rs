@@ -946,6 +946,9 @@ pub struct Resolution {
     /// refuses while another copy of the name ships, and each search path entry through a file
     /// (`GapKind::ThroughFile`) that leads to a library.
     pub arch_warnings: Vec<String>,
+    /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
+    /// standard error too.
+    pub deprecated: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
     pub musl: Option<MuslSearch>,
@@ -1383,7 +1386,7 @@ impl Resolution {
             } else {
                 "Copy the file into the --sysroot root and write its absolute path instead"
             };
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the --include (or `include` key) path {} is relative, so it was read from \
                  the temporary directory of the Go build, as {}. This is deprecated, and 3.0 will \
                  read it from /usr/local/bin, the program's directory in the image. {fix}",
@@ -1392,7 +1395,7 @@ impl Resolution {
             ));
         }
         if let (Some((interp, dir)), Some(_)) = (&self.relative_loader, &self.interpreter) {
-            crate::stderr::line(format_args!(
+            crate::stderr::once(format_args!(
                 "warning: the loader path (PT_INTERP) `{}` is relative, so it was read from the \
                  current directory, {}. This is deprecated, and 3.0 will refuse such a program. \
                  Link it with an absolute loader path",
@@ -1409,10 +1412,11 @@ impl Resolution {
         }
     }
 
-    /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead.
+    /// Print each of `arch_warnings` as one stderr line. `graph` has them in its report instead, and
+    /// prints only `deprecated`.
     pub fn print_arch_warnings(&self) {
         for w in &self.arch_warnings {
-            crate::stderr::line(format_args!("warning: {w}"));
+            crate::stderr::once(format_args!("warning: {w}"));
         }
     }
 
@@ -1421,7 +1425,7 @@ impl Resolution {
     /// always gives one.
     pub fn print_other_loads(&self) {
         for warning in self.other_load_warnings() {
-            crate::stderr::line(format_args!("warning: {warning}"));
+            crate::stderr::once(format_args!("warning: {warning}"));
         }
     }
 
@@ -1478,6 +1482,8 @@ impl Resolution {
             hints,
             notes,
             arch_warnings,
+            // `graph` merges no walks.
+            deprecated: _,
             musl,
             // Both walks read under the same root, which `pack` passes to each.
             sysroot: _,
@@ -2686,18 +2692,26 @@ fn walk_in_order(
     let Some(mut merged) = walk(Order::Merged).ok().filter(|r| r.missing.is_empty()) else {
         return resolution;
     };
+    // Each with whether 3.0 refuses the pack.
     let warnings = match &resolution {
-        Err(e) => vec![refused_in_order(e)],
+        Err(e) => vec![(refused_in_order(e), true)],
         Ok(r) if opens_only_files_of(r, &merged) => {
             missing_in_order(r, |name| cached(&merged, name), root_path)
         }
         Ok(r) => {
             let missed = r.edges.iter().filter(|e| e.to.is_none());
-            missed.map(lost_in_order).collect()
+            missed.map(|miss| (lost_in_order(miss), true)).collect()
         }
     };
-    merged.arch_warnings.extend(warnings);
-    keep_new(&mut merged.arch_warnings, 0, &mut HashSet::new());
+    for (warning, deprecated) in warnings {
+        if deprecated {
+            merged.deprecated.push(warning.clone());
+        }
+        merged.arch_warnings.push(warning);
+    }
+    for warnings in [&mut merged.arch_warnings, &mut merged.deprecated] {
+        keep_new(warnings, 0, &mut HashSet::new());
+    }
     Ok(merged)
 }
 
@@ -2708,11 +2722,15 @@ fn refused_in_order(error: &anyhow::Error) -> String {
     format!(
         "only a search for the program and all --include libraries together leads past a file that \
          Scratchsmith refuses: {}. The program can load another copy of a library than the loader's \
-         search leads to, or fail to start or to open an --include library. Replace or remove that \
-         file",
+         search leads to, or fail to start or to open an --include library. {NO_START} Replace or \
+         remove that file",
         error.trim_end_matches('.')
     )
 }
+
+// For a warning that cannot tell whether the program starts.
+const NO_START: &str = "A pack of a program that cannot start for this reason is deprecated, and \
+                        3.0 will refuse it.";
 
 // Whether the image of `merged` has each file that `resolution` found, at each path where the loader
 // opens it. Only then is the effect of a missing name known.
@@ -2734,29 +2752,33 @@ fn lost_in_order(miss: &DepEdge) -> String {
         "{from} needs `{name}`, which the loader's search can fail to find. So the image holds the \
          libraries that a search for the program and all --include libraries together finds. The \
          program can load another copy of a library than the loader's search leads to, or fail to \
-         start or to open an --include library. Put a copy of `{name}` in a directory that the \
-         loader searches for what {from} needs"
+         start or to open an --include library. {NO_START} Put a copy of `{name}` in a directory \
+         that the loader searches for what {from} needs"
     )
 }
 
 // A warning for each name that the walk in the loader's order did not find, with what that costs in
 // the image. An --include library that finds it can be opened first, and then the object is loaded
 // with it, so only a name that the start needs stops the program. What else can answer the name is not
-// known here: an added file, an NSS module, LD_LIBRARY_PATH, or a DT_SONAME of the program.
+// known here: an added file, an NSS module, LD_LIBRARY_PATH, or a DT_SONAME of the program. The flag
+// says whether 3.0 refuses the pack, as when the program cannot start.
 fn missing_in_order(
     resolution: &Resolution,
     cached: impl Fn(&str) -> bool,
     root_path: &Path,
-) -> Vec<String> {
+) -> Vec<(String, bool)> {
     let at_start = loaded_at_start(&resolution.edges, root_path);
     let missed = resolution.edges.iter().filter(|e| e.to.is_none());
     let warn = |miss: &DepEdge| {
         let (name, from) = (escape_for_display(&miss.soname), printable(&miss.from));
-        let effect = if cached(&miss.soname) {
+        let cached = cached(&miss.soname);
+        let starts = miss.from != root_path && !at_start.contains(miss.from.as_path());
+        let deprecated = !cached && !starts;
+        let effect = if cached {
             "The loader finds a copy only through the image's /etc/ld.so.cache".to_owned()
         } else {
-            let fails = if miss.from == root_path || at_start.contains(miss.from.as_path()) {
-                "start".to_owned()
+            let fails = if deprecated {
+                "start. This is deprecated, and 3.0 will refuse such a pack".to_owned()
             } else {
                 format!(
                     "open an --include library that loads {from}, unless another one has loaded \
@@ -2768,10 +2790,11 @@ fn missing_in_order(
                  program cannot {fails}"
             )
         };
-        format!(
+        let warning = format!(
             "{from} needs `{name}`, which only an --include library leads to. {effect}. \
              Put a copy in a directory that the loader searches for what {from} needs"
-        )
+        );
+        (warning, deprecated)
     };
     missed.map(warn).collect()
 }
@@ -2823,7 +2846,7 @@ fn caches(walk: &Resolution, name: &str, root_info: &ElfInfo, source: &dyn LinkI
 }
 
 // Drop each item from `start` on that `seen` holds, and add the others to it.
-fn keep_new<T: Clone + Eq + std::hash::Hash>(
+pub(crate) fn keep_new<T: Clone + Eq + std::hash::Hash>(
     items: &mut Vec<T>,
     start: usize,
     seen: &mut HashSet<T>,
@@ -2910,6 +2933,8 @@ struct Looked {
     found: Vec<Found>,
     // The length of the shortest path of each directory.
     shortest: HashMap<u64, usize>,
+    // For the walks of the directories.
+    way: Way,
     // The lookups of a name since `names` last grew.
     lookups: usize,
     names: Names,
@@ -2943,6 +2968,11 @@ struct Names {
 // The lookups in the directories of one search path after which the walk lists them.
 const LOOKUPS_MAX: usize = 10_000;
 
+// The same for each directory of a path with few of them. A list of a directory with thousands of names
+// takes about as long.
+#[cfg(not(fuzzing))]
+const LOOKUPS_PER_DIR: usize = 500;
+
 /// `LOOKUPS_MAX` for the `resolve_graph` fuzz target, which compares a walk that never lists the
 /// directories with one that soon does.
 #[cfg(fuzzing)]
@@ -2950,11 +2980,11 @@ const LOOKUPS_MAX: usize = 10_000;
 pub static FUZZ_LOOKUPS_MAX: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(LOOKUPS_MAX);
 
-fn lookups_max() -> usize {
+fn lookups_max(#[cfg_attr(fuzzing, allow(unused_variables))] dirs: usize) -> usize {
     #[cfg(fuzzing)]
     return FUZZ_LOOKUPS_MAX.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(fuzzing))]
-    LOOKUPS_MAX
+    LOOKUPS_MAX.min(dirs.saturating_mul(LOOKUPS_PER_DIR))
 }
 
 // The hash of each name in `dir`. An error if a lookup there could find a file that has another name in
@@ -2998,8 +3028,14 @@ fn names_of(hasher: &RandomState, dir: &std::fs::File) -> rustix::io::Result<Vec
 }
 
 impl Names {
-    fn add(&mut self, hasher: &RandomState, root: &Path, index: u32, dir: &Path) {
-        let Some(real) = canonical_in(root, dir) else {
+    fn add(
+        &mut self,
+        hasher: &RandomState,
+        root: &Path,
+        (index, dir): (u32, &Path),
+        way: &mut Way,
+    ) {
+        let Some(real) = canonical_by(root, dir, way) else {
             return;
         };
         let next = self.places.len();
@@ -3175,6 +3211,9 @@ impl SearchPath {
         by: Expand<'a>,
         twice: bool,
     ) -> Box<dyn Iterator<Item = SearchDir<'a>> + 'a> {
+        if entries.joined.is_none() {
+            return Box::new(std::iter::empty());
+        }
         let (names, once) = match by.which {
             Which::Every => {
                 let readings = entries
@@ -3275,8 +3314,9 @@ impl SearchPath {
     ) -> (Vec<u32>, usize) {
         let mut looked = places.looked.borrow_mut();
         let looked = &mut *looked;
-        if looked.lookups >= lookups_max() {
+        if looked.lookups >= lookups_max(looked.found.len()) {
             looked.lookups = 0;
+            let mut way = Way::default();
             for index in looked.names.count..looked.found.len() {
                 let reading = looked.found[index].place.reading(entries, by);
                 let Some(dir) = reading.and_then(|reading| self.dir(reading, by)) else {
@@ -3286,7 +3326,9 @@ impl SearchPath {
                 let dirs = on_other_cpu.map(|(_, dir)| dir).chain([dir.path]);
                 for dir in dirs {
                     let index = u32::try_from(index).unwrap_or(u32::MAX);
-                    looked.names.add(&places.hasher, by.root, index, &dir);
+                    looked
+                        .names
+                        .add(&places.hasher, by.root, (index, &dir), &mut way);
                 }
             }
             looked.names.count = looked.found.len();
@@ -3310,11 +3352,13 @@ impl SearchPath {
         by: Expand,
     ) -> Option<Found> {
         let mut looked = places.looked.borrow_mut();
+        let looked = &mut *looked;
         while looked.found.len() <= index {
             let place = places.all.borrow().get(looked.count).copied();
             let Some(place) = place else {
                 looked.count = 0;
                 looked.shortest = HashMap::new();
+                looked.way = Way::default();
                 places.all.take();
                 return None;
             };
@@ -3323,14 +3367,29 @@ impl SearchPath {
             let Some(dir) = reading.and_then(|reading| self.dir(reading, by)) else {
                 continue;
             };
-            let real = real_in(by.root, &dir.path);
-            let real = real.and_then(|real| canonical_in(by.root, &real));
+            let way = &mut looked.way;
+            way.through_file = false;
+            let real = real_by(by.root, &dir.path, way);
+            // One walk tells both for a path in the root.
+            let in_root = !is_host(by.root) && dir.path.starts_with(by.root);
+            let through_file = in_root && way.through_file;
+            let real = real.and_then(|real| {
+                if in_root {
+                    return Some(real);
+                }
+                if !is_host(by.root) || !real.is_absolute() {
+                    return canonical_in(by.root, &real);
+                }
+                // `real` exists, so this finds what the walk of the host does.
+                Some(walk_links(by.root, &real, None, way).unwrap_or(real))
+            });
             let on_other_cpu = || {
                 let entry = dir.cpu_entry(by);
                 entry.is_some_and(|e| e.dirs.iter().any(|(_, at)| exists_in(by.root, at)))
             };
             if let Some(real) = real {
-                let through_file = dir.gap.is_none() && goes_through_file(by.root, &dir.path);
+                let through_file = dir.gap.is_none()
+                    && (through_file || !in_root && goes_through_file(by.root, &dir.path));
                 // ld.so searches no gap, so one stands in for no other entry.
                 let key = (real, dir.gap.is_none(), through_file);
                 let key = places.hasher.hash_one(key);
@@ -4692,7 +4751,8 @@ impl<'a> GlibcWalk<'a> {
                 found: exists_in(self.root(), &at).then_some(at),
                 ..Pick::default()
             },
-            None => self.find(object, declared, soname),
+            None if is_bare(soname) => self.find(object, declared, soname),
+            None => self.find_named(object, soname),
         };
         let hit = self.walk_pick(pick.found.clone(), &pick.skipped);
         if let Some(memo) = memo {
@@ -4784,17 +4844,40 @@ impl<'a> GlibcWalk<'a> {
             }
     }
 
-    // The file ld.so takes for `soname`, or none.
+    // The one file that `soname` names, which has a slash, or the one that `$ORIGIN/` leads to. ld.so never
+    // opens a `$ORIGIN/` name as written, and `pack` warns when the file at that name won.
+    fn find_named(&self, object: &GlibcObject, soname: &str) -> Pick {
+        let root = self.root();
+        let mut refused = Vec::new();
+        let found = find_lib(soname, &[], object.obj_dir(), root).or_else(|| {
+            let (owner, origin_dir) = (&object.obj_path, &object.origin_dir);
+            let at = at_origin(soname, origin_dir).filter(|at| exists_in(root, at))?;
+            let Some(folder) = self.outside.refuses(root, owner, origin_dir, &at) else {
+                return Some(at);
+            };
+            refused.push(Refused {
+                from: owner.clone(),
+                soname: soname.to_owned(),
+                at,
+                folder,
+            });
+            None
+        });
+        Pick {
+            found,
+            refused,
+            ..Pick::default()
+        }
+    }
+
+    // The file ld.so takes for the bare `soname`, or none.
     fn find(&self, object: &GlibcObject, declared: bool, soname: &str) -> Pick {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let mut not_taken = NotTaken::default();
         let refused = std::cell::RefCell::new(Vec::new());
         // ld.so uses an object that is already loaded under this name and does not search,
         // so the notes about a search (a gap entry, a CPU copy) do not apply to the edge.
-        let declared_bare = declared && is_bare(soname);
-        let already = declared_bare
-            .then(|| self.loaded.get(soname).cloned())
-            .flatten();
+        let already = declared.then(|| self.loaded.get(soname).cloned()).flatten();
         let matched = already.is_some();
         // ld.so skips a file of another class or machine and keeps searching (glibc's
         // open_verify), so a 32-bit copy early on the path does not hide the right one.
@@ -4803,7 +4886,7 @@ impl<'a> GlibcWalk<'a> {
         let mut skipped = Vec::new();
         let fits = |path: &Path| arch_fits(source, root, path, root_info);
         let names = [soname];
-        let (obj_dir, by) = (object.obj_dir(), self.expand(Which::Once(&names)));
+        let by = self.expand(Which::Once(&names));
         let may = |owner: &Path, origin_dir: &Path, at: PathBuf| {
             let Some(folder) = self.outside.refuses(root, owner, origin_dir, &at) else {
                 return true;
@@ -4840,46 +4923,41 @@ impl<'a> GlibcWalk<'a> {
         let found = already
             .or_else(|| {
                 let dirs = object.dirs(by).filter(in_place).filter_map(split);
-                find_fitting(soname, dirs, obj_dir, root, &fits, &mut skipped)
+                find_fitting(soname, dirs, root, &fits, &mut skipped)
             })
             .or_else(|| {
                 let dirs = object.whole_dirs(|list| &list.last_whole, by);
                 let dirs = dirs.filter_map(whole);
-                self.in_whole_dirs(object, declared, soname, dirs, &mut not_taken)
+                self.in_whole_dirs(declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| {
                 let dirs = &self.sysroot.default_dirs;
-                find_fitting(soname, dirs, obj_dir, root, &fits, &mut skipped)
-            })
-            // After the name as written, which ld.so never opens. `pack` warns when that file won.
-            .or_else(|| {
-                let at = at_origin(soname, &object.origin_dir).filter(|at| exists_in(root, at));
-                at.filter(|at| may(&object.obj_path, &object.origin_dir, at.clone()))
+                find_fitting(soname, dirs, root, &fits, &mut skipped)
             })
             .or_else(|| {
                 let earlier = object.earlier_dirs(by).filter_map(split);
-                find_fitting(soname, earlier, obj_dir, root, &fits, &mut skipped)
+                find_fitting(soname, earlier, root, &fits, &mut skipped)
             })
             .or_else(|| {
                 let dirs = object.whole_dirs(|list| &list.earlier_whole, by);
                 let dirs = dirs.filter_map(whole);
-                self.in_whole_dirs(object, declared, soname, dirs, &mut not_taken)
+                self.in_whole_dirs(declared, soname, dirs, &mut not_taken)
             })
             .or_else(|| {
                 let twice = object.twice_dirs(by).filter_map(split);
-                find_fitting(soname, twice, obj_dir, root, &fits, &mut skipped)
+                find_fitting(soname, twice, root, &fits, &mut skipped)
             })
             .or_else(|| {
                 let dirs = object.twice_whole_dirs(by).filter_map(whole);
-                self.in_whole_dirs(object, declared, soname, dirs, &mut not_taken)
+                self.in_whole_dirs(declared, soname, dirs, &mut not_taken)
             })
             // Up to 2.7.6 the walk searched it in its place.
             .or_else(|| {
                 let dirs = object.dirs(by).filter(through_file).filter_map(split);
-                find_fitting(soname, dirs, obj_dir, root, &fits, &mut skipped)
+                find_fitting(soname, dirs, root, &fits, &mut skipped)
             })
             .or_else(|| skipped.first().cloned());
-        if declared_bare && !matched && self.is_own_name(soname, found.as_deref()) {
+        if declared && !matched && self.is_own_name(soname, found.as_deref()) {
             return Pick {
                 found: Some(self.root_path.to_path_buf()),
                 matched: true,
@@ -4901,7 +4979,6 @@ impl<'a> GlibcWalk<'a> {
     // SONAME, so it stages from there as in 1.x.
     fn in_whole_dirs(
         &self,
-        object: &GlibcObject,
         declared: bool,
         soname: &str,
         dirs: impl Iterator<Item = PathBuf>,
@@ -4911,8 +4988,7 @@ impl<'a> GlibcWalk<'a> {
             find_cached(soname, dirs, self.source, not_taken, self.root())
         } else {
             let any = |_: &Path| true;
-            let obj_dir = object.obj_dir();
-            find_fitting(soname, dirs, obj_dir, self.root(), &any, &mut Vec::new())
+            find_fitting(soname, dirs, self.root(), &any, &mut Vec::new())
         }
     }
 
@@ -5005,9 +5081,9 @@ impl<'a> GlibcWalk<'a> {
         });
     }
 
-    // The warning for each library of another arch. A root with no loader is a static program, which
-    // loads only an `--include` library, or a library that a program opens after its start, such as
-    // an `--add-binary` one. So nothing it needs stops the start.
+    // The warning for each library of another arch, which 3.0 refuses. A root with no loader is a
+    // static program, which loads only an `--include` library, or a library that a program opens after
+    // its start, such as an `--add-binary` one. So nothing it needs stops the start.
     fn arch_warnings(&self) -> Vec<String> {
         if self.misfits.is_empty() {
             return Vec::new();
@@ -5025,7 +5101,7 @@ impl<'a> GlibcWalk<'a> {
                 "cannot open it"
             };
             let warning = format!(
-                "{}, so the loader will not load it and the program {effect}. {}",
+                "{}, so the loader will not load it and the program {effect}. {REFUSED_LIBRARY} {}",
                 misfit.found, misfit.advice
             );
             push_unique(&mut warnings, warning);
@@ -5079,7 +5155,7 @@ impl<'a> GlibcWalk<'a> {
         // there, say so, so the user is not told only that it is missing. The probe
         // names the cause and nothing more: the soname stays missing. An inherited
         // whole-string dir counts only as a RUNPATH entry of this object would count.
-        if !object.searches_rpath && built.is_none() {
+        if !object.searches_rpath && built.is_none() && is_bare(soname) {
             let lists = || object.inherited.lists();
             let dirs = lists().flat_map(|list| list.dirs(&list.last, by, false));
             let may = |list: &SearchPath, dir: &Path| {
@@ -5091,13 +5167,13 @@ impl<'a> GlibcWalk<'a> {
             };
             let dirs = dirs.filter(|dir| may(dir.list, &dir.path));
             let dirs = dirs.map(|dir| dir.path);
-            let (obj_dir, any) = (object.obj_dir(), |_: &Path| true);
-            let probe = find_fitting(soname, dirs, obj_dir, root, &any, &mut Vec::new());
+            let any = |_: &Path| true;
+            let probe = find_fitting(soname, dirs, root, &any, &mut Vec::new());
             let probe = probe.or_else(|| {
                 let whole = lists().flat_map(|list| list.whole_dirs(&list.last_whole, by, false));
                 let whole = whole.filter(|(list, dir)| may(list, dir));
                 let whole = whole.map(|(_, dir)| dir);
-                self.in_whole_dirs(object, declared, soname, whole, &mut NotTaken::default())
+                self.in_whole_dirs(declared, soname, whole, &mut NotTaken::default())
             });
             if let Some(hit) = probe {
                 let dir = hit.parent().unwrap_or(Path::new("/"));
@@ -5115,7 +5191,7 @@ impl<'a> GlibcWalk<'a> {
             push_unique(&mut self.resolution.hints, hint);
         }
         self.log(|| format!("{} needs `{soname}`: not found", object.obj_path.display()));
-        push_unique(&mut self.resolution.missing, soname.to_owned());
+        self.resolution.missing.push(soname.to_owned());
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
@@ -5316,8 +5392,11 @@ impl<'a> GlibcWalk<'a> {
     // then the glibc-hwcaps notes.
     fn finish(self) -> Resolution {
         let mut arch_warnings = self.arch_warnings();
+        let deprecated = arch_warnings.clone();
         arch_warnings.extend(self.passed_warnings());
         let mut resolution = self.resolution;
+        keep_new(&mut resolution.missing, 0, &mut HashSet::new());
+        resolution.deprecated = deprecated;
         resolution.arch_warnings = arch_warnings;
         resolution.needs_host_dir = self.gaps.iter().any(|(gap, libs)| {
             gap.kind == GapKind::HostOrigin
@@ -6386,6 +6465,11 @@ fn names_platform(entry: &str) -> bool {
 // `None` when it names none. At `/` that is the host's own walk, and `path` is kept as given.
 // A caller that reads the file reads the returned path, so the file checked is the file read.
 fn real_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    real_by(root, path, &mut Way::default())
+}
+
+// `real_in`, with `way` as in `canonical_by`.
+fn real_by(root: &Path, path: &Path, way: &mut Way) -> Option<PathBuf> {
     #[cfg(test)]
     tests::LOOKUPS.set(tests::LOOKUPS.get() + 1);
     if is_host(root) {
@@ -6394,7 +6478,7 @@ fn real_in(root: &Path, path: &Path) -> Option<PathBuf> {
     if surely_missing(root, path) {
         return None;
     }
-    canonical_in(root, path).filter(|real| real.exists())
+    canonical_by(root, path, way).filter(|real| real.exists())
 }
 
 // Whether the kernel, asked for the whole `path` in `root` at once, finds that a part of it is missing.
@@ -6413,19 +6497,15 @@ fn exists_in(root: &Path, path: &Path) -> bool {
     real_in(root, path).is_some()
 }
 
-// As `find_lib`, but a bare soname skips a file that `fits` refuses and keeps searching, and
-// records it in `skipped`. A name with a `/` is the one file it names, as ld.so takes it.
+// As `find_lib` for a bare soname, but it skips a file that `fits` refuses and keeps searching, and
+// records it in `skipped`.
 fn find_fitting(
     soname: &str,
     search: impl IntoIterator<Item = impl AsRef<Path>>,
-    origin_dir: &Path,
     root: &Path,
     fits: &dyn Fn(&Path) -> bool,
     skipped: &mut Vec<PathBuf>,
 ) -> Option<PathBuf> {
-    if !is_bare(soname) {
-        return find_lib(soname, &[], origin_dir, root);
-    }
     let candidates = search.into_iter().map(|dir| dir.as_ref().join(soname));
     for candidate in candidates {
         let Some(real) = real_in(root, &candidate) else {
@@ -6607,6 +6687,11 @@ fn canonical(path: &Path) -> PathBuf {
 /// host file through a link, so it is never a fallback.
 #[must_use]
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    canonical_by(root, path, &mut Way::default())
+}
+
+// `canonical_in`. `way` is for the walk of a `path` under a `--sysroot` root.
+fn canonical_by(root: &Path, path: &Path, way: &mut Way) -> Option<PathBuf> {
     if is_host(root) {
         return Some(canonical(path));
     }
@@ -6624,22 +6709,41 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
             return Some(real);
         }
         return match link_in(root, path) {
-            Some(link) => walk_links(root, link.strip_prefix(root).ok()?, None, &mut false),
+            Some(link) => walk_links(
+                root,
+                link.strip_prefix(root).ok()?,
+                None,
+                &mut Way::default(),
+            ),
             None => Some(real),
         };
     };
-    walk_links(root, rel, None, &mut false)
+    walk_links(root, rel, None, way)
+}
+
+// What `walk_links` met. One value can serve many walks in one root, one after the other. A walk does not
+// ask again for `dirs` or a directory above it.
+#[derive(Clone, Default)]
+struct Way {
+    // Whether a `..` followed a file.
+    through_file: bool,
+    // The last directory met, less the root. No part of it is a link. Only one, so it is never longer than
+    // PATH_MAX.
+    dirs: PathBuf,
+}
+
+impl Way {
+    // Whether `dir` is `dirs` or above it. By bytes, because `Path` compares part by part.
+    fn is_known(&self, dir: &Path) -> bool {
+        let rest = self.dirs.as_os_str().as_bytes();
+        let rest = rest.strip_prefix(dir.as_os_str().as_bytes());
+        rest.is_some_and(|rest| matches!(rest.first(), None | Some(b'/')))
+    }
 }
 
 // The walk of `canonical_in`. With `stop_in`, it returns the first link that it meets inside that
 // directory, with the rest of the path joined on, and `None` if it meets none.
-// `through_file` gets true if a `..` follows a file.
-fn walk_links(
-    root: &Path,
-    rel: &Path,
-    stop_in: Option<&Path>,
-    through_file: &mut bool,
-) -> Option<PathBuf> {
+fn walk_links(root: &Path, rel: &Path, stop_in: Option<&Path>, way: &mut Way) -> Option<PathBuf> {
     const MAX_LINKS: usize = 40;
     // The paths left to walk, the next one last, each with how much of it is done. A part is taken only
     // when the walk gets to it: a crafted search path can make a path of megabytes.
@@ -6649,17 +6753,26 @@ fn walk_links(
     let mut in_file = false;
     while let Some(part) = next_part(&mut todo) {
         if part == ".." {
-            *through_file |= std::mem::take(&mut in_file);
+            way.through_file |= std::mem::take(&mut in_file);
             done.pop();
             continue;
         }
-        let mut at = root.join(&done).join(&part);
+        done.push(&part);
+        if way.is_known(&done) {
+            continue;
+        }
+        let mut at = root.join(&done);
+        #[cfg(test)]
+        tests::PARTS.set(tests::PARTS.get() + 1);
         let meta = std::fs::symlink_metadata(&at).ok()?;
         if !meta.file_type().is_symlink() {
             in_file = !meta.is_dir();
-            done.push(&part);
+            if !in_file {
+                way.dirs.clone_from(&done);
+            }
             continue;
         }
+        done.pop();
         if stop_in.is_some_and(|dir| at.starts_with(dir)) {
             at.extend(std::iter::from_fn(|| next_part(&mut todo)));
             return Some(at);
@@ -6683,17 +6796,19 @@ fn goes_through_file(root: &Path, path: &Path) -> bool {
     if is_host(root) {
         return false;
     }
-    let mut through_file = false;
+    let mut way = Way::default();
     let link;
     let inside = if path.starts_with(root) {
         path
     } else {
-        link = walk_links(Path::new("/"), path, Some(root), &mut through_file);
+        link = walk_links(Path::new("/"), path, Some(root), &mut way);
         link.as_deref().unwrap_or(root)
     };
     let rel = inside.strip_prefix(root).unwrap_or(Path::new(""));
-    walk_links(root, rel, None, &mut through_file);
-    through_file
+    // Not the directories of the walk from `/`.
+    way.dirs = PathBuf::new();
+    walk_links(root, rel, None, &mut way);
+    way.through_file
 }
 
 // The directory `dir`, to list, opened as a file in the root is.
@@ -6791,7 +6906,7 @@ pub(crate) fn entry_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
 
 // The first link inside `root` that the host's walk of `path` meets, with the rest of the path.
 fn link_in(root: &Path, path: &Path) -> Option<PathBuf> {
-    walk_links(Path::new("/"), path, Some(root), &mut false)
+    walk_links(Path::new("/"), path, Some(root), &mut Way::default())
 }
 
 // The walk of `under_root`. `led_out` spells the path when no ancestor lands in the root.
@@ -6859,7 +6974,10 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     Some(read)
 }
 
-/// Append `item` to `v` unless already present. A parent can list a soname twice.
+// In the warning for a library of another arch than the binary (TASK-247).
+const REFUSED_LIBRARY: &str = "This is deprecated, and 3.0 will refuse the library.";
+
+/// Append `item` to `v` unless already present.
 pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
     if !v.contains(&item) {
         v.push(item);

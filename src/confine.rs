@@ -52,7 +52,7 @@ const HANDLED: u64 = WRITE | FS_MAKE_CHAR | FS_MAKE_SOCK | FS_MAKE_FIFO | FS_MAK
 const ON_A_FILE: u64 = FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE;
 
 // The first Landlock version with every right above: TCP came last, in Linux 6.7.
-const NEEDED_VERSION: libc::c_long = 4;
+pub(crate) const NEEDED_VERSION: u8 = 4;
 
 #[repr(C)]
 struct RulesetAttr {
@@ -96,7 +96,7 @@ pub(crate) const TEST_VERSION: &str = "SCRATCHSMITH_TEST_LANDLOCK_VERSION";
 
 fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
     let found = match version {
-        Ok(version) if version >= NEEDED_VERSION => return Ok(()),
+        Ok(version) if version >= NEEDED_VERSION.into() => return Ok(()),
         Ok(version) => format!("this kernel has version {version}"),
         Err(e) => format!("this kernel or container offers none: {e}"),
     };
@@ -122,7 +122,7 @@ pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) ->
 /// [`confine`] if this kernel can give the whole confinement. If not, or if the kernel refuses it in
 /// the child, `command` runs without it. True if the child will ask for it.
 pub(crate) fn confine_if_able(command: &mut Command, read: &[&Path], write: &[&Path]) -> bool {
-    if !version().is_ok_and(|version| version >= NEEDED_VERSION) {
+    if !version().is_ok_and(|version| version >= NEEDED_VERSION.into()) {
         return false;
     }
     let Ok(ruleset) = rules(read, write) else {

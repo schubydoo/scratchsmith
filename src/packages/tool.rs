@@ -25,6 +25,18 @@ const DPKG_MEMORY: u64 = 2 << 30;
 /// The most output of one run, far above the names of every package of a distribution.
 const MAX_OUTPUT: u64 = 32 << 20;
 
+/// How much of its messages a run with a deadline returns: the last of them. dpkg-query prints a
+/// line for each path that no package owns, and `packages::said_no` needs every one. The arguments
+/// of one exec (3 MiB at most, `proc::exec_args_budget`) make under 16 MiB of them, and dpkg prints
+/// its warnings first. So a longer text loses only warnings, and is not refused.
+fn messages_kept(program: &str) -> usize {
+    if program == "dpkg-query" {
+        32 << 20
+    } else {
+        crate::proc::STDERR_KEPT
+    }
+}
+
 /// When a lookup has to end.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deadline {
@@ -122,6 +134,14 @@ pub(crate) struct Ran {
 impl Ran {
     pub(crate) fn ended(&self) -> String {
         ended(self.status, self.cap)
+    }
+
+    /// The messages for an error. With a `deadline`, only the last `STDERR_KEPT` bytes count, however
+    /// many the run returned.
+    pub(crate) fn quoted(&self, deadline: Option<Deadline>) -> String {
+        let kept = deadline.map_or(usize::MAX, |_| crate::proc::STDERR_KEPT);
+        let from = self.stderr.len().saturating_sub(kept);
+        crate::proc::quote_output(&self.stderr[from..], crate::proc::QUOTED_LINES)
     }
 }
 
@@ -333,11 +353,9 @@ fn pipes(
         let read = stdout.map(|pipe| pipe.take(most).read_to_end(&mut text));
         read.transpose().map(|_| text)
     })?;
-    let said = on_thread(move || {
-        stderr.map_or_else(Vec::new, |pipe| {
-            crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT)
-        })
-    })?;
+    let kept = messages_kept(tool);
+    let said =
+        on_thread(move || stderr.map_or_else(Vec::new, |pipe| crate::proc::read_tail(pipe, kept)))?;
     let fed = on_thread(move || match (stdin, input) {
         (Some(mut stdin), Some(input)) => stdin.write_all(&input),
         _ => Ok(()),
@@ -377,6 +395,7 @@ fn on_thread<T: Send + 'static>(
 mod tests {
     use super::*;
     use crate::test_support::{ended, required, rerun};
+    use std::os::unix::process::CommandExt;
 
     fn sh(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
@@ -443,6 +462,31 @@ mod tests {
             "/bin/sh printed more than 32 MiB, so it was stopped. To pack without the lookup, use \
              --packages none"
         );
+    }
+
+    // The longer messages of a dpkg-query do not change what an error quotes.
+    #[test]
+    fn an_error_quotes_the_same_end_of_the_messages_however_many_are_kept() {
+        let limit = Some(Deadline::after(Duration::from_mins(1)));
+        let dir = tempfile::tempdir().unwrap();
+        let from = Source {
+            root: dir.path(),
+            deadline: limit,
+        };
+        let tool = dir.path().join("tool");
+        let script =
+            "#!/bin/sh\ni=0; while [ $i -lt 9000 ]; do echo \"message $i\"; i=$((i+1)); done >&2\n";
+        crate::test_support::write_program(&tool, script);
+        let run = |name: &str| {
+            let mut command = Command::new(&tool);
+            run(command.arg0(name), name, None, from).unwrap().0
+        };
+        let (dpkg, rpm) = (run("dpkg-query"), run("rpm"));
+        assert_eq!(rpm.stderr.len(), crate::proc::STDERR_KEPT);
+        assert!(dpkg.stderr.starts_with(b"message 0\n"));
+        assert!(dpkg.stderr.ends_with(&rpm.stderr));
+        assert_eq!(dpkg.quoted(limit), rpm.quoted(limit));
+        assert_ne!(dpkg.quoted(limit), dpkg.quoted(None));
     }
 
     // Only a run with a deadline is in a group of its own and has the limits. One on the host's own

@@ -12,6 +12,8 @@ fn sample_source() -> crate::fetch::SourceReport {
         digest: Some("h1:abc=".into()),
         builder: "host:go1.24.7".into(),
         verified: vec!["go-sumdb".into()],
+        cgo: Some(true),
+        confinement: Some(crate::fetch::Confinement { landlock: 4 }),
     }
 }
 
@@ -42,6 +44,8 @@ fn the_text_report_names_what_was_downloaded() {
         digest: Some("sha256:00".into()),
         builder: "none".into(),
         verified: vec!["user-sha256".into()],
+        cgo: None,
+        confinement: None,
     });
     let line = "downloaded bin/t\\u{1b}[2J in t\\n.tgz from o/r@v1 (sha256:00)\n";
     assert!(r.to_text().contains(line), "{}", r.to_text());
@@ -124,6 +128,8 @@ fn json_report_schema_is_stable() {
             "asset",
             "asset_member",
             "builder",
+            "cgo",
+            "confinement",
             "digest",
             "ecosystem",
             "name",
@@ -134,6 +140,8 @@ fn json_report_schema_is_stable() {
     );
     assert_eq!(source["ecosystem"], "go");
     assert_eq!(source["verified"], serde_json::json!(["go-sumdb"]));
+    assert_eq!(source["cgo"], true);
+    assert_eq!(source["confinement"], serde_json::json!({"landlock": 4}));
     assert_eq!(
         sorted_keys(&json["timings"]),
         [

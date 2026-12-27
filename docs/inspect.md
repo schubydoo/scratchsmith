@@ -21,7 +21,7 @@ does not resolve is shown as `(missing)`, and `graph` then exits with code 1 aft
 tree. If the binary has a loader (`PT_INTERP`) and `graph` finds it, a line after the tree names it.
 Any `warning:` lines on standard output come last. The `note:` lines that `pack` prints about the
 search, such as one for an entry that the loader does not search, are on standard error, also with
-`--format json`.
+`--format json`. The JSON report has them too, in `notes`.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -45,7 +45,12 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve, and the loader's path if it did not. For a musl program without its loader, the names that the loader itself answers, such as `libc.so` or `libc.musl-x86_64.so.1`, are only in a node's `missing` |
-| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found, and one for each search path entry [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long |
+| `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found, and one for each search path entry [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long. A line that names 3.0 is a [deprecation](deprecations.md#deprecated-input-shapes), and `graph` prints it on standard error too |
+| `notes` | From 2.8. The notes about the search, without the `note: ` in front. Empty when there are none. A note is text for people, and its wording can change |
+
+Some lines are only on standard error, and in no field: the `note:` lines that are only about a
+missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
+a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
 
 Each node has these fields:
 
@@ -161,7 +166,8 @@ not report them.
 
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
-escaped too.
+escaped too. Another file can have the escaped text as its real name. The two then look the same in
+the text output, and the JSON report tells them apart in `escaped_paths`.
 
 <details markdown="1">
 <summary markdown="block">
@@ -178,6 +184,7 @@ escaped too.
 | `changed` | A list of the changed paths |
 | `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
 | `dirs_added`, `dirs_removed` | The empty directories |
+| `escaped_paths` | From 2.8. An entry for each path in the lists above that is escaped because the name is not valid UTF-8. `field` is the name of the list, **[open to new values](reference.md#for-scripts)**, and `index` is the place in it, from 0. Any other path is the name itself |
 | `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
 
 </details>

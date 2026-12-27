@@ -93,7 +93,7 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
 - **Another architecture.** Like `ld.so`, the search skips a file of another ELF class or machine
   than the binary, such as a 32-bit copy in `lib` ahead of the 64-bit one in `lib64`. When every copy
   is of another arch, or the needed name is a path, that file still stages. `pack` and `graph` then
-  warn that the loader will not load it.
+  warn that the loader will not load it. [3.0 refuses the file](deprecations.md#library-of-another-architecture).
 - **A sysroot.** Platforms says
   [how paths under the root are read](platforms.md#how-scratchsmith-reads-paths-under-the-root).
 
@@ -245,7 +245,8 @@ only. With no such `libc.so.6`, the old value is the only one.
 - **A line break in a directory name.** `/etc/ld.so.conf` lists the library directories for
   `ldconfig`, one per line. musl's search path file lists them for musl's loader. `pack` leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
-  library there. The cache that Scratchsmith writes for another architecture still holds it.
+  library there. [3.0 refuses it](deprecations.md#deprecated-input-shapes). The cache that
+  Scratchsmith writes for another architecture still holds it.
 - **No loader cache.** A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and `ldconfig` does not run. The exceptions are an `--include` library, and
   an `--add-binary` library that brings libraries of its own.
@@ -354,7 +355,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    [a directory that musl does not](platforms.md#how-scratchsmith-reads-paths-under-the-root), such as `/`
    for a program at the top of `/`, and warn.
    If the program's own path is over 511 bytes and its search path holds `$ORIGIN`, musl skips that
-   whole search path, and `pack` and `graph` warn.
+   whole search path, and `pack` and `graph` warn. [3.0 follows musl](deprecations.md#deprecated-input-shapes)
+   in all three cases.
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`,
    the `--sysroot` root), split on `:` and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is `/lib:/usr/local/lib:/usr/lib`. When the system path
@@ -368,6 +370,7 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 9. **No skip on class or machine.** musl opens the first file of the needed name. It misreads one of
    another ELF class, and so refuses it. It does not check the machine, so there the program can fail
    to start, or crash. Scratchsmith takes that file too, and `pack` and `graph` warn.
+   [3.0 refuses it](deprecations.md#library-of-another-architecture).
 
 </details>
 

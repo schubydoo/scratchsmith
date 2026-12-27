@@ -18,7 +18,7 @@
 use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -348,6 +348,14 @@ pub fn unread_database_in(root: &Path) -> Option<(&'static str, &'static str)> {
     unread_database(root, tool_runs)
 }
 
+/// Whether `root` holds a dpkg or rpm database, and not only the directory of one.
+pub(crate) fn holds_database(root: &Path) -> bool {
+    let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
+    let dpkg = under("var/lib/dpkg/status").and_then(|status| std::fs::metadata(status).ok());
+    let mut rpm = RPM_DB_DIRS.iter().filter_map(|dir| under(dir));
+    dpkg.is_some_and(|m| m.len() > 0) || rpm.any(|dir| !db_copy::rpm_main_files(&dir).is_empty())
+}
+
 // The tool starts and answers `--version`.
 fn tool_runs(tool: &str) -> bool {
     Command::new(tool)
@@ -626,7 +634,7 @@ fn dpkg_owners(
         by_package.entry(package).or_default().extend(image_paths);
     }
     for (package, image) in conventions {
-        // Exit 1 is "no such package", which just means there is nobody to credit.
+        // "No" is no such package, which just means there is nobody to credit.
         //
         // `-W` also lists a package that is known and NOT installed (removed with its
         // configuration left behind, or never installed), so the status is checked. Only an
@@ -635,7 +643,7 @@ fn dpkg_owners(
             tools,
             &["-W", "-f", "${binary:Package}\\t${db:Status-Status}\\n"],
             &[package],
-            &[0, 1],
+            true,
         )?;
         for qualified in installed_packages(&known) {
             by_package
@@ -662,7 +670,7 @@ fn dpkg_owners(
             "${binary:Package}\\t${Package}\\t${Version}\\t${Architecture}\\t${source:Package}\\n",
         ],
         &qualified,
-        &[0],
+        false,
     )?;
     let mut packages = parse_show(&shown, &mut by_package);
     packages.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
@@ -676,7 +684,7 @@ fn dpkg_owners(
     // disagree about what is in the image. A report-only pack reads none, as rpm's half does
     // (TASK-383).
     let mut records = if want_records {
-        parse_records(&dpkg_query(tools, &["-s"], &qualified, &[0])?)?
+        parse_records(&dpkg_query(tools, &["-s"], &qualified, false)?)?
     } else {
         Vec::new()
     };
@@ -752,8 +760,8 @@ fn search(root: &Path, tools: Source, host_paths: &[PathBuf]) -> Result<(OwnerPa
     // in order, read as the answer of one.
     let mut out = String::new();
     for run in crate::proc::exec_runs(&args, crate::proc::exec_args_budget()) {
-        // Exit 1 is normal: one path with no owner, and every found owner is still printed.
-        out.push_str(&dpkg_query(tools, &["-S"], run, &[0, 1])?);
+        // "No owner" is normal for some of the paths, and every found owner is still printed.
+        out.push_str(&dpkg_query(tools, &["-S"], run, true)?);
     }
     let (named, unnamed) = parse_search(&out);
     Ok((
@@ -833,9 +841,10 @@ pub struct DpkgParse {
     pub record_files: Vec<String>,
 }
 
-/// Run every reader of `dpkg-query` output over one text. A text-level entry point for
-/// fuzzing. The text comes from a tool on the build host, so it is not hostile in the usual
-/// case, but a package name from it becomes a file name in the image and a line of the report.
+/// Run the readers that take names from `dpkg-query` output over one text (not `said_no`, which
+/// only judges an exit 1). A text-level entry point for fuzzing. The text comes from a tool on the
+/// build host, so it is not hostile in the usual case, but a package name from it becomes a file
+/// name in the image and a line of the report.
 pub fn parse_dpkg_output(text: &str) -> DpkgParse {
     let (owners, _) = parse_search(text);
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -896,10 +905,10 @@ fn dpkg_command(root: &Path) -> Command {
     cmd
 }
 
-// Run dpkg-query and return its stdout. `ok` lists the exit codes that are an answer; any
-// other one is an error that carries dpkg's own words, so a broken database is never read
-// as "no packages".
-fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<String> {
+// Run dpkg-query and return its stdout. With `may_say_no`, exit 1 is an answer too, if it is
+// dpkg's own "no" (`said_no`). Any other failure is an error that carries dpkg's own words, so a
+// broken database is never read as "no packages".
+fn dpkg_query(from: Source, flags: &[&str], args: &[&str], may_say_no: bool) -> Result<String> {
     if args.is_empty() {
         return Ok(String::new());
     }
@@ -913,15 +922,68 @@ fn dpkg_query(from: Source, flags: &[&str], args: &[&str], ok: &[i32]) -> Result
         // depend on the user's locale.
         .env("LC_ALL", "C");
     let out = tool::output(&mut command, from)?;
-    if !out.status.code().is_some_and(|code| ok.contains(&code)) {
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let answered = match out.status.code() {
+        Some(0) => true,
+        Some(1) if may_say_no => said_no(&stdout, &String::from_utf8_lossy(&out.stderr), args),
+        _ => false,
+    };
+    if !answered {
         bail!(
             "dpkg-query {} failed ({}):{}",
             flags[0],
             out.ended(),
-            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
+            out.quoted(from.deadline)
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(stdout)
+}
+
+// Whether an exit 1 of `-S` or `-W` is dpkg's "no": it says so for at least one of `args`, and
+// each other one has a row on stdout. A wrapper around dpkg-query, or another program of that
+// name, can exit 1 for a failure of its own. Any other line, such as dpkg's warning about a
+// damaged record, does not count.
+fn said_no(stdout: &str, stderr: &str, args: &[&str]) -> bool {
+    // A wrapper that drops the messages (`2>/dev/null`) hides which one it is. Its answers were
+    // always taken, and for a program that no package owns they are right.
+    if stderr.trim().is_empty() {
+        return true;
+    }
+    let subject = |line| {
+        let after = |no| str::split_once(line, no).map(|(_, subject)| subject);
+        after("no path found matching pattern ")
+            .or_else(|| after("no packages found matching "))
+            .or_else(|| after("No packages found matching ")) // up to 1.16.4
+            // dpkg 1.15, for a path.
+            .or_else(|| line.strip_prefix("dpkg: ")?.strip_suffix(" not found."))
+    };
+    // Up to 1.16.4 the sentence ends in a full stop, so a subject counts without its last one too.
+    let no: HashSet<&str> = stderr
+        .split('\n')
+        .filter_map(subject)
+        .flat_map(|subject| [subject, subject.strip_suffix('.').unwrap_or(subject)])
+        .map(path_key)
+        .collect();
+    // A diversion's lines end in the path too, and can be all that dpkg has on it.
+    let rows: HashSet<&str> = stdout
+        .split('\n')
+        .filter_map(|line| Some(path_key(line.split_once(": /")?.1)))
+        .collect();
+    let mut keys = args.iter().map(|arg| path_key(arg));
+    keys.clone().any(|arg| no.contains(arg))
+        && keys.all(|arg| no.contains(arg) || rows.contains(arg))
+}
+
+// One key for each spelling of a path that dpkg can print, for `said_no`: a row has one `/` at the
+// start, however many were asked, and up to 1.17 the sentence has no `/` or `/.` at the end. A path
+// with a line break counts by its first line. Not `lines`, which cuts a `\r` that is part of the
+// name.
+fn path_key(name: &str) -> &str {
+    let mut name = name.split('\n').next().unwrap_or_default();
+    while let Some(cut) = name.strip_suffix('/').or_else(|| name.strip_suffix("/.")) {
+        name = cut;
+    }
+    name.trim_start_matches('/')
 }
 
 // Parse `dpkg-query -S` output into `(qualified package, path)` pairs: those whose name is a package
@@ -2619,6 +2681,57 @@ mod tests {
         );
     }
 
+    // TASK-1039. The sentences are those of real versions: 1.16.18 to 1.23.7, then 1.16.1 and 1.15.
+    #[test]
+    fn exit_1_of_dpkg_query_is_no_only_with_its_own_sentence() {
+        let no = |path: &str| format!("dpkg-query: no path found matching pattern {path}\n");
+        assert!(said_no("", &no("/x"), &["/x"]));
+        let both = no("/x") + &no("/y");
+        assert!(said_no("", &both, &["/x", "/y"]));
+        for package in [
+            "dpkg-query: no packages found matching ca-certificates\n",
+            "No packages found matching ca-certificates.\n",
+        ] {
+            assert!(said_no("", package, &["ca-certificates"]), "{package}");
+            assert!(!said_no("", package, &["other"]), "{package}");
+        }
+        for old in [
+            "dpkg-query: no path found matching pattern /x.\n",
+            "dpkg: /x not found.\n",
+        ] {
+            assert!(said_no("", old, &["/x"]), "{old}");
+        }
+        // DPKG_COLORS=always, and a path as dpkg 1.17 cuts it.
+        let bold = "\u{1b}[1mdpkg-query:\u{1b}[0m no path found matching pattern /x\n";
+        assert!(said_no("", bold, &["/x/."]));
+        assert!(said_no("", &no("/a\nb"), &["/a\nb"]));
+        assert!(said_no("", &no("/a\r"), &["/a\r"]));
+
+        // Rows beside the sentence, a diversion's too, and a warning before it.
+        let rows = "diversion by dash from: /bin/sh\ndiversion by dash to: /bin/sh.distrib\n\
+                    dash: /bin/sh\nlibc6:amd64, libc6:i386: /etc/x\n";
+        let warning = "dpkg-query: warning: files list file for package 'odd' missing; assuming \
+                       package has no files currently installed\n";
+        let asked = ["/x", "/bin/sh", "/bin/sh.distrib", "/etc/x"];
+        assert!(said_no(rows, &(warning.to_string() + &no("/x")), &asked));
+
+        // Another error is no answer, alone, with rows, or after the sentence for another path.
+        let locked = "dpkg-query: error: the database is locked\n";
+        assert!(!said_no("", locked, &["/x"]));
+        assert!(!said_no("", warning, &["/x"]));
+        assert!(!said_no(rows, locked, &["/bin/sh"]));
+        assert!(!said_no("", &(no("/x") + locked), &["/x", "/y"]));
+        assert!(!said_no("", &no("/xy"), &["/x"]));
+        assert!(!said_no("", "sh: dpkg: /x not found.\n", &["/x"]));
+        assert!(!said_no("", &no("/x"), &["/.x"]));
+        // A row has one slash at the start, however many were asked.
+        assert!(said_no(rows, &no("//x"), &["//x", "//bin/sh"]));
+
+        // A wrapper that drops the messages: taken as before.
+        assert!(said_no(rows, "", &["/x", "/bin/sh"]));
+        assert!(said_no("", "\n", &["/x"]));
+    }
+
     // TASK-578. More `-S` paths than one exec can take (E2BIG): the owners are the same as
     // for the owned path asked alone.
     #[test]
@@ -2659,6 +2772,30 @@ mod tests {
             Err(Some(libc::E2BIG))
         );
         assert_eq!(search(&root, tools, &host).unwrap().0, alone);
+    }
+
+    // TASK-1039. A `--sysroot` lookup keeps a limited part of the messages, and dpkg prints a line for
+    // each path with no owner. Cut, a right answer reads as a failed lookup.
+    #[test]
+    fn a_root_s_lookup_reads_every_no_owner_line() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let lib = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
+        let mut files = vec![(root.join(lib.strip_prefix("/").unwrap()), lib.clone())];
+        files.extend((0..2000).map(|i| {
+            let path = format!("opt/{i:060}");
+            (root.join(&path), Path::new("/").join(path))
+        }));
+        let bytes: usize = files.iter().map(|(_, image)| image.as_os_str().len()).sum();
+        assert!(bytes > crate::proc::STDERR_KEPT, "{bytes} bytes fit");
+        let db = database_in(&root, &[]).unwrap();
+        assert!(db.source().unwrap().deadline.is_some());
+        let owners = owners_in(&db, &root, &files, &[], true).unwrap();
+        assert_eq!(owners.packages.len(), 1, "{:?}", owners.packages);
+        assert_eq!(owners.packages[0].files, [lib.to_string_lossy()]);
     }
 
     #[test]

@@ -23,6 +23,29 @@ pub struct DiffMode {
     pub after: String,
 }
 
+/// A list of the `diff` report that holds paths, named as its JSON field is and in that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DiffList {
+    Added,
+    Removed,
+    Changed,
+    ModeChanged,
+    DirsAdded,
+    DirsRemoved,
+}
+
+/// The place in the report of a path that is escaped, because its name is not UTF-8.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct EscapedPath {
+    /// The list that holds the path.
+    pub field: DiffList,
+    /// Its index in that list, from 0.
+    pub index: usize,
+}
+
 /// The difference between two staged rootfs directories (`diff` subcommand): the files
 /// added, removed, and changed, the files and directories whose mode changed, the empty
 /// directories in only one tree, plus each side's total file size. Fields are stable so the
@@ -42,6 +65,9 @@ pub struct DiffReport {
     pub dirs_added: Vec<String>,
     /// Empty directories present in the first tree but not the second.
     pub dirs_removed: Vec<String>,
+    /// Each path above that is escaped. Another file can have that text as its name, and only this
+    /// tells the two entries apart. Not in the text output.
+    pub escaped_paths: Vec<EscapedPath>,
     /// Total regular-file bytes in the first tree.
     pub size_before: u64,
     /// Total regular-file bytes in the second tree.

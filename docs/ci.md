@@ -477,8 +477,9 @@ upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a
 Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
 image has no dpkg and no rpm database, so `--packages` has no data there. The `packages` field
 is `null`. An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom` output
-that you set fails too. The default stays quiet. The toolbox has no Go either, so `pack go`
-exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
+that you set fails too. The default stays quiet, except with a scan gate and
+[a `--sysroot` with a database](deprecations.md#gate-without-package-records). The toolbox has no Go
+either, so `pack go` exits `1` there and names the missing `go`. Build the program on a host with Go and pack its
 path, or run `pack go` on that host.
 
 The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
@@ -506,8 +507,10 @@ docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:
 
 The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
-packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. The
-mount lets the container read every file on the host, so run only an image that you trust this way.
+packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. With a scan
+gate, that is [deprecated](deprecations.md#gate-without-package-records), so set `--packages report`. The
+mount lets the container read every file on the host, so run only an image that you trust this way, or
+mount less, as in [Run it with as few rights as possible](#run-it-with-as-few-rights-as-possible).
 
 `--push` reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.
@@ -523,3 +526,79 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w 
 
 Tags: `:toolbox` (the latest `vX.Y.Z` release), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its
 signature as the [verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.
+
+### Run it with as few rights as possible
+
+A pack with `--oci-archive` or `--push` needs no root user, no capability and no container engine. Run
+these steps as a normal user, in an empty folder. They pack the host's `id`. For your own program, change
+the first line, and read the notes on libraries below.
+
+```sh
+program=/usr/bin/id
+name=$(basename "$program")
+mkdir out cache
+cp "$program" "$name"
+limited() {
+  docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$PWD/$name:/$name:ro" "$@"
+}
+
+# Lint. The small release image has all that this needs.
+limited --network none ghcr.io/schubydoo/scratchsmith:latest lint "/$name"
+
+# Pack, write an SBOM and scan. The results are in out/.
+limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro \
+  -v "$PWD/out:/out" -w /out -v "$PWD/cache:/cache" -e XDG_CACHE_HOME=/cache \
+  ghcr.io/schubydoo/scratchsmith:toolbox \
+  pack --sysroot /host --oci-archive app.oci.tar --sbom --scan-fail-on high "/$name"
+
+# Push to a test registry on this host, and run the result.
+docker run -d --rm --name test-registry -p 127.0.0.1:5000:5000 registry:3
+limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro \
+  --network container:test-registry \
+  ghcr.io/schubydoo/scratchsmith:toolbox \
+  pack --sysroot /host --push localhost:5000/app:1.0 "/$name"
+docker run --rm --pull always localhost:5000/app:1.0
+docker stop test-registry
+```
+
+| Option | What it takes away |
+|---|---|
+| `--read-only` | Writes to the container's own files. `--tmpfs /tmp` gives back a `/tmp` in memory, which `pack` needs. |
+| `--cap-drop ALL` | Every root capability, such as the one to change the owner of any file. |
+| `--security-opt no-new-privileges` | New rights through a setuid program. |
+| `--user` | Root in the container, which is the toolbox's default. The files in `out/` belong to you. |
+| `--network none` | The network. The scan needs it to download grype's database, and a push needs it too. |
+| `:ro` on a mount | Writes to that part of the host. |
+
+- The three `/host` mounts replace the mount of the whole host above, so your home and `/etc` stay out.
+  If the host has no `/lib64`, leave that mount out, because Docker would create the folder. If the
+  program's `RPATH` or `RUNPATH` names another absolute folder, such as `/opt/foo`, add
+  `-v /opt/foo:/host/opt/foo:ro`. If it uses `$ORIGIN`, add that mount too, and pack the program from there:
+  `/host/opt/foo/bin/app` in place of `"/$name"`. Otherwise the pack can fail, or take a library of the
+  toolbox. If a library is a link through `/etc/alternatives`, mount that folder too.
+  A static program needs no `/host` mount and no `--sysroot`.
+- `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
+- The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
+  the files themselves. For `id` that is nothing on Debian. Read
+  [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate. If the
+  host keeps an rpm database in `/usr/lib/sysimage/rpm`, as Fedora does, add `--packages report`, because
+  such a gate is [deprecated](deprecations.md#gate-without-package-records).
+- The push packs again and does not scan. To gate it, add `--scan-fail-on high`, the cache mount and
+  `-e XDG_CACHE_HOME=/cache` there too.
+- `--network container:test-registry` makes `localhost` the registry's own. For a real registry, leave it
+  out and mount a login as in the example above.
+
+`--smoke` runs the packed image, so it needs a container engine. Give it the socket and the socket's group.
+This command also leaves the image in the engine, here `scratchsmith/id:packed`:
+
+```sh
+limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro --network none \
+  -v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -c %g /var/run/docker.sock)" \
+  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --smoke "/$name"
+```
+
+⚠️ **The socket gives away all that the options took.** A process that can reach it can start a
+privileged container with the host's disk mounted, so with a normal (not rootless) engine it is root on
+the host. The engine also runs the smoke test with its own default rights, not with these limits. With
+`--oci-archive` or `--push`, and without `--smoke`, you need no socket.
