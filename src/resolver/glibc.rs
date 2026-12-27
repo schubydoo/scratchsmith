@@ -4,13 +4,14 @@
 //!
 //! A bare name is searched in `DT_RPATH` (the object's own, then its ancestors' — RPATH is
 //! transitive, and all of it is ignored when the object also declares RUNPATH), then in the object's
-//! own `DT_RUNPATH`, then in the sysroot default dirs. A `DT_NEEDED` name that a loaded object answers
-//! to is not searched. After all split entries miss, a string that holds ':' is also tried whole as
-//! one directory, before the default dirs. ld.so finds a library there only through the image's
-//! ld.so.cache, so `find_cached` asks for a `DT_NEEDED` name what ldconfig would cache. An `--include`
-//! file there counts as in 1.x. Some entries that ld.so does not search count too (`GapKind`). In a
-//! needed name with a slash, only a leading `$ORIGIN/` is expanded, when no file has the name as
-//! written.
+//! own `DT_RUNPATH`, then in the sysroot default dirs. A `DT_NEEDED` name that a loaded library answers
+//! to is not searched. The program's own `DT_SONAME` counts only after the search (`OwnName`). After all
+//! split entries miss, a string that holds ':' is also tried whole as one directory, before the default
+//! dirs, or after them if a later string of the same object replaces it. ld.so finds a library there
+//! only through the image's ld.so.cache, so `find_cached` asks for a `DT_NEEDED` name what ldconfig
+//! would cache. An `--include` file there counts as in 1.x. Some entries that ld.so does not search count
+//! too (`GapKind`). In a needed name with a slash, only a leading `$ORIGIN/` is expanded, when no file
+//! has the name as written.
 
 #[cfg(test)]
 use super::tests;
