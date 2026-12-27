@@ -1391,10 +1391,11 @@ Landlock holds them to that. It needs Linux 6.7 or later, and some containers re
 <li><code>auto</code> and <code>on</code> need a <code>--sysroot</code> other than <code>/</code>. Without one, they exit <code>2</code>. With <code>--packages none</code>, or
   if nothing reads the packages, no tool runs, so they do nothing.</li>
 <li>The packages in the report, the SBOM and the image stay the same.</li>
-<li>Their <code>TMPDIR</code> is the private directory, and they cannot connect over plain TCP.</li>
+<li>Their <code>TMPDIR</code> is the private directory, and they cannot connect over plain TCP.
+  <a href="../pack-go/#what-the-kernel-adds">A newer kernel stops more</a>, such as Unix sockets and UDP.</li>
 <li><strong>What it does not stop.</strong> The tools still get your environment variables, so also a token such as
   <code>GITHUB_TOKEN</code>. They can read every file that you can, change a file's metadata, such as its permissions,
-  and use Unix sockets, such as Docker's.
+  and before Linux 7.1 use Unix sockets, such as Docker's.
   The other gaps of <a href="../pack-go/#build-with-cgo"><code>--cgo-confine</code></a> apply too.</li>
 <li>If a tool cannot start under the limit after all, the lookup fails. It never runs without the limit.
   As without the option, a failed lookup fails the pack only if you asked for <code>sbom</code> or <code>image</code>.</li>

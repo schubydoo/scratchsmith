@@ -1308,6 +1308,7 @@ through Go's own resolver.</p>
   build cache.</li>
 <li>It cannot connect out over plain TCP. A step before it, which is not confined and compiles
   nothing, downloads the modules with your logins.</li>
+<li><a href="#what-the-kernel-adds">A newer kernel stops more</a>, such as Unix sockets and UDP.</li>
 <li>It gets only a part of your environment, so no token such as <code>GITHUB_TOKEN</code>. See
   <a href="#the-environment-of-a-confined-build">the lists below</a>.</li>
 </ul>
@@ -1316,11 +1317,55 @@ cgo off, it exits <code>2</code>. A compiler, header or library elsewhere, as wi
 conda, fails the build. You can <a href="#a-compiler-outside-the-system-folders">let it read the folder</a>,
 but a wrapper can still fail for lack of
 <a href="#the-environment-of-a-confined-build">an environment variable</a>.</p>
-<p>With <code>--format json</code>, <code>source.confinement</code> is then <code>{"landlock": 4, "extra_read": []}</code>:
-<code>landlock</code> is the version of the Landlock rules that it used, also on a kernel with a later one,
-and <code>extra_read</code> lists the real paths of the <code>--cgo-confine-read</code> folders. It is null for a build
-that was not confined, for example because a source on the command line replaced a <code>[fetch]</code> table
-with <code>cgo-confine = true</code>. <code>source.cgo</code> says whether cgo was on.</p>
+<p>With <code>--format json</code>, <code>source.confinement</code> is then an object such as
+<code>{"landlock": 6, "extra_read": []}</code>: <code>landlock</code> is the version of the Landlock rules that it used,
+one of those in <a href="#what-the-kernel-adds">the table below</a>, and <code>extra_read</code> lists the real paths of
+the <code>--cgo-confine-read</code> folders. It is null for a build that was not confined, for example because
+a source on the command line replaced a <code>[fetch]</code> table with <code>cgo-confine = true</code>. <code>source.cgo</code>
+says whether cgo was on.</p>
+</li>
+<li>
+<p><a id="what-the-kernel-adds"></a><strong>What depends on the kernel.</strong> Before 2.8, only the first row
+  applied, on every kernel. Now the build gets the rules of each row that the kernel has:</p>
+<table>
+<thead>
+<tr>
+<th>Landlock version</th>
+<th>Linux</th>
+<th>What the build cannot do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4</td>
+<td>6.7</td>
+<td>Read or write files outside <a href="#build-with-cgo">the folders above</a>, or connect out over plain TCP</td>
+</tr>
+<tr>
+<td>5</td>
+<td>6.10</td>
+<td>Send commands (<code>ioctl</code>) to a device that it opens, except <code>/dev/null</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td>6.12</td>
+<td>Send a signal to a process outside the build, or connect to its abstract Unix socket</td>
+</tr>
+<tr>
+<td>9</td>
+<td>7.1</td>
+<td>Connect to any other Unix socket of such a process, such as Docker's</td>
+</tr>
+<tr>
+<td>10</td>
+<td>7.2</td>
+<td>Use UDP</td>
+</tr>
+</tbody>
+</table>
+<p>The processes of the build can still send signals to each other. A build fails if its compiler
+needs something that your kernel stops. One example is a wrapper with a server on the host. Set
+<code>CC</code> to the compiler itself.</p>
 </li>
 <li>
 <p><a id="a-compiler-outside-the-system-folders"></a><strong>A compiler outside the system folders.</strong>
@@ -1343,9 +1388,10 @@ below the folder.</p>
 <ul>
 <li>read the environment variables that the build gets, and see that a file exists</li>
 <li>change a file's metadata, such as its permissions and times</li>
-<li>send signals to your other processes</li>
 <li>accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix</li>
-<li>use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
+<li>use Multipath TCP</li>
+<li>on a kernel without the rule in <a href="#what-the-kernel-adds">the table above</a>, send signals to your
+  other processes, use UDP and Unix sockets, and act outside the confinement through a socket
   such as Docker's</li>
 </ul>
 <p>A later minor release can stop more of these (see

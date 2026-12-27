@@ -1676,6 +1676,11 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 <tbody>
 <tr>
 <td>2.8.0</td>
+<td>On Linux 6.10 or later, <a href="../pack-go/#what-the-kernel-adds"><code>pack go --cgo-confine</code></a> stops more, by the version of the kernel: commands to devices other than <code>/dev/null</code>, then signals and Unix sockets to processes outside the build, then UDP. A build now fails if its compiler needs something that your kernel stops. One example is a wrapper with a server on the host</td>
+<td>Set <code>CC</code> to the compiler itself. Leave <code>--cgo-confine</code> out only for code that you trust</td>
+</tr>
+<tr>
+<td>2.8.0</td>
 <td>With only a dynamic tini, <a href="../configure-image/#add-an-init"><code>--init</code></a> also stages the loader and libraries that the image lacks. So <code>--max-size</code>, <code>--deny</code> or <code>--scan-fail-on</code> can fail</td>
 <td>Install <code>tini-static</code>, or change the gate</td>
 </tr>
