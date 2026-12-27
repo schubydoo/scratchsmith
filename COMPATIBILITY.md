@@ -99,6 +99,11 @@ Neither the fix of a wrong exit `0` nor the security exception allows a removal 
 stable surface (such as a subcommand, flag, positional, short alias, enum value, config key, JSON
 field, hook variable, or Action input or output), or a changed default.
 
+A bug fix, also in a patch, can correct what the image holds or what `pack` finds in it. A gate on
+that content, such as `--deny`, `--require`, `--max-size` or `--scan-fail-on`, can then give another
+result. The rule of the gate stays the same, so this is not a changed exit code. The changelog names
+the effect.
+
 ### The fix of a wrong exit `0`
 
 For you, this means: a minor or patch release can make a run exit `1` that exited `0` before, if

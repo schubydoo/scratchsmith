@@ -1231,6 +1231,24 @@ fn skipped(err: anyhow::Error) -> anyhow::Error {
     RecordsSkipped(err).into()
 }
 
+/// A `stage_records` error for a link or a file where the records need a directory. The default
+/// selection packs on without the records, as for [`RecordsSkipped`], but a scan gate fails the pack.
+/// 2.7.7 failed every such pack, so a type of its own keeps a gate from passing blind here.
+#[derive(Debug)]
+pub struct RecordsBlocked(anyhow::Error);
+
+impl std::fmt::Display for RecordsBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for RecordsBlocked {}
+
+fn blocked(err: anyhow::Error) -> anyhow::Error {
+    RecordsBlocked(err).into()
+}
+
 /// Write `owners`' records under `rootfs/var/lib/dpkg/status.d/`, and the host's os-release
 /// to `rootfs/etc/os-release` unless the rootfs already has one.
 ///
@@ -1244,8 +1262,8 @@ fn skipped(err: anyhow::Error) -> anyhow::Error {
 /// # Errors
 ///
 /// The error is a [`RecordsSkipped`] when the records cannot be built, or a file is already at a
-/// record's path. Any other error is a failed write to `rootfs`, or a symlink there on the way to
-/// a record.
+/// record's path. It is a [`RecordsBlocked`] when a link or a file is where the records need a
+/// directory. Any other error is a failed write to `rootfs`.
 pub fn stage_records(
     rootfs: &Path,
     owners: &Owners,
@@ -1260,7 +1278,7 @@ pub fn stage_records(
 /// # Errors
 ///
 /// As [`stage_records`]. A link or a file on the way to the rpm records or the os-release is a
-/// [`RecordsSkipped`] too, if 2.7.6 did not write there.
+/// [`RecordsSkipped`] instead, if 2.7.6 did not write there.
 pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,
@@ -1283,6 +1301,7 @@ pub fn stage_records_in(
     match &owners.records {
         Records::Dpkg(records) => {
             let status_d = rootfs.join("var/lib/dpkg/status.d");
+            dirs_free(rootfs, &status_d).map_err(blocked)?;
             create_dirs(rootfs, &status_d, &mut staged.dirs)?;
             for (file, stanza) in records {
                 let path = status_d.join(file);
@@ -1319,10 +1338,13 @@ pub fn stage_records_in(
             } else {
                 rootfs.join(RPM_DB_DIRS[0])
             };
-            // 2.7.6 wrote nothing at this path, so a file there blocks only the records.
-            if owners.elsewhere || !as_on_host {
-                dirs_free(rootfs, &db_dir).map_err(skipped)?;
-            }
+            // 2.7.6 wrote nothing at this path, and 2.7.7 passed a scan gate with a file there.
+            let refused = if owners.elsewhere || !as_on_host {
+                skipped
+            } else {
+                blocked
+            };
+            dirs_free(rootfs, &db_dir).map_err(refused)?;
             create_dirs(rootfs, &db_dir, &mut staged.dirs)?;
             for (name, bytes) in files {
                 let path = db_dir.join(name);
@@ -1359,9 +1381,8 @@ pub fn stage_records_in(
             .map_err(skipped)?;
         let etc = rootfs.join("etc");
         // As above: 2.7.6 found no database in such a root, so it wrote no os-release either.
-        if owners.elsewhere {
-            dirs_free(rootfs, &etc).map_err(skipped)?;
-        }
+        let refused = if owners.elsewhere { skipped } else { blocked };
+        dirs_free(rootfs, &etc).map_err(refused)?;
         create_dirs(rootfs, &etc, &mut staged.dirs)?;
         write(&os_release, &host)?;
         staged.files.push(os_release);
@@ -2500,7 +2521,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, rootfs.join("var")).unwrap();
         let err = stage_records(&rootfs, &owners, &[]).unwrap_err();
         assert!(format!("{err:#}").contains("is a symlink"), "{err:#}");
-        assert!(err.downcast_ref::<RecordsSkipped>().is_none(), "{err:#}");
+        assert!(err.is::<RecordsBlocked>(), "{err:#}");
         assert_eq!(
             std::fs::read_dir(&outside).unwrap().count(),
             0,
@@ -2539,6 +2560,7 @@ mod tests {
         let err = stage_records(tmp.path(), &owners, &[]).unwrap_err();
         std::fs::set_permissions(&status_d, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(err.downcast_ref::<RecordsSkipped>().is_none(), "{err:#}");
+        assert!(!err.is::<RecordsBlocked>(), "{err:#}");
         assert!(format!("{err:#}").contains("writing"), "{err:#}");
     }
 

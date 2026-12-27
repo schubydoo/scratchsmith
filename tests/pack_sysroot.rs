@@ -1258,8 +1258,8 @@ fn the_rpm_records_of_a_root_are_at_a_path_of_a_distribution() {
 
 // An added link or file where the records of a root need a directory. If the root keeps its database at
 // another path than this host's rpm does, the default goes on without the records, as 2.7.6 did, which
-// found no database there. With the database at the host's path, and that a path of a distribution, the
-// pack fails, as before.
+// found no database there, also with a scan gate. The other roots are in
+// `a_link_or_a_file_where_the_records_need_a_directory`.
 #[test]
 fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1276,16 +1276,11 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
     fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
     std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
     std::fs::write(base.join("file"), "x").unwrap();
-    let (old, new) = ("var/lib/rpm", "usr/lib/sysimage/rpm");
-    for dir in [old, new] {
-        let root = base.join(dir.replace('/', "-"));
-        rpm_root(&bin, &root, &[]);
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-        std::fs::write(root.join(dir).join("rpmdb.sqlite"), "x").unwrap();
-        std::fs::create_dir_all(root.join("etc")).unwrap();
-        std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
-    }
-    let packed = |host_path: &str, db: &str, kind: &str, at: &str, flags: &[&str]| {
+    let root = base.join("root");
+    rpm_root(&bin, &root, &[("rpmdb.sqlite", b"x")]);
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    let packed = |host_path: &str, kind: &str, at: &str, flags: &[&str]| {
         let out = tempfile::tempdir_in(&base).unwrap();
         rpm.command()
             .env("FAKE_DB", host_path)
@@ -1295,7 +1290,7 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
             .arg(format!("{}:{at}", base.join(kind).display()))
             .args(flags)
             .arg("--sysroot")
-            .arg(base.join(db.replace('/', "-")))
+            .arg(&root)
             .args([Path::new("-o"), &out.path().join("out"), &bin])
             .output()
             .unwrap()
@@ -1311,7 +1306,7 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
             (host_new, "/usr/lib/sysimage/rpm"),
         ] {
             for flags in [&["--sbom"][..], &["--scan-fail-on", "low"]] {
-                let default = packed(host_path, old, kind, at, flags);
+                let default = packed(host_path, kind, at, flags);
                 let stderr = String::from_utf8_lossy(&default.stderr);
                 assert!(default.status.success(), "{kind} {at} {flags:?}: {stderr}");
                 let report = String::from_utf8_lossy(&default.stdout);
@@ -1327,19 +1322,160 @@ fn a_file_on_the_way_to_the_rpm_records_of_a_root() {
             }
             for output in ["sbom", "image"] {
                 let flags = ["--sbom", "--packages", output];
-                let explicit = packed(host_path, old, kind, at, &flags);
+                let explicit = packed(host_path, kind, at, &flags);
                 let stderr = String::from_utf8_lossy(&explicit.stderr);
                 assert_eq!(explicit.status.code(), Some(1), "{kind} {at}: {stderr}");
                 let way_out = format!("Remove {output} from --packages");
                 assert!(stderr.contains(&way_out), "{kind} {at}: {stderr}");
             }
         }
-        let at = "/usr/lib/sysimage";
-        let as_before = packed(host_new, new, kind, at, &["--sbom"]);
-        let stderr = String::from_utf8_lossy(&as_before.stderr);
-        assert_eq!(as_before.status.code(), Some(1), "{kind}: {stderr}");
-        assert!(stderr.contains(at), "{kind}: {stderr}");
     }
+}
+
+// As above, where 2.7.7 failed each pack: the records of dpkg, and those of rpm at the path of this
+// host's rpm. Now only a scan gate or an explicit output fails it. grype can have a limit of its own,
+// and it can leave it out of its report.
+#[allow(clippy::too_many_lines)] // One table, for each manager, root and path.
+#[test]
+fn a_link_or_a_file_where_the_records_need_a_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let dpkg = r#"case " $* " in
+  *" -S "*) echo "a: ${*##* }" ;;
+  *" -W "*) printf 'a\ta\t1\tall\ta\n' ;;
+  *" -s "*) printf 'Package: a\nStatus: install ok installed\nVersion: 1\n' ;;
+esac"#;
+    let grype = r#"echo "{\"matches\":[],\"descriptor\":{\"configuration\":{$OWN_LIMIT}}}""#;
+    let readers = [("syft", FAKE_SYFT), ("grype", grype)];
+    std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
+    std::fs::write(base.join("file"), "x").unwrap();
+    let project = base.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join(".grype.yaml"), "fail-on-severity: high\n").unwrap();
+    let unset = r#""fail-on-severity":"""#;
+    // The directory of the pack, its flags, what grype reports of its own limit, and what a failed pack
+    // says. Without that, the pack warns.
+    let gate = "--scan-fail-on cannot pass this pack: the scan would not see the packages";
+    let own = "the scan cannot pass this pack: grype's own configuration sets fail-on-severity";
+    let packs: [(&Path, &[&str], &str, Option<&str>); 9] = [
+        (&base, &["--sbom"], unset, None),
+        (&base, &["--scan"], unset, None),
+        (&base, &["--sbom", "--scan"], unset, None),
+        (
+            &base,
+            &["--sbom", "--scan-fail-on", "low"],
+            unset,
+            Some(gate),
+        ),
+        (&project, &["--scan"], unset, Some(gate)),
+        (
+            &base,
+            &["--scan"],
+            r#""fail-on-severity":"high""#,
+            Some(own),
+        ),
+        (&base, &["--scan"], "", Some(own)),
+        (
+            &base,
+            &["--sbom", "--packages", "sbom"],
+            unset,
+            Some("Remove sbom from --packages"),
+        ),
+        (
+            &base,
+            &["--packages", "image"],
+            unset,
+            Some("Remove image from --packages"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for manager in ["dpkg", "rpm"] {
+        let dir = base.join(manager);
+        std::fs::create_dir(&dir).unwrap();
+        let rpm = fake_rpm(&dir);
+        rpm.answer(RPM_IN_ROOT);
+        rpm.exportdb("/bin/cat \"$FAKE_HEADERS\" ;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+        fake_tools_dir(&dir, &readers);
+        let root = dir.join("root");
+        let db = if manager == "dpkg" {
+            fake_tools_dir(&dir, &[("dpkg-query", dpkg)]);
+            "var/lib/dpkg/status"
+        } else {
+            "var/lib/rpm/rpmdb.sqlite"
+        };
+        // In the root, so that a package owns it. A static program without NSS files leaves `/etc` to
+        // the records.
+        let bin = root.join("usr/bin/program");
+        for (path, bytes) in [
+            ("usr/bin/program", &common::tiny_static_elf()[..]),
+            (db, b"x"),
+            ("etc/os-release", b"ID=root\n"),
+        ] {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        for in_root in [false, true] {
+            if manager == "dpkg" && !in_root && !Path::new("/var/lib/dpkg/status").exists() {
+                skip_required("needs a dpkg host");
+                continue;
+            }
+            let host_db = if in_root {
+                Path::new("/var/lib/rpm")
+            } else {
+                &rpm.db
+            };
+            let records = if manager == "dpkg" {
+                Path::new("/var")
+            } else {
+                host_db
+            };
+            let etc = Path::new("/etc");
+            for (at, kind) in [
+                (records, "link"),
+                (records, "file"),
+                (etc, "link"),
+                (etc, "file"),
+            ] {
+                for (cwd, flags, own_limit, fails) in packs {
+                    let out = tempfile::tempdir_in(&base).unwrap();
+                    let mut pack = rpm.command();
+                    pack.env("FAKE_DB", host_db)
+                        .env("OWN_LIMIT", own_limit)
+                        .env_remove("GRYPE_CONFIG")
+                        .env_remove("GRYPE_FAIL_ON_SEVERITY")
+                        .current_dir(cwd)
+                        .args(["pack", "--no-build", "--nss", "none"])
+                        .args(["--symlinks", "preserve", "--add-file"])
+                        .arg(format!("{}:{}", base.join(kind).display(), at.display()))
+                        .args(flags);
+                    if in_root {
+                        pack.arg("--sysroot").arg(&root);
+                    }
+                    pack.args([Path::new("-o"), &out.path().join("out"), &bin]);
+                    let packed = pack.output().unwrap();
+                    let (stdout, stderr) = (
+                        String::from_utf8_lossy(&packed.stdout),
+                        String::from_utf8_lossy(&packed.stderr),
+                    );
+                    let (code, said, want) = match fails {
+                        Some(want) => (1, &stderr, want),
+                        None => (0, &stdout, "the SBOM and the scan see no package records"),
+                    };
+                    let named = said.contains(want) && said.contains(at.to_str().unwrap());
+                    if packed.status.code() != Some(code) || !named || stderr.contains("3.0") {
+                        wrong.push(format!(
+                            "{manager} in_root={in_root} {kind} at {}: {flags:?} [{own_limit}] want \
+                             {code}, got {:?}: {stderr}",
+                            at.display(),
+                            packed.status.code()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
 // As above, for the os-release. Only a static program without NSS files leaves `/etc` to the records.
@@ -1350,7 +1486,8 @@ fn a_file_at_the_etc_of_the_records_of_a_root() {
     let rpm = fake_rpm(&base);
     rpm.answer(RPM_IN_ROOT);
     rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
-    fake_tools(&base, &[("syft", FAKE_SYFT)]);
+    let grype = r#"echo '{"matches":[]}'"#;
+    fake_tools(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
     std::os::unix::fs::symlink("usr", base.join("link")).unwrap();
     std::fs::write(base.join("file"), "x").unwrap();
     let root = base.join("root");
@@ -1366,35 +1503,29 @@ fn a_file_at_the_etc_of_the_records_of_a_root() {
         std::fs::write(at, bytes).unwrap();
     }
     for kind in ["link", "file"] {
-        // Where the host's rpm keeps its database. The root has its own in `/var/lib/rpm`.
-        for (host_path, passes) in [("/usr/lib/sysimage/rpm", true), ("/var/lib/rpm", false)] {
+        for (n, flags) in [&["--sbom"][..], &["--scan-fail-on", "low"]]
+            .into_iter()
+            .enumerate()
+        {
             let packed = rpm
                 .command()
-                .env("FAKE_DB", host_path)
+                // Where the host's rpm keeps its database. The root has its own in `/var/lib/rpm`.
+                .env("FAKE_DB", "/usr/lib/sysimage/rpm")
                 .current_dir(&base)
-                .args(["pack", "--no-build", "--nss", "none", "--sbom"])
+                .args(["pack", "--no-build", "--nss", "none"])
+                .args(flags)
                 .args(["--symlinks", "preserve", "--add-file"])
                 .arg(format!("{}:/etc", base.join(kind).display()))
                 .arg("--sysroot")
-                .args([
-                    &root,
-                    Path::new("-o"),
-                    &base.join(format!("{kind}-{passes}")),
-                ])
+                .args([&root, Path::new("-o"), &base.join(format!("{kind}-{n}"))])
                 .arg(&bin)
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&packed.stderr);
-            assert_eq!(
-                packed.status.success(),
-                passes,
-                "{kind} {host_path}: {stderr}"
-            );
-            if passes {
-                let report = String::from_utf8_lossy(&packed.stdout);
-                let warned = report.contains("the SBOM and the scan see no package records");
-                assert!(warned && report.contains("/etc"), "{kind}: {report}");
-            }
+            assert!(packed.status.success(), "{kind} {flags:?}: {stderr}");
+            let report = String::from_utf8_lossy(&packed.stdout);
+            let warned = report.contains("the SBOM and the scan see no package records");
+            assert!(warned && report.contains("/etc"), "{kind}: {report}");
         }
     }
 }

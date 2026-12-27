@@ -496,9 +496,10 @@ impl ScanSummary {
     }
 }
 
-/// Scan the staged `rootfs` with grype and return the severity breakdown, and what grype could not
-/// write or read. A missing grype is a clear error, never a silent skip. Gating is the caller's job
-/// (see `at_or_above`); grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
+/// Scan the staged `rootfs` with grype and return the severity breakdown, whether grype can have a
+/// limit of its own (`parse_grype`), and what it could not write or read. A missing grype is a clear
+/// error, never a silent skip. Gating is the caller's job (see `at_or_above`); grype is run without
+/// `--fail-on`, so a non-zero exit is a real tool failure.
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
@@ -508,9 +509,10 @@ impl ScanSummary {
 /// # Errors
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
-pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
+pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, bool, Option<Loss>)> {
     let (out, loss) = grype_json(rootfs)?;
-    Ok((parse_grype(&out)?, loss))
+    let (summary, own_limit) = parse_grype(&out)?;
+    Ok((summary, own_limit, loss))
 }
 
 fn grype_json(rootfs: &Path) -> Result<(Vec<u8>, Option<Loss>)> {
@@ -711,10 +713,14 @@ fn reason_of(e: &std::io::Error) -> (&'static str, &'static str) {
     *known.unwrap_or(&ANOTHER)
 }
 
-fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
+// Also returns whether grype's own configuration can hold a `fail-on-severity`, from any file or
+// variable that grype reads. It is empty in the report when unset. A report without it counts as a limit.
+fn parse_grype(json: &[u8]) -> Result<(ScanSummary, bool)> {
     #[derive(serde::Deserialize)]
     struct Doc {
         matches: Vec<Match>,
+        #[serde(default)]
+        descriptor: serde_json::Value,
     }
     #[derive(serde::Deserialize)]
     struct Match {
@@ -738,7 +744,8 @@ fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
         }
         s.total += 1;
     }
-    Ok(s)
+    let own_limit = doc.descriptor["configuration"]["fail-on-severity"] != "";
+    Ok((s, own_limit))
 }
 
 // Where a tool's stdin and stderr go. stdout is always captured, so `--format json` on
@@ -2004,7 +2011,7 @@ mod tests {
             {"vulnerability":{"severity":"Unknown"}},
             {"vulnerability":{"severity":""}}
         ]}"#;
-        let s = parse_grype(json).unwrap();
+        let (s, _) = parse_grype(json).unwrap();
         assert_eq!(s.critical, 1);
         assert_eq!(s.high, 2);
         assert_eq!(s.low, 1);
@@ -2014,9 +2021,25 @@ mod tests {
 
     #[test]
     fn empty_matches_is_a_clean_zero() {
-        let s = parse_grype(br#"{"matches":[]}"#).unwrap();
+        let (s, _) = parse_grype(br#"{"matches":[]}"#).unwrap();
         assert_eq!(s, ScanSummary::default());
         assert_eq!(s.at_or_above(Severity::Negligible), 0);
+    }
+
+    #[test]
+    fn only_an_empty_fail_on_severity_says_that_grype_has_no_limit() {
+        for (configuration, limit) in [
+            (r#"{"fail-on-severity":""}"#, false),
+            (r#"{"fail-on-severity":"High"}"#, true),
+            (r#"{"fail-on-severity":null}"#, true),
+            ("{}", true),
+            ("null", true),
+        ] {
+            let json =
+                format!(r#"{{"matches":[],"descriptor":{{"configuration":{configuration}}}}}"#);
+            assert_eq!(parse_grype(json.as_bytes()).unwrap().1, limit, "{json}");
+        }
+        assert!(parse_grype(br#"{"matches":[]}"#).unwrap().1);
     }
 
     #[test]
