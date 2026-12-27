@@ -2935,18 +2935,22 @@ struct Looked {
     shortest: HashMap<u64, usize>,
     // For the walks of the directories.
     way: Way,
+    // The bytes of `Found::real`.
+    real_bytes: usize,
     // The lookups of a name since `names` last grew.
     lookups: usize,
     names: Names,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Found {
     place: Place,
     // Whether the directory exists and no earlier one finds the same files in it.
     first: bool,
     // See `GapKind::ThroughFile`.
     through_file: bool,
+    // As `known_real` gives it. Not for a `$PLATFORM` entry, which can stand for other directories too.
+    real: Option<std::rc::Rc<Path>>,
 }
 
 // The names in the directories of the first `count` of `Looked::found`, for a quick search for many
@@ -3033,9 +3037,11 @@ impl Names {
         hasher: &RandomState,
         root: &Path,
         (index, dir): (u32, &Path),
+        known: Option<&Path>,
         way: &mut Way,
     ) {
-        let Some(real) = canonical_by(root, dir, way) else {
+        let real = known.map(Path::to_path_buf);
+        let Some(real) = real.or_else(|| canonical_by(root, dir, way)) else {
             return;
         };
         let next = self.places.len();
@@ -3168,8 +3174,8 @@ struct Expand<'a> {
     which: Which<'a>,
 }
 
-// The directories of a search path to go over. After many lookups, those with names are only the ones
-// that can have a file by one of the names, as `Names` says.
+// The directories of a search path to go over. Those with names can leave out one that has no file by any
+// of the names, as `Names` says after many lookups, or `surely_lacks`.
 #[derive(Clone, Copy)]
 enum Which<'a> {
     // Also those that do not exist. This looks up none.
@@ -3251,7 +3257,12 @@ impl SearchPath {
             }
             Some(found)
         });
-        let found = listed.chain(rest).filter(move |found| found.first || !once);
+        let lacks = move |found: &Found| {
+            let real = found.real.as_deref().filter(|_| counts);
+            real.is_some_and(|real| names.iter().all(|name| surely_lacks(by.root, real, name)))
+        };
+        let found = listed.chain(rest);
+        let found = found.filter(move |found| (found.first || !once) && !lacks(found));
         Box::new(found.filter_map(move |found| {
             self.found_dir(found.place, Some(found.through_file), entries, by)
         }))
@@ -3324,11 +3335,13 @@ impl SearchPath {
                 };
                 let on_other_cpu = dir.cpu_entry(by).into_iter().flat_map(|entry| entry.dirs);
                 let dirs = on_other_cpu.map(|(_, dir)| dir).chain([dir.path]);
+                // One with a `real` has no `on_other_cpu`.
+                let known = looked.found[index].real.as_deref();
                 for dir in dirs {
                     let index = u32::try_from(index).unwrap_or(u32::MAX);
                     looked
                         .names
-                        .add(&places.hasher, by.root, (index, &dir), &mut way);
+                        .add(&places.hasher, by.root, (index, &dir), known, &mut way);
                 }
             }
             looked.names.count = looked.found.len();
@@ -3391,27 +3404,32 @@ impl SearchPath {
                 let through_file = dir.gap.is_none()
                     && (through_file || !in_root && goes_through_file(by.root, &dir.path));
                 // ld.so searches no gap, so one stands in for no other entry.
-                let key = (real, dir.gap.is_none(), through_file);
+                let key = (&real, dir.gap.is_none(), through_file);
                 let key = places.hasher.hash_one(key);
                 let len = dir.path.as_os_str().len();
                 let before = looked.shortest.get(&key).copied().unwrap_or(usize::MAX);
                 looked.shortest.insert(key, len.min(before));
                 // Where the name of a file makes a path too long, a shorter one can open it.
                 let first = len < before && before.saturating_add(FILE_NAME_MAX) >= PATH_MAX;
+                let real = (first && dir.cpu_entry(by).is_none()).then_some(real);
+                let real = real
+                    .and_then(|real| known_real(by.root, &dir.path, real, &mut looked.real_bytes));
                 looked.found.push(Found {
                     place,
                     first,
                     through_file,
+                    real,
                 });
             } else if on_other_cpu() {
                 looked.found.push(Found {
                     place,
                     first: false,
                     through_file: false,
+                    real: None,
                 });
             }
         }
-        looked.found.get(index).copied()
+        looked.found.get(index).cloned()
     }
 
     fn dir<'a>(&'a self, reading: Reading<'a>, by: Expand) -> Option<SearchDir<'a>> {
@@ -4115,6 +4133,7 @@ fn walk_glibc_once(
         held: None,
         passed_file: Cell::new(false),
         lines: RefCell::default(),
+        named: NamedDirs::default(),
     };
     walk.log(|| {
         format!(
@@ -4197,6 +4216,7 @@ struct GlibcWalk<'a> {
     // As in `Round`.
     passed_file: Cell<bool>,
     lines: RefCell<Vec<String>>,
+    named: NamedDirs,
 }
 
 // A library of another arch, with its warning less the effect, which waits for the whole walk: a
@@ -4849,9 +4869,9 @@ impl<'a> GlibcWalk<'a> {
     fn find_named(&self, object: &GlibcObject, soname: &str) -> Pick {
         let root = self.root();
         let mut refused = Vec::new();
-        let found = find_lib(soname, &[], object.obj_dir(), root).or_else(|| {
+        let found = find_lib(soname, &[], object.obj_dir(), root, &self.named).or_else(|| {
             let (owner, origin_dir) = (&object.obj_path, &object.origin_dir);
-            let at = at_origin(soname, origin_dir).filter(|at| exists_in(root, at))?;
+            let at = at_origin(soname, origin_dir).filter(|at| self.named.has(root, at))?;
             let Some(folder) = self.outside.refuses(root, owner, origin_dir, &at) else {
                 return Some(at);
             };
@@ -6289,10 +6309,16 @@ fn entry_dir_as(
 
 // Find the first search dir containing `soname`. A soname with a slash is a path,
 // not a bare name, and is resolved directly (rerooted / origin-relative).
-fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) -> Option<PathBuf> {
+fn find_lib(
+    soname: &str,
+    search: &[PathBuf],
+    origin_dir: &Path,
+    root: &Path,
+    named: &NamedDirs,
+) -> Option<PathBuf> {
     if !is_bare(soname) {
         let candidate = named_path(soname, origin_dir, root);
-        return exists_in(root, &candidate).then_some(candidate);
+        return named.has(root, &candidate).then_some(candidate);
     }
     search
         .iter()
@@ -6809,6 +6835,97 @@ fn goes_through_file(root: &Path, path: &Path) -> bool {
     way.dirs = PathBuf::new();
     walk_links(root, rel, None, &mut way);
     way.through_file
+}
+
+// The most bytes of real paths that one search path keeps.
+const REAL_BYTES_MAX: usize = 1 << 16;
+
+// `real`, where the walk of `dir` ends, for `surely_lacks`. `None` if it saves nothing, if `bytes` gets
+// too large, or if it can be another directory: the text of a link in `/proc` need not lead where the
+// link does, and a directory outside a `--sysroot` root has rules of its own (see `canonical_in`).
+fn known_real(
+    root: &Path,
+    dir: &Path,
+    real: PathBuf,
+    bytes: &mut usize,
+) -> Option<std::rc::Rc<Path>> {
+    use rustix::fs::{statx, AtFlags, StatxFlags, CWD};
+    let sum = *bytes + real.as_os_str().len();
+    if real == dir || sum > REAL_BYTES_MAX {
+        return None;
+    }
+    let id = |path: &Path| {
+        let mask = StatxFlags::INO | StatxFlags::MNT_ID;
+        let at = statx(CWD, path, AtFlags::empty(), mask).ok()?;
+        let known = at.stx_mask & mask.bits() == mask.bits();
+        known.then_some((
+            at.stx_dev_major,
+            at.stx_dev_minor,
+            at.stx_ino,
+            at.stx_mnt_id,
+        ))
+    };
+    let same = if is_host(root) {
+        id(dir).is_some_and(|dir| Some(dir) == id(&real))
+    } else {
+        dir.starts_with(root)
+    };
+    *bytes = sum;
+    same.then(|| real.into())
+}
+
+// `known_real` for a directory that no walk has met.
+fn walk_real(
+    root: &Path,
+    dir: &Path,
+    way: &mut Way,
+    bytes: &mut usize,
+) -> Option<std::rc::Rc<Path>> {
+    if *bytes >= REAL_BYTES_MAX {
+        return None;
+    }
+    let real = walk_links(root, dir.strip_prefix(root).ok()?, None, way)?;
+    known_real(root, dir, real, bytes)
+}
+
+// Whether the directory that `known_real` gave `real` for has no file `name`, a link that leads nowhere
+// included. This tells only of a miss. A file that is there is looked up by the path as written, which
+// can be too long or have too many links to open.
+fn surely_lacks(root: &Path, real: &Path, name: impl AsRef<Path>) -> bool {
+    let at = real.join(name);
+    if !is_host(root) {
+        return surely_missing(root, &at);
+    }
+    std::fs::metadata(&at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+// The directories of the missing names with a slash, each with its `known_real`. A library can need many
+// names in one directory.
+#[derive(Default)]
+struct NamedDirs(RefCell<HashMap<PathBuf, Option<std::rc::Rc<Path>>>>);
+
+impl NamedDirs {
+    // `exists_in` for the path that such a name gives.
+    fn has(&self, root: &Path, path: &Path) -> bool {
+        const DIRS_MAX: usize = 16;
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return exists_in(root, path);
+        };
+        let mut dirs = self.0.borrow_mut();
+        let known = dirs.get(dir);
+        if matches!(known, Some(Some(real)) if surely_lacks(root, real, name)) {
+            return false;
+        }
+        let found = exists_in(root, path);
+        if !found && known.is_none() {
+            if dirs.len() >= DIRS_MAX {
+                dirs.clear();
+            }
+            let real = walk_real(root, dir, &mut Way::default(), &mut 0);
+            dirs.insert(dir.to_path_buf(), real);
+        }
+        found
+    }
 }
 
 // The directory `dir`, to list, opened as a file in the root is.

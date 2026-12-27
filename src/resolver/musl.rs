@@ -6,9 +6,9 @@ use super::{
     arch_fits, arch_label, arch_of, build_include_hint, canonical_in, dirs_for_display, exists_in,
     find_lib, from_build, is_bare, is_host, keep_new, last_list, load_interpreter, loaded_at_start,
     locate, lookups_max, names_of, names_token, open_dir, open_flags_in, open_in, push_unique,
-    refuse_unless_library, refuse_unless_regular, reroot, started, with_start, DepEdge, ElfInfo,
-    GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Order, Resolution, ResolvedLib, RpathView,
-    StartFile, Sysroot, WalkItem, REFUSED_LIBRARY,
+    refuse_unless_library, refuse_unless_regular, reroot, started, surely_lacks, walk_real,
+    with_start, DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, NamedDirs, OnceSource,
+    Order, Resolution, ResolvedLib, RpathView, StartFile, Sysroot, WalkItem, Way, REFUSED_LIBRARY,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -19,6 +19,7 @@ use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasher, RandomState};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// The system search path musl uses when its path file does not exist (`dynlink.c`, `load_library`).
 pub const MUSL_DEFAULT_DIRS: [&str; 3] = ["/lib", "/usr/local/lib", "/usr/lib"];
@@ -332,6 +333,8 @@ impl Origin {
 #[derive(Clone)]
 struct Dirs<P> {
     places: Vec<P>,
+    // The `known_real` of each, made for the second name.
+    real: OnceCell<Vec<Option<Rc<Path>>>>,
     lookups: Cell<usize>,
     names: OnceCell<Names>,
 }
@@ -379,6 +382,7 @@ impl<P: Copy> Dirs<P> {
         };
         Self {
             places: places.filter(|place| is_new(place)).collect(),
+            real: OnceCell::new(),
             lookups: Cell::new(0),
             names: OnceCell::new(),
         }
@@ -392,14 +396,26 @@ impl<P: Copy> Dirs<P> {
         name: &str,
         dir_of: impl Fn(P) -> Option<PathBuf>,
     ) -> Option<(P, PathBuf)> {
-        let look = |place: P| {
+        let real = (self.lookups.get() >= self.places.len()).then(|| {
+            self.real.get_or_init(|| {
+                let (mut way, mut bytes) = (Way::default(), 0);
+                let mut real = |place| walk_real(root, &dir_of(place)?, &mut way, &mut bytes);
+                self.places.iter().map(|place| real(*place)).collect()
+            })
+        });
+        let look = |i: usize| {
+            let real = real.and_then(|real| real[i].as_deref());
+            if real.is_some_and(|real| surely_lacks(root, real, name)) {
+                return None;
+            }
+            let place = self.places[i];
             let candidate = dir_of(place)?.join(name);
             exists_in(root, &candidate).then_some((place, candidate))
         };
         // An empty name finds the directory itself, which no list holds.
         if self.lookups.get() < lookups_max(self.places.len()) || name.is_empty() {
-            let mut places = self.places.iter();
-            let hit = places.find_map(|place| look(*place));
+            let mut places = 0..self.places.len();
+            let hit = places.find_map(look);
             let looked = self.places.len() - places.len();
             self.lookups.set(self.lookups.get() + looked);
             return hit;
@@ -413,7 +429,7 @@ impl<P: Copy> Dirs<P> {
         places.extend(others.flatten().copied().collect::<Vec<_>>());
         places.extend(&names.unlisted);
         places.sort_unstable();
-        places.into_iter().find_map(|i| look(self.places[i]))
+        places.into_iter().find_map(look)
     }
 
     fn list(&self, root: &Path, dir_of: impl Fn(P) -> Option<PathBuf>) -> Names {
@@ -1046,6 +1062,7 @@ pub(super) fn resolve_musl(
         dlopened,
         order,
         queue: VecDeque::new(),
+        named: NamedDirs::default(),
     };
     walk.program(WalkItem {
         obj_path: root_path.to_path_buf(),
@@ -1108,6 +1125,7 @@ struct MuslWalk<'a> {
     order: Order,
     // Each with `opened` as in `musl_object_dirs`.
     queue: VecDeque<(WalkItem<MuslView>, PathBuf)>,
+    named: NamedDirs,
 }
 
 // The search path that an object's children inherit.
@@ -1370,7 +1388,8 @@ impl<'a> MuslWalk<'a> {
     fn find<'o>(&self, object: &'o MuslObject, name: &str) -> Option<(PathBuf, Via<'o>)> {
         let root = self.root();
         if !is_bare(name) {
-            return find_lib(name, &[], object.obj_dir(), root).map(|hit| (hit, Via::Path));
+            let hit = find_lib(name, &[], object.obj_dir(), root, &self.named);
+            return hit.map(|hit| (hit, Via::Path));
         }
         for path in object.for_children.lists() {
             if let Some((place, hit)) = path.find(root, name) {
