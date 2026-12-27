@@ -527,31 +527,32 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 
 ### Run it with as few rights as possible
 
-A pack needs no root user, no capability and no engine. Run these steps as a normal user, in an empty
-folder. They pack the host's `id`. For your own program, copy that to `app`.
+A pack with `--oci-archive` or `--push` needs no root user, no capability and no container engine. Run
+these steps as a normal user, in an empty folder. They pack the host's `id`. For your own program, put its
+name in place of `id`.
 
 ```sh
 mkdir out cache
-cp /usr/bin/id app
+cp /usr/bin/id id
 limited() {
   docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$PWD/app:/app:ro" "$@"
+    --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$PWD/id:/id:ro" "$@"
 }
 
 # Lint. The small release image has all that this needs.
-limited --network none ghcr.io/schubydoo/scratchsmith:latest lint /app
+limited --network none ghcr.io/schubydoo/scratchsmith:latest lint /id
 
 # Pack, write an SBOM and scan. The results are in out/.
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro \
   -v "$PWD/out:/out" -w /out -v "$PWD/cache:/cache" -e XDG_CACHE_HOME=/cache \
   ghcr.io/schubydoo/scratchsmith:toolbox \
-  pack --sysroot /host --oci-archive app.oci.tar --sbom --scan-fail-on high /app
+  pack --sysroot /host --oci-archive app.oci.tar --sbom --scan-fail-on high /id
 
 # Push to a test registry on this host, and run the result.
 docker run -d --rm --name test-registry -p 127.0.0.1:5000:5000 registry:3
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro \
   --network container:test-registry \
-  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --push localhost:5000/app:1.0 /app
+  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --push localhost:5000/app:1.0 /id
 docker run --rm localhost:5000/app:1.0
 docker stop test-registry
 ```
@@ -566,23 +567,28 @@ docker stop test-registry
 | `:ro` on a mount | Writes to that part of the host. |
 
 - The three `/host` mounts replace the mount of the whole host above, so your home and `/etc` stay out.
-  If the host has no `/lib64`, leave that mount out, because Docker would create the folder. A static
-  program needs no `/host` mount and no `--sysroot`.
+  If the host has no `/lib64`, leave that mount out, because Docker would create the folder. If the pack
+  misses a library, mount its folder too. A static program needs no `/host` mount and no `--sysroot`.
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
-- The toolbox names no distribution packages, so this SBOM and scan of `id` are empty. Read
+- The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
+  the files themselves. For `id` that is nothing on Debian. Read
   [what the scan gate can miss](check-image.md#what-the-scan-gate-can-miss) before you trust the gate.
-- The push packs again and does not scan. To gate it, add the scan option and the cache mount there too.
+- The push packs again and does not scan. To gate it, add `--scan-fail-on high`, the cache mount and
+  `-e XDG_CACHE_HOME=/cache` there too.
 - `--network container:test-registry` makes `localhost` the registry's own. For a real registry, leave it
   out and mount a login as in the example above.
 
-`--smoke` runs the packed image, so it needs a container engine. Give it the socket and the socket's group:
+`--smoke` runs the packed image, so it needs a container engine. Give it the socket and the socket's group.
+This command also leaves the image `scratchsmith/id:packed` in the engine:
 
 ```sh
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro --network none \
   -v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -c %g /var/run/docker.sock)" \
-  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --smoke /app
+  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --smoke /id
 ```
 
 ⚠️ **The socket gives away all that the options took.** A process that can reach it can start a
-privileged container with the host's disk mounted, so it is root on the host. The engine also runs the
-smoke test with its own default rights, not with these limits. Without `--smoke`, you need no socket.
+privileged container with the host's disk mounted, so with a normal (not rootless) engine it is root on
+the host. The engine also runs the
+smoke test with its own default rights, not with these limits. With `--oci-archive` or
+`--push`, and without `--smoke`, you need no socket.
