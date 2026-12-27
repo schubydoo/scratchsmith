@@ -48,8 +48,8 @@ under its payload sizes (`size.entries` in `--format json`).
 | `warnings` | A line for each library of another ELF class or machine than the binary. Only if one search for the program and all `--include` libraries together is needed to find every library, also one for each object and each library it needs that [the loader can fail to find](configure-image.md#library-only-an-include-finds), or one for the file that Scratchsmith refuses. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written, and with `--sysroot`, one for each of the first 16 files outside the root that [a library in the root may not take](security-changes.md#sysroot-path-that-leads-out-of-the-root) while another copy is found, and one for each search path entry [through a file](platforms.md#how-scratchsmith-reads-paths-under-the-root) that a library is found by. For a musl program, also one for each library that its loader can miss, because it reads `$ORIGIN` as another directory, or cannot read it in a program whose path is too long, or skips an entry that is too long |
 | `notes` | From 2.8. The notes about the search, without the `note: ` in front. Empty when there are none. A note is text for people, and its wording can change |
 
-Some lines are only on standard error, and in no field: the `note:` lines that say why a library is
-missing, the warning about a relative loader path, and the warnings about libraries that a file names in
+Some lines are only on standard error, and in no field: the `note:` lines that are only about a
+missing library, the warning about a relative loader path, and the warnings about libraries that a file names in
 a `DT_AUDIT`, `DT_DEPAUDIT`, `DT_FILTER` or `DT_AUXILIARY` entry.
 
 Each node has these fields:
