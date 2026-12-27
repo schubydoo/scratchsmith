@@ -233,6 +233,8 @@ fn pack_and_index_text_escape_every_untrusted_value() {
         digest: None,
         builder: evil("host:go"),
         verified: vec![],
+        cgo: None,
+        confinement: None,
     });
     let mut other_builder = pack.clone();
     if let Some(source) = &mut other_builder.source {

@@ -1,5 +1,18 @@
 {
   "$defs": {
+    "Confinement": {
+      "properties": {
+        "landlock": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "landlock"
+      ],
+      "type": "object"
+    },
     "Ecosystem": {
       "enum": [
         "github",
@@ -171,6 +184,22 @@
         "builder": {
           "type": "string"
         },
+        "cgo": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "confinement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Confinement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "digest": {
           "type": [
             "string",
@@ -200,6 +229,8 @@
         "asset",
         "asset_member",
         "builder",
+        "cgo",
+        "confinement",
         "digest",
         "ecosystem",
         "name",

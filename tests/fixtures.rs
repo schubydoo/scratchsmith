@@ -1776,6 +1776,8 @@ fn a_library_with_runpath_resolves_like_the_loader_not_through_an_inherited_rpat
         .filter_map(|s| s.as_str())
         .collect();
     assert_eq!(missing, ["libleaf.so"], "{graph}");
+    // The reason for a missing library is on stderr only, although it starts with `note: ` too.
+    assert_eq!(graph["notes"], serde_json::json!([]), "{graph}");
 
     let rootfs = dir.join("rootfs");
     let pack = Command::new(bin)
@@ -2513,7 +2515,8 @@ fn a_search_path_entry_that_ld_so_skips_packs_as_before_with_one_note() {
             .lines()
             .filter(|l| l.contains("ld.so does not search this entry"))
             .collect();
-        // TASK-783. `graph` prints the same line on stderr, and its report is as before.
+        // TASK-783, TASK-1022. `graph` prints the same line on stderr. Its JSON report has the line
+        // in `notes`, and its text report has nothing of it.
         for format in ["text", "json"] {
             let graph = Command::new(bin)
                 .args(["graph", "--format", format, &p("app/app")])
@@ -2526,7 +2529,15 @@ fn a_search_path_entry_that_ld_so_skips_packs_as_before_with_one_note() {
             assert!(graph.status.success(), "{dtags} {entry:?}: {err}");
             let printed: Vec<&str> = err.lines().collect();
             assert_eq!(printed, notes, "{dtags} {entry:?} {format}");
-            assert!(!out.contains("does not search"), "{dtags} {entry:?}: {out}");
+            if format == "text" {
+                assert!(!out.contains("does not search"), "{dtags} {entry:?}: {out}");
+                continue;
+            }
+            let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let bare = notes.iter().map(|n| n.strip_prefix("note: ").unwrap());
+            let bare: Vec<&str> = bare.collect();
+            assert_eq!(report["notes"], serde_json::json!(bare), "{entry:?}");
+            assert_eq!(report["warnings"], serde_json::json!([]), "{entry:?}");
         }
         match note {
             None => assert!(notes.is_empty(), "{dtags} {entry:?}: {stderr}"),

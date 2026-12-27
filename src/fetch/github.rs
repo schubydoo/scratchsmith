@@ -457,6 +457,8 @@ fn fetch_from(
                 digest: Some(format!("sha256:{digest}")),
                 builder: "none".to_string(),
                 verified: vec!["user-sha256".to_string()],
+                cgo: None,
+                confinement: None,
             },
             fetch_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         },

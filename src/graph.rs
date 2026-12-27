@@ -29,7 +29,8 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_deprecations();
     resolution.print_hints();
-    // Not `print_arch_warnings`: the report has those. A deprecation goes to standard error too.
+    // Not `print_arch_warnings`: the report has those. A deprecation goes to standard error too,
+    // and so do the notes.
     for warning in &resolution.deprecated {
         crate::stderr::line(format_args!("warning: {warning}"));
     }
@@ -102,6 +103,7 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         warnings: warnings(&resolution),
         missing_shown: resolution.missing_for_display(),
         missing: resolution.missing,
+        notes: resolution.notes,
     }
 }
 
@@ -270,6 +272,7 @@ mod tests {
             nodes: vec![],
             missing: vec![],
             warnings: vec![],
+            notes: vec![],
             missing_shown: String::new(),
         };
         assert!(check_complete(&report).is_ok());

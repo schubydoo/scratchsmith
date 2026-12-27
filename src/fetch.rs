@@ -289,6 +289,18 @@ pub struct SourceReport {
     /// against the checksum database, `user-sha256` when the release file had the hash that the
     /// user gave.
     pub verified: Vec<String>,
+    /// Whether the build had cgo on (`go`). `None` for a release file, which was not built here.
+    pub cgo: Option<bool>,
+    /// How the build was confined (`--cgo-confine`). `None` when it was not.
+    pub confinement: Option<Confinement>,
+}
+
+/// The confinement of a build. An object, so that it can say more later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Confinement {
+    /// The Landlock version whose rules it used. The kernel can have a later one.
+    pub landlock: u32,
 }
 
 /// What the pack needs to know about a fetched program.
@@ -460,6 +472,10 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
         } else {
             Vec::new()
         },
+        cgo: Some(cgo != Cgo::Off),
+        confinement: (cgo == Cgo::Confined).then(|| Confinement {
+            landlock: crate::confine::NEEDED_VERSION.into(),
+        }),
     };
     let labels = vec![
         format!(

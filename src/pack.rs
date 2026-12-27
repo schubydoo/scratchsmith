@@ -2452,6 +2452,8 @@ mod tests {
                 digest: None,
                 builder: "host:go1.24.7".into(),
                 verified: vec![],
+                cgo: None,
+                confinement: None,
             },
             fetch_ms: 7,
         };
@@ -3860,6 +3862,8 @@ mod tests {
                 digest: None,
                 builder: String::new(),
                 verified: vec![],
+                cgo: None,
+                confinement: None,
             },
             fetch_ms: 0,
         }
