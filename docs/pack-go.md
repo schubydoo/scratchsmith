@@ -241,7 +241,7 @@ through Go's own resolver.
     These exit `2`: the option without `--cgo-confine`, a path that does not open as a folder, `/`,
     `/dev` itself, `/proc` and every folder of its file system, and your home (what `HOME` says when
     the pack runs) or a folder above it. This guards against a mistake and is no limit: it does not see
-    a secret below home, another user's home, your home through another mount, or a host root mounted
+    a secret below home, another user's home, or a second path to your home or a host root mounted
     below the folder.
 
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
