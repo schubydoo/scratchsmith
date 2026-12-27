@@ -357,8 +357,8 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     turned.retain(|gate| next.contains(gate) && !report.violations.contains(gate));
     let musl_passes = !report.fortify_detectable && turned.contains(&gate_name(Gate::NoFortify));
     if !report.fortify_detectable && report.violations.contains(&gate_name(Gate::NoFortify)) {
-        // The gate fails a musl binary without a `*_chk` symbol, fortified or not. It kept 2.2.0's report and exit
-        // `1` rather than become a usage error, which would change an exit code in a minor.
+        // A musl binary with no `*_chk` symbol fails, fortified or not. It kept 2.2.0's exit `1`,
+        // since a usage error would change an exit code in a minor.
         crate::stderr::line(format_args!(
             "warning: --fail-on no-fortify cannot be checked for {}: it uses musl, and musl's \
              fortify-headers leave no symbol to find, so the gate always fails. Drop no-fortify \

@@ -7941,8 +7941,8 @@ esac"#;
     check_blind_gate(tmp.path(), &tools, &[], why);
 }
 
-// grype fails on the private tree, so the pack stages again in the output directory. Each deprecation
-// is still a single line.
+// grype fails on the private tree, so the pack stages again in the output directory. A deprecation with
+// the same text in both stages is still a single line.
 #[test]
 fn a_pack_that_stages_twice_warns_of_3_0_once() {
     if small_fixture().is_none() {

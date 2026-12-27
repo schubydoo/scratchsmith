@@ -661,7 +661,7 @@ RELRO for a static musl program, where nothing applies it.
 way](security-changes.md#an-elf-that-the-loader-can-read-in-another-way): it prints no report and exits `1`.
 
 musl's `fortify-headers` check in inline code and leave no `*_chk` symbol, so for a musl binary the
-text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
+text report shows `Fortify: unknown (musl's fortify-headers leave no symbol)`, `fortify` is `false` without such a symbol, and `fortify_detectable` is `false`. `--fail-on no-fortify` cannot
 be checked there, so it fails a musl binary that has no `*_chk` symbol: `lint` warns on standard error
 that the gate cannot be checked, prints the report and exits `1`. A `*_chk` symbol of the program itself
 still passes the gate, which is [deprecated](deprecations.md#lint-gate-own-symbol). The other gates work for musl as for glibc.
