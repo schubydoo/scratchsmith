@@ -1532,89 +1532,184 @@ fn a_file_at_the_etc_of_the_records_of_a_root() {
     }
 }
 
-// TASK-947. 2.7.7 kept each of these links, which lead to nothing, and packed. Another choice would let
-// the package records fail the pack: a copy of `/opt/f` is the one file that a package owns, in a root
-// with no os-release, and the records write no os-release at the path of an added file.
-#[test]
-fn a_dangling_link_stays_if_the_package_records_could_fail_without_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let rpm = fake_rpm(&base);
-    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
-    // grype sees the records only if their database is in its tree.
-    let grype = r#"[ -e "$1/var/lib/rpm/rpmdb.sqlite" ] && : > "$FAKE_LOG.seen"
-echo '{"matches":[]}'"#;
-    fake_tools_dir(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
+// A root whose links lead to nothing on their own, and a pack of its program that adds some of them.
+fn pack_with_links(base: &Path) -> impl Fn(&str, &[&str], &[&str]) -> (String, tempfile::TempDir) {
     let root = base.join("root");
-    let bin = root.join("usr/bin/program");
+    let status = |name| {
+        format!(
+            "Package: {name}\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64\n\
+             Maintainer: x\nDescription: x\n\n"
+        )
+    };
+    let status = status("app") + &status("foo");
     for (path, bytes) in [
         ("usr/bin/program", &common::tiny_static_elf()[..]),
-        ("var/lib/rpm/rpmdb.sqlite", b"x"),
+        ("etc/ssl/certs/ca-certificates.crt", b"ca"),
+        ("etc/os-release", b"ID=root\n"),
+        ("var/lib/dpkg/status", status.as_bytes()),
+        ("var/lib/dpkg/info/app.list", b"/usr/bin/program\n"),
+        ("var/lib/dpkg/info/foo.list", b"/opt/f\n"),
         ("opt/f", b"f"),
         ("opt/x/y", b"y"),
+        ("etc/plain", b"plain"),
     ] {
         let at = root.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, bytes).unwrap();
     }
-    std::os::unix::fs::symlink("opt/x", root.join("d")).unwrap();
-    std::os::unix::fs::symlink("../d/../f", root.join("opt/link")).unwrap();
-    let seen = base.join("rpm.log.seen");
-    let pack = |mode: &str, at: &str, out: &str, flags: &[&str]| {
-        let mut pack = rpm.command();
-        pack.env("FAKE_DB", "/var/lib/rpm")
+    for (value, at) in [
+        ("ssl/certs", "etc/dd"),
+        ("dd/../cert.pem", "etc/ca"),
+        ("../opt/x", "etc/d"),
+        ("d/../f", "etc/a"),
+        ("/etc/d/../f", "etc/pem"),
+        ("var", "v"),
+    ] {
+        std::os::unix::fs::symlink(value, root.join(at)).unwrap();
+    }
+    let grype = format!(
+        "[ -e \"$1/var/lib/dpkg/status.d/app\" ] && : > {}/seen\necho '{{\"matches\":[]}}'",
+        base.display()
+    );
+    let tools = fake_tools(base, &[("syft", FAKE_SYFT), ("grype", &grype)]);
+    let base = base.to_path_buf();
+    move |mode: &str, flags: &[&str], adds: &[&str]| {
+        let out = tempfile::tempdir_in(&base).unwrap();
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        pack.env("PATH", &tools)
             .env_remove("GRYPE_CONFIG")
             .env_remove("GRYPE_FAIL_ON_SEVERITY")
             .current_dir(&base)
             .args(["pack", "--no-build", "--nss=none", "--symlinks", mode])
             .args(flags);
-        let link = format!("opt/link:{at}");
-        for add in ["opt/x/y:/opt/x/y", "d:/d", "opt/x/y:/f", &link] {
+        for add in adds {
             pack.arg("--add-file")
                 .arg(format!("{}/{add}", root.display()));
         }
-        let out = base.join(out);
         pack.arg("--sysroot")
-            .args([&root, Path::new("-o"), &out, &bin]);
+            .args([&root, Path::new("-o"), &out.path().join("out")])
+            .arg(root.join("usr/bin/program"));
         let packed = pack.output().unwrap();
-        assert!(
-            packed.status.success(),
-            "{mode} {flags:?}: {}",
-            text(&packed)
-        );
-        let warning =
-            format!("--add-file: {at} is a symlink to ../d/../f, which is not in the image");
-        assert!(text(&packed).contains(&warning), "{}", text(&packed));
-        assert!(out.join(&at[1..]).is_symlink(), "{mode} {flags:?}");
-    };
-    rpm.answer(
-        r#"  "--root "*" --whatprovides rpm") echo rpm ;;
-  "--root "*" -qf "*/opt/f) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
-  "--root "*" -qf "*) echo "file ${*##* } is not owned by any package"; exit 1 ;;"#,
-    );
-    for (n, flags) in [&["--packages=image"][..], &["--packages=sbom", "--sbom"]]
-        .into_iter()
-        .enumerate()
-    {
-        pack("copy-unsafe", "/etc/a", &format!("copy-{n}"), flags);
+        assert!(packed.status.success(), "{mode}: {}", text(&packed));
+        (text(&packed), out)
     }
-    // By default too, if an added file has the path of a record.
-    let taken = format!("{}/opt/x/y:/var/lib/rpm/rpmdb.sqlite", root.display());
-    let flags = ["--scan-fail-on=critical", "--add-file", &taken];
-    pack("copy-unsafe", "/etc/a", "taken", &flags);
-    std::fs::remove_file(&seen).unwrap();
-    rpm.answer(RPM_IN_ROOT);
-    std::fs::create_dir(root.join("etc")).unwrap();
-    std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
-    pack(
-        "skip-unsafe",
-        "/etc/os-release",
-        "skip",
-        &["--packages=image"],
+}
+
+// TASK-947. 2.7.7 kept such a link, and a later step can still make it work.
+#[test]
+fn a_kept_link_that_leads_to_nothing_yet_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let pack = pack_with_links(&base);
+    for mode in ["copy-unsafe", "skip-unsafe"] {
+        let adds = [
+            "etc/plain:/etc/cert.pem",
+            "etc/dd:/etc/dd",
+            "etc/ca:/etc/ca",
+        ];
+        let (said, out) = pack(mode, &["--ca-certs", "--packages=none"], &adds);
+        let kept = std::fs::read_link(out.path().join("out/etc/ca")).ok();
+        assert_eq!(kept.as_deref(), Some(Path::new("dd/../cert.pem")), "{said}");
+        assert!(!said.contains("/etc/ca is a symlink"), "{said}");
+    }
+}
+
+// TASK-947.
+#[test]
+fn a_link_that_2_7_7_skipped_takes_no_path_from_the_ca_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let pack = pack_with_links(&base);
+    let adds = [
+        "opt/x/y:/opt/x/y",
+        "opt/f:/opt/f",
+        "etc/d:/etc/d",
+        "etc/pem:/etc/ssl/cert.pem",
+        "etc/pem",
+    ];
+    let (said, out) = pack("skip-unsafe", &["--ca-certs", "--packages=none"], &adds);
+    let out = out.path().join("out");
+    let no_dst = base.join("root/etc/pem");
+    let link = |at: &Path| std::fs::read_link(at).unwrap();
+    assert_eq!(
+        link(&out.join("etc/ssl/cert.pem")),
+        Path::new("certs/ca-certificates.crt")
     );
-    let gate = ["--scan-fail-on=critical"];
-    pack("skip-unsafe", "/etc/os-release", "gate", &gate);
-    assert!(seen.exists(), "the scan saw no package records");
+    assert!(
+        said.contains("cannot keep /etc/ssl/cert.pem as a symlink"),
+        "{said}"
+    );
+    assert_eq!(
+        link(&out.join(no_dst.strip_prefix("/").unwrap())),
+        Path::new("/etc/d/../f")
+    );
+    // The deprecation of a SRC with no DST.
+    let lands = format!(
+        "{} lands in the image at its full host path",
+        no_dst.display()
+    );
+    assert!(said.contains(&lands), "{said}");
+}
+
+// TASK-947: a copy in place of the link can need a record where an added file is, and the scan then sees
+// no package.
+#[test]
+fn a_kept_link_that_leads_to_nothing_costs_the_scan_no_records() {
+    if !tool_available("dpkg-query") {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let pack = pack_with_links(&base);
+    // A copy of `/opt/f` would need a record at the path of the last file.
+    let adds = [
+        "opt/x/y:/opt/x/y",
+        "etc/d:/etc/d",
+        "etc/plain:/etc/f",
+        "etc/a:/etc/a",
+        "etc/plain:/var/x",
+        "v:/v",
+        "etc/plain:/v/lib/dpkg/status.d/foo",
+    ];
+    let (said, out) = pack("copy-unsafe", &["--scan-fail-on=critical"], &adds);
+    assert!(out.path().join("out/etc/a").is_symlink(), "{said}");
+    assert!(said.contains("/etc/a is a symlink to d/../f"), "{said}");
+    assert!(
+        base.join("seen").exists(),
+        "no records for the scan: {said}"
+    );
+}
+
+// TASK-947: `skip-unsafe` now keeps this link, but not if the database of the records goes to its
+// path, which can be any. 2.7.7 accepts this.
+#[test]
+fn a_link_does_not_take_the_place_of_the_rpm_database_of_the_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    let bin = base.join("program");
+    std::fs::write(&bin, common::tiny_static_elf()).unwrap();
+    std::fs::write(base.join("f"), "f").unwrap();
+    std::os::unix::fs::symlink("../opt/x", base.join("d")).unwrap();
+    std::os::unix::fs::symlink("/etc/d/../g", base.join("link")).unwrap();
+    let link = format!("link:{}", rpm.db.display());
+    for (packages, kept) in [("image", false), ("report", true), ("none", true)] {
+        let out = base.join(packages);
+        let mut pack = rpm.command();
+        pack.args(["pack", "--no-build", "--nss=none", "--packages", packages])
+            .args(["--symlinks=skip-unsafe", "-o"])
+            .arg(&out);
+        for add in ["f:/opt/x/y", "f:/opt/g/f", "d:/etc/d", &link] {
+            pack.arg("--add-file")
+                .arg(format!("{}/{add}", base.display()));
+        }
+        let packed = pack.arg(&bin).output().unwrap();
+        assert!(packed.status.success(), "{packages}: {}", text(&packed));
+        let at = out.join(rpm.db.strip_prefix("/").unwrap());
+        assert_eq!(at.is_symlink(), kept, "{packages}");
+        assert_eq!(at.join("rpmdb.sqlite").is_file(), !kept, "{packages}");
+    }
 }
 
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages

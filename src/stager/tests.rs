@@ -4473,9 +4473,7 @@ fn a_dotdot_behind_a_link_is_judged_by_where_it_leads_in_the_image() {
     let g = ("/opt/g/f", FILE);
     for (entries, on_host, copy, skip) in [
         // The text leads to /etc/f, and the image to /opt/f.
-        (&[x, d, in_etc, a][..], true, (HOST, ""), SKIPPED),
-        // With nothing to copy, the link stays, as in 2.7.7.
-        (&[x, d, in_etc, a], false, DANGLES, SKIPPED),
+        (&[x, d, in_etc, a][..], true, DANGLES, DANGLES),
         // A later file makes the kept link right.
         (&[x, d, in_etc, a, in_opt], true, LINK, LINK),
         (&[x, in_opt, d, a], true, LINK, LINK),
@@ -4502,7 +4500,7 @@ fn a_dotdot_behind_a_link_is_judged_by_where_it_leads_in_the_image() {
             LINK,
             LINK,
         ),
-        (&[in_etc, ("/etc/a", "f/")], false, DANGLES, SKIPPED),
+        (&[in_etc, ("/etc/a", "f/")], false, DANGLES, DANGLES),
         // What a later entry put at the path stays. 2.7.7 failed with `copy-unsafe`.
         (
             &[x, g, d, ("/etc/a", "d/../g"), ("/etc/a/f", FILE)],
@@ -4568,23 +4566,88 @@ fn a_dotdot_behind_a_link_is_judged_by_where_it_leads_in_the_image() {
     }
 }
 
-// TASK-947: `skip-unsafe` puts no link where the package records go, or `--packages` fails.
+// TASK-947: a link can go through another one that the text of its value misjudges.
 #[test]
-fn a_link_skipped_by_its_text_stays_out_of_the_way_of_the_package_records() {
-    let tmp = tempfile::tempdir().unwrap();
-    make_file(&tmp.path().join("opt/f"), b"");
-    for (at, free) in [
-        ("/var", false),
-        ("/var/lib/dpkg", false),
-        ("/var/lib/dpkg/status.d/x", false),
-        ("/usr/lib/sysimage/rpm", false),
-        ("/etc", false),
-        ("/etc/a", true),
-        ("/var/lib/app", true),
-    ] {
-        let placed = place_skipped_link(tmp.path(), Path::new(at), Path::new("/opt/f"));
-        assert_eq!(placed.is_ok(), free, "{at}: {placed:?}");
-        assert_eq!(under(tmp.path(), Path::new(at)).is_symlink(), free, "{at}");
+fn a_link_behind_a_corrected_link_is_judged_with_it() {
+    let entries = [
+        ("/opt/x/y", ""),
+        ("/opt/f", ""),
+        ("/opt/g/h", ""),
+        ("/etc/d", "../opt/x"),
+        ("/etc/a", "d/../f"),
+        ("/etc/b", "a"),
+        ("/etc/g", "d/../g"),
+        ("/etc/gh", "g/h"),
+        // Its directory is missing until the end.
+        ("/new/n", "../etc/g"),
+        ("/new/nh", "../new/n/h"),
+        // Its target comes later, so it is still none.
+        ("/etc/late", "g/late"),
+        ("/opt/g/late", ""),
+    ];
+    let good = ["/etc/a", "/etc/b", "/etc/g", "/etc/gh", "/new/n", "/new/nh"];
+    let behind_g = ["/etc/gh", "/new/n", "/new/nh"];
+    for mode in [SymlinkMode::CopyUnsafe, SymlinkMode::SkipUnsafe] {
+        for g_is_taken in [false, true] {
+            let skips = mode == SymlinkMode::SkipUnsafe;
+            if g_is_taken && !skips {
+                continue;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("dest");
+            let plain = make_file(&tmp.path().join("plain"), b"plain");
+            let mut files = Vec::new();
+            for (n, (at, value)) in entries.iter().enumerate() {
+                let mut src = plain.clone();
+                if !value.is_empty() {
+                    // Each in a tree of its own, in which it leads to a file that can be copied.
+                    let dir = tmp.path().join(format!("{n}/a/b"));
+                    fs::create_dir_all(dir.join("d")).unwrap();
+                    src = dir.join("link");
+                    std::os::unix::fs::symlink(value, &src).unwrap();
+                    make_file(&lexical_image_path(&dir, Path::new(value)), b"host");
+                }
+                files.push(AddFile {
+                    src,
+                    dst: at.into(),
+                    bare: false,
+                });
+            }
+            let host = Path::new("/");
+            let (mut said, misjudged) =
+                stage_added_files_in(&dest, &files, mode, "--add-file", host).unwrap();
+            let taken = |at: &Path| g_is_taken && at == Path::new("/etc/g");
+            said.extend(correct_links(&dest, mode, "--add-file", &misjudged, taken));
+            for at in good {
+                let kept = !g_is_taken || at != "/etc/g" && !behind_g.contains(&at);
+                assert_eq!(
+                    under(&dest, Path::new(at)).is_symlink(),
+                    kept,
+                    "{mode:?} {at}"
+                );
+                if kept {
+                    assert!(leads_somewhere(&dest, Path::new(at), &Links::new()), "{at}");
+                }
+            }
+            let skipped = |at: &str| {
+                let value = entries.iter().find(|(entry, _)| *entry == at).unwrap().1;
+                format!(
+                    "--add-file: skipped {at}: it is a symlink to {value}, which is not in the image"
+                )
+            };
+            let mut want: Vec<_> = skips.then(|| skipped("/etc/late")).into_iter().collect();
+            if g_is_taken {
+                want.push(
+                    "--add-file: cannot keep /etc/g as a symlink to d/../g: the package records need \
+                     that path"
+                        .into(),
+                );
+                want.extend(behind_g.map(skipped));
+            }
+            assert_eq!(said, want, "{mode:?}");
+            let late = fs::read(dest.join("etc/late")).ok();
+            assert_eq!(late, (!skips).then(|| b"host".to_vec()));
+        }
     }
 }
 

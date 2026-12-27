@@ -530,7 +530,7 @@ impl AddFile {
 ///
 /// Entries are processed in order, and "is the target in the image" is asked at that moment,
 /// so `CopyUnsafe` and `SkipUnsafe` see an earlier `--add-file` as a target but not a later one.
-/// A link that leads to nothing once all files are staged is copied or skipped too.
+/// A link that leads to nothing by then, but whose target seems staged by its text, stays a link.
 ///
 /// # Errors
 ///
@@ -553,14 +553,17 @@ pub fn stage_added_files_as(
 ) -> Result<Vec<String>> {
     let root = Path::new("/");
     let (mut warnings, misjudged) = stage_added_files_in(dest, files, mode, flag, root)?;
-    warnings.extend(correct_links(
-        dest, files, mode, flag, root, &misjudged, false,
-    ));
+    warnings.extend(correct_links(dest, mode, flag, &misjudged, |_| false));
     Ok(warnings)
 }
 
-/// The entries staged as a copy or skipped, with the value of the link that each should be.
+/// The entries staged as a copy or skipped, with the value of the link that each should be. In the order
+/// of the entries, so a link comes after each one that it goes through.
 pub type Misjudged = Vec<(AddFile, PathBuf)>;
+
+// Links that are not in the tree yet, or have a copy in their place: the value of each by its place in
+// the image, with no link on the way to it.
+type Links = std::collections::BTreeMap<PathBuf, PathBuf>;
 
 /// [`stage_added_files_as`] with the `--sysroot` root: a source under `root` that is copied
 /// through a link is followed as the root sees it, so a link in the root cannot copy a host
@@ -607,6 +610,7 @@ fn stage_added_files_with(
     hooks: &mut AddFileHooks<impl FnMut(&Path), impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<(Vec<String>, Misjudged)> {
     let (mut warnings, mut misjudged) = (Vec::new(), Vec::new());
+    let mut later = Links::new();
     for file in files {
         // The source's own name, its directory walked in a `--sysroot` root, so the lstat and
         // readlink below see the root's entry, not one the host's walk reaches.
@@ -644,7 +648,8 @@ fn stage_added_files_with(
             // directory" is more useful to the user than "the destination is taken".
             ensure_not_staged(dest, &file.dst, flag)?;
             let safe = link_target_in_image(dest, &file.dst, &value);
-            let leads = !safe && value_leads_somewhere(dest, &file.dst, &value);
+            let judged = !safe && mode != SymlinkMode::Preserve;
+            let leads = judged && would_lead(dest, &file.dst, &value, &mut later);
             match mode {
                 SymlinkMode::Preserve => {
                     place_symlink(dest, &file.dst, &value)?;
@@ -693,26 +698,6 @@ fn copy_added(
     root: &Path,
     hooks: &mut AddFileHooks<impl FnMut(&Path), impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
-    let src = regular_source(file, flag, root, &mut hooks.after_locate)?;
-    ensure_not_staged(dest, &file.dst, flag)?;
-    (hooks.after_kind)(&src);
-    copy_into(&src, root, dest, &file.dst).with_context(|| {
-        format!(
-            "{flag}: staging {} at {}",
-            printable(&file.src),
-            printable(&file.dst)
-        )
-    })?;
-    Ok(())
-}
-
-// The regular file that a source leads to.
-fn regular_source(
-    file: &AddFile,
-    flag: &str,
-    root: &Path,
-    after_locate: &mut impl FnMut(&Path),
-) -> Result<PathBuf> {
     // A symlinked source stages the file it names, found under `--sysroot` as the root
     // sees it. A link there that leads outside the root, or to nothing, is refused.
     let src = if crate::resolver::is_host(root) {
@@ -721,7 +706,7 @@ fn regular_source(
         crate::resolver::locate(root, &file.src)
             .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?
     };
-    after_locate(&src);
+    (hooks.after_locate)(&src);
     // `locate` walked every link under a root, so the entry itself is asked there, from
     // its directory's fd in the root. On the host the link is followed, as CopyAll needs.
     let kind = if crate::resolver::is_host(root) {
@@ -743,7 +728,16 @@ fn regular_source(
             printable(&file.src)
         );
     }
-    Ok(src)
+    ensure_not_staged(dest, &file.dst, flag)?;
+    (hooks.after_kind)(&src);
+    copy_into(&src, root, dest, &file.dst).with_context(|| {
+        format!(
+            "{flag}: staging {} at {}",
+            printable(&file.src),
+            printable(&file.dst)
+        )
+    })?;
+    Ok(())
 }
 
 fn skipped_link(flag: &str, file: &AddFile, value: &Path) -> String {
@@ -754,30 +748,27 @@ fn skipped_link(flag: &str, file: &AddFile, value: &Path) -> String {
     )
 }
 
-/// Put right the links that `stage_added_files_in` judged wrong (TASK-947). Call it once all files are
-/// staged: a later one can lie behind a link or at its path, so another choice before it could fail a
-/// pack that 2.7.7 accepts. For the same reason, what cannot be put right stays, with a warning.
-/// `dangling_links` gives the one for a link that still leads to nothing. An entry whose link goes
-/// through one of `misjudged` was judged without that link, and stays a copy or skipped.
-///
-/// With `needs_records`, the pack or its scan gate can fail on the package records of one more file. A
-/// new copy can be the first file of a package, so the link stays.
+/// Make each entry of `misjudged` the link that it should be (TASK-947). Returns a warning for each one
+/// that stays skipped, or a copy although its link would work. Call it once all files are staged: a
+/// later one can lie at or below its path, so a link there before it could fail a pack that 2.7.7
+/// accepts. No link goes to a place that `taken` names.
 pub(crate) fn correct_links(
     dest: &Path,
-    files: &[AddFile],
     mode: SymlinkMode,
     flag: &str,
-    root: &Path,
     misjudged: &[(AddFile, PathBuf)],
-    needs_records: bool,
+    taken: impl Fn(&Path) -> bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    if !matches!(mode, SymlinkMode::CopyUnsafe | SymlinkMode::SkipUnsafe) {
-        return warnings;
-    }
     for (file, value) in misjudged {
-        let linked = if mode == SymlinkMode::SkipUnsafe {
-            place_skipped_link(dest, &file.dst, value)
+        let skips = mode == SymlinkMode::SkipUnsafe;
+        // It can go through one that could not be placed.
+        if !would_lead(dest, &file.dst, value, &mut Links::new()) {
+            warnings.extend(skips.then(|| skipped_link(flag, file, value)));
+            continue;
+        }
+        let linked = if skips {
+            place_skipped_link(dest, &file.dst, value, &taken)
         } else {
             replace_with_link(dest, &file.dst, value)
         };
@@ -789,39 +780,21 @@ pub(crate) fn correct_links(
             ));
         }
     }
-    // With nothing there, the package records get an os-release of their own, and they fail at the path
-    // of an added file.
-    let os_release = staged_path(dest, Path::new("/etc/os-release"), false).ok();
-    for file in files {
-        let Ok(at) = staged_path(dest, &file.dst, false) else {
-            continue;
-        };
-        let Ok(value) = std::fs::read_link(&at) else {
-            continue;
-        };
-        if leads_somewhere(dest, &file.dst, false) {
-            continue;
-        }
-        if mode == SymlinkMode::CopyUnsafe {
-            if !needs_records {
-                // The copy replaces the link by a rename. If it fails, the link is still there.
-                let _ = regular_source(file, flag, root, &mut |_: &Path| {})
-                    .and_then(|src| copy_into(&src, root, dest, &file.dst));
-            }
-        } else if os_release.as_ref() != Some(&at) && std::fs::remove_file(&at).is_ok() {
-            warnings.push(skipped_link(flag, file, &value));
-        }
-    }
     warnings
 }
 
-fn place_skipped_link(dest: &Path, image: &Path, value: &Path) -> Result<()> {
+fn place_skipped_link(
+    dest: &Path,
+    image: &Path,
+    value: &Path,
+    taken: impl Fn(&Path) -> bool,
+) -> Result<()> {
     if is_staged(dest, image) {
         bail!("the image has something else at that path");
     }
     let at = resolved(dest, image)?;
-    if crate::packages::meets_records(&at) {
-        bail!("the package records can need that path");
+    if taken(&at) {
+        bail!("the package records need that path");
     }
     place_symlink(dest, &at, value)
 }
@@ -842,7 +815,7 @@ fn replace_with_link(dest: &Path, image: &Path, value: &Path) -> Result<()> {
 pub(crate) fn dangling_links(dest: &Path, files: &[AddFile]) -> Vec<String> {
     let warning = |file: &AddFile| {
         let value = std::fs::read_link(staged_path(dest, &file.dst, false).ok()?).ok()?;
-        if leads_somewhere(dest, &file.dst, false) {
+        if leads_somewhere(dest, &file.dst, &Links::new()) {
             return None;
         }
         let dir = file.dst.parent().unwrap_or(Path::new("/"));
@@ -918,24 +891,22 @@ fn link_target_in_image(dest: &Path, image_link: &Path, value: &Path) -> bool {
     is_staged(dest, &lexical_image_path(dir, value))
 }
 
-// Whether a link at `image_link` with this value would lead to something in the tree, each link on the
-// way read as the image reads it.
-fn value_leads_somewhere(dest: &Path, image_link: &Path, value: &Path) -> bool {
-    use std::path::Component;
-    let dir = image_link.parent().unwrap_or(Path::new("/"));
-    let Ok(mut dir) = image_dir(dest, dir, false) else {
+// Whether a link at `image` with this value would lead to something in the tree, read as the image reads
+// it, with `later` in the tree too. If so, it joins them.
+fn would_lead(dest: &Path, image: &Path, value: &Path, later: &mut Links) -> bool {
+    let (Some(dir), Some(name)) = (image.parent(), image.file_name()) else {
         return false;
     };
-    // `dir` holds no link now. The pack makes it with the link, so it can still be missing, and a walk
-    // out of it would fail.
-    let mut rest = value.components();
-    while let Some(part @ (Component::CurDir | Component::ParentDir)) = rest.clone().next() {
-        if part == Component::ParentDir {
-            dir.pop();
-        }
-        rest.next();
+    let Ok(dir) = image_dir_with(dest, dir, false, later) else {
+        return false;
+    };
+    let at = dir.join(name);
+    later.insert(at.clone(), value.to_path_buf());
+    let leads = leads_somewhere(dest, &at, later);
+    if !leads {
+        later.remove(&at);
     }
-    leads_somewhere(dest, &dir.join(rest.as_path()), needs_dir(value))
+    leads
 }
 
 // Resolve a link value the way the image will read it, LEXICALLY: `.` drops and `..` pops,
@@ -2497,6 +2468,11 @@ fn interp_target(dest: &Path, pt_interp: &Path) -> Result<PathBuf> {
 // path. The result holds no link, so a host call under it stays inside `dest`. `create` makes
 // each missing directory; without it, `..` out of a missing one fails, as the host's walk did.
 fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
+    image_dir_with(dest, dir, create, &Links::new())
+}
+
+// `image_dir`, with `later` and their directories in the tree too.
+fn image_dir_with(dest: &Path, dir: &Path, create: bool, later: &Links) -> Result<PathBuf> {
     use std::path::Component;
     // The kernel's own limit before ELOOP.
     const MAX_LINKS: usize = 40;
@@ -2537,13 +2513,17 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
                     at = next;
                     continue;
                 }
+                let value = later.get(&next);
                 match host.symlink_metadata() {
-                    Ok(m) if m.file_type().is_symlink() => {
+                    meta if value.is_some()
+                        || meta.as_ref().is_ok_and(std::fs::Metadata::is_symlink) =>
+                    {
                         links += 1;
                         if links > MAX_LINKS {
                             bail!("{}: too many levels of links", shown(&next));
                         }
-                        let value = std::fs::read_link(&host)
+                        let value = value
+                            .map_or_else(|| std::fs::read_link(&host), |value| Ok(value.clone()))
                             .with_context(|| format!("reading the link {}", printable(&host)))?;
                         // A relative value resolves against `at`, the link's own directory.
                         push(&mut todo, &value);
@@ -2555,7 +2535,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
                             std::fs::create_dir(&host)
                                 .with_context(|| format!("creating {}", printable(&host)))?;
                         } else {
-                            missing = true;
+                            missing = !later.keys().any(|at| at.starts_with(&next));
                         }
                         at = next;
                     }
@@ -2812,38 +2792,38 @@ pub(crate) fn opened_file(dest: &Path, image: &Path) -> Option<PathBuf> {
 /// The host path of what `image` leads to, each staged link read inside the image. It is no link, and
 /// there can be nothing at it. `None` for a loop, or if a directory on the way is not there.
 pub(crate) fn end_of_links(dest: &Path, image: &Path) -> Option<PathBuf> {
-    walk_links(dest, image, false).map(|(end, _)| end)
+    walk_links(dest, image, &Links::new()).map(|(end, _)| end)
 }
 
-// Whether the image finds something at `image`. With `dir`, only a directory counts.
-fn leads_somewhere(dest: &Path, image: &Path, dir: bool) -> bool {
-    walk_links(dest, image, dir).is_some_and(|(end, dir)| {
+// Whether the image finds something at `image`, with `later` in the tree too.
+fn leads_somewhere(dest: &Path, image: &Path, later: &Links) -> bool {
+    walk_links(dest, image, later).is_some_and(|(end, needs_dir)| {
         end.symlink_metadata()
-            .is_ok_and(|meta| meta.is_dir() || !dir)
+            .is_ok_and(|meta| meta.is_dir() || !needs_dir)
     })
 }
 
-// The kernel opens only a directory through such a value. `Path` drops the end of it.
-fn needs_dir(value: &Path) -> bool {
-    let value = value.as_os_str().as_encoded_bytes();
-    value.ends_with(b"/") || value.ends_with(b"/.")
-}
-
-// `end_of_links`, and whether `dir` holds or a link on the way needs a directory there.
-fn walk_links(dest: &Path, image: &Path, mut dir: bool) -> Option<(PathBuf, bool)> {
-    let mut at = image.to_path_buf();
+// `end_of_links`, and whether the kernel needs a directory there: the value of a link on the way ends in
+// a `/` or `/.`, which `Path` drops.
+fn walk_links(dest: &Path, image: &Path, later: &Links) -> Option<(PathBuf, bool)> {
+    let (mut at, mut needs_dir) = (image.to_path_buf(), false);
     // The kernel's own limit before ELOOP.
     for _ in 0..40 {
-        let host = staged_path(dest, &at, false).ok()?;
-        let Ok(value) = std::fs::read_link(&host) else {
-            return Some((host, dir));
+        let place = match at.file_name() {
+            Some(name) => image_dir_with(dest, at.parent()?, false, later)
+                .ok()?
+                .join(name),
+            None => image_dir_with(dest, &at, false, later).ok()?,
         };
-        dir |= needs_dir(&value);
-        // A relative value starts at the link's own directory, which `staged_path` resolved.
-        let own = host.strip_prefix(dest).ok().and_then(Path::parent);
-        at = Path::new("/")
-            .join(own.unwrap_or(Path::new("")))
-            .join(value);
+        let host = under(dest, &place);
+        let value = later.get(&place).cloned();
+        let Some(value) = value.or_else(|| std::fs::read_link(&host).ok()) else {
+            return Some((host, needs_dir));
+        };
+        let text = value.as_os_str().as_encoded_bytes();
+        needs_dir |= text.ends_with(b"/") || text.ends_with(b"/.");
+        // A relative value starts at the link's own directory, which the walk resolved.
+        at = place.parent().unwrap_or(Path::new("/")).join(value);
     }
     None
 }

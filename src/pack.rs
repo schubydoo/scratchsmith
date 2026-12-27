@@ -1471,15 +1471,6 @@ fn stage_requested_files(
         stager::stage_added_binaries(dest, add, read, root)?;
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
-    // An added file at the path of a record makes the default selection drop all records, and a scan gate
-    // then passes without them.
-    let mut added_files = files.iter().chain(&opts.add_binaries);
-    let records = opts.packages.requires_records()
-        || opts.packages.needs_records()
-            && added_files.any(|add| packages::meets_records(&add.dst));
-    warnings.extend(stager::correct_links(
-        dest, files, mode, flag, root, &misjudged, records,
-    ));
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
@@ -1489,7 +1480,8 @@ fn stage_requested_files(
     let binaries = binaries.map(|(add, read)| (add, "--add-binary", read.needs_host_dir));
     for (add, flag, needs_host_dir) in files.chain(binaries) {
         // `--symlinks skip-unsafe` can leave a source out.
-        if staged_meta(dest, &add.dst).is_none() {
+        let is_later = misjudged.iter().any(|(file, _)| file.dst == add.dst);
+        if staged_meta(dest, &add.dst).is_none() && !is_later {
             continue;
         }
         let keep = if needs_host_dir {
@@ -1511,6 +1503,11 @@ fn stage_requested_files(
     if opts.extras.ca_certs {
         warnings.extend(stager::stage_ca_bundle_links(dest)?);
     }
+    // Last, so that each step above finds the tree of 2.7.7 and cannot fail or lose its path to a link.
+    let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
+    let records = opts.packages.image || opts.packages.sbom && reads_tree;
+    let taken = |at: &Path| records && packages::blocks_records(dest, from.root, at);
+    warnings.extend(stager::correct_links(dest, mode, flag, &misjudged, taken));
     Ok((extras, warnings))
 }
 
