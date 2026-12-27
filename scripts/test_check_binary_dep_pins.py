@@ -80,13 +80,32 @@ class Check(unittest.TestCase):
         name = "tool_1.1.tar.gz"
         for assets, text in [
             ([], "has no asset named tool_1.1.tar.gz"),
-            ([{"name": name, "digest": None}], "GitHub publishes no sha256"),
-            ([{"name": name, "digest": "sha256:xyz"}], "malformed sha256"),
+            ([{"name": name, "digest": None}], "no sha256 is published"),
+            ([{"name": name, "digest": "sha256:xyz"}], "is malformed"),
         ]:
             bumped = pinned("1.1", A, "1.0")
             code, out, after = self.check(bumped, "--fix", assets=assets)
             self.assertEqual((code, after), (1, bumped))
             self.assertIn(text, out)
+
+    def test_zigs_index_reads_as_a_release(self):
+        file = {"tarball": "https://ziglang.org/download/1.1/tool_1.1.tar.gz", "shasum": B}
+        index = {"1.1": {"date": "THEN", "notes": "https://ziglang.org/", "x86_64-linux": file}}
+        release = pins.zig_release(index, "1.1")
+        expected = {"name": "tool_1.1.tar.gz", "digest": f"sha256:{B}", "updated_at": "THEN"}
+        self.assertEqual(release["assets"], [expected])
+        fixed = self.check(pinned("1.1", A, "1.0"), "--fix", assets=release["assets"])
+        self.assertEqual(fixed[::2], (0, pinned("1.1", B, "1.1")))
+        with self.assertRaisesRegex(ValueError, "has no version 1.2"):
+            pins.zig_release(index, "1.2")
+
+    def test_each_zig_pin_finds_its_own_hash(self):
+        action = pathlib.Path(pins.__file__).parent.parent / ".github/actions/install-zig/action.yml"
+        zig = [pin for pin in pins.PINS if pin.repo == "zig"]
+        self.assertEqual([pin.path for pin in zig], [".github/actions/install-zig/action.yml"] * 2)
+        found = [pin.sha_re.findall(action.read_text()) for pin in zig]
+        self.assertEqual([len(f) for f in found], [1, 1])
+        self.assertNotEqual(*found)
 
 
 if __name__ == "__main__":

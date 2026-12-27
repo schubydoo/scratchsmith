@@ -7,10 +7,12 @@ sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch).
 and its ``usage diff`` job pins usage. ``.github/actions/install-knope/action.yml`` pins knope,
 ``.github/actions/install-syft/action.yml`` pins syft, and
 ``.github/actions/install-grype/action.yml`` pins grype.
+``.github/actions/install-zig/action.yml`` pins zig, once for each architecture.
 Renovate bumps the version through the ``# renovate:`` annotation, but it cannot rewrite the sha256:
 the ``github-releases`` datasource exposes the git-tag commit, not the asset's file hash.
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
-script reads that digest and compares it with the pin.
+script reads that digest and compares it with the pin. For zig it reads ``ZIG_INDEX``, because
+zig's releases are not on GitHub.
 
 The comment after a hash (``# for 1.2.3``) names the version that the hash was taken for. It tells
 a version bump from a hash that is wrong for its own version: if the pinned version is still that
@@ -46,6 +48,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+ZIG_INDEX = "https://ziglang.org/download/index.json"
 
 
 @dataclass(frozen=True)
@@ -142,6 +146,25 @@ PINS: tuple[WorkflowPin, ...] = (
         tag=lambda v: f"v{v}",
         asset=lambda v: f"syft_{v}_linux_amd64.tar.gz",
     ),
+    # The linker of the release binaries, which are built for both architectures.
+    WorkflowPin(
+        path=".github/actions/install-zig/action.yml",
+        owner="ziglang",
+        repo="zig",
+        version_re=re.compile(r'ZIG_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'ZIG_SHA256_X86_64:\s*"([0-9a-f]{64})" # for (\S+)'),
+        tag=lambda v: v,
+        asset=lambda v: f"zig-x86_64-linux-{v}.tar.xz",
+    ),
+    WorkflowPin(
+        path=".github/actions/install-zig/action.yml",
+        owner="ziglang",
+        repo="zig",
+        version_re=re.compile(r'ZIG_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'ZIG_SHA256_AARCH64:\s*"([0-9a-f]{64})" # for (\S+)'),
+        tag=lambda v: v,
+        asset=lambda v: f"zig-aarch64-linux-{v}.tar.xz",
+    ),
 )
 
 
@@ -151,7 +174,13 @@ def ending(sha: str, version: str) -> str:
 
 
 def fetch_release(owner: str, repo: str, tag: str) -> dict:
-    """Return the GitHub release JSON for ``owner/repo`` at ``tag`` (raises on failure)."""
+    """Return the GitHub release JSON for ``owner/repo`` at ``tag`` (raises on failure).
+
+    For zig, return the entry of ``ZIG_INDEX`` in the same shape.
+    """
+    if owner == "ziglang":
+        with urllib.request.urlopen(ZIG_INDEX, timeout=30) as resp:  # noqa: S310 - fixed https host
+            return zig_release(json.load(resp), tag)
     api = f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"
     req = urllib.request.Request(api, headers={"Accept": "application/vnd.github+json"})  # noqa: S310
     token = os.environ.get("GITHUB_TOKEN")
@@ -159,6 +188,23 @@ def fetch_release(owner: str, repo: str, tag: str) -> dict:
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - fixed https api host
         return json.load(resp)
+
+
+def zig_release(index: dict, version: str) -> dict:
+    """Return ``version`` of zig's download index in the shape of a GitHub release."""
+    if version not in index:
+        raise ValueError(f"{ZIG_INDEX} has no version {version}")
+    entry = index[version]
+    files = [f for f in entry.values() if isinstance(f, dict) and "tarball" in f]
+    assets = [
+        {
+            "name": f["tarball"].rsplit("/", 1)[-1],
+            "digest": f"sha256:{f.get('shasum')}",
+            "updated_at": entry.get("date"),
+        }
+        for f in files
+    ]
+    return {"assets": assets}
 
 
 def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
@@ -193,17 +239,17 @@ def resolve(pin: WorkflowPin, root: Path) -> tuple[str, str, str]:
     if not (isinstance(digest, str) and digest.startswith("sha256:")):
         return (
             "error",
-            f"GitHub publishes no sha256 for {asset_name}; set the *_SHA256 by hand "
+            f"no sha256 is published for {asset_name}; set the *_SHA256 by hand "
             "from the release's checksums file",
             current,
         )
     published = digest.removeprefix("sha256:")
     if re.fullmatch(r"[0-9a-f]{64}", published) is None:
-        return "error", f"GitHub published a malformed sha256 for {asset_name}: {digest!r}", current
+        return "error", f"the sha256 published for {asset_name} is malformed: {digest!r}", current
     if published != pinned and version == pinned_for:
         return (
             "error",
-            f"the hash is not the one that GitHub publishes for {asset_name} of {tag}, and its "
+            f"the hash is not the one published for {asset_name} of {tag}, and its "
             "comment says that it was taken for this version. It is not rewritten\n"
             f"       pinned:    {pinned}\n"
             f"       published: {published} (asset last changed {asset.get('updated_at')})\n"
@@ -233,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         status, detail, current = resolve(pin, root)
         where = f"{pin.path} ({pin.owner}/{pin.repo})"
         if status == "ok":
-            print(f"OK   {where}: sha256 matches GitHub's published digest")
+            print(f"OK   {where}: sha256 matches the published digest")
         elif status == "error":
             print(f"FAIL {where}: {detail}")
             failures += 1
