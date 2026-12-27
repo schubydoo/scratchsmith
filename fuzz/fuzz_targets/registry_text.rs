@@ -1,7 +1,7 @@
 #![no_main]
-//! Fuzz `registry::shown`, which `src/registry.rs` puts the text of a registry or token host through
-//! before an error or a warning shows it. The result must hold no character that breaks a line and
-//! stay within its length limit.
+//! Fuzz `registry::shown`, which `src/registry.rs` and `src/registry/session.rs` put the text of a
+//! registry or token host through before an error or a warning shows it. The result must hold no
+//! character that breaks a line and stay within its length limit.
 //!
 //! NULs split the input into the text before a URL, the URL and the text after it. The target
 //! plants a secret in the query, the fragment or the user info of the URL, or in the query of the

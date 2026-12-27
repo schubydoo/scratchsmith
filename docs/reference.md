@@ -433,6 +433,7 @@ the file itself, such as one that cannot be read, escapes its path as in the lis
 | `--init` | [tini](configure-image.md#add-an-init) |
 | `--locale` | `localedef` and the glibc locale sources, only if the host has no [directory for the locale](configure-image.md#stage-a-locale) |
 | `--packages` | `dpkg-query` or `rpm`. On an rpm host, [the package records](check-image.md#the-package-records-for-the-sbom-and-the-image) also need `rpmdb` |
+| `--packages-confine` | Also Linux 6.7 or later with Landlock on. Without it, `on` fails, and `auto` warns and goes on |
 | `pack go` | Go |
 | `pack go --cgo` | Also a C compiler: `gcc`, or the one that `CC` names |
 | `pack go --cgo-confine` | Also Linux 6.7 or later with Landlock on |

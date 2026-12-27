@@ -45,8 +45,8 @@
 /// - Both suite jobs and `msrv` run as the runner's non-root user, so a directory with mode `000`
 ///   is unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
-/// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry.rs` whose certificate
-///   is not trusted.
+/// - `openssl` ships on `ubuntu-latest`, for the test server in `src/registry/session/tests.rs`
+///   whose certificate is not trusted.
 /// - `jq` ships on `ubuntu-latest`, for the documented comparison of two `unpack` reports in
 ///   `tests/cli.rs`.
 /// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
@@ -59,7 +59,7 @@
 ///   and the resolver tests that compare `walk_in_root` with it). No `AppArmor` profile, such as a
 ///   Docker container has, refuses a directory whose full path is past 8192 bytes (the deep-path
 ///   tests of `unpack`). That kernel (7.0 in CI run 51131136514) has Landlock with TCP rules, for
-///   the `--cgo-confine` tests.
+///   the `--cgo-confine` and `--packages-confine` tests.
 /// - `/proc/<pid>/wchan` on `ubuntu-latest` names what a process of the same user waits on, which
 ///   two tests in `tests/actions.rs` read. In CI run 50881673872 the first of them took 8.5 s,
 ///   and a skip there takes 2 s.
@@ -98,7 +98,8 @@ pub fn skip_required(reason: &str) {
 /// - **The inverse gate.** `init_without_tini_fails_clearly` skips because tini IS present. The
 ///   test proves the failure path, so it runs only where the tool is missing.
 /// - **Not proven for the runner.** `unshare --map-auto`, which gives a test a second user, needs
-///   `newuidmap` and a range in `/etc/subuid`.
+///   `newuidmap` and a range in `/etc/subuid`. An overlay mount in a user namespace needs a kernel
+///   that allows it and a file system that can be a lower layer.
 // libtest captures the print macros only, not a write to std::io::stderr().
 #[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {

@@ -949,6 +949,9 @@ pub struct Resolution {
     /// Those of `arch_warnings` that 3.0 makes an error. Only `graph` reads them, to print them on
     /// standard error too.
     pub deprecated: Vec<String>,
+    /// Whether one of `deprecated` is of `walk_in_order`: 3.0 refuses the pack if the program cannot
+    /// start.
+    pub start_refused: bool,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
     pub musl: Option<MuslSearch>,
@@ -1484,6 +1487,8 @@ impl Resolution {
             arch_warnings,
             // `graph` merges no walks.
             deprecated: _,
+            // Of a walk with an `--include`, as above.
+            start_refused: _,
             musl,
             // Both walks read under the same root, which `pack` passes to each.
             sysroot: _,
@@ -2705,6 +2710,7 @@ fn walk_in_order(
     };
     for (warning, deprecated) in warnings {
         if deprecated {
+            merged.start_refused = true;
             merged.deprecated.push(warning.clone());
         }
         merged.arch_warnings.push(warning);

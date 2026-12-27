@@ -97,6 +97,14 @@
       ],
       "type": "string"
     },
+    "PackagesConfine": {
+      "enum": [
+        "auto",
+        "off",
+        "on"
+      ],
+      "type": "string"
+    },
     "PackagesOutput": {
       "enum": [
         "image",
@@ -257,6 +265,16 @@
         "$ref": "#/$defs/PackagesOutput"
       },
       "type": "array"
+    },
+    "packages-confine": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PackagesConfine"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "profile": {
       "additionalProperties": {

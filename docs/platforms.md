@@ -39,7 +39,7 @@ What changes for a musl binary:
   [links the first to it](configure-image.md#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
   no `--cacert` flag.
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
-  The report says null there, as on any host with no dpkg or rpm database.
+  The report says null there, as on any host with no dpkg or rpm database. With a scan gate, the default warns.
 
 ## Pack against a sysroot
 
@@ -156,12 +156,13 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An rpm database is read from the path that this host's `rpm` uses (in your home on Ubuntu), or
   else from `/var/lib/rpm` or `/usr/lib/sysimage/rpm` under `DIR`.
 - A root with no database names no packages. An explicit `report` warns, and an explicit
-  `sbom` or `image` fails the pack.
+  `sbom` or `image` fails the pack. With a scan gate, the default warns about an apk root.
 - The tool never opens the database under `DIR`. Scratchsmith copies the files that the tool needs
   to a private directory in `$TMPDIR`, and the tool reads that copy. So the lookup does not change
   `DIR`. The copy has no link that leads out of it and no `DB_CONFIG` file of Berkeley DB, so neither
   can send the tool to another file. A link that leads nowhere is left out. The copy protects only
   this: the tool still runs as your user, and reads the data of the database.
+  [`--packages-confine`](#limit-where-the-package-tools-can-write) also limits where it can write.
 - The lookup and the root's `os-release` have
   [limits](security-changes.md#sysroot-package-lookup-past-its-limit), such as 5 minutes for the lookup. Past a
   limit, the lookup or the records fail.
@@ -191,6 +192,34 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   [on a host](check-image.md#hosts-with-no-package-database).
 
 </details>
+
+### Limit where the package tools can write
+
+With `--packages-confine auto` or `on`, `dpkg-query`, `rpm` and `rpmdb` get a limit when they read the
+root's database or make the image's package records. They can then create, write or delete files only in
+a [private directory](#packages-from-the-database-of-the-root), and write to `/dev/null`. The kernel's
+Landlock holds them to that. It needs Linux 6.7 or later, and some containers refuse it.
+
+| Value | What it does |
+|---|---|
+| `off` | No such limit. The default until 3.0, which [changes it to `auto`](deprecations.md#packages-confine-default) |
+| `auto` | The limit where it is possible. Elsewhere, `pack` warns with the reason and goes on without it |
+| `on` | The limit, or exit `1` before the lookup if it is not possible |
+
+- `auto` and `on` need a `--sysroot` other than `/`. Without one, they exit `2`. With `--packages none`, or
+  if nothing reads the packages, no tool runs, so they do nothing.
+- The packages in the report, the SBOM and the image stay the same.
+- Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
+- **What it does not stop.** The tools still get your environment variables, so also a token such as
+  `GITHUB_TOKEN`. They can read every file that you can, change a file's metadata, such as its permissions,
+  and use Unix sockets, such as Docker's.
+  The other gaps of [`--cgo-confine`](pack-go.md#build-with-cgo) apply too.
+- If a tool cannot start under the limit after all, the lookup fails. It never runs without the limit.
+  As without the option, a failed lookup fails the pack only if you asked for `sbom` or `image`.
+- The limit is not possible if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, because that library
+  can need more.
+- If your `rpm` or `dpkg-query` is a script, it can fail under the limit, for example if it uses `sudo`,
+  mounts something or writes a log. Then use `--packages-confine off`.
 
 ### A root from a distro image
 

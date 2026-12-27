@@ -48,7 +48,7 @@ machine. If the variable `CI` is set there, a missing tool can fail its test. Se
 | Which libraries the image gets | `src/resolver.rs` (glibc), `src/resolver/musl.rs` | `src/resolver/tests.rs`, `src/resolver/musl/tests.rs`, `tests/fixtures.rs` |
 | How files get into the image | `src/stager.rs` | `src/stager/tests.rs`, `tests/stager.rs` |
 | The image, its archive, and the load into Docker, podman or nerdctl | `src/image.rs` | unit tests in the same file, `tests/pack.rs` |
-| Push, `index` and the registry login | `src/registry.rs` | unit tests in the same file, `tests/pack_push_mock.rs` |
+| Push, `index` and the registry login | `src/registry.rs`, `src/registry/session.rs` (login and transport) | `src/registry/tests.rs`, `src/registry/session/tests.rs`, `tests/pack_push_mock.rs` |
 | SBOM, scan and signature | `src/supplychain.rs` | unit tests in the same file, `tests/cli.rs`, `tests/pack_push_mock.rs` |
 
 `--strip` is an example. Its flag is the field `strip` in `src/cli.rs`, and its key is the field
@@ -84,6 +84,7 @@ On your own machine, the tools in this list are optional. If one is absent, its 
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` ones also need `cc`, and the
   confined ones and `src/confine.rs` need Landlock from Linux 6.7), and the comparisons with Go
   in `src/fetch.rs`, which also read Go's source
+- Landlock (Linux 6.7 or later): the tests of `--packages-confine`
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
   fast-path tests, and the resolver tests that compare its in-root walk with `openat2`
 

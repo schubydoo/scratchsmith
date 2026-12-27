@@ -85,6 +85,7 @@ component_management:
       name: registry (daemonless push)
       paths:
         - src/registry.rs
+        - src/registry/
     - component_id: report
       name: report (text/json output)
       paths:
