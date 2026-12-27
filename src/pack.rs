@@ -81,10 +81,13 @@ fn maybe_sbom(
 // before anything is delivered. A gate must not pass what grype did not see, so a
 // file that it left out is an error too, and else a warning (TASK-781, decision-155). An update
 // of its database that it could not write is only a warning, if grype can go on without it.
+// `blocked` is why the package records have no place in the image. `sbom_records` failed the gates that
+// it knows for that, and only grype's report tells of a limit in grype's own configuration.
 fn maybe_scan(
     rootfs: &Path,
     databases: &NixDatabases,
     scan: Option<&ScanRequest>,
+    blocked: Option<&str>,
 ) -> Result<(Option<ScanSummary>, Option<String>)> {
     let Some(req) = scan else {
         return Ok((None, None));
@@ -106,7 +109,14 @@ fn maybe_scan(
              {path} in {dir} ({reason}), so the scan would miss its packages{hint}"
         );
     }
-    let (summary, loss) = supplychain::run_grype(rootfs)?;
+    let (summary, own_limit, loss) = supplychain::run_grype(rootfs)?;
+    if let Some(why) = blocked.filter(|_| own_limit) {
+        bail!(
+            "the scan cannot pass this pack: grype's own configuration sets fail-on-severity, or this \
+             grype does not report it, and the scan did not see the packages. {why}. Set --packages \
+             report to scan without them"
+        );
+    }
     if let Some(threshold) = req.gate() {
         let n = summary.at_or_above(threshold);
         if n > 0 {
@@ -1378,13 +1388,14 @@ fn finish_staging(
     // must not carry them, so they are in the tree only while those two run. The guard
     // removes them on every path out of this function, a failed SBOM included.
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
-    let _records = match owners {
+    let (_records, blocked) = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            let (records, warning) = sbom_records(stage_records(owners), selection, readers)?;
+            let (records, warning, blocked) =
+                sbom_records(stage_records(owners), selection, readers)?;
             warnings.extend(warning);
-            records
+            (records, blocked)
         }
-        _ => None,
+        _ => (None, None),
     };
     // After the copy into the output directory and before the image layer, so both have the own
     // mode of each file. Only a pack in the output directory itself changes a delivered file.
@@ -1407,7 +1418,8 @@ fn finish_staging(
     })?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     warnings.extend(loss.map(|loss| loss_warning("syft", "SBOM", loss)));
-    let ((scan, warning), ms) = timed(|| maybe_scan(tree, &databases, opts.scan.as_ref()))?;
+    let ((scan, warning), ms) =
+        timed(|| maybe_scan(tree, &databases, opts.scan.as_ref(), blocked.as_deref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     warnings.extend(warning);
     warnings.extend(view.and_then(View::close));
@@ -1656,37 +1668,52 @@ fn keep_image_records(
 }
 
 // The guard on the `--packages sbom` records, which the caller holds while they are read, or
-// `None` and the warning when the default selection goes on without them.
+// `None` and the warning when the default selection goes on without them. Last comes the cause for
+// `maybe_scan` if they have no place in the image.
 fn sbom_records(
     staged: Result<packages::StagedRecords>,
     selection: PackagesSelection,
     readers: Readers,
-) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
+) -> Result<(
+    Option<packages::StagedRecords>,
+    Option<String>,
+    Option<String>,
+)> {
     match staged {
-        Ok(records) => Ok((Some(records), None)),
+        Ok(records) => Ok((Some(records), None, None)),
         // 1.9 never staged records for the default, so records it cannot make do not
         // fail the pack. A file the user added wins over a record they did not ask
         // for. A write error in the tree still fails: the rest of the pack writes there.
-        Err(err)
-            if !selection.explicit && err.downcast_ref::<packages::RecordsSkipped>().is_some() =>
-        {
-            let cause = format!("{err:#}");
-            readers.warn_of_blind_gate(&display::escape_for_display(&cause));
+        Err(err) if !selection.explicit && is_without_records(&err) => {
+            let cause = display::escape_for_display(&format!("{err:#}"));
+            let blocked = err.is::<packages::RecordsBlocked>();
+            if !blocked {
+                readers.warn_of_blind_gate(&cause);
+            } else if readers.gate {
+                bail!(
+                    "--scan-fail-on cannot pass this pack: the scan would not see the packages. \
+                     {cause}. Set --packages report to scan without them"
+                );
+            }
             let warning = format!(
-                "--packages: the SBOM and the scan see no package records. {}. Set \
-                 --packages report to pack without them and without this warning",
-                display::escape_for_display(&cause)
+                "--packages: the SBOM and the scan see no package records. {cause}. Set \
+                 --packages report to pack without them and without this warning"
             );
-            Ok((None, Some(warning)))
+            Ok((None, Some(warning), blocked.then_some(cause)))
         }
         Err(err) => Err(records_refused(err, selection.records_label())),
     }
 }
 
+// Whether the records cannot be made, and the tree itself can be written.
+fn is_without_records(err: &anyhow::Error) -> bool {
+    err.is::<packages::RecordsSkipped>() || err.is::<packages::RecordsBlocked>()
+}
+
 // An explicit `sbom` or `image` whose records cannot be made fails the pack. Name the way
 // out, as the default's warning does. A write error in the tree is not that, and stays as is.
 fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
-    if err.downcast_ref::<packages::RecordsSkipped>().is_none() {
+    if !is_without_records(&err) {
         return err;
     }
     anyhow::anyhow!("{err:#}. Remove {asked} from --packages to pack without the records")

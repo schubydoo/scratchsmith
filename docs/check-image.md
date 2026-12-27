@@ -518,10 +518,14 @@ The records depend on the package manager of the build host, or of the root with
   `sbom` or `image` that you set then fails the pack, and the error says which output to
   remove. The default `sbom` leaves the records out and prints a warning, and the pack goes
   on. The SBOM and the scan then see no package records.
-- A link or a file in place of `/etc` or of a parent directory of the rpm records also fails the default.
-  With `--sysroot`, the default gives that warning instead if the root's database is at another path than
-  this host's `rpm` uses. For the rpm records, it also does if the host's path is neither `/var/lib/rpm`
-  nor `/usr/lib/sysimage/rpm`, as on Ubuntu.
+- For a link or a file in place of `/etc` or of a directory that leads to the records, the default gives the
+  same warning. But if the scan has a [limit](#the-configuration-of-syft-and-grype), also one of grype's own,
+  the pack exits `1`. It also does if grype does not report whether it has a limit. To scan without the
+  packages, set `--packages report`.
+- With `--sysroot`, a scan with a limit goes on in some of these cases, and `--scan-fail-on` prints the
+  [deprecation](deprecations.md#gate-without-package-records). It does if the root's rpm database is at another
+  path than this host's `rpm` uses. For the rpm records, it also does if the host's path is neither
+  `/var/lib/rpm` nor `/usr/lib/sysimage/rpm`, as on Ubuntu.
 
 </details>
 
