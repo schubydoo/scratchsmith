@@ -1532,6 +1532,91 @@ fn a_file_at_the_etc_of_the_records_of_a_root() {
     }
 }
 
+// TASK-947. 2.7.7 kept each of these links, which lead to nothing, and packed. Another choice would let
+// the package records fail the pack: a copy of `/opt/f` is the one file that a package owns, in a root
+// with no os-release, and the records write no os-release at the path of an added file.
+#[test]
+fn a_dangling_link_stays_if_the_package_records_could_fail_without_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let rpm = fake_rpm(&base);
+    rpm.exportdb(":;;\n  --root) /bin/cat \"$FAKE_HEADERS\"");
+    // grype sees the records only if their database is in its tree.
+    let grype = r#"[ -e "$1/var/lib/rpm/rpmdb.sqlite" ] && : > "$FAKE_LOG.seen"
+echo '{"matches":[]}'"#;
+    fake_tools_dir(&base, &[("syft", FAKE_SYFT), ("grype", grype)]);
+    let root = base.join("root");
+    let bin = root.join("usr/bin/program");
+    for (path, bytes) in [
+        ("usr/bin/program", &common::tiny_static_elf()[..]),
+        ("var/lib/rpm/rpmdb.sqlite", b"x"),
+        ("opt/f", b"f"),
+        ("opt/x/y", b"y"),
+    ] {
+        let at = root.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    std::os::unix::fs::symlink("opt/x", root.join("d")).unwrap();
+    std::os::unix::fs::symlink("../d/../f", root.join("opt/link")).unwrap();
+    let seen = base.join("rpm.log.seen");
+    let pack = |mode: &str, at: &str, out: &str, flags: &[&str]| {
+        let mut pack = rpm.command();
+        pack.env("FAKE_DB", "/var/lib/rpm")
+            .env_remove("GRYPE_CONFIG")
+            .env_remove("GRYPE_FAIL_ON_SEVERITY")
+            .current_dir(&base)
+            .args(["pack", "--no-build", "--nss=none", "--symlinks", mode])
+            .args(flags);
+        let link = format!("opt/link:{at}");
+        for add in ["opt/x/y:/opt/x/y", "d:/d", "opt/x/y:/f", &link] {
+            pack.arg("--add-file")
+                .arg(format!("{}/{add}", root.display()));
+        }
+        let out = base.join(out);
+        pack.arg("--sysroot")
+            .args([&root, Path::new("-o"), &out, &bin]);
+        let packed = pack.output().unwrap();
+        assert!(
+            packed.status.success(),
+            "{mode} {flags:?}: {}",
+            text(&packed)
+        );
+        let warning =
+            format!("--add-file: {at} is a symlink to ../d/../f, which is not in the image");
+        assert!(text(&packed).contains(&warning), "{}", text(&packed));
+        assert!(out.join(&at[1..]).is_symlink(), "{mode} {flags:?}");
+    };
+    rpm.answer(
+        r#"  "--root "*" --whatprovides rpm") echo rpm ;;
+  "--root "*" -qf "*/opt/f) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+  "--root "*" -qf "*) echo "file ${*##* } is not owned by any package"; exit 1 ;;"#,
+    );
+    for (n, flags) in [&["--packages=image"][..], &["--packages=sbom", "--sbom"]]
+        .into_iter()
+        .enumerate()
+    {
+        pack("copy-unsafe", "/etc/a", &format!("copy-{n}"), flags);
+    }
+    // By default too, if an added file has the path of a record.
+    let taken = format!("{}/opt/x/y:/var/lib/rpm/rpmdb.sqlite", root.display());
+    let flags = ["--scan-fail-on=critical", "--add-file", &taken];
+    pack("copy-unsafe", "/etc/a", "taken", &flags);
+    std::fs::remove_file(&seen).unwrap();
+    rpm.answer(RPM_IN_ROOT);
+    std::fs::create_dir(root.join("etc")).unwrap();
+    std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+    pack(
+        "skip-unsafe",
+        "/etc/os-release",
+        "skip",
+        &["--packages=image"],
+    );
+    let gate = ["--scan-fail-on=critical"];
+    pack("skip-unsafe", "/etc/os-release", "gate", &gate);
+    assert!(seen.exists(), "the scan saw no package records");
+}
+
 // TASK-802 (PKG-5). An image can have the rpm package removed from its database. Its other packages
 // are still named. A database that rpm fails on is no longer quiet, and one that reads as empty is.
 #[test]

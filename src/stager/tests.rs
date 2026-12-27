@@ -4558,6 +4558,10 @@ fn a_dotdot_behind_a_link_is_judged_by_where_it_leads_in_the_image() {
                 _ => warnings.len() == 1 && warnings[0].contains(said),
             };
             assert!(is_said, "{mode:?} {entries:?}: {warnings:?}");
+            if (want, said) == LINK {
+                let file = opened_file(&dest, Path::new("/etc/a")).unwrap();
+                assert_eq!(fs::read(file).unwrap(), b"plain", "{mode:?} {entries:?}");
+            }
             // Only a copy lost its setuid bit.
             assert_eq!(take_cleared(&dest).len(), usize::from(want == HOST));
         }

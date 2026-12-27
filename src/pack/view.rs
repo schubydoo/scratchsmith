@@ -895,6 +895,8 @@ mod tests {
         files.push(added(&base.join("status"), far().to_str().unwrap()));
         files.push(added(&base.join("far"), &deep));
         let mut opts = options(files);
+        // 2.7.7 skipped the link with the `..` here (TASK-947).
+        opts.symlinks = SymlinkMode::SkipUnsafe;
         opts.sbom = Some(sbom_at(base.join("sbom.json"), SbomFormat::CyclonedxJson));
         let report = pack(id, &opts, Sink::Rootfs(base.join("warns"))).unwrap();
         let said = report.warnings.join("\n");

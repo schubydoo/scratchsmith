@@ -1471,8 +1471,14 @@ fn stage_requested_files(
         stager::stage_added_binaries(dest, add, read, root)?;
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
+    // An added file at the path of a record makes the default selection drop all records, and a scan gate
+    // then passes without them.
+    let mut added_files = files.iter().chain(&opts.add_binaries);
+    let records = opts.packages.requires_records()
+        || opts.packages.needs_records()
+            && added_files.any(|add| packages::meets_records(&add.dst));
     warnings.extend(stager::correct_links(
-        dest, files, mode, flag, root, &misjudged,
+        dest, files, mode, flag, root, &misjudged, records,
     ));
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which

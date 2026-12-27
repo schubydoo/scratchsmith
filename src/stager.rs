@@ -553,7 +553,9 @@ pub fn stage_added_files_as(
 ) -> Result<Vec<String>> {
     let root = Path::new("/");
     let (mut warnings, misjudged) = stage_added_files_in(dest, files, mode, flag, root)?;
-    warnings.extend(correct_links(dest, files, mode, flag, root, &misjudged));
+    warnings.extend(correct_links(
+        dest, files, mode, flag, root, &misjudged, false,
+    ));
     Ok(warnings)
 }
 
@@ -757,6 +759,9 @@ fn skipped_link(flag: &str, file: &AddFile, value: &Path) -> String {
 /// pack that 2.7.7 accepts. For the same reason, what cannot be put right stays, with a warning.
 /// `dangling_links` gives the one for a link that still leads to nothing. An entry whose link goes
 /// through one of `misjudged` was judged without that link, and stays a copy or skipped.
+///
+/// With `needs_records`, the pack or its scan gate can fail on the package records of one more file. A
+/// new copy can be the first file of a package, so the link stays.
 pub(crate) fn correct_links(
     dest: &Path,
     files: &[AddFile],
@@ -764,6 +769,7 @@ pub(crate) fn correct_links(
     flag: &str,
     root: &Path,
     misjudged: &[(AddFile, PathBuf)],
+    needs_records: bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     if !matches!(mode, SymlinkMode::CopyUnsafe | SymlinkMode::SkipUnsafe) {
@@ -783,6 +789,9 @@ pub(crate) fn correct_links(
             ));
         }
     }
+    // With nothing there, the package records get an os-release of their own, and they fail at the path
+    // of an added file.
+    let os_release = staged_path(dest, Path::new("/etc/os-release"), false).ok();
     for file in files {
         let Ok(at) = staged_path(dest, &file.dst, false) else {
             continue;
@@ -794,10 +803,12 @@ pub(crate) fn correct_links(
             continue;
         }
         if mode == SymlinkMode::CopyUnsafe {
-            // The copy replaces the link by a rename. If it fails, the link is still there.
-            let _ = regular_source(file, flag, root, &mut |_: &Path| {})
-                .and_then(|src| copy_into(&src, root, dest, &file.dst));
-        } else if std::fs::remove_file(&at).is_ok() {
+            if !needs_records {
+                // The copy replaces the link by a rename. If it fails, the link is still there.
+                let _ = regular_source(file, flag, root, &mut |_: &Path| {})
+                    .and_then(|src| copy_into(&src, root, dest, &file.dst));
+            }
+        } else if os_release.as_ref() != Some(&at) && std::fs::remove_file(&at).is_ok() {
             warnings.push(skipped_link(flag, file, &value));
         }
     }

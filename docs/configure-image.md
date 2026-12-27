@@ -482,13 +482,16 @@ that comes after its link counts as outside the image. With `preserve`, it can c
 
 A target counts as inside the image if the link leads to it there, through each other link on the way.
 Say `/etc/d` is a link to `/opt/x`. Then a link `/etc/a` to `d/../f` leads to `/opt/f`, not to
-`/etc/f`. Up to 2.7.7, `copy-unsafe` and `skip-unsafe` took it for `/etc/f`. Two cases keep the result of
-2.7.7, with a warning:
+`/etc/f`. Up to 2.7.7, `copy-unsafe` and `skip-unsafe` took it for `/etc/f`. These cases keep the result
+of 2.7.7, with a warning:
 
 - `copy-unsafe` keeps a link that leads to nothing if its target on the host cannot be copied, such as a
   directory.
 - `skip-unsafe` leaves out a link that would work if another file or directory took its path, or if the
   [package records](check-image.md#the-package-records-for-the-sbom-and-the-image) can need that path.
+- A link that leads to nothing also stays with `copy-unsafe` if you set `sbom` or `image` in `--packages`,
+  or add a file where the package records go, and with `skip-unsafe` if it is at `/etc/os-release`. Else
+  the pack could fail, or lose the records.
 
 ## Stage a locale
 
