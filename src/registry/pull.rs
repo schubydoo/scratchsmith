@@ -249,6 +249,15 @@ async fn download_image(
         total <= MAX_TOTAL_BYTES,
         "the image's layers are {total} bytes, over the limit of {MAX_TOTAL_BYTES} bytes; refusing"
     );
+    // `unpack` reads only these types, and would say so after the whole download.
+    for layer in layers {
+        let media = layer["mediaType"].as_str().unwrap_or_default();
+        ensure!(
+            media.ends_with("gzip") || media.ends_with("tar"),
+            "unsupported layer media type: \"{}\"",
+            shown(media)
+        );
+    }
 
     let config = Blob::of(&manifest["config"], MAX_JSON_BYTES)?;
     let mut config_bytes = Vec::new();

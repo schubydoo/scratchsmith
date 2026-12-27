@@ -283,6 +283,17 @@ fn an_oversized_or_misdeclared_image_is_refused() {
             true,
         ),
         (vec![with("size", Value::Null)], "has no size", true),
+        (
+            vec![
+                good.clone(),
+                with(
+                    "mediaType",
+                    json!("application/vnd.oci.image.layer.v1.tar+zstd"),
+                ),
+            ],
+            "unsupported layer media type: \"application/vnd.oci.image.layer.v1.tar+zstd\"",
+            true,
+        ),
         (vec![with("size", json!(-1))], "has no size", true),
         (
             vec![with("digest", json!("sha256:../../x"))],
@@ -352,6 +363,55 @@ fn an_answer_over_the_json_limit_is_refused_but_a_large_layer_is_not() {
     let digest = registry.image("amd64", &"x".repeat(limit));
     let (root, _) = registry.pull(&digest, EM_X86_64).unwrap();
     assert_eq!(who(&root).len(), limit);
+}
+
+#[test]
+fn a_registry_that_goes_quiet_in_a_layer_ends_the_pull() {
+    use std::io::{BufRead, BufReader};
+    let layer = layer("who");
+    let config = config("amd64", &[&layer]);
+    let manifest = json!({ "config": descriptor(&config), "layers": [descriptor(&layer)] });
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let digest = digest_of(&manifest);
+    let layer_digest = digest_of(&layer);
+    let layer_path = format!("/v2/app/blobs/{layer_digest}");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let image = format!("{}/app@{digest}", listener.local_addr().unwrap());
+    // Ends with the test process.
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let request = lines.next().unwrap().unwrap();
+            lines.find(|line| line.as_ref().unwrap().is_empty());
+            let at = request.split(' ').nth(1).unwrap();
+            let body: &[u8] = if at.contains("/manifests/") {
+                &manifest
+            } else if at == layer_path {
+                &layer
+            } else if at.contains("/blobs/") {
+                &config
+            } else {
+                b""
+            };
+            let len = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n"
+            )
+            .unwrap();
+            if at == layer_path {
+                stream.write_all(&body[..len / 2]).unwrap();
+                held.push(stream);
+            } else {
+                stream.write_all(body).unwrap();
+            }
+        }
+    });
+    let err = format!("{:#}", pull_root(&image, EM_X86_64).unwrap_err());
+    let layer = format!("pulling blob {layer_digest}");
+    assert!(err.contains(&layer) && err.contains("timed out"), "{err}");
 }
 
 // The registry chooses the address of the token server, so it can look like the one of a blob.

@@ -148,7 +148,8 @@ fn plan_credential(cred: Option<docker_credential::DockerCredential>) -> Credent
 pub(super) enum Access {
     Pull,
     Push,
-    /// As `Pull`, for an image that can be hostile: `answer_limit` bounds what is read into memory.
+    /// As `Pull`, for an image that can be hostile: `answer_limit` bounds what is read into memory, and
+    /// `PULL_READ_TIMEOUT` how long the registry can go quiet.
     PullImage,
 }
 
@@ -987,10 +988,14 @@ fn registry_scheme(registry: &str) -> &'static str {
 // default, so a host that never answers blocked `--push` and `index` with no output.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-// How long the token host may go quiet while it answers. Only the token exchange gets a read
-// timeout: reqwest counts upload time against it, and oci-client can send a whole layer in one
-// request, so on the registry client it would cut off a slow upload.
+// How long the token host may go quiet while it answers. The registry client gets no read timeout,
+// except for `Access::PullImage`: reqwest counts upload time against it, and oci-client can send a
+// whole layer in one request, so it would cut off a slow upload.
 const TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+// How long the registry may go quiet in the pull of an image, which uploads nothing. Shorter in the
+// tests, which wait for it.
+const PULL_READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 
 // The client under oci-client. It follows no redirect: `follow` does.
 fn registry_client(connect: Duration) -> reqwest::ClientBuilder {
@@ -1245,6 +1250,9 @@ fn registry_clients(endpoint: &str, access: Access) -> Result<Clients> {
     let build = |roots: &[&[u8]]| -> Result<Clients> {
         let mut http = token_client(CONNECT_TIMEOUT, TOKEN_READ_TIMEOUT);
         let mut registry = registry_client(CONNECT_TIMEOUT);
+        if access == Access::PullImage {
+            registry = registry.read_timeout(PULL_READ_TIMEOUT);
+        }
         if !roots.is_empty() {
             let certs = roots
                 .iter()
