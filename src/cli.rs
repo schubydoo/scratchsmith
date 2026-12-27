@@ -513,9 +513,9 @@ pub struct PackArgs {
     /// Linux 6.7, and on fails there.
     #[arg(long, value_enum, value_name = "MODE")]
     pub packages_confine: Option<PackagesConfine>,
-    /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules
-    /// and --add-binary libraries are all in scope. Matches any soname or file name the
-    /// library has in the image; repeatable.
+    /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules,
+    /// --add-binary libraries and the files that --init adds for a dynamic tini are all in scope.
+    /// Matches any soname or file name the library has in the image; repeatable.
     #[arg(long = "deny", value_name = "SONAME")]
     pub deny: Vec<String>,
     /// Fail the pack if this library does NOT ship; repeatable.

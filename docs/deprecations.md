@@ -30,6 +30,7 @@ archive that `tar --sparse` wrote, are in [the table of all security changes](se
 | 2.8.0 | On Linux 6.10 or later, [`pack go --cgo-confine`](pack-go.md#what-the-kernel-adds) stops more, by the version of the kernel: commands to devices other than `/dev/null`, then signals and Unix sockets to processes outside the build, then UDP. A build now fails if its compiler needs something that your kernel stops. One example is a wrapper with a server on the host | Set `CC` to the compiler itself. Leave `--cgo-confine` out only for code that you trust |
 | 2.8.0 | With only a dynamic tini, [`--init`](configure-image.md#add-an-init) also stages the loader and libraries that the image lacks. So `--max-size`, `--deny` or `--scan-fail-on` can fail | Install `tini-static`, or change the gate |
 | 2.8.0 | With `--sysroot`, `pack` reads a package database [behind an absolute link to a file or directory in the root](security-changes.md#sysroot-package-database). So `--scan-fail-on` also checks the packages of these roots | Update the packages in the root, or [handle the finding](check-image.md#list-the-findings) |
+| 2.8.0 | `--packages image`, and `--packages sbom` with `--sbom` or `--scan`, fail if [the dpkg lookup failed with exit code 1](reference.md#up-to-277-a-dpkg-lookup-that-failed-with-exit-code-1) | Fix what dpkg's message in the error names |
 | 2.7.7 | `--scan-fail-on` fails for an image with a Nix database if `$TMPDIR` [is missing or cannot be written](security-changes.md#a-nix-database-that-does-not-fit-in-tmpdir) | Set `TMPDIR` to a writable directory with more room |
 | 2.7.7 | With `--sysroot`, `pack` finds [the rpm database of more roots](platforms.md#packages-from-the-database-of-the-root), such as a Rocky Linux 9 root on a Fedora or Ubuntu host. So `--scan-fail-on` also checks the packages of these roots | Update the packages in the root, or [handle the finding](check-image.md#list-the-findings) |
 | 2.7.7 | [`--smoke`](check-image.md#smoke-run-the-image) fails in [three more cases](reference.md#up-to-276-a-smoke-run-whose-program-never-started) in which the program never started | Fix what the messages in the error name. If the error cuts them off, run the image yourself |
@@ -88,6 +89,9 @@ To go from 1.x to 2.x, read [Removed in 2.0.0](#removed-in-200) too.
 The main new features, newest first. The [changelog](https://github.com/schubydoo/scratchsmith/blob/main/CHANGELOG.md)
 has all of them.
 
+- **2.8:** `pack github` can check [who signed the file](pack-go.md#check-who-signed-the-file).
+  [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) limits where the package
+  tools can write with `--sysroot`. `unpack` reports [file capabilities](inspect.md#the-unpack-json-report).
 - **2.7:** [`pack github`](pack-go.md#fetch-and-pack-a-github-release-file) packs a file of a GitHub release.
   [`--cgo-confine`](pack-go.md#build-with-cgo) limits what a cgo build can read. The container images are
   also on Docker Hub.
@@ -133,7 +137,7 @@ standard error, and exits with the same code as before. The table says what 3.0 
 | [A library that musl's loader can miss](architecture.md#the-search-rules-of-musls-loader), because it reads the search path in another way | 2.8.0 | Fails if musl's own search finds no copy | What the warning says: an absolute directory in place of `$ORIGIN`, or a shorter path |
 | [A library of another architecture](#library-of-another-architecture) than the program | 2.8.0 | Refused by `pack` and `graph` | A copy for the program's architecture where the warning says |
 | [A `lint` gate that passes only through a symbol that the program defines itself](#lint-gate-own-symbol), with `--fail-on no-canary` or `no-fortify` | 2.8.0 | The gate fails | A build with that protection and without that symbol, or no such gate |
-| [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later |
+| [A `lint` RELRO gate that a static program without glibc or Android's libc passes](#lint-gate-static-relro), such as a musl one, with `--fail-on no-relro` or `partial-relro` | 2.8.0 | The gate fails | No such gate, or a link that is dynamic or with glibc 2.31 or later. For `partial-relro`, also `-z now`, and a static PIE if static |
 | <a id="packages-confine-default"></a>`--sysroot` with no [`--packages-confine`](platforms.md#limit-where-the-package-tools-can-write) (or `packages-confine` key) | Not warned, because `auto` only warns where the limit is not possible | The default becomes `auto`, not `off`. A package tool that is a script can fail under it | `--packages-confine off` to keep the 2.x result, or `auto` to get the 3.0 result now |
 
 Each row links to the text that explains the problem with the input.

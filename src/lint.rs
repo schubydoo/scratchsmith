@@ -400,7 +400,8 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
             "warning: {} passes --fail-on {}, but it is a static program without glibc, such as a \
              musl one, which seldom protects its RELRO range. This is deprecated, and 3.0 will report \
              no RELRO for it, so the gate will fail. Drop the gate, or link the program dynamically, \
-             or statically with glibc 2.31 or later",
+             or statically with glibc 2.31 or later. For partial-relro, also link with -z now, and a \
+             static program as a static PIE",
             crate::display::printable(binary),
             relro.join(" and "),
         ));
