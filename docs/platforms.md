@@ -195,9 +195,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 ### Limit where the package tools can write
 
-With `--packages-confine auto` or `on`, `dpkg-query`, `rpm` and `rpmdb` can write only in their
-[private directory](#packages-from-the-database-of-the-root) and to `/dev/null`. The kernel's Landlock
-holds them to that. It needs Linux 6.7 or later, and some containers refuse it.
+With `--packages-confine auto` or `on`, `dpkg-query`, `rpm` and `rpmdb` get a limit when they read the
+root's database or make the image's package records. They can then create, write or delete files only in
+a [private directory](#packages-from-the-database-of-the-root), and write to `/dev/null`. The kernel's
+Landlock holds them to that. It needs Linux 6.7 or later, and some containers refuse it.
 
 | Value | What it does |
 |---|---|
@@ -205,11 +206,15 @@ holds them to that. It needs Linux 6.7 or later, and some containers refuse it.
 | `auto` | The limit where it is possible. Elsewhere, `pack` warns with the reason and goes on without it |
 | `on` | The limit, or exit `1` before the lookup if it is not possible |
 
-- Both values need a `--sysroot` other than `/`. Without one, they exit `2`. With `--packages none`, or
+- `auto` and `on` need a `--sysroot` other than `/`. Without one, they exit `2`. With `--packages none`, or
   if nothing reads the packages, no tool runs, so they do nothing.
 - The packages in the report, the SBOM and the image stay the same.
-- The tools can still read every file that you can. Their `TMPDIR` is the private directory, and they
-  cannot connect over plain TCP.
+- Their `TMPDIR` is the private directory, and they cannot connect over plain TCP.
+- **What it does not stop.** The tools can still read every file that you can, change a file's metadata,
+  such as its permissions, and use Unix sockets, such as Docker's. The other gaps of
+  [`--cgo-confine`](pack-go.md#build-with-cgo) apply too.
+- If a tool cannot start under the limit after all, the lookup fails. It never runs without the limit.
+  As without the option, a failed lookup fails the pack only if you asked for `sbom` or `image`.
 - The limit is not possible if `LD_PRELOAD` is set, as under `fakeroot` or `faketime`, because that library
   can need more.
 - If your `rpm` or `dpkg-query` is a script, it can fail under the limit, for example if it uses `sudo`,

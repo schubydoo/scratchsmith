@@ -157,8 +157,8 @@ fn rules(read: &[&Path], write: &[&Path]) -> Result<OwnedFd> {
     Ok(ruleset)
 }
 
-// Put this thread, the only one of a child before its exec, under `ruleset`. The exec closes the
-// open files from `first` on.
+// Put this thread under `ruleset`: the only one of a child before its exec, or that of `probe`. An
+// exec then closes the open files from `first` on.
 fn restrict(ruleset: &OwnedFd, first: libc::c_uint) -> std::io::Result<()> {
     // SAFETY: three system calls with integer arguments only.
     unsafe {
