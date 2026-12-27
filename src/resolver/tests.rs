@@ -2421,10 +2421,19 @@ fn a_cached_copy_is_found_and_read_in_the_root() {
     // The search finds it there too, by name and by path.
     let lib = Some(root.join("d/libfoo.so.1"));
     assert_eq!(
-        find_lib("libfoo.so.1", &[root.join("d")], &root, &root),
+        find_lib(
+            "libfoo.so.1",
+            &[root.join("d")],
+            &root,
+            &root,
+            &RefCell::default()
+        ),
         lib
     );
-    assert_eq!(find_lib("/d/libfoo.so.1", &[], &root, &root), lib);
+    assert_eq!(
+        find_lib("/d/libfoo.so.1", &[], &root, &root, &RefCell::default()),
+        lib
+    );
 }
 
 // TASK-563. `$LIB`'s value comes from the libc that fits, read through the root.
@@ -2806,6 +2815,191 @@ fn a_short_search_path_is_listed_early() {
     }
 }
 
+// The look-up in the real directory of an entry answers as one by the path as written does. Many names that
+// are not there need few look-ups by that path.
+#[test]
+fn a_directory_behind_links_is_searched_as_its_path_says() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (lib, other, exe) = (
+        base.join("far/lib/libx.so"),
+        base.join("real/liby.so"),
+        base.join("exe"),
+    );
+    // `k/lib` is where the entry leads if `..` does not follow the links before it.
+    for file in [&lib, &other, &exe, &base.join("k/lib/libno.so")] {
+        touch(file);
+    }
+    std::fs::create_dir(base.join("far/deep")).unwrap();
+    for i in 0..39 {
+        symlink(format!("s{}", i + 1), base.join(format!("k/s{i}"))).unwrap();
+    }
+    symlink("../far/deep", base.join("k/s39")).unwrap();
+    // One link more than a path can have.
+    symlink("libx.so", base.join("far/lib/libl.so")).unwrap();
+    // Both lead to nothing on the host, and to `other` in the root.
+    std::fs::create_dir(base.join("other")).unwrap();
+    symlink("/other", base.join("abs")).unwrap();
+    symlink("/real/liby.so", base.join("other/liby.so")).unwrap();
+    for (root, prefix) in [(Path::new("/"), base.to_str().unwrap()), (&base, "")] {
+        let dir = format!("{prefix}/k/s0/../lib");
+        let search = format!("{dir}:{prefix}/abs");
+        let by_path = |name: &str| format!("{dir}/{name}");
+        // Each is missing, so that the test needs none of the host.
+        for loader in BOTH_LOADERS.map(|loader| format!("/no{loader}")) {
+            let run = |needed: &[&str], search: &str| {
+                let mut infos: HashMap<_, _> = [&lib, &other]
+                    .map(|lib| (lib.clone(), elf(&[], &[], &[], None)))
+                    .into();
+                infos.insert(exe.clone(), elf(needed, &[], &[search], Some(&loader)));
+                LOOKUPS.set(0);
+                let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos });
+                (LOOKUPS.get(), res.unwrap())
+            };
+            let names = ["libno.so", "libl.so", "liby.so", "libx.so"];
+            let paths = names.map(by_path);
+            let in_abs = prefix.is_empty();
+            for (needed, finds_y) in [(names, in_abs), (paths.each_ref().map(|p| &**p), false)] {
+                let (_, res) = run(&needed, &search);
+                let found: Vec<_> = res.libs.iter().map(|lib| &lib.path).collect();
+                let expected = if finds_y {
+                    vec![&other, &lib]
+                } else {
+                    vec![&lib]
+                };
+                assert_eq!(found, expected, "{loader} {prefix} {needed:?}");
+                for (i, name) in needed.iter().enumerate() {
+                    let missing = i < 2 || (i == 2 && !finds_y);
+                    let told = res.missing.iter().any(|m| m == name);
+                    assert_eq!(told, missing, "{loader} {prefix} {name}");
+                }
+            }
+
+            let many: Vec<String> = (0..50).map(|i| format!("libm{i}.so")).collect();
+            let needed: Vec<&str> = many.iter().map(String::as_str).collect();
+            let more = run(&needed, &search).0 - run(&needed, "/no").0;
+            assert!(more < 20, "{loader} {prefix}: {more}");
+            let many: Vec<String> = many.iter().map(|name| by_path(name)).collect();
+            let needed: Vec<&str> = many.iter().map(String::as_str).collect();
+            let (all, _) = run(&needed, "/no");
+            assert!(all < 20, "{loader} {prefix}: {all}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_with_many_entries_is_walked_once() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let (first, last) = (base.join("real/d20/libx.so"), base.join("real/d30/liby.so"));
+    let (linked, exe) = (base.join("else/libown.so"), base.join("exe"));
+    for file in [&first, &last, &linked, &exe, &base.join("real/file")] {
+        touch(file);
+    }
+    for i in 0..40 {
+        std::fs::create_dir_all(base.join(format!("real/d{i}"))).unwrap();
+    }
+    symlink("../else", base.join("real/link")).unwrap();
+    symlink("real", base.join("to")).unwrap();
+    for (root, prefix) in [(Path::new("/"), base.to_str().unwrap()), (&base, "")] {
+        // `gone` holds nothing, and `d25` twice is one directory.
+        let names = (0..40).map(|i| format!("to/d{i}"));
+        let others = ["to/file", "to/link", "to/d25"].map(str::to_owned);
+        let gone = (0..40).map(|i| format!("gone/d{i}"));
+        let entries: Vec<_> = names.chain(others).chain(gone).collect();
+        let entries = entries.iter().map(|entry| format!("{prefix}/{entry}"));
+        let search = entries.collect::<Vec<_>>().join(":");
+        for loader in BOTH_LOADERS.map(|loader| format!("/no{loader}")) {
+            let run = |search: &str| {
+                let libs =
+                    [&first, &last, &linked].map(|lib| (lib.clone(), elf(&[], &[], &[], None)));
+                let mut infos = HashMap::from(libs);
+                let needed = ["libx.so", "libno.so", "liby.so", "libown.so"];
+                infos.insert(exe.clone(), elf(&needed, &[], &[search], Some(&loader)));
+                LOOKUPS.set(0);
+                let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos });
+                (LOOKUPS.get(), res.unwrap())
+            };
+            let (all, res) = run(&search);
+            let mut found: Vec<_> = res.libs.iter().map(|lib| &lib.path).collect();
+            found.sort();
+            assert_eq!(found, [&linked, &first, &last], "{loader} {prefix}");
+            assert!(res.missing.iter().any(|name| name == "libno.so"));
+            assert!(all < 55, "{loader} {prefix}: {all}");
+        }
+    }
+    // Only a look-up by the path as written tells what a folder that cannot be searched holds.
+    let shut = base.join("shut");
+    std::fs::create_dir_all(shut.join("d")).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut folders = Folders::default();
+    let told = (0..20).map(|_| folders.dir(Path::new("/"), &shut.join("d")));
+    let told: Vec<_> = told.collect();
+    let is_root = shut.join("d").exists();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(is_root || told.iter().all(|at| matches!(at, RealDir::Unsure)));
+}
+
+#[test]
+fn a_default_directory_behind_links_is_searched_as_its_path_says() {
+    use std::os::unix::fs::symlink;
+    for (links, found) in [(38, true), (40, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (lib, exe) = (base.join("far/libx.so"), base.join("exe"));
+        for file in [&lib, &exe] {
+            touch(file);
+        }
+        for i in 0..links {
+            symlink(format!("s{}", i + 1), base.join(format!("s{i}"))).unwrap();
+        }
+        symlink("far", base.join(format!("s{links}"))).unwrap();
+        symlink("s0", base.join("lib")).unwrap();
+        let run = |needed: &[&str]| {
+            let mut infos = HashMap::from([(lib.clone(), elf(&[], &[], &[], None))]);
+            infos.insert(
+                exe.clone(),
+                elf(needed, &[], &[], Some("/no/ld-linux-x86-64.so.2")),
+            );
+            LOOKUPS.set(0);
+            let res = resolve_with(&exe, &Sysroot::new(&base), &[], &MapSource { infos });
+            (LOOKUPS.get(), res.unwrap())
+        };
+        let res = run(&["libx.so"]).1;
+        assert_eq!(!res.libs.is_empty(), found, "{links}: {:?}", res.missing);
+        let many: Vec<String> = (0..50).map(|i| format!("libm{i}.so")).collect();
+        let needed: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (all, res) = run(&needed);
+        assert!(needed
+            .iter()
+            .all(|name| res.missing.iter().any(|m| m == name)));
+        assert!(all < 40, "{links}: {all}");
+    }
+}
+
+// The text of a link in `/proc` can name another directory than the link leads to.
+#[test]
+fn a_link_whose_text_is_not_its_target_gives_no_real_directory() {
+    use std::os::fd::AsRawFd;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let host = Path::new("/");
+    let real = |dir: &Path| walk_real(host, dir, &mut Way::default(), &mut 0);
+    std::fs::create_dir(base.join("a")).unwrap();
+    let held = std::fs::File::open(base.join("a")).unwrap();
+    let at = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    optional!(
+        real(&at),
+        "statx tells no mount ID here, or /proc is not mounted"
+    );
+    std::fs::remove_dir(base.join("a")).unwrap();
+    std::fs::create_dir(base.join("a (deleted)")).unwrap();
+    assert!(at.is_dir());
+    assert_eq!(real(&at), None);
+}
+
 #[test]
 fn a_missing_name_with_a_slash_is_looked_up_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2826,9 +3020,29 @@ fn a_missing_name_with_a_slash_is_looked_up_once() {
     let (before, _) = run(&[]);
     let names = ["/no/b.so", "/no/a.so", "/no/b.so"];
     let (after, missing) = run(&names);
-    assert_eq!(after - before, names.len());
+    // One for the first name and one for the folder, which does not exist and answers for the others.
+    assert_eq!(after - before, 2);
     // Each name once, in the order of the walk.
     assert_eq!(missing, names[..2]);
+}
+
+// Two texts of one folder are equal as a `Path`, but the kernel takes no text over PATH_MAX. So the long
+// one must not say that the folder is missing.
+#[test]
+fn a_folder_with_too_long_a_text_is_not_a_missing_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let (exe, lib) = (dir.join("exe"), dir.join("d/libx.so"));
+    touch(&exe);
+    touch(&lib);
+    let long = format!("$ORIGIN{}/d/b.so", "/.".repeat(PATH_MAX / 2));
+    let names = ["$ORIGIN/d/a.so", &long, "$ORIGIN/d/libx.so"];
+    let infos = HashMap::from([
+        (exe.clone(), elf(&names, &[], &[], None)),
+        (lib, elf(&[], &[], &[], None)),
+    ]);
+    let res = resolve_with(&exe, &Sysroot::new("/"), &[], &MapSource { infos }).unwrap();
+    assert_eq!(res.missing, names[..2]);
 }
 
 // A directory after the one with the library can be on a mount that does not answer. So a search looks
@@ -2843,7 +3057,7 @@ fn a_search_looks_no_further_than_the_directory_with_the_library() {
         touch(file);
     }
     let search = (0..100).fold("$ORIGIN/a:$ORIGIN/b".to_owned(), |list, i| {
-        list + &format!(":$ORIGIN/no/{i}")
+        list + &format!(":$ORIGIN/no{i}/x")
     });
     let run = |needed: &[&str], search: &str, runpath: bool| {
         let lists = [search];
@@ -5504,6 +5718,41 @@ fn a_library_found_only_as_a_glibc_hwcaps_copy_is_missing_with_a_hint() {
     assert_eq!(res.hints, [want]);
 }
 
+// ld.so stops at the directory that it loads the library from. A copy in a later one is never read, also if
+// the directory with the library has no `glibc-hwcaps` and is behind a link.
+#[test]
+fn a_glibc_hwcaps_copy_in_a_later_directory_gets_no_note() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let exe = root.join("exe");
+    let shipped = root.join("usr/lib64/libfoo.so.1");
+    let copy = root.join("usr/lib/glibc-hwcaps/x86-64-v3/libfoo.so.1");
+    for f in [&exe, &shipped, &copy] {
+        touch(f);
+    }
+    for (link, to) in [
+        ("lib64", "usr/lib64"),
+        ("lib", "usr/lib"),
+        ("own", "usr/lib64"),
+    ] {
+        symlink(to, root.join(link)).unwrap();
+    }
+    let nothing = || elf(&[], &[], &[], None);
+    // By a default directory, and by an own entry.
+    for runpaths in [&[][..], &["/own:/lib"]] {
+        let infos = HashMap::from([
+            (exe.clone(), elf(&["libfoo.so.1"], &[], runpaths, None)),
+            (shipped.clone(), nothing()),
+            (copy.clone(), nothing()),
+        ]);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        let found: Vec<_> = res.libs.iter().map(|lib| &lib.path).collect();
+        assert_eq!(found, [&shipped], "{runpaths:?}");
+        assert!(res.notes.is_empty(), "{:?}", res.notes);
+    }
+}
+
 #[test]
 fn a_glibc_hwcaps_copy_that_is_the_shipped_file_or_another_arch_gets_no_note() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7742,7 +7991,8 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
             "libx.so.1",
             std::slice::from_ref(&libdir),
             Path::new("/"),
-            Path::new("/")
+            Path::new("/"),
+            &RefCell::default()
         ),
         Some(lib.clone())
     );
@@ -7752,18 +8002,31 @@ fn find_lib_resolves_slash_sonames_and_search_dirs() {
             "libmissing.so",
             std::slice::from_ref(&libdir),
             Path::new("/"),
-            Path::new("/")
+            Path::new("/"),
+            &RefCell::default()
         ),
         None
     );
     // A slash-soname with an absolute path is rerooted (root "/" → unchanged).
     assert_eq!(
-        find_lib(lib.to_str().unwrap(), &[], Path::new("/"), Path::new("/")),
+        find_lib(
+            lib.to_str().unwrap(),
+            &[],
+            Path::new("/"),
+            Path::new("/"),
+            &RefCell::default()
+        ),
         Some(lib.clone())
     );
     // A slash-soname with a relative path resolves against origin_dir.
     assert_eq!(
-        find_lib("./libx.so.1", &[], &libdir, Path::new("/")),
+        find_lib(
+            "./libx.so.1",
+            &[],
+            &libdir,
+            Path::new("/"),
+            &RefCell::default()
+        ),
         Some(libdir.join("./libx.so.1"))
     );
 }
