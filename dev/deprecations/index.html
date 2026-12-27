@@ -913,6 +913,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A RELRO gate and a static musl program: it passes without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1467,6 +1478,17 @@
     <span class="md-ellipsis">
       
         A lint gate and a symbol of the program itself: the gate can pass without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A RELRO gate and a static musl program: it passes without the protection
       
     </span>
   </a>
@@ -2059,6 +2081,12 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>A build with that protection and without that symbol, or no such gate</td>
 </tr>
 <tr>
+<td><a href="#lint-gate-static-relro">A <code>lint</code> RELRO gate that a static program without glibc or Android's libc passes</a>, such as a musl one, with <code>--fail-on no-relro</code> or <code>partial-relro</code></td>
+<td>2.8.0</td>
+<td>The gate fails</td>
+<td>No such gate, or a link that is dynamic or with glibc 2.31 or later</td>
+</tr>
+<tr>
 <td><a id="packages-confine-default"></a><code>--sysroot</code> with no <a href="../platforms/#limit-where-the-package-tools-can-write"><code>--packages-confine</code></a> (or <code>packages-confine</code> key)</td>
 <td>Not warned, because <code>auto</code> only warns where the limit is not possible</td>
 <td>The default becomes <code>auto</code>, not <code>off</code>. A package tool that is a script can fail under it</td>
@@ -2271,6 +2299,14 @@ such a name, for example <code>my_own_chk</code>, does not show that the compile
 libc has a function of that name, the program also calls its own one instead. So rename or remove it,
 and build with <code>-fstack-protector-strong</code>, or with <code>-O2 -D_FORTIFY_SOURCE=2</code>. On musl, drop <code>no-fortify</code>, which cannot be
 checked there.</p>
+</details>
+<details id="lint-gate-static-relro">
+<summary>
+<h3 id="a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection">A RELRO gate and a static musl program: it passes without the protection<a class="headerlink" href="#a-relro-gate-and-a-static-musl-program-it-passes-without-the-protection" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The loader makes the RELRO range read-only. A static program has none, and musl's start code does not do it.
+In 3.0, <code>hardening.relro</code> in the JSON report becomes <code>"none"</code>. A static glibc program passes
+<code>partial-relro</code> only as a static PIE: link it with <code>-static-pie -Wl,-z,relro,-z,now</code>.</p>
 </details>
 <p><a id="tolerances-ending-in-20"></a></p>
 <h2 id="tolerances">Tolerances<a class="headerlink" href="#tolerances" title="Permanent link">&para;</a></h2>

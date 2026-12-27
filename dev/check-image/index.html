@@ -1498,6 +1498,10 @@ added file, see <a href="#links-in-the-sbom-and-the-scan">Links in the SBOM and 
 RELRO, use <code>--fail-on partial-relro</code>.</p>
 <p>A Go program built with <code>CGO_ENABLED=0 go build</code> is not PIE and has no RELRO, so it fails <code>no-pie</code> and
 <code>no-relro</code>. For it, use only <code>--fail-on no-nx</code>.</p>
+<p>A static musl program, such as a default Rust musl build, has no working RELRO, whatever the linker flags are.
+Use only <code>no-nx</code>, and <code>no-pie</code> for a static PIE: the RELRO gates
+<a href="../deprecations/#lint-gate-static-relro">will fail in 3.0</a>. For RELRO, link dynamically, or statically with
+glibc 2.31 or later.</p>
 <ul>
 <li><strong>A failed gate exits <code>1</code>.</strong> The gates of <code>pack</code>, except <code>--smoke</code>, run before the delivery. So a pack
   that fails one of them loads, writes and pushes no image. <code>--smoke</code> runs after the load, so the image
@@ -1568,7 +1572,8 @@ scratchsmith step. For the gates alone, leave out the <code>args</code> line:</p
 <a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a><span class="w">    </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--push ghcr.io/you/app:${{ github.ref_name }} --sign</span>
 </code></pre></div>
 <ul>
-<li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>.</li>
+<li>For a Go program built with <code>CGO_ENABLED=0</code>, use only <code>--fail-on no-nx</code>. For a static musl program, leave
+  out <code>--fail-on no-relro</code>.</li>
 <li>The action has no input for <code>lint</code> and does not put scratchsmith on the <code>PATH</code>, so the job installs it for
   that step.</li>
 <li>The shell commands of these steps were tested on their own. The whole workflow was not run.</li>
@@ -2138,14 +2143,16 @@ another architecture runs under an emulator, as
 ends in <code>_chk</code> counts, and a static binary reads <code>false</code>. A gate that passes only through a symbol that the
 binary defines itself is <a href="../deprecations/#lint-gate-own-symbol">deprecated</a>.</p>
 <p><code>lint</code> judges RELRO for pages of 4 KiB, so a kernel with larger pages can protect less. It also reports
-RELRO for a static musl program, where nothing applies it.</p>
+RELRO that nothing applies, for static glibc before 2.31, and
+<a href="../deprecations/#lint-gate-static-relro">until 3.0</a> for a static musl program.</p>
 <p><code>lint</code> refuses a binary that <a href="../security-changes/#an-elf-that-the-loader-can-read-in-another-way">the loader can read in another
 way</a>: it prints no report and exits <code>1</code>.</p>
 <p>musl's <code>fortify-headers</code> check in inline code and leave no <code>*_chk</code> symbol, so for a musl binary the
 text report shows <code>Fortify: unknown (musl's fortify-headers leave no symbol)</code>, <code>fortify</code> is <code>false</code> without such a symbol, and <code>fortify_detectable</code> is <code>false</code>. <code>--fail-on no-fortify</code> cannot
 be checked there, so it fails a musl binary that has no <code>*_chk</code> symbol: <code>lint</code> warns on standard error
 that the gate cannot be checked, prints the report and exits <code>1</code>. A <code>*_chk</code> symbol of the program itself
-still passes the gate, which is <a href="../deprecations/#lint-gate-own-symbol">deprecated</a>. The other gates work for musl as for glibc.</p>
+still passes the gate, which is <a href="../deprecations/#lint-gate-own-symbol">deprecated</a>. The
+other gates work for a dynamic musl binary as for glibc.</p>
 <h2 id="gate-on-libraries">Gate on libraries<a class="headerlink" href="#gate-on-libraries" title="Permanent link">&para;</a></h2>
 <p>To enforce a library policy in CI, fail the pack on a forbidden library or a missing required
 one:</p>
