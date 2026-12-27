@@ -84,15 +84,16 @@ carries a character that breaks a line.
   copies files with fixed names, and those of a listing that `dpkg_reads` picks. Each one is opened
   by the walk that `walk_in_root` covers. What is left is the kind of each entry (a link, a FIFO, a
   folder, no permission) and the size limit, and the unit tests there hold a case for each.
-- `registry::token_realm`: the rule that a login goes only to an `https` realm, or to a loopback one
-  for a local registry. `bearer_realm` covers the read of the realm, and the `url` crate parses it.
-  The rule is one match on the scheme and the host, so a target can only repeat it. The unit test
-  `the_token_realm_must_be_https_except_on_loopback_for_a_local_registry` holds the cases.
-- `registry::redirected` and `follow`: a redirect to another origin drops the login. The only input
-  is the status and the `Location`, which the `url` crate parses. `redirected` then compares the two
-  origins, and a unit test in `src/registry/tests.rs` holds the cases with another scheme, host or
-  port. `follow` needs a server that answers. A unit test runs it against two mock servers, with a
-  way back to the first one.
+- `registry::session::token_realm`: the rule that a login goes only to an `https` realm, or to a
+  loopback one for a local registry. `bearer_realm` covers the read of the realm, and the `url`
+  crate parses it. The rule is one match on the scheme and the host, so a target can only repeat it.
+  The unit test `the_token_realm_must_be_https_except_on_loopback_for_a_local_registry` holds the
+  cases.
+- `registry::session::redirected` and `follow`: a redirect to another origin drops the login. The
+  only input is the status and the `Location`, which the `url` crate parses. `redirected` then
+  compares the two origins, and a unit test in `src/registry/session/tests.rs` holds the cases with
+  another scheme, host or port. `follow` needs a server that answers. A unit test runs it against
+  two mock servers, with a way back to the first one.
 - `Openers::resolve_musl` in `src/pack/add_binary.rs`: `--sysroot` refuses a musl binary, so a target
   would need a musl loader on the host. `resolve_graph` covers the walk of an added musl library. For the
   same reason, no target reaches the musl half of the check in `src/pack/unfound.rs` for a second copy of
