@@ -1,6 +1,7 @@
 //! Daemonless registry push via oci-client (blobs before manifest), the image index, and the lookup
-//! of an image's digest. The login and the transport are in `src/registry/session.rs`.
+//! of an image's digest. The pull of an image is in `src/registry/pull.rs`, the login and the transport are in `src/registry/session.rs`.
 
+mod pull;
 mod session;
 
 pub(crate) use self::session::explicit_trust_store;

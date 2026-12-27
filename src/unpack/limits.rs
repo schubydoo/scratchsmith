@@ -13,21 +13,21 @@ pub(super) const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 // The most one archive entry may hold. A gzip layer can be a little larger than the layer it
 // decompresses to (stored deflate blocks add 5 bytes per 64 KiB), so leave 2 MiB of room. It
 // also bounds the spool copy of an uncompressed layer.
-pub(super) const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
+pub(crate) const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
 
 // The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`
 // reads each whole into memory. The distribution registry refuses a manifest or index over 4 MiB,
 // and a config is far smaller.
-pub(super) const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 // The most all of an image's layers may hold together once decompressed. Each layer stops at
 // MAX_LAYER_BYTES, but a manifest can list one small gzip bomb many times, and each listing
 // inflates again and is written to the target.
-pub(super) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 // The most layers one image manifest may list. Overlay mounts stop near 500 layers, so no
 // runtime runs an image with more.
-pub(super) const MAX_LAYERS: usize = 500;
+pub(crate) const MAX_LAYERS: usize = 500;
 
 // The longest path an entry may have, and the longest path in the image a walk may resolve
 // it to through symlinks. No image holds a path near this, and each record `unpack` keeps

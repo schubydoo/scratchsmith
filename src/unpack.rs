@@ -30,17 +30,21 @@ use self::configs::Configs;
 pub(crate) use self::headers::is_sparse_member;
 use self::headers::Capability;
 use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
+pub(crate) use self::json::{checked_json, Doc};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
-pub(crate) use self::limits::escape_tar_err;
-use self::limits::{gib, shown, Budget, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
+pub(crate) use self::limits::{
+    escape_tar_err, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_LAYERS, MAX_TOTAL_BYTES,
+};
+use self::limits::{gib, shown, Budget, Source, SHOWN_MAX};
 use self::tar_guard::TarGuard;
 pub(crate) use self::walk::remove_deep;
 use crate::display::printable;
 use crate::platform::Platform;
 use crate::report::{FileCapabilities, PrivilegedPath, UnpackReport};
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Extract the OCI archive at `archive` into `dest`, applying every layer in order.
 ///
@@ -63,6 +67,13 @@ pub fn run_for(archive: &Path, dest: &Path, platform: Option<&Platform>) -> Resu
     run_within(archive, dest, platform, MAX_TOTAL_BYTES)
 }
 
+/// As [`run`], for a tree that scratchsmith reads and then removes: a directory whose mode shuts out
+/// its owner, as `/usr/bin` with 0555 in Fedora, stays open to them. A user who is not root could
+/// not remove what it holds.
+pub(crate) fn run_open_to_owner(archive: &Path, dest: &Path) -> Result<UnpackReport> {
+    apply_image(archive, dest, None, MAX_TOTAL_BYTES).map(|(report, ..)| report)
+}
+
 // As `run_for`, with `total` as the most all layers may hold once decompressed, so a test can
 // reach the limit without 16 GiB of layers.
 fn run_within(
@@ -71,6 +82,19 @@ fn run_within(
     platform: Option<&Platform>,
     total: u64,
 ) -> Result<UnpackReport> {
+    let (report, dest, modes) = apply_image(archive, dest, platform, total)?;
+    restore_dir_modes(&dest, &modes)?;
+    Ok(report)
+}
+
+// Extract the image. Returns also what `restore_dir_modes` still has to do: the canonical target, and
+// the directory modes that shut out the owner.
+fn apply_image(
+    archive: &Path,
+    dest: &Path,
+    platform: Option<&Platform>,
+    total: u64,
+) -> Result<(UnpackReport, PathBuf, BTreeMap<PathBuf, u32>)> {
     // A missing archive is named as such, not as a spool file a read-only directory refused.
     std::fs::metadata(archive).with_context(|| format!("opening {}", printable(archive)))?;
     let (first, spool) = spool_for(dest)?;
@@ -143,7 +167,6 @@ fn run_within(
     settle_links(&dest_canon, &mut applied)?;
     // Before `restore_dir_modes`, which can close a directory to this look at the tree.
     selected.warnings.extend(applied.warnings(&dest_canon)?);
-    restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
     let file_capabilities_complete = applied.capabilities_complete();
     let mut stripped_setid = Vec::with_capacity(applied.setid.len());
@@ -170,7 +193,7 @@ fn run_within(
         }),
         Capability::Unreadable => None,
     });
-    Ok(UnpackReport {
+    let report = UnpackReport {
         source: archive.display().to_string(),
         dir: dest.display().to_string(),
         layers: layers.len(),
@@ -180,7 +203,8 @@ fn run_within(
         file_capabilities: file_capabilities.collect(),
         file_capabilities_complete,
         warnings: selected.warnings,
-    })
+    };
+    Ok((report, dest_canon, applied.dir_modes))
 }
 
 // The diff IDs in the config of the image that `manifest` describes, one for each of its `layers`:
