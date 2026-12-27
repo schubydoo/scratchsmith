@@ -5,6 +5,154 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.7.7 (2026-12-26)
+
+### Fixes
+
+#### GitHub Actions: a warning when the output filter cannot start ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+If the filter for workflow commands could not start, for example with too few file descriptors, scratchsmith went on without it and said nothing. Now it prints a warning. The exit code does not change.
+
+#### GitHub Actions: a long string no longer breaks a JSON report ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+Under GitHub Actions, a report with a line longer than 64 KiB got a line break there, so the JSON did not parse and the run still exited `0`. Now the report stays whole.
+
+#### GitHub Actions: a signal no longer cuts the last output ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+When a signal to scratchsmith, such as a SIGTERM, ended the run, the last output of a hook or a build could be lost. Now scratchsmith waits up to 2 seconds for it to be written.
+
+#### Pack an `--add-binary` library that needs another one only by its soname ([#1240](https://github.com/schubydoo/scratchsmith/pull/1240))
+
+If an added library needs another added one that no search finds, `pack` failed with `unresolved dependencies`. But a glibc program can often use both if it opens the needed one first. If `pack` finds such an order, the pack now works, and a warning names the library to open first. A musl image still fails, because musl does not look at the soname.
+
+#### Name the path that blocks an `--add-binary` library ([#1240](https://github.com/schubydoo/scratchsmith/pull/1240))
+
+A library that an added one loads can need it back from a path where the image cannot have a link, because another added file or link is in the way. For a musl program, and for a library that is needed by its path, `pack` said nothing. In another case it named the wrong path as the place of the library. Now a warning names the blocked path. Also, if several programs open an added library and get another copy of what it needs, there is now one warning in place of one for each program.
+
+#### Warn about a second copy of an `--add-binary` library ([#1240](https://github.com/schubydoo/scratchsmith/pull/1240))
+
+If you add a library through a linked directory, such as `/lib` on a host where that leads to `/usr/lib`, the image can hold it twice. A program can then load both copies, although the host has one file. `pack` now warns if it sees that a program in the image can do that, and names the `DST` that gives one copy.
+
+#### Build with `CC=clang` and `--cgo-confine` on Fedora and Alpine ([#1235](https://github.com/schubydoo/scratchsmith/pull/1235))
+
+There, clang reads its settings from `/etc/clang` or a versioned folder such as `/etc/clang23`, and fails if it cannot. Through 2.7.6, `pack go --cgo --cgo-confine` did not let it, so each such build failed. Now the confined build can also read these folders.
+
+#### Warn about a dpkg package that `pack` leaves out ([#1235](https://github.com/schubydoo/scratchsmith/pull/1235))
+
+The package that owns a file can have no architecture in the dpkg database, or a name with an unusual character such as `_`. Through 2.7.6, `pack` left it out of the report, the SBOM and the scan with no word about it. Now `pack` prints a warning, and the exit code stays the same.
+
+#### `graph` prints the notes about the library search that `pack` prints ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+`pack` prints a note if it finds a library through a search path entry that the loader does not search, or if some CPUs load another copy of a library. Through 2.7.6, `graph` printed none of these. Now it prints them on standard error. Its report, also with `--format json`, is as before.
+
+#### Name `TUF_MIRROR` or `TUF_ROOT` when the install cannot check the signature ([#1230](https://github.com/schubydoo/scratchsmith/pull/1230))
+
+cosign gets Sigstore's trust roots through these variables. If one of them does not work or serves another Sigstore, `install.sh` and the GitHub Action refuse a good release. Through 2.7.6, `install.sh` then said only that the binary is possibly tampered with. Now both name the variable that is set. The check is as strict as before.
+
+#### Know each name under which `ldconfig` caches a library ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+The image can load a library from a directory whose name holds `:`, or through some other search path entries, only from its `ld.so.cache`. Through 2.7.6, `pack` did not know that `ldconfig` also caches a link such as `libfoo.so` to `libfoo.so.1`. So it failed with `unresolved dependencies`, or a note said wrongly that the image cannot find the library. The note about a search path entry that `ld.so` does not search now also knows the names that `ldconfig` skips, such as `libfoo.so.dpkg-new`.
+
+#### Find each library of a musl program in a directory that ignores case ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+After 10,000 lookups in one search path, the walk for a musl program compared a needed name with the names in each directory byte for byte. Through 2.7.6, it could then miss a library in a directory that ignores case, such as a macOS folder mounted in a container, and take another copy with no message. Now it looks up each name in such a directory, and on every file system except ext2 to ext4, XFS, Btrfs and tmpfs. A program with a very long search path can take some seconds longer there, such as on the overlay of a container.
+
+#### Warn if the path of a musl program is too long for its search path ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+musl's loader ignores the whole search path of a program if that path holds `$ORIGIN` and the program's own path is longer than 511 bytes. So the packed program can fail to start. Through 2.7.6, `pack` and `graph` said nothing. Now they warn, and the exit code stays the same.
+
+#### Name the memory limit of a package tool only if it was set ([#1235](https://github.com/schubydoo/scratchsmith/pull/1235))
+
+With `--sysroot`, `pack` limits the memory of `rpm`, `rpmdb` and `dpkg-query`. If one failed, the error always named that limit, also when the system had refused it or your own limit was lower. Now the error names the limit only if the tool had it.
+
+#### `pack` warns about a damaged RPM database, kernel module or GGUF file ([#1237](https://github.com/schubydoo/scratchsmith/pull/1237))
+
+syft and grype leave out what is in such a file when they cannot read it, and exit `0`. When they report it in their log, the report of `pack` now has a warning, as for a damaged archive. The exit code does not change.
+
+#### A process that cosign leaves running no longer holds up `pack` and `verify` ([#1237](https://github.com/schubydoo/scratchsmith/pull/1237))
+
+If cosign started a process that kept its output open, such as a browser for the login, `pack --sign` and `verify` waited until that process ended. Now they go on at most about 2 seconds after each cosign run.
+
+#### Fail `--smoke` when the program never started ([#1234](https://github.com/schubydoo/scratchsmith/pull/1234))
+
+`pack --smoke` exited `0` in three cases in which the program never started, and now exits `1`: docker or podman says that the container never started (exit code 125 still only warns, but no longer prints `smoke-run ok`), the kernel refuses the entrypoint with `exec format error`, or glibc's loader refuses a library version and then prints more than 64 KiB. If the engine gives no clear answer, for example because its daemon stopped, or has not started the container after 15 seconds, `--smoke` now warns, does not print `smoke-run ok`, and still exits `0`.
+
+#### Test the image of this pack with `--smoke` ([#1234](https://github.com/schubydoo/scratchsmith/pull/1234))
+
+Two packs at the same time of programs with the same file name could test each other's image with `--smoke`. The smoke run now uses a second, random image name, and removes it afterwards. It also passes `--pull=never`, so an engine that knows this option asks no registry about the image.
+
+#### Pass `--smoke` for a program with a weak version and much output ([#1234](https://github.com/schubydoo/scratchsmith/pull/1234))
+
+`pack --smoke` failed for a program that started, if glibc's loader named a missing `weak version` and the program printed much on standard error. About 22 KB was enough if the text was not UTF-8. Such a run now passes.
+
+#### Skip a search path entry that leads through a file under `--sysroot` ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+An RPATH or RUNPATH entry such as `/lib/libfoo.so.1/..` goes on with `..` from a file, and `ld.so` cannot open it. Through 2.7.6, `pack --sysroot` and `graph --sysroot` read it as the folder of the file, so the image could get another library than `ld.so` takes. Now they skip such an entry of a glibc program. If the program's libraries cannot all be found without the entry, they still search it, with a warning. Checks such as `--deny`, `--require`, `--max-size` and `--scan-fail-on` now judge the copy that `ld.so` takes, so a pack that exited `0` can now exit `1`. `pack` also exits `1` if that copy has a soname with a `..` part.
+
+#### The `--sysroot` message about a file outside the root names a way that works ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+If a library in the root leads to a file outside it, the message said to add the directory to the `RUNPATH` of the program. An absolute path there is read under the root, so it did not help. Now the message says to add it as a path from `$ORIGIN`.
+
+#### Show the search that counts in `--verbose` with `--sysroot` ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+If a library in the root needs a file outside it, scratchsmith can search more than once. Through 2.7.6, `--verbose` showed the first search, which could name another file than the result. Now it shows the one that the result comes from. An error no longer starts with a warning about a file outside the root that has nothing to do with it.
+
+#### Name the packages of a `--sysroot` root whose rpm database is at another path ([#1235](https://github.com/schubydoo/scratchsmith/pull/1235))
+
+Distributions keep the rpm database at different paths. Through 2.7.6, `pack` looked under the root only at the path that this host's `rpm` uses, so the report gave `null` for a Rocky Linux 9 root on a Fedora host, and for any rpm root on Ubuntu 24.04. The SBOM and the scan did not see the packages either. Now the report, the SBOM and the scan do, so a `--scan-fail-on` gate also checks them.
+
+#### The text report of `unpack` counts entries ([#1236](https://github.com/schubydoo/scratchsmith/pull/1236))
+
+The line `unpacked 2 layers (17 files)` counted directories and links too. It now says `17 entries`. The JSON report keeps its `files` field.
+
+#### `unpack` makes the directory of a whiteout, as container runtimes do ([#1236](https://github.com/schubydoo/scratchsmith/pull/1236))
+
+A layer can hold a whiteout in a directory that the image does not have. Container runtimes then make that directory, and through 2.7.6 `unpack` did not. Over a file of a lower layer, `unpack` exited `1` with `Not a directory`. Now it puts the directory in place of the file, as overlay storage does.
+
+#### `unpack` warns about a whiteout that runtimes read in another way ([#1236](https://github.com/schubydoo/scratchsmith/pull/1236))
+
+In a rare image, a whiteout comes after an entry that some container runtimes then delete and others keep. `unpack` keeps the file, and through 2.7.6 it said nothing. Now it prints one warning that names the whiteout. We know of no tool that writes such an image.
+
+#### An error about an unreadable directory escapes its name ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+When `pack` could not read an entry of the staged files, the error quoted its path as it was. Now a character that breaks or reorders a line is escaped.
+
+### Security
+
+#### GitHub Actions: a command-line error holds no workflow command ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+An error about the command line, such as an unknown flag, repeats what was typed. Under GitHub Actions, that text did not pass the filter for workflow commands. Now it does, and the exit code is still `2`.
+
+#### `pack go` escapes the output of the build ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+The output of `go install` can hold text from a module. Before, it reached the terminal as it was, so a module could send a terminal escape or print a line that looked like one of scratchsmith's. Now each line goes behind `|`, and a character that breaks or reorders a line is escaped. The output still comes live.
+
+#### A JSON report shows no raw control character ([#1233](https://github.com/schubydoo/scratchsmith/pull/1233))
+
+`--format json` and the report file of a `post-pack` hook printed DEL, the C1 controls and the Unicode characters that reorder a line as they were. Now each is a `\u` escape. A JSON parser reads the same values as before.
+
+#### `--scan-fail-on` fails if a grype configuration is added during the scan ([#1237](https://github.com/schubydoo/scratchsmith/pull/1237))
+
+If grype starts in the directory of the pack, it can read a configuration, such as `.grype.yaml`, that is added there during the scan, and that can hide findings. Now, as a security exception, a pack with `--scan-fail-on` exits `1` if such a file is new there when grype ends, where it exited `0` before. The same holds for an entry that a grype before 0.104 can read in place of the image. Other packs with `--scan` or `--sbom` warn. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-project-entry-that-grype-reads-in-place-of-the-image).
+
+#### `--scan-fail-on` fails if grype loses a Nix database ([#1237](https://github.com/schubydoo/scratchsmith/pull/1237))
+
+grype reports no error if its copy of the Nix database of an image fails. Through 2.7.6, `--scan-fail-on` then passed if `$TMPDIR` was missing or not writable, or if a quota filled up during the scan. Now, as a security exception, the pack exits `1`, where it exited `0` before. If grype finds no Nix package in such an image, it runs a second time, and the pack also exits `1` if that run finds some, fails or loses a file. Without the gate, and for syft, `pack` only warns. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#a-nix-database-that-does-not-fit-in-tmpdir).
+
+#### `--scan-fail-on` fails if grype cannot read its own copy of a file ([#1237](https://github.com/schubydoo/scratchsmith/pull/1237))
+
+grype copies some files of the image, such as an archive or an RPM database, to `$TMPDIR`. Through 2.7.6, `--scan-fail-on` could pass if grype could not read such a copy back, for example on a network file system that is gone. Now, as a security exception, the pack exits `1`, where it exited `0` before. See [Security changes](https://schubydoo.github.io/scratchsmith/latest/security-changes/#scan-fail-on-file-not-checked).
+
+### Performance
+
+#### Resolve programs with very long search paths faster ([#1238](https://github.com/schubydoo/scratchsmith/pull/1238))
+
+A program with thousands of search path directories and hundreds of libraries could keep `graph` and `pack` busy for a minute or more. On ext4, XFS, Btrfs and tmpfs, most such programs now take a few seconds at most. A long chain of libraries that lead from a `--sysroot` root to folders outside it resolves about ten times faster.
+
+#### `unpack` takes less memory and time for some crafted archives ([#1236](https://github.com/schubydoo/scratchsmith/pull/1236))
+
+With `--platform`, an archive of many large image indexes or matching manifests could take over ten times its size in memory. Now `unpack` holds one of them at a time. Many whiteouts beneath a file at a deep path are also much faster.
+
 ## 2.7.6 (2026-12-26)
 
 ### Fixes
