@@ -2643,6 +2643,8 @@ thread_local! {
     static RETRIES_MAX: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     // How many paths were looked up in this thread, and how many entries expanded.
     pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How many parts of a path `walk_links` asked for.
+    pub(super) static PARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -2694,6 +2696,139 @@ fn a_long_search_path_is_not_searched_for_each_name() {
             }
         }
     }
+}
+
+// Only the first walk asks for the parts that all entries share.
+#[test]
+fn a_deep_search_path_is_walked_once() {
+    const DEPTH: usize = 60;
+    const ENTRIES: usize = 100;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = canonical(tmp.path());
+    let deep = dir.join("d/".repeat(DEPTH));
+    let (exe, lib) = (deep.join("exe"), deep.join("lib/libx.so"));
+    touch(&exe);
+    touch(&lib);
+    std::os::unix::fs::symlink("d", deep.join("../link")).unwrap();
+    // The last entry has the library. It goes through a link, where the ones before it met a directory.
+    let search = (0..ENTRIES).map(|i| format!("$ORIGIN{}:", "/.".repeat(i)));
+    let search = search.collect::<String>() + "$ORIGIN/../link/../link/lib";
+    for root in [Path::new("/"), &dir] {
+        let infos = HashMap::from([
+            (exe.clone(), elf(&["libx.so"], &[], &[&search], None)),
+            (lib.clone(), elf(&[], &[], &[], None)),
+        ]);
+        PARTS.set(0);
+        let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.libs[0].path, lib);
+        let parts = PARTS.get();
+        assert!(parts < 20 * DEPTH, "{}: {parts}", root.display());
+    }
+}
+
+// The directory that one walk leaves for the next is no part of a name, and `..` leaves it.
+#[test]
+fn a_known_directory_changes_no_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    std::fs::create_dir_all(root.join("ab/c")).unwrap();
+    std::fs::create_dir_all(root.join("x/c")).unwrap();
+    touch(&root.join("ab/file"));
+    std::os::unix::fs::symlink("/x", root.join("a")).unwrap();
+    std::os::unix::fs::symlink("../x", root.join("ab/l")).unwrap();
+    let paths = [
+        "ab/c",
+        "a/c",
+        "ab/c/../l/c",
+        "ab/file",
+        "ab/file/../c",
+        "ab/c/no",
+        "ab/c/..",
+        "x/c",
+        "..",
+        "../ab/./c",
+        "ab/file/c",
+        "ab//c/",
+    ];
+    for first in paths {
+        for second in paths {
+            let mut way = Way::default();
+            canonical_by(&root, &root.join(first), &mut way);
+            way.through_file = false;
+            let mut fresh = Way::default();
+            let second = root.join(second);
+            let expected = canonical_by(&root, &second, &mut fresh);
+            let real = canonical_by(&root, &second, &mut way);
+            assert_eq!(real, expected, "{first}, {}", second.display());
+            assert_eq!(way.through_file, fresh.through_file, "{first}, {second:?}");
+        }
+    }
+}
+
+// A path of one directory gets its list long before `LOOKUPS_MAX`.
+#[test]
+fn a_short_search_path_is_listed_early() {
+    const NAMES: usize = 4 * LOOKUPS_PER_DIR;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let names: Vec<String> = (0..NAMES).map(|i| format!("libno{i}.so")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let twice = [&names[..], &names[..1]].concat();
+    touch(&root.join("a/libx.so"));
+    let listed = std::fs::File::open(root.join("a"));
+    optional!(
+        names_of(&RandomState::new(), &listed.unwrap()).ok(),
+        "the temporary directory is on another file system"
+    );
+    let (lib, exe) = (root.join("a/libx.so"), root.join("exe"));
+    for loader in BOTH_LOADERS {
+        touch(&exe);
+        let at = root.join(&loader[1..]);
+        touch(&at);
+        let loads = (at, elf(&[], &[], &[], None));
+        let infos = HashMap::from([
+            loads.clone(),
+            (exe.clone(), elf(&["libx.so"], &[], &["/a"], Some(loader))),
+            (lib.clone(), elf(&twice, &["/a"], &[], None)),
+        ]);
+        let lookups = |infos| {
+            LOOKUPS.set(0);
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+            (LOOKUPS.get(), res)
+        };
+        let plain = (exe.clone(), elf(&names, &[], &[], Some(loader)));
+        let (few, _) = lookups(HashMap::from([loads, plain]));
+        let (all, res) = lookups(infos);
+        assert_eq!(res.missing, names);
+        // More than without the search path. With musl, the library searches the list of the program too.
+        let more = all.saturating_sub(few);
+        assert!(more < 3 * LOOKUPS_PER_DIR, "{loader}: {more}");
+    }
+}
+
+#[test]
+fn a_missing_name_with_a_slash_is_looked_up_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical(tmp.path());
+    let (exe, lib) = (root.join("exe"), root.join("d/libx.so"));
+    touch(&exe);
+    touch(&lib);
+    let run = |names: &[&str]| {
+        // The RUNPATH hides the RPATH, so a miss looks there for a hint, but not for such a name.
+        let infos = HashMap::from([
+            (exe.clone(), elf(&["/d/libx.so"], &["/d"], &[], None)),
+            (lib.clone(), elf(names, &[], &["/d"], None)),
+        ]);
+        LOOKUPS.set(0);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        (LOOKUPS.get(), res.missing)
+    };
+    let (before, _) = run(&[]);
+    let names = ["/no/b.so", "/no/a.so", "/no/b.so"];
+    let (after, missing) = run(&names);
+    assert_eq!(after - before, names.len());
+    // Each name once, in the order of the walk.
+    assert_eq!(missing, names[..2]);
 }
 
 // A directory after the one with the library can be on a mount that does not answer. So a search looks
@@ -2981,6 +3116,9 @@ fn a_sysroot_entry_through_a_file_counts_only_if_nothing_else_does() {
             assert!(warnings[0].contains(told), "{warnings:?}");
         }
     }
+    // The next entry goes through no file.
+    let next = run("/opt/libv.so.1/..:/opt", &[(opt, &[]), (usr, &[])]);
+    assert_eq!(next, (vec![at(opt)], vec![], 0));
     // A `..` after a directory is as before.
     let plain = run("/opt/../opt", &[(opt, &[]), (usr, &[])]);
     assert_eq!(plain, (vec![at(opt)], vec![], 0));
@@ -7548,24 +7686,17 @@ fn find_fitting_skips_a_copy_that_does_not_fit_and_keeps_searching() {
     let fits = |path: &Path| !path.starts_with(&lib32);
     // The wrong copy is skipped and the search goes on to the right one.
     let mut skipped = Vec::new();
-    let found = find_fitting("libx.so", &search, &root, &root, &fits, &mut skipped);
+    let found = find_fitting("libx.so", &search, &root, &fits, &mut skipped);
     assert_eq!(found, Some(right.clone()));
     assert_eq!(skipped, std::slice::from_ref(&wrong));
     // No copy fits: every copy found is skipped, in search order.
     let mut skipped = Vec::new();
     let none = |_: &Path| false;
     assert_eq!(
-        find_fitting("libx.so", &search, &root, &root, &none, &mut skipped),
+        find_fitting("libx.so", &search, &root, &none, &mut skipped),
         None
     );
     assert_eq!(skipped, [wrong.clone(), right.clone()]);
-    // A name with a slash is the one file it names, fit or not, and skips the search.
-    let mut skipped = Vec::new();
-    assert_eq!(
-        find_fitting("/lib32/libx.so", &search, &root, &root, &none, &mut skipped),
-        Some(wrong.clone())
-    );
-    assert!(skipped.is_empty(), "{skipped:?}");
     // A candidate that is a link: `fits` reads the file it walks to, and the pick is the
     // link path, which the caller walks again to stage.
     std::fs::create_dir_all(root.join("link")).unwrap();
@@ -7581,7 +7712,6 @@ fn find_fitting_skips_a_copy_that_does_not_fit_and_keeps_searching() {
             "libx.so",
             &[root.join("link")],
             &root,
-            &root,
             &record,
             &mut skipped
         ),
@@ -7592,7 +7722,7 @@ fn find_fitting_skips_a_copy_that_does_not_fit_and_keeps_searching() {
     let mut skipped = Vec::new();
     let host = [root.join("empty"), root.join("lib32"), root.join("lib64")];
     assert_eq!(
-        find_fitting("libx.so", &host, &root, Path::new("/"), &fits, &mut skipped),
+        find_fitting("libx.so", &host, Path::new("/"), &fits, &mut skipped),
         Some(right)
     );
     assert_eq!(skipped, [wrong]);

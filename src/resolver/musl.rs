@@ -397,7 +397,7 @@ impl<P: Copy> Dirs<P> {
             exists_in(root, &candidate).then_some((place, candidate))
         };
         // An empty name finds the directory itself, which no list holds.
-        if self.lookups.get() < lookups_max() || name.is_empty() {
+        if self.lookups.get() < lookups_max(self.places.len()) || name.is_empty() {
             let mut places = self.places.iter();
             let hit = places.find_map(|place| look(*place));
             let looked = self.places.len() - places.len();
@@ -1516,7 +1516,7 @@ impl<'a> MuslWalk<'a> {
             let hint = build_include_hint(name, self.root());
             push_unique(&mut self.resolution.hints, hint);
         }
-        push_unique(&mut self.resolution.missing, name.to_owned());
+        self.resolution.missing.push(name.to_owned());
         self.resolution.edges.push(object.edge(name, None));
     }
 
@@ -1684,6 +1684,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     fn finish(mut self) -> (Resolution, MuslLoaded) {
+        keep_new(&mut self.resolution.missing, 0, &mut HashSet::new());
         // Nothing else in this walk writes them.
         self.resolution.arch_warnings = self.arch_warnings();
         // The image's path file lists the system dirs that the walk used, so musl searches them.

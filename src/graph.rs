@@ -4,9 +4,9 @@
 
 use crate::display;
 use crate::report::{DepGraphReport, DepNode};
-use crate::resolver::{self, push_unique, Resolution, Root, Sysroot};
+use crate::resolver::{self, keep_new, push_unique, Resolution, Root, Sysroot};
 use anyhow::{bail, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 /// Resolve `binary` against `root`, the host or the `--sysroot` (honoring `--include` like
@@ -77,9 +77,16 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
     for e in &resolution.edges {
         let from = e.from.display().to_string();
         match &e.to {
-            Some(to) => push_unique(needs.entry(from).or_default(), to.display().to_string()),
-            None => push_unique(missing_by.entry(from).or_default(), e.soname.clone()),
+            Some(to) => needs
+                .entry(from)
+                .or_default()
+                .push(to.display().to_string()),
+            None => missing_by.entry(from).or_default().push(e.soname.clone()),
         }
+    }
+    // A parent can list a soname twice.
+    for names in needs.values_mut().chain(missing_by.values_mut()) {
+        keep_new(names, 0, &mut HashSet::new());
     }
 
     let mut nodes: Vec<DepNode> = name_by_id
@@ -246,6 +253,31 @@ mod tests {
             .unwrap_or_else(|| panic!("no node for {}: {:?}", root.needs[0], report.nodes));
         assert_eq!(loader.name, "ld-musl-x86_64.so.1");
         assert_eq!(report.missing, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_node_lists_each_need_once_in_order() {
+        let edge = |soname: &str, to: Option<&str>| resolver::DepEdge {
+            from: "/app".into(),
+            soname: soname.into(),
+            to: to.map(Into::into),
+            ..resolver::DepEdge::default()
+        };
+        let edges = vec![
+            edge("z", None),
+            edge("libb.so", Some("/b")),
+            edge("a", None),
+            edge("liba.so", Some("/a")),
+            edge("z", None),
+            edge("other", Some("/b")),
+        ];
+        let resolution = Resolution {
+            edges,
+            ..Resolution::default()
+        };
+        let graph = report(Path::new("/app"), resolution);
+        assert_eq!(graph.nodes[0].needs, ["/b", "/a"]);
+        assert_eq!(graph.nodes[0].missing, ["z", "a"]);
     }
 
     // TASK-482. A host pack reports its sysroot as `/`, and a `--sysroot` pack as the root.
