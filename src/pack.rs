@@ -1463,13 +1463,9 @@ fn stage_requested_files(
     let mut warnings = std::mem::take(&mut extras.warnings);
     let sysroot = opts.sysroot();
     let root = sysroot.root().path();
-    warnings.extend(stager::stage_added_files_in(
-        dest,
-        &opts.add_files,
-        opts.symlinks,
-        "--add-file",
-        root,
-    )?);
+    let (files, mode, flag) = (&opts.add_files, opts.symlinks, "--add-file");
+    let (said, misjudged) = stager::stage_added_files_in(dest, files, mode, flag, root)?;
+    warnings.extend(said);
     for (add, read) in added.copies(dest, &opts.add_binaries) {
         let (add, read) = (std::slice::from_ref(add), std::slice::from_ref(read));
         stager::stage_added_binaries(dest, add, read, root)?;
@@ -1484,7 +1480,8 @@ fn stage_requested_files(
     let binaries = binaries.map(|(add, read)| (add, "--add-binary", read.needs_host_dir));
     for (add, flag, needs_host_dir) in files.chain(binaries) {
         // `--symlinks skip-unsafe` can leave a source out.
-        if staged_meta(dest, &add.dst).is_none() {
+        let is_later = misjudged.iter().any(|(file, _)| file.dst == add.dst);
+        if staged_meta(dest, &add.dst).is_none() && !is_later {
             continue;
         }
         let keep = if needs_host_dir {
@@ -1506,6 +1503,13 @@ fn stage_requested_files(
     if opts.extras.ca_certs {
         warnings.extend(stager::stage_ca_bundle_links(dest)?);
     }
+    // Last, so that each step above finds the tree of 2.7.7 and cannot fail or lose its path to a link.
+    let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
+    let records = opts.packages.image || opts.packages.sbom && reads_tree;
+    // This can run the host's rpm.
+    let dirs = std::cell::LazyCell::new(|| packages::record_dirs(dest, from.root));
+    let taken = |at: &Path| records && packages::blocks_records(dest, &dirs, at);
+    warnings.extend(stager::correct_links(dest, mode, flag, &misjudged, taken));
     Ok((extras, warnings))
 }
 

@@ -480,6 +480,15 @@ outside the root to a file in it becomes that file in every mode. Added files ar
 the order you list them, `--add-binary` files last. With `copy-unsafe` or `skip-unsafe`, a target
 that comes after its link counts as outside the image. With `preserve`, it can come later.
 
+A link that leads to something in the image, through each other link on the way, counts as a link to a
+target inside it. Say `/etc/d` is a link to `/opt/x`. Then a link `/etc/a` to `d/../f` leads to `/opt/f`,
+not to `/etc/f`. Up to 2.7.7, `copy-unsafe` and `skip-unsafe` looked for `/etc/f` only. If `/etc/f` is in
+the image and `/opt/f` is not, the link stays and leads to nothing, and the pack warns.
+
+`skip-unsafe` still leaves out a link that would work, with a warning, if something else in the image has
+its path, or if the [package records](check-image.md#the-package-records-for-the-sbom-and-the-image) need
+that path.
+
 ## Stage a locale
 
 A scratch image carries no locale data, so a glibc program runs in the C locale and `setlocale`
