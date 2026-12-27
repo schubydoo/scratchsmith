@@ -16,6 +16,7 @@ version.
 
 | Version | Command | What is refused or changed | Exit code |
 |---|---|---|---|
+| 2.8.0 | `pack` | A `--sysroot` package database behind [an absolute link that stays in the root](#sysroot-package-database) is now read | `0` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a copy in `$TMPDIR` that grype could not read back](#scan-fail-on-file-not-checked) | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a Nix database](#a-nix-database-that-does-not-fit-in-tmpdir) that grype could not copy to `$TMPDIR`, or did not read | `1` |
 | 2.7.7 | `pack` | `--scan-fail-on`: [a grype configuration that is added to the project during the scan](#a-project-entry-that-grype-reads-in-place-of-the-image) | `1` |
@@ -420,7 +421,7 @@ These cases are about the root that you name with `--sysroot`.
 
 </summary>
 
-- **Changed in:** 2.6.0 and 2.7.1
+- **Changed in:** 2.6.0, 2.7.1 and 2.8.0
 - **Before:** through 2.5.0, a link in the root's package database could lead `--packages` to the host's
   database. Through 2.7.0, the database could make the host's rpm create files outside the root, or hold
   the pack forever.
@@ -428,8 +429,8 @@ These cases are about the root that you name with `--sysroot`.
   databases](platforms.md#packages-from-the-database-of-the-root), such as one with a link out of the
   root or over 4 GiB. An explicit `sbom` or `image` in `--packages` (or the `packages` key) then exits
   `1`. Otherwise the pack warns and names no packages.
-- **Also hits:** an absolute link to a file of the root itself, a directory that you cannot list, or no
-  place with room for the copy.
+- **Also hits:** a directory that you cannot list, or no place with room for the copy. From 2.6.0 through
+  2.7.7, also an absolute link to a file of the root itself. Since 2.8.0, that file is read.
 - **What to do:** put the real file in place of the link, make the directory readable, or set `TMPDIR` to
   a directory with room. Or pack with `--packages none`.
 

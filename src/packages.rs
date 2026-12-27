@@ -19,6 +19,7 @@ use self::tool::{Deadline, Source};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -553,83 +554,86 @@ fn admin_dir(root: &Path) -> PathBuf {
     root.join("var/lib/dpkg")
 }
 
-// Refuse a database under a `--sysroot` root with a link that this host reads another way than the
-// root does (TASK-357, TASK-358): one that leads out of the root, or an absolute one. The host's
-// tools once followed such a link to a host file. Now they read only the private copy (`db_copy`),
-// whose opens stay in the root, so this check confines nothing. It keeps the refusal that the docs
-// promise. A link that leads nowhere either way passes. The check covers the directory, each entry
-// in it, and each entry one level down (dpkg's `info/` and `updates/`). A relative link that stays
-// in the root reads the same both ways, as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`
-// does. With no database there is nothing to check.
+// Refuse a database under a `--sysroot` root with a link that has no target in the root and one on
+// this host (TASK-357, TASK-841). It confines nothing: the host's tools read only the private copy
+// (`db_copy`), whose opens stay in the root. But the copy leaves such a link out, so without this
+// refusal its packages would be missing with no word. A link that leads nowhere on this host either
+// passes, but not below a directory that a link leads to and this host reads elsewhere: through 2.7,
+// that link was refused, so its warning must not go away. The check covers the directory, each entry
+// in it, and each entry one level down (dpkg's `info/` and `updates/`). With no database there is
+// nothing to check.
 pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()> {
     if crate::resolver::is_host(root) {
         return Ok(());
     }
-    // The host's walk ends at real paths, so the root is taken at its real path too.
-    let shown_root = root;
-    let root = &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let dir = &root.join(dir.strip_prefix(shown_root).unwrap_or(dir));
-    // The file both walks reach, or `None` where they part.
-    let same = |path: &Path| -> Option<Option<PathBuf>> {
-        match (
-            crate::resolver::canonical_in(root, path),
-            std::fs::canonicalize(path),
-        ) {
-            (Some(inside), Ok(host)) if inside == host => Some(Some(inside)),
-            (None, Err(_)) => Some(None),
-            _ => None,
-        }
-    };
-    let refuse = |path: &Path| {
-        anyhow::anyhow!(
-            "refusing the package database under {}: {} is a link that leads out of the \
-             root, or an absolute one, so {tool} does not read the database. Replace the link with \
-             the file it names in the root, or pack with --packages none",
-            crate::display::printable(shown_root),
-            crate::display::printable(path)
-        )
-    };
-    // A database that is missing, or is no directory, holds no link to check.
-    let Some(found) = same(dir).ok_or_else(|| refuse(dir))?.filter(|f| f.is_dir()) else {
-        return Ok(());
+    // The real directory in the root that `at` is, and whether links below it need a target there.
+    // This host is only asked where `at` leads, and nothing is opened.
+    let inside = |at: &Path, shown: &Path, strict: bool| {
+        let host = std::fs::canonicalize(at).ok();
+        let Some(real) = crate::resolver::canonical_in(root, at) else {
+            if !strict && host.is_none() {
+                return Ok(None);
+            }
+            bail!(
+                "refusing the package database under {}: {} is a link that leads to no file in the \
+                 root, so {tool} does not read the database. Put the file in the root in place of \
+                 the link, or pack with --packages none",
+                crate::display::printable(root),
+                crate::display::printable(shown)
+            );
+        };
+        let strict = strict || host.as_ref() != Some(&real);
+        Ok(real.is_dir().then_some((real, strict)))
     };
     // A directory that cannot be listed hides its links from this check, so it is refused
     // (TASK-428).
-    let entries = |at: &Path, shown: &Path| -> Result<Vec<std::fs::DirEntry>> {
-        std::fs::read_dir(at)
-            .and_then(Iterator::collect)
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "refusing the package database under {}: cannot list {} ({e}), so the links in \
-                     it cannot be checked, and {tool} does not read the database. Make the \
-                     directory readable, or pack with --packages none",
-                    crate::display::printable(shown_root),
-                    crate::display::printable(shown)
-                )
-            })
+    let entries = |at: &Path, shown: &Path| {
+        entries_in(root, at).map_err(|e| {
+            anyhow::anyhow!(
+                "refusing the package database under {}: cannot list {} ({e}), so the links in \
+                 it cannot be checked, and {tool} does not read the database. Make the \
+                 directory readable, or pack with --packages none",
+                crate::display::printable(root),
+                crate::display::printable(shown)
+            )
+        })
     };
-    // `found` is the real directory both walks reach, so only a link below it can part them.
-    let shown = |entry: &std::fs::DirEntry, rel: &Path| dir.join(rel).join(entry.file_name());
-    for entry in entries(&found, dir)? {
-        let name = PathBuf::from(entry.file_name());
-        let path = found.join(&name);
-        let real = if entry.file_type().is_ok_and(|t| t.is_symlink()) {
-            same(&path).ok_or_else(|| refuse(&shown(&entry, Path::new(""))))?
-        } else {
-            Some(path)
-        };
-        let Some(sub) = real.filter(|r| r.is_dir()) else {
+    // A database that is missing, or is no directory, holds no link to check.
+    let Some((found, strict)) = inside(dir, dir, false)? else {
+        return Ok(());
+    };
+    // From here on, `at` goes through no link before its last part.
+    for (name, plain) in entries(&found, dir)? {
+        if plain {
+            continue;
+        }
+        let shown = dir.join(&name);
+        let Some((sub, strict)) = inside(&found.join(&name), &shown, strict)? else {
             continue;
         };
-        for inner in entries(&sub, &dir.join(&name))? {
-            if inner.file_type().is_ok_and(|t| t.is_symlink())
-                && same(&sub.join(inner.file_name())).is_none()
-            {
-                return Err(refuse(&shown(&inner, &name)));
+        for (name, plain) in entries(&sub, &shown)? {
+            if !plain {
+                inside(&sub.join(&name), &shown.join(&name), strict)?;
             }
         }
     }
     Ok(())
+}
+
+// The names in `dir`, each with whether it is a regular file and so no link. `dir` is opened inside
+// `root`, so a link swapped in during the run lists no directory of the host.
+fn entries_in(root: &Path, dir: &Path) -> std::io::Result<Vec<(OsString, bool)>> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut found = Vec::new();
+    for entry in rustix::fs::Dir::read_from(crate::resolver::open_dir(root, dir)?)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if name != b"." && name != b".." {
+            let plain = entry.file_type() == rustix::fs::FileType::RegularFile;
+            found.push((OsStr::from_bytes(name).to_os_string(), plain));
+        }
+    }
+    Ok(found)
 }
 
 // `root` is where the files are, and `tools` where dpkg-query reads the database.
@@ -1841,30 +1845,86 @@ mod tests {
         );
     }
 
-    // TASK-426 (TASK-358): the database directory, a link that both walks reach as a real
-    // directory, but not the same one, is refused. A link one level down that stays in the
-    // root reads the same both ways and passes.
+    // TASK-841: a database behind links that resolve inside the root answers as the same one without
+    // links, through openat2 and its fallback walk.
     #[test]
-    fn a_database_both_walks_reach_in_different_places_is_refused() {
+    fn a_dpkg_database_behind_links_in_the_root_answers_as_without_them() {
+        use std::os::unix::fs::symlink;
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        let lib = "usr/lib/aarch64-linux-gnu/libfake.so.1";
+        // What is moved to `/srv/moved`, and the links that lead there, each with its target.
+        let cases: [(&str, &[(&str, &str)]); 6] = [
+            ("", &[]),
+            ("status", &[("status", "/srv/moved")]),
+            ("status", &[("status", "../../../srv/moved")]),
+            ("info", &[("info", "/srv/moved")]),
+            (
+                "info/libfake1:arm64.list",
+                &[("info/libfake1:arm64.list", "/srv/moved")],
+            ),
+            (
+                ".",
+                &[
+                    (".", "/srv/a"),
+                    ("../../../srv/a", "b"),
+                    ("../../../srv/b", "/srv/moved"),
+                ],
+            ),
+        ];
+        for walk in [false, true] {
+            let mut plain = None;
+            for (moved, links) in cases {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = std::fs::canonicalize(tmp.path()).unwrap();
+                dpkg_root(&root);
+                std::fs::create_dir(root.join("srv")).unwrap();
+                let at = |name: &str| match name {
+                    "." => admin_dir(&root),
+                    _ => match name.strip_prefix("../../../") {
+                        Some(name) => root.join(name),
+                        None => admin_dir(&root).join(name),
+                    },
+                };
+                if !moved.is_empty() {
+                    std::fs::rename(at(moved), root.join("srv/moved")).unwrap();
+                }
+                for (link, target) in links {
+                    symlink(target, at(link)).unwrap();
+                }
+                crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+                let db = database_in(&root, &[], false).unwrap();
+                let files = [(root.join(lib), Path::new("/").join(lib))];
+                let owners = owners_in(&db, &root, &files, &[], true);
+                crate::resolver::FORCE_WALK.with(|force| force.set(false));
+                let owners = owners.unwrap_or_else(|e| panic!("{links:?}: {e:#}"));
+                assert_eq!(owners.packages.len(), 1, "{links:?}");
+                assert_eq!(
+                    &owners,
+                    plain.get_or_insert_with(|| owners.clone()),
+                    "{links:?}"
+                );
+            }
+        }
+    }
+
+    // A directory that is swapped for a link after the check: its listing stays in the root too.
+    #[test]
+    fn a_listing_through_a_link_names_nothing_of_the_host() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
-        let admin = "var/lib/dpkg";
-
-        // `/var/lib` is the root's own in the root, and the host's on the host.
-        let root = base.join("moved");
-        dpkg_root(&root);
-        std::fs::rename(root.join(admin), root.join("var/lib/real")).unwrap();
-        assert!(Path::new("/var/lib").is_dir());
-        symlink("/var/lib", root.join(admin)).unwrap();
-        let err = database_in_root(&root, &root.join(admin), "dpkg-query").unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("var/lib/dpkg is a link"), "{err}");
-
-        let root = base.join("inner");
-        dpkg_root(&root);
-        symlink("../status", root.join(admin).join("info/x.list")).unwrap();
-        database_in_root(&root, &root.join(admin), "dpkg-query").unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&host).unwrap();
+        std::fs::write(host.join("secret.list"), "").unwrap();
+        symlink(&host, root.join("info")).unwrap();
+        for walk in [false, true] {
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            let listed = entries_in(&root, &root.join("info"));
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            assert_eq!(listed.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        }
     }
 
     #[test]
@@ -1934,10 +1994,9 @@ mod tests {
     }
 
     #[test]
-    fn a_database_link_that_the_host_reads_elsewhere_refuses_the_lookup() {
-        // TASK-357 (F61), TASK-358 (F62). A link in the root's database that leaves the root, or
-        // an absolute one, names a host file to this host. Each such shape is refused before
-        // dpkg-query or rpm runs.
+    fn a_database_link_that_only_the_host_resolves_refuses_the_lookup() {
+        // TASK-357 (F61), TASK-358 (F62). A link in the root's database that leaves the root names a
+        // host file to this host. Each such shape is refused before dpkg-query or rpm runs.
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
@@ -1974,19 +2033,22 @@ mod tests {
         std::fs::rename(root.join(admin), root.join("var/lib/real")).unwrap();
         symlink(&host, root.join(admin)).unwrap();
         assert!(refused(&root, admin).contains("var/lib/dpkg is a link"));
-        // A relative link that climbs out, and an absolute one that stays in the root, which
-        // the host reads from its own `/`.
+        // A relative link that climbs out.
         let root = fresh("climb");
         std::fs::remove_file(root.join(admin).join("status")).unwrap();
         symlink("../../../../host/status", root.join(admin).join("status")).unwrap();
         assert!(refused(&root, admin).contains("status is a link"));
+        // An absolute one that stays in the root passes, and the check goes on behind it: a link there
+        // that leads nowhere is refused, one level down too.
         let root = fresh("absolute");
         std::fs::rename(root.join(admin), root.join("var/lib/real")).unwrap();
         symlink("/var/lib/real", root.join(admin)).unwrap();
-        assert!(refused(&root, admin).contains("var/lib/dpkg is a link"));
+        database_in_root(&root, &root.join(admin), "dpkg-query").unwrap();
+        symlink("/none", root.join("var/lib/real/info/x.list")).unwrap();
+        assert!(refused(&root, admin).contains("var/lib/dpkg/info/x.list is a link"));
 
-        // A relative link inside the root reads the same both ways, as Fedora's rpm one does;
-        // so does a database with no links, no database at all, and the host's own `/`.
+        // So do a relative link inside the root, as Fedora's rpm one, no database at all, and the
+        // host's own `/`.
         let root = fresh("relative");
         std::fs::create_dir_all(root.join("usr/lib/sysimage/rpm")).unwrap();
         symlink("../../usr/lib/sysimage/rpm", root.join("var/lib/rpm")).unwrap();

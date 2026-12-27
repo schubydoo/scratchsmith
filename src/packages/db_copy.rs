@@ -236,16 +236,13 @@ impl Copier<'_> {
         for sub in DPKG_DIRS {
             let (from, to) = (dir.join(sub), to.join(sub));
             self.file(&from, &to, Odd::Refuse)?;
-            let Some(real) = crate::resolver::canonical_in(self.root, &from)
-                .filter(|d| d.is_dir() && to.is_dir())
-            else {
+            // As `from` was, if it is a directory that opens.
+            if !to.is_dir() {
                 continue;
-            };
-            // Only names come from this listing. Each file is opened inside the root.
-            for entry in
-                std::fs::read_dir(&real).with_context(|| format!("listing {}", printable(&from)))?
-            {
-                let name = entry?.file_name();
+            }
+            let names = super::entries_in(self.root, &from)
+                .with_context(|| format!("listing {}", printable(&from)))?;
+            for (name, _) in names {
                 if dpkg_reads(sub, &name) {
                     // dpkg-query opens the list of each package that it knows, and no other.
                     let list = sub == "info" && name != "format";

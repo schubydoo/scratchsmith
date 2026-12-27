@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::{dso32_bytes, fake_rpm, fake_tools_dir};
+use common::{dso32_bytes, fake_rpm, fake_tools_dir, skip_required};
 
 const X86_64: u16 = 62;
 const AARCH64: u16 = 183;
@@ -499,59 +499,194 @@ fn a_link_out_of_the_root_brings_no_hint_note_or_warning() {
     }
 }
 
-// TASK-357, 358: a link in the root's package database that this host's tool would follow to a
-// host file. The tool never reads the database, for either manager and with the lookup asked for
-// or by default.
+// What a pack does with a package database.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Database {
+    Read,
+    Refused,
+    // No refusal, but the tool cannot read it, so the lookup fails.
+    Failed,
+    // It holds nothing.
+    Missing,
+}
+
+// Fakes of dpkg-query, or rpm and rpmdb, that name the package `a` and log the bytes of the database
+// that they were given.
+fn database_tools(base: &Path, tool: &str) -> PathBuf {
+    let (log, headers) = (base.join("read"), base.join("headers"));
+    let (log, headers) = (log.display(), headers.display());
+    fake_rpm(base);
+    let dpkg = format!(
+        r#"[ "$1" = --version ] && exit
+/bin/cat "${{1#--admindir=}}/status" >> '{log}' || exit 1
+case " $* " in
+  *" -S "*) echo "a: ${{*##* }}" ;;
+  *" -W "*) printf 'a\ta\t1\tall\ta\n' ;;
+  *" -s "*) printf 'Package: a\nStatus: install ok installed\nVersion: 1\n' ;;
+esac"#
+    );
+    let rpm = format!(
+        r#"case "$*" in --version) exit ;; --eval*) echo /var/lib/rpm; exit ;; esac
+/bin/cat "$2/var/lib/rpm/rpmdb.sqlite" >> '{log}' || exit 1
+case "$*" in
+  *"--whatprovides rpm") echo rpm ;;
+  *" -qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+esac"#
+    );
+    let rpmdb = format!(
+        r#"case "$*" in
+  *--exportdb) /bin/cat '{headers}' ;;
+  --importdb*) /bin/mkdir -p "$3/var/lib/rpm"; /bin/cat > "$3/var/lib/rpm/rpmdb.sqlite" ;;
+esac"#
+    );
+    let grype = r#"[ "$1" = version ] && echo "grype 0.99.0" || echo '{"matches":[]}'"#;
+    // Only the one manager runs, so it is the one whose database is found.
+    let broken = "exit 1";
+    let is_dpkg = tool == "dpkg-query";
+    fake_tools_dir(
+        base,
+        &[
+            ("dpkg-query", if is_dpkg { &dpkg } else { broken }),
+            ("rpm", if is_dpkg { broken } else { &rpm }),
+            ("rpmdb", &rpmdb),
+            ("grype", grype),
+        ],
+    )
+}
+
+// The database file `data` in the directory `admin` of `root` under `base`, behind the `link` of the
+// test below. The one of the host is in `host`.
+fn put_database(base: &Path, admin: &str, data: &str, link: &str) {
+    let (root, host) = (base.join("root"), base.join("host"));
+    put(&host.join(data), "host");
+    let (admin, main) = (root.join(admin), root.join(admin).join(data));
+    let to_dir = |at: &Path| {
+        std::fs::create_dir_all(admin.parent().unwrap()).unwrap();
+        symlink(at, &admin).unwrap();
+    };
+    let to_file = |at: &Path| {
+        std::fs::create_dir_all(&admin).unwrap();
+        symlink(at, &main).unwrap();
+    };
+    put(&root.join("srv/db").join(data), "root");
+    let real = Path::new("/srv/db").join(data);
+    match link {
+        "no link" | "unlistable" => put(&main, "root"),
+        "absolute" => to_file(&real),
+        "relative" => to_file(&Path::new("../../../srv/db").join(data)),
+        "chain" => {
+            to_file(Path::new("/srv/one"));
+            symlink("/srv/two", root.join("srv/one")).unwrap();
+            symlink(Path::new("db").join(data), root.join("srv/two")).unwrap();
+        }
+        "directory" => to_dir(Path::new("/srv/db")),
+        "directory on the way" => {
+            std::fs::create_dir_all(root.join("var")).unwrap();
+            symlink("/srv/lib", root.join("var/lib")).unwrap();
+            let moved = Path::new("srv/lib").join(admin.file_name().unwrap());
+            put(&root.join(moved).join(data), "root");
+        }
+        "also on the host" => {
+            put(&under(&root, &host).join(data), "root");
+            to_file(&host.join(data));
+        }
+        "only on the host" => to_file(&host.join(data)),
+        "directory only on the host" => to_dir(&host),
+        "nowhere" => to_file(&base.join("none")),
+        "loop" => to_file(Path::new(data)),
+        "directory, then nowhere" => {
+            to_dir(Path::new("/srv/other"));
+            std::fs::create_dir(root.join("srv/other")).unwrap();
+            symlink("/srv/none", root.join("srv/other").join(data)).unwrap();
+        }
+        "directory, then a chain to the host" => {
+            to_dir(Path::new("/srv/other"));
+            std::fs::create_dir(root.join("srv/other")).unwrap();
+            symlink("/srv/one", root.join("srv/other").join(data)).unwrap();
+            symlink(host.join(data), root.join("srv/one")).unwrap();
+        }
+        other => unreachable!("{other}"),
+    }
+}
+
+// TASK-357, 358, 841: a link in the root's package database is read as inside the root, also where this
+// host has another file at its target. One whose target only this host has is refused before the tool
+// runs, and so is a directory that cannot be listed.
 #[test]
-fn a_package_database_link_out_of_the_root_is_refused_before_the_tool_reads_it() {
+fn a_package_database_behind_a_link_is_read_only_from_the_root() {
+    use Database::{Failed, Missing, Read, Refused};
+    let cases = [
+        ("no link", Read, Read),
+        ("absolute", Read, Read),
+        ("relative", Read, Read),
+        ("chain", Read, Read),
+        ("directory", Read, Read),
+        ("directory on the way", Read, Read),
+        ("also on the host", Read, Read),
+        ("only on the host", Refused, Refused),
+        // rpm finds no directory to look in.
+        ("directory only on the host", Refused, Missing),
+        ("nowhere", Missing, Missing),
+        // rpm fails on the copy of a loop. scratchsmith finds no status for dpkg.
+        ("loop", Missing, Failed),
+        ("unlistable", Refused, Refused),
+        // Through 2.7, the link to the directory was refused, so these keep the refusal.
+        ("directory, then nowhere", Refused, Refused),
+        ("directory, then a chain to the host", Refused, Refused),
+    ];
     for (admin, data, tool) in [
         ("var/lib/dpkg", "status", "dpkg-query"),
         ("var/lib/rpm", "rpmdb.sqlite", "rpm"),
     ] {
-        // No link, a file in the database, and the whole directory. The directory's link is
-        // absolute, and names a directory in the root and another one on the host.
-        for link in [None, Some("file"), Some("directory")] {
-            for args in [&["--packages", "image"][..], &["--format", "json"]] {
-                let tmp = tempfile::tempdir().unwrap();
-                let base = tmp.path().canonicalize().unwrap();
-                let (root, host) = (base.join("root"), base.join("host"));
-                let app = root.join("app");
-                put(&app, plain(machines().0).bytes());
-                put(&host.join(data), "secret");
-                let admin = root.join(admin);
-                match link {
-                    Some("directory") => {
-                        put(&under(&root, &host).join(data), "x");
-                        std::fs::create_dir_all(admin.parent().unwrap()).unwrap();
-                        symlink(&host, &admin).unwrap();
-                    }
-                    Some(_) => {
-                        std::fs::create_dir_all(&admin).unwrap();
-                        symlink(host.join(data), admin.join(data)).unwrap();
-                    }
-                    None => put(&admin.join(data), "x"),
+        for (link, dpkg, rpm) in cases {
+            let expected = if tool == "rpm" { rpm } else { dpkg };
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path().canonicalize().unwrap();
+            let root = base.join("root");
+            let app = root.join("app");
+            put(&app, plain(machines().0).bytes());
+            put(&root.join("etc/os-release"), "ID=x\n");
+            put_database(&base, admin, data, link);
+            let admin = root.join(admin);
+            let mode = |mode| {
+                std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            if link == "unlistable" {
+                mode(0o111);
+                if std::fs::read_dir(&admin).is_ok() {
+                    mode(0o755);
+                    skip_required("this user lists a directory of mode 0111 (root?)");
+                    continue;
                 }
-                let log = base.join("asked");
-                // `--version` and `--eval` read no database.
-                let fake = format!(
-                    r#"case "$*" in
-  --version) ;;
-  --eval*) echo /var/lib/rpm ;;
-  *) echo "$*" >> '{}'; exit 1 ;;
-esac"#,
-                    log.display()
-                );
-                fake_tools_dir(&base, &[(tool, &fake)]);
-                let out = pack(&base, &root, &app, args);
-                let case = format!("{tool}, {link:?}, {args:?}: {}", text(&out));
-                let refused = text(&out).contains("refusing the package database under");
-                assert_eq!(refused, link.is_some(), "{case}");
-                assert_eq!(log.exists(), link.is_none(), "{case}");
-                if link.is_some() {
-                    // The default lookup only warns.
-                    let code = i32::from(args[0] == "--packages");
-                    assert_eq!(out.status.code(), Some(code), "{case}");
+            }
+            database_tools(&base, tool);
+            let explicit = ["--packages", "report", "--packages", "image"];
+            let gate = ["--scan", "--scan-fail-on", "critical"];
+            for args in [&explicit[..], &gate] {
+                let _ = std::fs::remove_dir_all(base.join("rootfs"));
+                let _ = std::fs::remove_file(base.join("read"));
+                let out = pack(&base, &root, &app, &[&["--format", "json"], args].concat());
+                let said = text(&out);
+                let case = format!("{tool}, {link}, {args:?}: {said}");
+                let read = std::fs::read_to_string(base.join("read")).unwrap_or_default();
+                assert_eq!(!read.is_empty(), expected == Read, "{read:?}: {case}");
+                assert!(!read.contains("host"), "{read:?}: {case}");
+                let refused = said.contains("refusing the package database under");
+                assert_eq!(refused, expected == Refused, "{case}");
+                // The default lookup only warns, and with a gate it names 3.0.
+                let explicit = args == explicit;
+                let code = i32::from(explicit && expected != Read);
+                assert_eq!(out.status.code(), Some(code), "{case}");
+                let blind = !explicit && matches!(expected, Refused | Failed);
+                let warned = said.contains("the scan gate does not see the packages");
+                assert_eq!(warned, blind, "{case}");
+                if expected == Read {
+                    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                    assert_eq!(report["packages"][0]["name"], "a", "{case}");
                 }
+            }
+            if link == "unlistable" {
+                mode(0o755);
             }
         }
     }
