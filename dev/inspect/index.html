@@ -1607,7 +1607,7 @@ error for each one in the final image, with its path and type. It also warns abo
   before it, such as <code>d/.wh..wh..opq</code> after <code>d/i/f</code> with no <code>d/i/</code> before that. The entry stays.</li>
 <li>a whiteout after an entry that the layer puts under a link or file of its own. The entry stays.</li>
 <li>an opaque whiteout above the directory of an earlier whiteout that has no entry. That directory stays,
-  empty.</li>
+  empty, unless another whiteout of the layer deletes it.</li>
 <li>an opaque whiteout beneath a file of a lower layer. A directory replaces that file.</li>
 </ul>
 </li>
@@ -1943,8 +1943,9 @@ over the link. Other runtimes follow the link. For example:</p>
   <a href="../security-changes/#a-whiteout-or-entry-that-runtimes-place-differently">lacks an entry</a>, or if any
   entry of the layer lies beneath a file or link of the layer itself.</li>
 <li>A whiteout whose directory the image lacks makes that directory, up to
-  <a href="#the-limits-of-unpack">the limit</a>. If a lower layer has a file there, the directory replaces it. Both
-  are as in overlay storage.</li>
+  <a href="#the-limits-of-unpack">the limit</a>, unless another whiteout of the layer deletes it. If a lower layer has
+  a file there, the directory replaces it. All of this is as in overlay storage, if that
+  can load the layer.</li>
 <li>A directory over a lower directory, such as <code>var/</code> above <code>var/run</code>, merges with it and
   replaces nothing.</li>
 <li>A symlink that the same layer adds is followed only while it leads through no symlink from a
