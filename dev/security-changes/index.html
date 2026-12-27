@@ -3600,8 +3600,8 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
   databases</a>, such as one with a link out of the
   root or over 4 GiB. An explicit <code>sbom</code> or <code>image</code> in <code>--packages</code> (or the <code>packages</code> key) then exits
   <code>1</code>. Otherwise the pack warns and names no packages.</li>
-<li><strong>Also hits:</strong> an absolute link to a file of the root itself, a directory that you cannot list, or no
-  place with room for the copy.</li>
+<li><strong>Also hits:</strong> a directory that you cannot list, or no place with room for the copy. From 2.6.0 through
+  2.7.7, also an absolute link to a file of the root itself. Since 2.8.0, that file is read.</li>
 <li><strong>What to do:</strong> put the real file in place of the link, make the directory readable, or set <code>TMPDIR</code> to
   a directory with room. Or pack with <code>--packages none</code>.</li>
 </ul>

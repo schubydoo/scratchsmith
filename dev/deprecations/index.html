@@ -1653,6 +1653,11 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 </thead>
 <tbody>
 <tr>
+<td>2.8.0</td>
+<td>With <code>--sysroot</code>, <code>pack</code> reads a package database <a href="../security-changes/#sysroot-package-database">behind an absolute link to a file or directory in the root</a>. So <code>--scan-fail-on</code> also checks the packages of these roots</td>
+<td>Update the packages in the root, or <a href="../check-image/#list-the-findings">handle the finding</a></td>
+</tr>
+<tr>
 <td>2.7.7</td>
 <td><code>--scan-fail-on</code> fails for an image with a Nix database if <code>$TMPDIR</code> <a href="../security-changes/#a-nix-database-that-does-not-fit-in-tmpdir">is missing or cannot be written</a></td>
 <td>Set <code>TMPDIR</code> to a writable directory with more room</td>
@@ -1834,8 +1839,8 @@ archive that <code>tar --sparse</code> wrote, are in <a href="../security-change
 </tr>
 <tr>
 <td>2.6.0</td>
-<td>With <code>--sysroot</code> and an explicit <code>sbom</code> or <code>image</code> in <code>--packages</code>, <code>pack</code> fails if the package database <a href="../security-changes/#sysroot-package-database">has an absolute link or a directory that it cannot list</a></td>
-<td>Make the link relative and the directory readable, or use <code>--packages none</code></td>
+<td>With <code>--sysroot</code> and an explicit <code>sbom</code> or <code>image</code> in <code>--packages</code>, <code>pack</code> fails if the package database <a href="../security-changes/#sysroot-package-database">has a link out of the root or a directory that it cannot list</a>. Through 2.7.7, also for an absolute link inside the root</td>
+<td>Put the file in place of the link and make the directory readable, or use <code>--packages none</code></td>
 </tr>
 <tr>
 <td>2.6.0</td>
