@@ -296,7 +296,7 @@ With `--scan` or `--scan-fail-on`, these limits can fail the pack:
 |---|---|---|
 | `--scan-fail-on` | yes | yes |
 | `fail-on-severity` in the project's grype file | yes | yes |
-| `GRYPE_FAIL_ON_SEVERITY`, a file named in `GRYPE_CONFIG`, or your own `~/.grype.yaml` | yes | no, `pack` only warns |
+| `GRYPE_FAIL_ON_SEVERITY`, a file named in `GRYPE_CONFIG`, or your own configuration, such as `~/.grype.yaml` | yes | no, `pack` only warns |
 
 - The project's `fail-on-severity` does not turn the scan on. With `--scan`, it gates like the same value
   of `--scan-fail-on`. If you pass both, the stricter of the two wins.
@@ -306,6 +306,9 @@ With `--scan` or `--scan-fail-on`, these limits can fail the pack:
   written with escapes.
 - If grype started in that directory and can read a configuration that is new there when it ends, the gate
   [fails](security-changes.md#a-project-entry-that-grype-reads-in-place-of-the-image).
+- If the scan [cannot see the packages](#what-the-scan-gate-can-miss), each of these limits counts as a scan
+  gate, and gives the same warning or [deprecation](deprecations.md#gate-without-package-records). A limit
+  of grype's own does so only if grype reports it.
 - The last column also holds for a file that grype could miss
   [behind a kept link](#links-in-the-sbom-and-the-scan). To fail on such a file too, pass `--scan-fail-on`.
 
@@ -522,7 +525,7 @@ The records depend on the package manager of the build host, or of the root with
   same warning. But if the scan has a [limit](#the-configuration-of-syft-and-grype), also one of grype's own,
   the pack exits `1`. It also does if grype does not report whether it has a limit. To scan without the
   packages, set `--packages report`.
-- With `--sysroot`, a scan with a limit goes on in some of these cases, and `--scan-fail-on` prints the
+- With `--sysroot`, a scan with a limit goes on in some of these cases, and prints the
   [deprecation](deprecations.md#gate-without-package-records). It does if the root's rpm database is at another
   path than this host's `rpm` uses. For the rpm records, it also does if the host's path is neither
   `/var/lib/rpm` nor `/usr/lib/sysimage/rpm`, as on Ubuntu.

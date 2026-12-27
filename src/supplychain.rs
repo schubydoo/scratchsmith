@@ -496,10 +496,19 @@ impl ScanSummary {
     }
 }
 
-/// Scan the staged `rootfs` with grype and return the severity breakdown, whether grype can have a
-/// limit of its own (`parse_grype`), and what it could not write or read. A missing grype is a clear
-/// error, never a silent skip. Gating is the caller's job (see `at_or_above`); grype is run without
-/// `--fail-on`, so a non-zero exit is a real tool failure.
+/// The `fail-on-severity` of grype's own configuration, from any file or variable that grype reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnLimit {
+    Unset,
+    Set,
+    /// grype's report does not say, so there can be one.
+    Unreported,
+}
+
+/// Scan the staged `rootfs` with grype and return the severity breakdown, grype's limit of its own,
+/// and what it could not write or read. A missing grype is a clear error, never a silent skip. Gating
+/// is the caller's job (see `at_or_above`); grype is run without `--fail-on`, so a non-zero exit is a
+/// real tool failure.
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
@@ -509,7 +518,7 @@ impl ScanSummary {
 /// # Errors
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
-pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, bool, Option<Loss>)> {
+pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, OwnLimit, Option<Loss>)> {
     let (out, loss) = grype_json(rootfs)?;
     let (summary, own_limit) = parse_grype(&out)?;
     Ok((summary, own_limit, loss))
@@ -713,9 +722,7 @@ fn reason_of(e: &std::io::Error) -> (&'static str, &'static str) {
     *known.unwrap_or(&ANOTHER)
 }
 
-// Also returns whether grype's own configuration can hold a `fail-on-severity`, from any file or
-// variable that grype reads. It is empty in the report when unset. A report without it counts as a limit.
-fn parse_grype(json: &[u8]) -> Result<(ScanSummary, bool)> {
+fn parse_grype(json: &[u8]) -> Result<(ScanSummary, OwnLimit)> {
     #[derive(serde::Deserialize)]
     struct Doc {
         matches: Vec<Match>,
@@ -744,7 +751,12 @@ fn parse_grype(json: &[u8]) -> Result<(ScanSummary, bool)> {
         }
         s.total += 1;
     }
-    let own_limit = doc.descriptor["configuration"]["fail-on-severity"] != "";
+    // grype reports it as empty when unset.
+    let own_limit = match doc.descriptor["configuration"]["fail-on-severity"].as_str() {
+        Some("") => OwnLimit::Unset,
+        Some(_) => OwnLimit::Set,
+        None => OwnLimit::Unreported,
+    };
     Ok((s, own_limit))
 }
 
@@ -2027,19 +2039,20 @@ mod tests {
     }
 
     #[test]
-    fn only_an_empty_fail_on_severity_says_that_grype_has_no_limit() {
+    fn the_limit_of_grypes_own_is_unset_only_if_grype_reports_it_as_empty() {
         for (configuration, limit) in [
-            (r#"{"fail-on-severity":""}"#, false),
-            (r#"{"fail-on-severity":"High"}"#, true),
-            (r#"{"fail-on-severity":null}"#, true),
-            ("{}", true),
-            ("null", true),
+            (r#"{"fail-on-severity":""}"#, OwnLimit::Unset),
+            (r#"{"fail-on-severity":"High"}"#, OwnLimit::Set),
+            (r#"{"fail-on-severity":null}"#, OwnLimit::Unreported),
+            ("{}", OwnLimit::Unreported),
+            ("null", OwnLimit::Unreported),
         ] {
             let json =
                 format!(r#"{{"matches":[],"descriptor":{{"configuration":{configuration}}}}}"#);
             assert_eq!(parse_grype(json.as_bytes()).unwrap().1, limit, "{json}");
         }
-        assert!(parse_grype(br#"{"matches":[]}"#).unwrap().1);
+        let bare = parse_grype(br#"{"matches":[]}"#).unwrap().1;
+        assert_eq!(bare, OwnLimit::Unreported);
     }
 
     #[test]
