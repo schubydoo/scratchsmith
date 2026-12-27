@@ -529,31 +529,34 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 
 A pack with `--oci-archive` or `--push` needs no root user, no capability and no container engine. Run
 these steps as a normal user, in an empty folder. They pack the host's `id`. For your own program, change
-the paths `/usr/bin/id`, `$PWD/id` and `/id`, but not `$(id -u)` and `$(id -g)`.
+only the first line.
 
 ```sh
+program=/usr/bin/id
+name=$(basename "$program")
 mkdir out cache
-cp /usr/bin/id id
+cp "$program" "$name"
 limited() {
   docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$PWD/id:/id:ro" "$@"
+    --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$PWD/$name:/$name:ro" "$@"
 }
 
 # Lint. The small release image has all that this needs.
-limited --network none ghcr.io/schubydoo/scratchsmith:latest lint /id
+limited --network none ghcr.io/schubydoo/scratchsmith:latest lint "/$name"
 
 # Pack, write an SBOM and scan. The results are in out/.
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro \
   -v "$PWD/out:/out" -w /out -v "$PWD/cache:/cache" -e XDG_CACHE_HOME=/cache \
   ghcr.io/schubydoo/scratchsmith:toolbox \
-  pack --sysroot /host --oci-archive app.oci.tar --sbom --scan-fail-on high /id
+  pack --sysroot /host --oci-archive app.oci.tar --sbom --scan-fail-on high "/$name"
 
 # Push to a test registry on this host, and run the result.
 docker run -d --rm --name test-registry -p 127.0.0.1:5000:5000 registry:3
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro \
   --network container:test-registry \
-  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --push localhost:5000/app:1.0 /id
-docker run --rm localhost:5000/app:1.0
+  ghcr.io/schubydoo/scratchsmith:toolbox \
+  pack --sysroot /host --push localhost:5000/app:1.0 "/$name"
+docker run --rm --pull always localhost:5000/app:1.0
 docker stop test-registry
 ```
 
@@ -568,7 +571,8 @@ docker stop test-registry
 
 - The three `/host` mounts replace the mount of the whole host above, so your home and `/etc` stay out.
   If the host has no `/lib64`, leave that mount out, because Docker would create the folder. If the
-  program's `RPATH` or `RUNPATH` names another folder, such as `/opt/foo`, add `-v /opt/foo:/host/opt/foo:ro`.
+  program's `RPATH` or `RUNPATH` names another absolute folder, such as `/opt/foo`, add
+  `-v /opt/foo:/host/opt/foo:ro`.
   A static program needs no `/host` mount and no `--sysroot`.
 - `cache/` keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.
 - The toolbox has no `dpkg-query` or `rpm`, so the SBOM and the scan name only what syft and grype find in
@@ -585,7 +589,7 @@ This command also leaves the image `scratchsmith/id:packed` in the engine:
 ```sh
 limited -v /usr:/host/usr:ro -v /lib:/host/lib:ro -v /lib64:/host/lib64:ro --network none \
   -v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -c %g /var/run/docker.sock)" \
-  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --smoke /id
+  ghcr.io/schubydoo/scratchsmith:toolbox pack --sysroot /host --smoke "/$name"
 ```
 
 ⚠️ **The socket gives away all that the options took.** A process that can reach it can start a
