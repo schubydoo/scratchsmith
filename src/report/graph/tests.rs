@@ -26,6 +26,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
         ],
         missing: vec!["libghost.so".into()],
         warnings: vec![],
+        notes: vec![],
         missing_shown: String::new(),
     };
     let text = report.to_text();
@@ -60,6 +61,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
         nodes: vec![node("/app", "app", &[], &["libx.so\nerror: forged\x1b[2J"])],
         missing: vec!["libx.so\nerror: forged\x1b[2J".into()],
         warnings: vec!["w\nerror: forged".into()],
+        notes: vec![],
         missing_shown: String::new(),
     };
     let forged_text = forged.to_text();
@@ -96,6 +98,7 @@ fn dep_graph_text_escapes_resolved_names_ids_and_the_interpreter() {
         ],
         missing: vec![],
         warnings: vec![],
+        notes: vec![],
         missing_shown: String::new(),
     };
     let text = report.to_text();
@@ -123,6 +126,7 @@ fn dep_graph_text_terminates_on_cycle() {
         ],
         missing: vec![],
         warnings: vec![],
+        notes: vec![],
         missing_shown: String::new(),
     };
     let text = report.to_text();
@@ -146,6 +150,7 @@ fn dep_graph_json_schema_is_stable() {
         ],
         missing: vec!["libx.so".into()],
         warnings: vec![],
+        notes: vec![],
         missing_shown: String::new(),
     };
     let v: serde_json::Value =
@@ -167,6 +172,7 @@ fn dep_graph_json_schema_is_stable() {
             "libc",
             "missing",
             "nodes",
+            "notes",
             "root",
             "sysroot",
             "warnings"
@@ -192,6 +198,7 @@ fn dep_graph_json_schema_is_stable() {
         nodes: vec![node("/app", "app", &[], &[])],
         missing: vec![],
         warnings: vec![],
+        notes: vec![],
         missing_shown: String::new(),
     };
     let v = serde_json::to_value(&static_binary).unwrap();
@@ -202,10 +209,35 @@ fn dep_graph_json_schema_is_stable() {
             "libc",
             "missing",
             "nodes",
+            "notes",
             "root",
             "sysroot",
             "warnings"
         ]
     );
     assert!(v["interpreter"].is_null() && v["libc"].is_null(), "{v}");
+}
+
+#[test]
+fn dep_graph_notes_are_in_the_json_only() {
+    let mut report = DepGraphReport {
+        sysroot: "/".into(),
+        root: "/app".into(),
+        interpreter: None,
+        libc: None,
+        nodes: vec![node("/app", "app", &[], &[])],
+        missing: vec![],
+        warnings: vec![],
+        notes: vec![],
+        missing_shown: String::new(),
+    };
+    let text = report.to_text();
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["notes"], serde_json::json!([]));
+
+    report.notes = vec!["/app has an empty RPATH string".into()];
+    assert_eq!(report.to_text(), text);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["notes"][0], "/app has an empty RPATH string");
+    assert_eq!(json["warnings"], serde_json::json!([]));
 }

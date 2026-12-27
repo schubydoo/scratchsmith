@@ -17,6 +17,17 @@
       ],
       "type": "object"
     },
+    "DiffList": {
+      "enum": [
+        "added",
+        "changed",
+        "dirs_added",
+        "dirs_removed",
+        "mode_changed",
+        "removed"
+      ],
+      "type": "string"
+    },
     "DiffMode": {
       "properties": {
         "after": {
@@ -33,6 +44,23 @@
         "after",
         "before",
         "path"
+      ],
+      "type": "object"
+    },
+    "EscapedPath": {
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/DiffList"
+        },
+        "index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "field",
+        "index"
       ],
       "type": "object"
     }
@@ -60,6 +88,12 @@
     "dirs_removed": {
       "items": {
         "type": "string"
+      },
+      "type": "array"
+    },
+    "escaped_paths": {
+      "items": {
+        "$ref": "#/$defs/EscapedPath"
       },
       "type": "array"
     },
@@ -91,6 +125,7 @@
     "changed",
     "dirs_added",
     "dirs_removed",
+    "escaped_paths",
     "mode_changed",
     "removed",
     "size_after",

@@ -46,6 +46,9 @@ pub struct DepGraphReport {
     /// file that is refused. For a glibc program, also one for each object and each name with a `$`
     /// token that it needs, if the library was found at the name as written.
     pub warnings: Vec<String>,
+    /// The resolver's notes about the search, as `graph` prints them on stderr behind `note: `. Not
+    /// in `warnings`, because a job can fail on any warning, and not in the text output.
+    pub notes: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]
     pub(crate) missing_shown: String,
