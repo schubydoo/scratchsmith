@@ -1369,7 +1369,7 @@ itself. A musl binary follows <a href="#the-musl-backend">other rules</a>. Scrat
 <li><strong>Another architecture.</strong> Like <code>ld.so</code>, the search skips a file of another ELF class or machine
   than the binary, such as a 32-bit copy in <code>lib</code> ahead of the 64-bit one in <code>lib64</code>. When every copy
   is of another arch, or the needed name is a path, that file still stages. <code>pack</code> and <code>graph</code> then
-  warn that the loader will not load it.</li>
+  warn that the loader will not load it. <a href="../deprecations/#library-of-another-architecture">3.0 refuses the file</a>.</li>
 <li><strong>A sysroot.</strong> Platforms says
   <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">how paths under the root are read</a>.</li>
 </ul>
@@ -1498,7 +1498,8 @@ only. With no such <code>libc.so.6</code>, the old value is the only one.</p>
 <li><strong>A line break in a directory name.</strong> <code>/etc/ld.so.conf</code> lists the library directories for
   <code>ldconfig</code>, one per line. musl's search path file lists them for musl's loader. <code>pack</code> leaves a
   directory whose name holds a line break out of both, and warns if the loader may then not find a
-  library there. The cache that Scratchsmith writes for another architecture still holds it.</li>
+  library there. <a href="../deprecations/#deprecated-input-shapes">3.0 refuses it</a>. The cache that
+  Scratchsmith writes for another architecture still holds it.</li>
 <li><strong>No loader cache.</strong> A musl binary gets no cache and no NSS. A static binary has no loader to read a
   cache, so it gets none and <code>ldconfig</code> does not run. The exceptions are an <code>--include</code> library, and
   an <code>--add-binary</code> library that brings libraries of its own.</li>
@@ -1618,7 +1619,8 @@ other differences in the image.</p>
    <a href="../platforms/#how-scratchsmith-reads-paths-under-the-root">a directory that musl does not</a>, such as <code>/</code>
    for a program at the top of <code>/</code>, and warn.
    If the program's own path is over 511 bytes and its search path holds <code>$ORIGIN</code>, musl skips that
-   whole search path, and <code>pack</code> and <code>graph</code> warn.</li>
+   whole search path, and <code>pack</code> and <code>graph</code> warn. <a href="../deprecations/#deprecated-input-shapes">3.0 follows musl</a>
+   in all three cases.</li>
 <li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>,
    the <code>--sysroot</code> root), split on <code>:</code> and on newlines. The prefix is that same name (rule 2) less
    its last two parts. With no such file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When the system path
@@ -1631,7 +1633,8 @@ other differences in the image.</p>
    maps a copy of musl's libc to the loader.</li>
 <li><strong>No skip on class or machine.</strong> musl opens the first file of the needed name. It misreads one of
    another ELF class, and so refuses it. It does not check the machine, so there the program can fail
-   to start, or crash. Scratchsmith takes that file too, and <code>pack</code> and <code>graph</code> warn.</li>
+   to start, or crash. Scratchsmith takes that file too, and <code>pack</code> and <code>graph</code> warn.
+   <a href="../deprecations/#library-of-another-architecture">3.0 refuses it</a>.</li>
 </ol>
 </details>
 <h2 id="stability">Stability<a class="headerlink" href="#stability" title="Permanent link">&para;</a></h2>

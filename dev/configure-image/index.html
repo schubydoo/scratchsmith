@@ -1783,6 +1783,8 @@ warning. <code>pack</code> and <code>graph</code> fail with <code>unresolved dep
 <p>When <code>pack</code> warns, and the loader first finds a file that scratchsmith refuses, such as a text file, the
 warning names that file. The image can also hold another copy of a library than the loader's search leads
 to, and the warning does not always say so.</p>
+<p>A pack of a program that cannot start because only an <code>--include</code> library leads to a library is
+<a href="../deprecations/#start-library-of-an-include">deprecated</a>, and 3.0 refuses it.</p>
 </details>
 <h2 id="keep-a-symlink-as-a-symlink">Keep a symlink as a symlink<a class="headerlink" href="#keep-a-symlink-as-a-symlink" title="Permanent link">&para;</a></h2>
 <p>Scratchsmith copies the content of a symlink you name, so the image gets a regular file and

@@ -3448,6 +3448,7 @@ NSS modules are the plugins that glibc loads by name to look up users and hosts.
   <code>/etc/ld.so.conf</code>, which the host's <code>ldconfig</code> followed. It could run forever, or show text from a host
   file in an error.</li>
 <li><strong>Now:</strong> <code>pack</code> leaves such a directory out, and warns if the loader may miss a library there.
+  Such a directory is <a href="../deprecations/#deprecated-input-shapes">deprecated</a> since 2.8.0.
   <code>ldconfig</code> also has a limit of 5 minutes, and past it <code>pack</code> exits <code>1</code>.</li>
 <li><strong>Also hits:</strong> a valid pack on a very slow host or disk can reach the 5 minutes.</li>
 <li><strong>What to do:</strong> rename the directory. For the time limit, which no option changes, pack on a faster host
@@ -3723,7 +3724,7 @@ a stream and the <code>--output</code> directory of <code>--no-build</code>.</p>
   such as <code>0055</code>. The SBOM did not list it, and <code>--scan-fail-on</code> passed.</li>
 <li><strong>Now:</strong> both tools <a href="../check-image/#files-without-owner-read-access">read the file</a>, and the delivered
   file keeps its mode. If <code>pack</code> cannot make it readable, a pack with <code>--scan-fail-on</code> exits <code>1</code>, and one
-  without it warns.</li>
+  without it warns. That warning is a <a href="../deprecations/#deprecated-input-shapes">deprecation</a> since 2.8.0.</li>
 <li><strong>Also hits:</strong> a finding in such a file, which now counts.</li>
 <li><strong>What to do:</strong> give the owner of the source file read access, or leave the file out.</li>
 </ul>

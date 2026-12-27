@@ -1736,8 +1736,9 @@ upx, tini, the docker CLI) on a Wolfi base. With it, <code>pack</code> itself ru
 Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
 image has no dpkg and no rpm database, so <code>--packages</code> has no data there. The <code>packages</code> field
 is <code>null</code>. An <code>image</code> output that you set fails. If <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> output
-that you set fails too. The default stays quiet. The toolbox has no Go either, so <code>pack go</code>
-exits <code>1</code> there and names the missing <code>go</code>. Build the program on a host with Go and pack its
+that you set fails too. The default stays quiet, except with a scan gate and
+<a href="../deprecations/#gate-without-package-records">a <code>--sysroot</code> with a database</a>. The toolbox has no Go
+either, so <code>pack go</code> exits <code>1</code> there and names the missing <code>go</code>. Build the program on a host with Go and pack its
 path, or run <code>pack go</code> on that host.</p>
 <p>The build of the image installs the newest Wolfi packages of syft, grype, cosign, strip, upx, tini
 and the docker CLI. So the toolbox images of two releases can hold different versions of a tool.</p>
@@ -1758,7 +1759,8 @@ read-only and pack against it with <a href="../platforms/#pack-against-a-sysroot
 </code></pre></div>
 <p>The image then gets the host's loader and libraries. To pack a program that is on the host but
 not under <code>/w</code>, name it under the mount, such as <code>/host/usr/bin/curl</code>. <code>--packages</code> still names no
-packages here, because the toolbox has no <code>dpkg-query</code> or <code>rpm</code> to read the host's database. The
+packages here, because the toolbox has no <code>dpkg-query</code> or <code>rpm</code> to read the host's database. With a scan
+gate, that is <a href="../deprecations/#gate-without-package-records">deprecated</a>, so set <code>--packages report</code>. The
 mount lets the container read every file on the host, so run only an image that you trust this way, or
 mount less, as in <a href="#run-it-with-as-few-rights-as-possible">Run it with as few rights as possible</a>.</p>
 <p><code>--push</code> reads the registry login from the Docker config, so mount one that holds the
@@ -1847,7 +1849,9 @@ the first line, and read the notes on libraries below.</p>
 <li><code>cache/</code> keeps grype's database, about 4 GB, for the next scan. Without it, the scan fails here.</li>
 <li>The toolbox has no <code>dpkg-query</code> or <code>rpm</code>, so the SBOM and the scan name only what syft and grype find in
   the files themselves. For <code>id</code> that is nothing on Debian. Read
-  <a href="../check-image/#what-the-scan-gate-can-miss">what the scan gate can miss</a> before you trust the gate.</li>
+  <a href="../check-image/#what-the-scan-gate-can-miss">what the scan gate can miss</a> before you trust the gate. If the
+  host keeps an rpm database in <code>/usr/lib/sysimage/rpm</code>, as Fedora does, add <code>--packages report</code>, because
+  such a gate is <a href="../deprecations/#gate-without-package-records">deprecated</a>.</li>
 <li>The push packs again and does not scan. To gate it, add <code>--scan-fail-on high</code>, the cache mount and
   <code>-e XDG_CACHE_HOME=/cache</code> there too.</li>
 <li><code>--network container:test-registry</code> makes <code>localhost</code> the registry's own. For a real registry, leave it

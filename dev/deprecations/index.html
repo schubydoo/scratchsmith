@@ -869,6 +869,50 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A scan gate that cannot see the packages: the gate can pass without them
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library that only an --include library finds: the program cannot start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-of-another-architecture-the-loader-will-not-load-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library of another architecture: the loader will not load it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A lint gate and a symbol of the program itself: the gate can pass without the protection
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1379,6 +1423,50 @@
     <span class="md-ellipsis">
       
         A source under --sysroot with no DST: the image gets a path of the build host
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A scan gate that cannot see the packages: the gate can pass without them
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library that only an --include library finds: the program cannot start
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-library-of-another-architecture-the-loader-will-not-load-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library of another architecture: the loader will not load it
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A lint gate and a symbol of the program itself: the gate can pass without the protection
       
     </span>
   </a>
@@ -1911,9 +1999,57 @@ standard error, and exits with the same code as before. The table says what 3.0 
 <td>Lands at <code>/etc/app.conf</code></td>
 <td><code>/srv/root/etc/app.conf:/etc/app.conf</code></td>
 </tr>
+<tr>
+<td><a href="#gate-without-package-records"><code>--scan-fail-on</code> when the scan cannot see the packages</a>, with the default <code>--packages</code>. The limit in a project's grype file counts too</td>
+<td>2.8.0</td>
+<td>Fails the pack</td>
+<td>Fix the cause that the warning names, or set <code>--packages report</code> to scan without the packages</td>
+</tr>
+<tr>
+<td><a href="../check-image/#files-without-owner-read-access"><code>--sbom</code> or <code>--scan</code> with a file that <code>pack</code> cannot make readable</a>. The SBOM leaves the file out</td>
+<td>2.8.0</td>
+<td>Fails the pack, as a scan gate does already</td>
+<td>Give the owner read access to the source file</td>
+</tr>
+<tr>
+<td><a href="../check-image/#links-in-the-sbom-and-the-scan"><code>--sbom</code> or <code>--scan</code> with a kept link, when <code>pack</code> cannot make the tree that syft and grype read</a></td>
+<td>2.8.0</td>
+<td>Fails the pack</td>
+<td>A shorter path for the file that the warning names, <code>TMPDIR</code> set to a writable directory with room for two copies of the image, or no kept link</td>
+</tr>
+<tr>
+<td><a href="../security-changes/#library-directory-with-a-line-break">A library directory whose name holds a line break</a>, which <code>pack</code> leaves out of the image's list</td>
+<td>2.8.0</td>
+<td>Refused, but not for an image of another architecture</td>
+<td>A directory name without a line break, also in the <code>RPATH</code> or <code>RUNPATH</code> that names it</td>
+</tr>
+<tr>
+<td><a href="#start-library-of-an-include">A library that the program needs to start and that only an <code>--include</code> library finds</a></td>
+<td>2.8.0</td>
+<td>Refused if the program cannot start</td>
+<td>A copy in a directory that the loader searches for the object that needs it</td>
+</tr>
+<tr>
+<td><a href="../architecture/#the-search-rules-of-musls-loader">A library that musl's loader can miss</a>, because it reads the search path in another way</td>
+<td>2.8.0</td>
+<td>Fails if musl's own search finds no copy</td>
+<td>What the warning says: an absolute directory in place of <code>$ORIGIN</code>, or a shorter path</td>
+</tr>
+<tr>
+<td><a href="#library-of-another-architecture">A library of another architecture</a> than the program</td>
+<td>2.8.0</td>
+<td>Refused by <code>pack</code> and <code>graph</code></td>
+<td>A copy for the program's architecture where the warning says</td>
+</tr>
+<tr>
+<td><a href="#lint-gate-own-symbol">A <code>lint</code> gate that passes only through a symbol that the program defines itself</a>, with <code>--fail-on no-canary</code> or <code>no-fortify</code></td>
+<td>2.8.0</td>
+<td>The gate fails</td>
+<td>A build with that protection and without that symbol, or no such gate</td>
+</tr>
 </tbody>
 </table>
-<p>Each row has a section below that explains the problem with the input.</p>
+<p>Each row links to the text that explains the problem with the input.</p>
 <details id="push-digest">
 <summary>
 <h3 id="a-digest-in-the-push-reference-the-push-fails-unless-it-is-the-images-own-digest">A digest in the <code>--push</code> reference: the push fails unless it is the image's own digest<a class="headerlink" href="#a-digest-in-the-push-reference-the-push-fails-unless-it-is-the-images-own-digest" title="Permanent link">&para;</a></h3>
@@ -2069,6 +2205,46 @@ nothing in the image opens it at this path". If something does, set the <code>DS
 prefix.</p>
 <p>Otherwise, if the image already holds the path without the prefix, as it holds its own <code>/etc/passwd</code>,
 choose another <code>DST</code> or leave the entry out.</p>
+</details>
+<details id="gate-without-package-records">
+<summary>
+<h3 id="a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them">A scan gate that cannot see the packages: the gate can pass without them<a class="headerlink" href="#a-scan-gate-that-cannot-see-the-packages-the-gate-can-pass-without-them" title="Permanent link">&para;</a></h3>
+</summary>
+<p>Without the package records, the scan does not see glibc or OpenSSL as packages, so the gate can pass
+although they have known vulnerabilities. The warning comes for a dpkg or rpm database if:</p>
+<ul>
+<li>This host has no <code>dpkg-query</code> or <code>rpm</code> that works, as in the <code>:toolbox</code> image. Pack on a host that has it.</li>
+<li>The tool fails, or cannot export the records, as the rpm 4.11 of CentOS 7. Set
+  <code>--packages report</code> to scan without the packages.</li>
+<li>An <code>--add-file</code> or a kept link is at the path of the records. Give it another path in the image.</li>
+</ul>
+<p>The warning names any other cause.</p>
+</details>
+<details id="start-library-of-an-include">
+<summary>
+<h3 id="a-library-that-only-an-include-library-finds-the-program-cannot-start">A library that only an <code>--include</code> library finds: the program cannot start<a class="headerlink" href="#a-library-that-only-an-include-library-finds-the-program-cannot-start" title="Permanent link">&para;</a></h3>
+</summary>
+<p>A program loads all that it needs before it opens an <code>--include</code> library, so it cannot use the search path
+of that library. <a href="../configure-image/#library-only-an-include-finds">An example</a> is with <code>--include</code>. 3.0
+still packs a program that starts, as when the image's <code>/etc/ld.so.cache</code> leads to the library.</p>
+</details>
+<details id="library-of-another-architecture">
+<summary>
+<h3 id="a-library-of-another-architecture-the-loader-will-not-load-it">A library of another architecture: the loader will not load it<a class="headerlink" href="#a-library-of-another-architecture-the-loader-will-not-load-it" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The glibc loader does not load such a file. musl refuses it or can crash. This is also true for a library
+that only an <code>--include</code> library or an added file needs. If the program works without that one, you can
+leave it out.</p>
+</details>
+<details id="lint-gate-own-symbol">
+<summary>
+<h3 id="a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection">A <code>lint</code> gate and a symbol of the program itself: the gate can pass without the protection<a class="headerlink" href="#a-lint-gate-and-a-symbol-of-the-program-itself-the-gate-can-pass-without-the-protection" title="Permanent link">&para;</a></h3>
+</summary>
+<p><code>lint</code> looks for names such as <code>__stack_chk_fail</code> and <code>__printf_chk</code>. A function of the program itself with
+such a name, for example <code>my_own_chk</code>, does not show that the compiler added the protection. If
+libc has a function of that name, the program also calls its own one instead. So rename or remove it,
+and build with <code>-fstack-protector-strong</code>, or with <code>-O2 -D_FORTIFY_SOURCE=2</code>. On musl, drop <code>no-fortify</code>, which cannot be
+checked there.</p>
 </details>
 <p><a id="tolerances-ending-in-20"></a></p>
 <h2 id="tolerances">Tolerances<a class="headerlink" href="#tolerances" title="Permanent link">&para;</a></h2>
